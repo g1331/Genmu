@@ -172,10 +172,11 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Genmu $TAG" --generate-notes
+          if ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GH_REPO" --title "Genmu $TAG" --generate-notes
           fi
-          gh release upload "$TAG" release-staging/* --clobber
+          gh release upload "$TAG" release-staging/* --repo "$GH_REPO" --clobber
