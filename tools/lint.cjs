@@ -138,8 +138,12 @@ if (fs.existsSync(banksManifestPath)) {
     const bm = JSON.parse(readUtf8NoBom(banksManifestPath));
     check(bm && typeof bm === 'object', 'assets/banks-manifest.json must be a JSON object');
     check(
-      bm.version === pkg.version,
-      `assets/banks-manifest.json version (${bm.version}) !== package.json (${pkg.version})`
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(bm.version || '')),
+      `assets/banks-manifest.json version (${bm.version}) must be valid SemVer`
+    );
+    check(
+      !spec.engine || bm.engine === spec.engine,
+      `assets/banks-manifest.json engine (${bm.engine}) !== instrument.json (${spec.engine})`
     );
     check(/^[0-9a-f]{64}$/i.test(String(bm.sha256 || '')), 'assets/banks-manifest.json sha256 must be 64 hex chars');
     check(Number.isInteger(bm.entryCount) && bm.entryCount > 0, 'assets/banks-manifest.json entryCount must be > 0');

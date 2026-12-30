@@ -899,6 +899,97 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     await page.click('#cancel');
     await page.waitForTimeout(80);
 
+    // 7b. OTA Update Dialog & Mocked Desktop Updater Flow (Installed OTA, Portable Fallback, Skip, XSS Escape, EN i18n)
+    const otaCheck = await page.evaluate(async () => {
+      let installCalls = 0;
+      let progressListener = null;
+      const origTauri = window.__TAURI__;
+      try {
+        // Mock Tauri v2 desktop OTA backend
+        window.__TAURI__ = {
+          core: {
+            async invoke(cmd, args) {
+              if (cmd === 'get_updater_info') {
+                return {
+                  version: '0.2.1',
+                  platform: 'windows',
+                  arch: 'x86_64',
+                  installKind: 'nsis',
+                  canAutoUpdate: true,
+                  defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                  releasePageUrl: 'https://github.com/g1331/Genmu/releases',
+                };
+              }
+              if (cmd === 'check_for_update') {
+                return {
+                  status: 'available',
+                  currentVersion: '0.2.1',
+                  version: '9.9.9',
+                  date: '2026-12-31T00:00:00Z',
+                  notes: 'Release notes <img src=x onerror="window.__otaXss=1"> fixed!',
+                  installKind: 'nsis',
+                  canAutoUpdate: true,
+                  releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/v9.9.9',
+                  endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                };
+              }
+              if (cmd === 'download_and_install_update') {
+                installCalls++;
+                if (progressListener) {
+                  progressListener({ payload: { stage: 'downloading', downloaded: 12 * 1024 * 1024, total: 24 * 1024 * 1024, percent: 50 } });
+                }
+                return null;
+              }
+              return null;
+            },
+          },
+          event: {
+            async listen(ev, cb) {
+              if (ev === 'genmu://update-progress') progressListener = cb;
+              return () => { progressListener = null; };
+            },
+          },
+        };
+
+        window.GenmuUpdater.openDialog({ autoCheck: true });
+        await new Promise(r => setTimeout(r, 80));
+        const dlg = document.getElementById('genmuUpdateDialog');
+        const hasDialog = !!dlg?.open;
+        const verText = dlg?.querySelector('.updVerRow')?.textContent?.trim() || '';
+        const hasInstallBtn = !!dlg?.querySelector('#updInstallBtn');
+        const pillVisible = !document.getElementById('updateAvailableBtn')?.hidden;
+        const pillText = document.getElementById('updateAvailableBtn')?.textContent?.trim() || '';
+        const notesEscaped = !window.__otaXss && (dlg?.querySelector('.updNotes')?.textContent || '').includes('<img');
+
+        // Trigger install (with dirty=false so no confirm popup) and verify progress wiring
+        const prevDirty = dirty;
+        dirty = false;
+        dlg?.querySelector('#updInstallBtn')?.click();
+        await new Promise(r => setTimeout(r, 60));
+        dirty = prevDirty;
+
+        // Skip version hides status pill
+        dlg?.querySelector('#updSkipBtn')?.click();
+        await new Promise(r => setTimeout(r, 30));
+        const pillAfterSkip = !document.getElementById('updateAvailableBtn')?.hidden;
+        try { localStorage.removeItem('genmu_skip_update_ver_v1'); } catch (_) {}
+
+        return { hasDialog, verText, hasInstallBtn, pillVisible, pillText, notesEscaped, installCalls, pillAfterSkip };
+      } finally {
+        if (origTauri === undefined) delete window.__TAURI__;
+        else window.__TAURI__ = origTauri;
+        document.getElementById('genmuUpdateDialog')?.close?.();
+      }
+    });
+    console.log('OTA CHECK:', JSON.stringify(otaCheck));
+    assert.equal(otaCheck.hasDialog, true, 'OTA Update dialog must open cleanly');
+    assert.ok(otaCheck.verText.includes('0.2.1') && otaCheck.verText.includes('9.9.9'), 'OTA dialog must display version transition');
+    assert.equal(otaCheck.hasInstallBtn, true, 'Installed build must display Download & Install primary button');
+    assert.equal(otaCheck.pillVisible, true, 'Status bar update pill must appear when newer version is found');
+    assert.equal(otaCheck.notesEscaped, true, 'Release notes must be strictly HTML-escaped (0 XSS)');
+    assert.equal(otaCheck.installCalls, 1, 'Clicking Download & Install must invoke Rust download_and_install_update');
+    assert.equal(otaCheck.pillAfterSkip, false, 'Clicking Skip This Version must hide the status bar pill');
+
     // 8. Mobile Responsive Zero Overflow (390x844)
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(160);

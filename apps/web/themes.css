@@ -4747,6 +4747,210 @@ dialog:has(.gtp-capo-modal) {
 }
 
 /* --------------------------------------------------------------------------
+   13b. OTA Software Update Pill & Modal
+   -------------------------------------------------------------------------- */
+.updateStatusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-accent-border);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.updateStatusPill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  flex: none;
+}
+
+.updateStatusPill:hover {
+  background: var(--ui-accent);
+  color: var(--ui-accent-ink);
+}
+
+.updateStatusPill:hover::before {
+  background: var(--ui-accent-ink);
+}
+
+.updModal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: min(460px, 86vw);
+}
+
+.updHeadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.updVerRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 13px/1.2 var(--mono);
+  color: var(--ui-text);
+}
+
+.updBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--ui-border-strong);
+  background: var(--ui-elevated);
+  color: var(--ui-text-secondary);
+}
+
+.updBadge.accent {
+  border-color: var(--ui-accent-border);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+
+.updBadge.ok {
+  border-color: var(--ui-signal-border);
+  background: var(--ui-signal-soft);
+  color: var(--ui-signal);
+}
+
+.updStatusBox {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-panel-alt);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ui-text);
+}
+
+.updStatusBox.warn {
+  border-color: var(--ui-accent-border);
+  background: var(--ui-accent-soft);
+}
+
+.updStatusBox.err {
+  border-color: var(--ui-danger-border);
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger);
+}
+
+.updNotes {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 170px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input);
+  font: 12px/1.55 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ui-text-secondary);
+}
+
+.updProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.updProgressTrack {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ui-elevated);
+  overflow: hidden;
+}
+
+.updProgressFill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  transition: width 0.14s ease;
+}
+
+.updProgressMeta {
+  display: flex;
+  justify-content: space-between;
+  font: 11.5px/1.3 var(--mono);
+  color: var(--ui-text-secondary);
+}
+
+.updOpts {
+  border-top: 1px solid var(--ui-border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-text-secondary);
+}
+
+.updOpts label.updCheckRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  color: var(--ui-text);
+}
+
+.updMirrorDet summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+  user-select: none;
+}
+
+.updMirrorBody {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.updMirrorBody input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border-strong);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  font: 12px var(--mono);
+}
+
+.updActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.updActions .spacer {
+  flex: 1;
+}
+
+/* --------------------------------------------------------------------------
    14. Print & PDF Export Stylesheet (@media print)
    -------------------------------------------------------------------------- */
 @page {

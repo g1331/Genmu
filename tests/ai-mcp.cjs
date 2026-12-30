@@ -805,7 +805,7 @@ async function testRealChildProcessStdioAndCli(tmpDir) {
   const lines = srvProc.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
   assert.equal(lines.length, 4, `Expected 4 JSON-RPC responses on stdout, got ${lines.length}`);
   assert.equal(lines[0].result.serverInfo.name, 'genmu-mcp');
-  assert.equal(lines[0].result.serverInfo.version, '0.2.0');
+  assert.equal(lines[0].result.serverInfo.version, require('../package.json').version);
   assert.deepEqual(lines[1].result, {});
   assert.equal(lines[2].result.tools.length, 11);
   assert.equal(lines[3].result.isError, true, 'Missing filePath/createBlank should return graceful tool error without crashing');

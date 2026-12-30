@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.1] — Signed Desktop OTA Auto-Updater & CI Polish
+
+### Added
+- **Desktop OTA Auto-Updater (`tauri-plugin-updater`)**:
+  - Ed25519/Minisign-signed in-app OTA updates via GitHub Releases (`latest.json`) across Windows (NSIS & MSI on any drive/custom directory), macOS, and Linux AppImage.
+  - Bilingual Software Updates dialog (`Tools → Check for Updates…`, `Ctrl+K`, and non-intrusive status bar pill) with live download progress bar, release notes preview, unsaved-score confirmation guard, "Skip This Version", silent 24h startup check toggle, and optional HTTPS mirror endpoint (with strict SSRF host validation and mandatory hardcoded Ed25519 pubkey verification).
+  - Automatic Portable / system-package detection with clean fallback to strictly allowlisted official GitHub Releases pages.
+  - Reproducible updater manifest builder (`tools/build-updater-manifest.cjs`) + automated signed 3-OS release pipeline in `.github/workflows/release.yml`.
+- **Switchable Bilingual READMEs**: Split into clean standalone English ([README.md](README.md)) and Simplified Chinese ([README.zh-CN.md](README.zh-CN.md)) documentation with top language switchers.
+
+### Fixed
+- Eliminated dropdown menu item hover transition lag (`transition: none`) and frozen Chromium `::details-content` animation flake in CI.
+- Hardened `release.yml` to pass `GH_REPO` explicitly, collect Windows portable `.exe` and signed `.sig` / `.app.tar.gz` updater artifacts, and exclude `linuxdeploy*` build helpers.
+- Allowed patch releases (`v0.2.x`) to reuse the pinned `v0.2.0` `wood228` soundbank archive cleanly in `tools/lint.cjs`.
+
+---
+
 ## [0.2.0] — Initial Public Open-Source Release
 
 Engine codename: **`wood228`**. First public open-source release of Genmu across Web/PWA, Portable Standalone HTML, Tauri v2 Desktop, and the AI MCP/CLI Transcription Kit.

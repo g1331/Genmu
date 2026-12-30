@@ -1,17 +1,25 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
-use tauri::{DragDropEvent, Manager, WindowEvent};
+use std::time::{Duration, UNIX_EPOCH};
+use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
+use url::{Host, Url};
 
 const MAX_READ_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project files
 const MAX_WRITE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project saves
 const MAX_FILENAME_STEM_CHARS: usize = 120;
+const DEFAULT_UPDATER_ENDPOINT: &str =
+    "https://github.com/g1331/Genmu/releases/latest/download/latest.json";
+const RELEASE_PAGE_BASE: &str = "https://github.com/g1331/Genmu/releases";
+const UPDATER_CHECK_TIMEOUT_SECS: u64 = 15;
+const MAX_CUSTOM_ENDPOINT_LEN: usize = 512;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -723,6 +731,444 @@ async fn save_score_as_dialog(
     .map_err(|e| format!("Save As dialog task failed: {}", e))?
 }
 
+/// Tracks pending OTA update verified by `tauri-plugin-updater` and prevents
+/// concurrent download/install races.
+struct UpdaterState {
+    pending: Mutex<Option<tauri_plugin_updater::Update>>,
+    busy: AtomicBool,
+}
+
+impl UpdaterState {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            busy: AtomicBool::new(false),
+        }
+    }
+}
+
+struct BusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdaterInfo {
+    pub version: String,
+    pub platform: String,
+    pub arch: String,
+    pub install_kind: String,
+    pub can_auto_update: bool,
+    pub default_endpoint: String,
+    pub release_page_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub status: String,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub date: Option<String>,
+    pub notes: Option<String>,
+    pub install_kind: String,
+    pub can_auto_update: bool,
+    pub release_url: String,
+    pub endpoint_used: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+}
+
+pub(crate) fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..=127).contains(&b)) // RFC 6598 CGNAT
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00 // Unique local fc00::/7
+                || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
+        }
+    }
+}
+
+/// Validates an optional user-supplied OTA mirror endpoint.
+/// Even with a custom mirror URL, `tauri-plugin-updater` still verifies the
+/// installer cryptographically against the hardcoded Ed25519 `pubkey`.
+pub(crate) fn validate_custom_endpoint(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Custom update endpoint is empty.".into());
+    }
+    if trimmed.len() > MAX_CUSTOM_ENDPOINT_LEN {
+        return Err("Custom update endpoint URL is too long (max 512 chars).".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Custom update endpoint must not contain whitespace or control characters.".into());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("Invalid update endpoint URL: {}", e))?;
+    if parsed.scheme() != "https" {
+        return Err("Custom update endpoint must use HTTPS.".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Custom update endpoint must not contain embedded credentials.".into());
+    }
+    match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            let lower = domain.to_ascii_lowercase();
+            if lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+            {
+                return Err("Local/internal hostnames are not allowed as update endpoints.".into());
+            }
+        }
+        Some(Host::Ipv4(v4)) => {
+            if is_private_or_loopback_ip(IpAddr::V4(v4)) {
+                return Err("Private or loopback IP addresses are not allowed as update endpoints.".into());
+            }
+        }
+        Some(Host::Ipv6(v6)) => {
+            if is_private_or_loopback_ip(IpAddr::V6(v6)) {
+                return Err("Private or loopback IP addresses are not allowed as update endpoints.".into());
+            }
+        }
+        None => return Err("Custom update endpoint must include a valid host.".into()),
+    }
+    if !parsed.path().to_ascii_lowercase().ends_with(".json") {
+        return Err("Custom update endpoint must point to a .json manifest (e.g. latest.json).".into());
+    }
+    Ok(parsed)
+}
+
+/// Strictly validates URLs opened in the OS browser from the Update dialog.
+pub(crate) fn validate_release_page_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed == RELEASE_PAGE_BASE || trimmed == format!("{}/latest", RELEASE_PAGE_BASE) {
+        return Ok(trimmed.to_string());
+    }
+    let tag_prefix = format!("{}/tag/", RELEASE_PAGE_BASE);
+    if let Some(tag) = trimmed.strip_prefix(&tag_prefix) {
+        if !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Ok(trimmed.to_string());
+        }
+    }
+    Err("Only official Genmu GitHub Releases URLs can be opened.".into())
+}
+
+/// Detects whether the running binary is an installed build that supports
+/// in-place OTA replacement or a portable/package-managed build.
+pub(crate) fn detect_install_kind_for_exe(
+    exe_path: &Path,
+    has_appimage_env: bool,
+    target_os: &str,
+) -> (&'static str, bool) {
+    match target_os {
+        "windows" => {
+            if let Some(parent) = exe_path.parent() {
+                if parent.join("uninstall.exe").is_file() {
+                    return ("nsis", true);
+                }
+            }
+            let file_lower = exe_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if file_lower.contains("portable") {
+                return ("portable", false);
+            }
+            // MSI installs deploy bundled resources (`LICENSE` + `THIRD_PARTY_NOTICES.md`)
+            // alongside the executable on ANY drive or custom install path (C:\, D:\, E:\, etc.).
+            if let Some(parent) = exe_path.parent() {
+                if parent.join("THIRD_PARTY_NOTICES.md").is_file()
+                    && parent.join("LICENSE").is_file()
+                {
+                    return ("msi", true);
+                }
+            }
+            let full_lower = exe_path.to_string_lossy().to_ascii_lowercase();
+            if full_lower.contains("\\program files\\")
+                || full_lower.contains("\\program files (x86)\\")
+                || full_lower.contains("\\appdata\\local\\programs\\")
+                || full_lower.contains("\\appdata\\local\\genmu\\")
+            {
+                return ("installed", true);
+            }
+            ("portable", false)
+        }
+        "macos" => {
+            let full = exe_path.to_string_lossy();
+            if full.contains(".app/Contents/MacOS") {
+                ("app", true)
+            } else {
+                ("binary", false)
+            }
+        }
+        "linux" => {
+            if has_appimage_env {
+                ("appimage", true)
+            } else {
+                ("package", false)
+            }
+        }
+        _ => ("unknown", false),
+    }
+}
+
+fn current_install_kind() -> (&'static str, bool) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let has_appimage = std::env::var_os("APPIMAGE").is_some();
+    detect_install_kind_for_exe(&exe, has_appimage, std::env::consts::OS)
+}
+
+fn release_url_for_version(version: &str) -> String {
+    let clean = version.trim().trim_start_matches('v');
+    let candidate = format!("{}/tag/v{}", RELEASE_PAGE_BASE, clean);
+    validate_release_page_url(&candidate).unwrap_or_else(|_| RELEASE_PAGE_BASE.to_string())
+}
+
+#[tauri::command]
+fn get_updater_info() -> UpdaterInfo {
+    let (install_kind, can_auto_update) = current_install_kind();
+    UpdaterInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        install_kind: install_kind.to_string(),
+        can_auto_update,
+        default_endpoint: DEFAULT_UPDATER_ENDPOINT.to_string(),
+        release_page_url: RELEASE_PAGE_BASE.to_string(),
+    }
+}
+
+#[tauri::command]
+async fn check_for_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+    custom_endpoint: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    let (install_kind, can_auto_update) = current_install_kind();
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+
+    let endpoint_url = match custom_endpoint.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => validate_custom_endpoint(s)?,
+        _ => Url::parse(DEFAULT_UPDATER_ENDPOINT)
+            .map_err(|e| format!("Invalid default updater endpoint: {}", e))?,
+    };
+    let endpoint_used = endpoint_url.to_string();
+
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(UPDATER_CHECK_TIMEOUT_SECS))
+        .endpoints(vec![endpoint_url])
+        .map_err(|e| format!("Failed to configure updater endpoint: {}", e))?
+        .build()
+        .map_err(|e| format!("Failed to initialize updater: {}", e))?;
+
+    let check_res = updater
+        .check()
+        .await
+        .map_err(|e| format!("Update check failed: {}", e))?;
+
+    if let Some(update) = check_res {
+        let next_version = update.version.clone();
+        let date = update.date.map(|d| d.to_string());
+        let notes = update.body.clone();
+        let release_url = release_url_for_version(&next_version);
+
+        if let Ok(mut guard) = state.pending.lock() {
+            *guard = if can_auto_update { Some(update) } else { None };
+        }
+
+        Ok(UpdateCheckResult {
+            status: "available".to_string(),
+            current_version,
+            version: Some(next_version),
+            date,
+            notes,
+            install_kind: install_kind.to_string(),
+            can_auto_update,
+            release_url,
+            endpoint_used,
+        })
+    } else {
+        if let Ok(mut guard) = state.pending.lock() {
+            *guard = None;
+        }
+        Ok(UpdateCheckResult {
+            status: "up_to_date".to_string(),
+            current_version,
+            version: None,
+            date: None,
+            notes: None,
+            install_kind: install_kind.to_string(),
+            can_auto_update,
+            release_url: RELEASE_PAGE_BASE.to_string(),
+            endpoint_used,
+        })
+    }
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+) -> Result<(), String> {
+    let (install_kind, can_auto_update) = current_install_kind();
+    if !can_auto_update {
+        return Err(format!(
+            "In-place auto-update is not supported for '{}' builds. Please download the latest release manually.",
+            install_kind
+        ));
+    }
+
+    if state
+        .busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An update download is already in progress.".into());
+    }
+    let _guard = BusyGuard(&state.busy);
+
+    let update = {
+        let mut guard = state
+            .pending
+            .lock()
+            .map_err(|_| "Updater state lock poisoned.".to_string())?;
+        guard.take()
+    }
+    .ok_or_else(|| "No verified update is pending. Please check for updates first.".to_string())?;
+
+    let app_progress = app.clone();
+    let app_finish = app.clone();
+    let mut downloaded: u64 = 0;
+
+    let _ = app.emit(
+        "genmu://update-progress",
+        UpdateProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded: 0,
+            total: None,
+            percent: Some(0),
+        },
+    );
+
+    update
+        .download_and_install(
+            move |chunk_len, content_length| {
+                downloaded = downloaded.saturating_add(chunk_len as u64);
+                let percent = content_length.and_then(|total| {
+                    if total > 0 {
+                        Some(((downloaded.saturating_mul(100) / total).min(100)) as u8)
+                    } else {
+                        None
+                    }
+                });
+                let _ = app_progress.emit(
+                    "genmu://update-progress",
+                    UpdateProgressEvent {
+                        stage: "downloading".to_string(),
+                        downloaded,
+                        total: content_length,
+                        percent,
+                    },
+                );
+            },
+            move || {
+                let _ = app_finish.emit(
+                    "genmu://update-progress",
+                    UpdateProgressEvent {
+                        stage: "installing".to_string(),
+                        downloaded,
+                        total: Some(downloaded),
+                        percent: Some(100),
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("Failed to download or verify update: {}", e))?;
+
+    let _ = app.emit(
+        "genmu://update-progress",
+        UpdateProgressEvent {
+            stage: "restarting".to_string(),
+            downloaded,
+            total: Some(downloaded),
+            percent: Some(100),
+        },
+    );
+
+    // On Windows NSIS, download_and_install launches the installer and exits the app;
+    // on macOS / Linux AppImage, explicitly restart into the updated binary.
+    #[cfg(not(target_os = "windows"))]
+    app.restart();
+
+    #[cfg(target_os = "windows")]
+    Ok(())
+}
+
+#[tauri::command]
+fn open_release_page(url: Option<String>) -> Result<(), String> {
+    let target = match url.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => validate_release_page_url(s)?,
+        _ => RELEASE_PAGE_BASE.to_string(),
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &target])
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {}", e))?;
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_file = extract_launch_arg(std::env::args());
@@ -734,6 +1180,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(LaunchState(Mutex::new(launch_file)))
         .manage(authorized)
+        .manage(UpdaterState::new())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(auth) = window.try_state::<AuthorizedPaths>() {
@@ -744,6 +1191,7 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_launch_file,
             read_local_file_b64,
@@ -753,7 +1201,11 @@ pub fn run() {
             save_library_score,
             delete_library_score,
             open_library_dir,
-            save_score_as_dialog
+            save_score_as_dialog,
+            get_updater_info,
+            check_for_update,
+            download_and_install_update,
+            open_release_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running Genmu desktop application");
@@ -762,10 +1214,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        delete_library_score_in_dir, encode_base64, extract_launch_arg,
-        is_allowed_read_score_path, is_allowed_write_score_path, list_library_scores_in_dir,
-        read_local_file_b64_checked, sanitize_library_filename, save_library_score_in_dir,
-        write_local_file_text_checked, write_text_atomic, AuthorizedPaths, MAX_WRITE_BYTES,
+        delete_library_score_in_dir, detect_install_kind_for_exe, encode_base64,
+        extract_launch_arg, is_allowed_read_score_path, is_allowed_write_score_path,
+        list_library_scores_in_dir, read_local_file_b64_checked, release_url_for_version,
+        sanitize_library_filename, save_library_score_in_dir, validate_custom_endpoint,
+        validate_release_page_url, write_local_file_text_checked, write_text_atomic,
+        AuthorizedPaths, MAX_WRITE_BYTES,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -1194,5 +1648,133 @@ mod tests {
         .is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn custom_updater_endpoint_enforces_https_public_host_and_json_suffix() {
+        assert!(validate_custom_endpoint(
+            "https://github.com/g1331/Genmu/releases/latest/download/latest.json"
+        )
+        .is_ok());
+        assert!(validate_custom_endpoint(
+            "https://mirror.example.org/genmu/releases/latest.json"
+        )
+        .is_ok());
+
+        for bad in [
+            "",
+            "   ",
+            "http://github.com/g1331/Genmu/releases/latest/download/latest.json",
+            "file:///C:/latest.json",
+            "javascript:alert(1)",
+            "https://localhost/latest.json",
+            "https://sub.localhost/latest.json",
+            "https://nas.local/latest.json",
+            "https://127.0.0.1/latest.json",
+            "https://10.0.0.5/latest.json",
+            "https://192.168.1.10/latest.json",
+            "https://172.16.0.1/latest.json",
+            "https://169.254.169.254/latest.json",
+            "https://[::1]/latest.json",
+            "https://user:pass@github.com/latest.json",
+            "https://github.com/g1331/Genmu/releases/latest/download/evil.exe",
+            "https://github.com/g1331/Genmu/latest.json\r\nX-Injected: 1",
+        ] {
+            assert!(
+                validate_custom_endpoint(bad).is_err(),
+                "expected reject for custom endpoint: {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn release_page_url_whitelist_blocks_arbitrary_urls_and_injection() {
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases").is_ok());
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/latest").is_ok());
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/tag/v0.2.1").is_ok());
+        assert_eq!(
+            release_url_for_version("0.2.1"),
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.1"
+        );
+        assert_eq!(
+            release_url_for_version("v0.3.0-rc.1"),
+            "https://github.com/g1331/Genmu/releases/tag/v0.3.0-rc.1"
+        );
+
+        for bad in [
+            "https://evil.example/releases",
+            "https://github.com/other/repo/releases",
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.1&calc.exe",
+            "https://github.com/g1331/Genmu/releases/tag/../../evil",
+            "file:///C:/Windows/System32/calc.exe",
+            "cmd.exe /c calc",
+        ] {
+            assert!(
+                validate_release_page_url(bad).is_err(),
+                "expected reject for release url: {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn install_kind_detection_distinguishes_portable_and_installed_builds() {
+        let dir = make_temp_dir("install_kind");
+        let nsis_exe = dir.join("genmu-desktop.exe");
+        fs::write(&nsis_exe, b"").unwrap();
+        fs::write(dir.join("uninstall.exe"), b"").unwrap();
+        assert_eq!(
+            detect_install_kind_for_exe(&nsis_exe, false, "windows"),
+            ("nsis", true)
+        );
+
+        // MSI installed on any custom drive/directory (e.g. D:\Apps\Genmu) has bundled resources
+        let msi_dir = make_temp_dir("install_kind_msi");
+        let msi_exe = msi_dir.join("Genmu.exe");
+        fs::write(&msi_exe, b"").unwrap();
+        fs::write(msi_dir.join("LICENSE"), b"MIT").unwrap();
+        fs::write(msi_dir.join("THIRD_PARTY_NOTICES.md"), b"Notices").unwrap();
+        assert_eq!(
+            detect_install_kind_for_exe(&msi_exe, false, "windows"),
+            ("msi", true)
+        );
+        let _ = fs::remove_dir_all(&msi_dir);
+
+        let portable = PathBuf::from(r"D:\Downloads\Genmu-0.2.0-portable.exe");
+        assert_eq!(
+            detect_install_kind_for_exe(&portable, false, "windows"),
+            ("portable", false)
+        );
+
+        let loose_exe = PathBuf::from(r"D:\Temp\genmu-desktop.exe");
+        assert_eq!(
+            detect_install_kind_for_exe(&loose_exe, false, "windows"),
+            ("portable", false)
+        );
+
+        let prog_exe = PathBuf::from(r"C:\Program Files\Genmu\Genmu.exe");
+        assert_eq!(
+            detect_install_kind_for_exe(&prog_exe, false, "windows"),
+            ("installed", true)
+        );
+
+        let mac_app = PathBuf::from("/Applications/Genmu.app/Contents/MacOS/genmu-desktop");
+        assert_eq!(
+            detect_install_kind_for_exe(&mac_app, false, "macos"),
+            ("app", true)
+        );
+
+        let linux_bin = PathBuf::from("/usr/bin/genmu-desktop");
+        assert_eq!(
+            detect_install_kind_for_exe(&linux_bin, true, "linux"),
+            ("appimage", true)
+        );
+        assert_eq!(
+            detect_install_kind_for_exe(&linux_bin, false, "linux"),
+            ("package", false)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

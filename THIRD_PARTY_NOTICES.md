@@ -32,7 +32,7 @@ Genmu (弦木) uses **layered licensing**:
 The optional native desktop application in `desktop/` is built with **Tauri v2** and links the crates recorded in [desktop/src-tauri/Cargo.lock](desktop/src-tauri/Cargo.lock). There are **zero** mandatory GPL or AGPL dependencies (`r-efi` 5.3.0 / 7.2.0 is multi-licensed `MIT OR Apache-2.0 OR LGPL-2.1-or-later` and elected under `MIT` / `Apache-2.0`).
 
 ### Tauri Framework
-- **Tauri v2** (`tauri 2.13.1`, `tauri-build 2`, `tauri-plugin-dialog 2`, `wry 0.58.3`)
+- **Tauri v2** (`tauri 2.13.1`, `tauri-build 2`, `tauri-plugin-dialog 2`, `tauri-plugin-updater 2.14.1`, `wry 0.58.3`)
 - **License**: `MIT OR Apache-2.0`
 - **Source**: https://github.com/tauri-apps/tauri
 
@@ -57,7 +57,7 @@ In addition to `MIT` and dual `MIT OR Apache-2.0` crates (such as `serde`, `serd
 - **Apache-2.0** (https://www.apache.org/licenses/LICENSE-2.0): including `tao 0.38.1` (https://crates.io/crates/tao) and `sync_wrapper 1.0.3` (https://crates.io/crates/sync_wrapper), plus crates dual-licensed under `MIT OR Apache-2.0`.
 - **BSD-3-Clause**: including `brotli 9.1.6`, `brotli-decompressor 6.4.2`, `alloc-no-stdlib 3.0.0`, and `alloc-stdlib 0.3.0` (copyright their respective authors; redistributed under BSD-3-Clause conditions without endorsement).
 - **Unicode-3.0** (https://www.unicode.org/license.txt): ICU4X and Unicode data crates (including `icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`, `icu_properties 2.4.0`, and companion `icu_*` / `litemap` / `tinystr` / `writeable` / `zerovec` crates), © Unicode, Inc. and ICU4X Contributors.
-- **ISC / Zlib / BSL-1.0 / CC0-1.0**: remaining permissive transitive utility crates recorded in `desktop/src-tauri/Cargo.lock`.
+- **ISC / Zlib / BSL-1.0 / CC0-1.0 / CDLA-Permissive-2.0**: remaining permissive transitive utility & TLS/verification crates recorded in `desktop/src-tauri/Cargo.lock` (including `minisign-verify`, `ring`, `rustls-webpki`, and `webpki-root-certs 1.0.12` under `CDLA-Permissive-2.0`).
 
 ---
 

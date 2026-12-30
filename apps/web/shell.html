@@ -139,6 +139,7 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" id="toggleStandLock" class="menuCheck" aria-pressed="false"><span>谱架只读锁</span></button>
 <hr>
 <button type="button" id="openCmdPalette" title="命令面板 (Ctrl+K)"><span>命令面板</span><kbd>Ctrl+K</kbd></button>
+<button type="button" id="checkUpdatesBtn" title="检查软件更新 (OTA)"><span>检查更新…</span></button>
 </div></details>
 <button type="button" id="help" class="menuTrigger" role="menuitem" title="使用帮助与快捷键">帮助</button>
 </div>
@@ -482,6 +483,7 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" class="drawerPill" data-drawer-tab="audiosync" aria-pressed="false" title="切换对照音轨">对照音轨</button>
 </div>
 <div class="statusRight">
+<button type="button" id="updateAvailableBtn" class="updateStatusPill" hidden title="发现新版本，点击查看更新"></button>
 <span id="regionHint">拖动全曲概览选择小节</span>
 <button type="button" id="statusCmdBtn" class="statusCmdBtn" title="打开命令面板 (Ctrl+K)"><kbd>Ctrl+K</kbd></button>
 </div>

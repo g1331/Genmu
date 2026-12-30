@@ -71,7 +71,7 @@ Genmu Desktop treats imported `.gp*`, `.musicxml`, and `.genmu.json` files as **
 - **Extension Allowlists & Size Caps**:
   - Reads (`read_local_file_b64`): restricted to score extensions (`.gp`, `.gp3`–`.gp8`, `.gpx`, `.musicxml`, `.xml`, `.mxl`, `.json`) and capped at **50 MB**.
   - Writes (`write_local_file_text`): restricted to `.genmu.json` / `.json`, capped at **50 MB**, and written atomically via sibling temp-file rename.
-- **Minimal Tauri Capabilities**: Uses only `tauri-plugin-dialog` (no `tauri-plugin-fs` plugin or broad filesystem scope) with tightly scoped window/dialog capabilities in `src-tauri/capabilities/default.json`.
+- **Minimal Tauri Capabilities**: Uses only `tauri-plugin-dialog` and `tauri-plugin-updater` (no `tauri-plugin-fs` plugin or broad filesystem scope) with tightly scoped window/dialog capabilities in `src-tauri/capabilities/default.json`; all OTA update downloads and Ed25519 signature verifications run strictly inside Rust rather than relaxing WebView CSP.
 
 ---
 
@@ -90,7 +90,11 @@ Genmu Desktop treats imported `.gp*`, `.musicxml`, and `.genmu.json` files as **
   7. `delete_library_score(path)` — canonicalizes both library root and target path to strictly enforce the library sandbox boundary before removing the file.
   8. `open_library_dir()` — opens the managed library directory in the OS file manager (`explorer` on Windows, `open` on macOS, `xdg-open` on Linux) without shell interpolation.
   9. `save_score_as_dialog(default_name, content)` — opens a native OS Save As dialog pre-filtered for `.genmu.json` / `.json` (defaulting to the managed library directory), registers the chosen path in `AuthorizedPaths`, and writes atomically.
-- **Plugins**: `tauri-plugin-dialog` with minimal scoped capabilities in `src-tauri/capabilities/default.json`.
+  10. `get_updater_info()` — reports current app version, OS/arch, detected install kind (`nsis` / `installed` / `portable` / `app` / `appimage` / `package`), and whether in-place OTA auto-update is supported.
+  11. `check_for_update(custom_endpoint?)` — fetches `latest.json` (defaulting to GitHub Releases or a strictly validated public HTTPS `.json` mirror URL, 15s timeout) via `tauri-plugin-updater` and caches the verified pending update in Rust state.
+  12. `download_and_install_update()` — downloads the signed updater artifact with live `genmu://update-progress` events, verifies the Ed25519/Minisign signature against the embedded `pubkey`, runs the installer, and restarts the app cleanly.
+  13. `open_release_page(url?)` — opens strictly allowlisted `https://github.com/g1331/Genmu/releases*` URLs in the system browser (used for portable/package builds or manual release notes).
+- **Plugins**: `tauri-plugin-dialog` + `tauri-plugin-updater` (Ed25519 signed OTA updates via GitHub Releases `latest.json`; set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in CI release builds).
 
 ---
 

@@ -129,17 +129,24 @@ jobs:
         run: npm run fetch-banks
 
       - name: Build Tauri v2 desktop bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm --prefix desktop run build
 
-      - name: Collect desktop installers
+      - name: Collect desktop installers & signed OTA artifacts
         shell: bash
         run: |
           mkdir -p dist/release-desktop
           find desktop/src-tauri/target/release/bundle \
             -maxdepth 3 -type f \
-            \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
+            \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.app.tar.gz' -o -name '*.sig' \) \
             -not -name 'linuxdeploy*' \
             -exec cp -v {} dist/release-desktop/ \;
+          if [ "${{ matrix.os }}" = "windows-latest" ] && [ -f desktop/src-tauri/target/release/genmu-desktop.exe ]; then
+            VER="$(node -p "require('./package.json').version")"
+            cp -v desktop/src-tauri/target/release/genmu-desktop.exe "dist/release-desktop/Genmu-${VER}-portable.exe"
+          fi
           ls -la dist/release-desktop/
 
       - name: Upload desktop artifacts
@@ -150,18 +157,43 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release with SHA-256 Checksums
+    name: Publish GitHub Release with OTA Manifest & SHA-256 Checksums
     needs: [build-web, build-desktop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-staging
           merge-multiple: true
+
+      - name: Build Tauri v2 OTA updater manifest (latest.json)
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if ls release-staging/*.sig >/dev/null 2>&1; then
+            node tools/build-updater-manifest.cjs \
+              --version "$TAG" \
+              --tag "$TAG" \
+              --repo "$GH_REPO" \
+              --dir release-staging \
+              --out release-staging/latest.json \
+              --strict
+            cat release-staging/latest.json
+          else
+            echo "::warning::No .sig files found (TAURI_SIGNING_PRIVATE_KEY secret missing?); skipping latest.json."
+          fi
 
       - name: Generate SHA-256 checksums
         shell: bash

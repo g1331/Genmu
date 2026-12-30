@@ -1,6 +1,6 @@
 [package]
 name = "genmu-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Genmu · 弦木 — Acoustic Fingerstyle Guitar Studio"
 authors = ["Genmu Contributors"]
 license = "MIT"
@@ -17,8 +17,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2"
 
 [profile.release]
 panic = "abort"

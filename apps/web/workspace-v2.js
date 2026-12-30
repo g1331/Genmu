@@ -1767,6 +1767,7 @@
       }
       if (document.body.classList.contains('homing')) renderHomeLibrary();
       if (window.PracticeKit?.speedTrainer) PracticeKit.speedTrainer.updateBadge($('speedTrainerBadge'));
+      updateStatusPillUI();
     });
     if ($('scoreZoom')) $('scoreZoom').onchange = e => {
       setScoreView({ zoom: (+e.target.value || 100) / 100 });
@@ -1974,7 +1975,7 @@
       }
     }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
-    // Register i18n language switch command in Ctrl+K Command Palette
+    // Register i18n language switch & OTA update commands in Ctrl+K Command Palette
     if (window.CommandKit?.registerCommand && window.GenmuI18n) {
       CommandKit.registerCommand({
         id: 'lang-toggle',
@@ -1990,6 +1991,27 @@
         }
       });
     }
+    if (window.CommandKit?.registerCommand) {
+      CommandKit.registerCommand({
+        id: 'check-updates',
+        cat: '应用与更新',
+        enCat: 'App & Updates',
+        label: '检查软件更新 (OTA)',
+        enLabel: 'Check for Updates (OTA)',
+        keywords: 'update ota upgrade release version 更新 升级 版本',
+        run: () => openUpdateDialog({ autoCheck: true })
+      });
+    }
+
+    // Bind OTA Update triggers & silent 24h startup check (Desktop)
+    if ($('checkUpdatesBtn')) $('checkUpdatesBtn').onclick = () => {
+      closeOpenMenus();
+      openUpdateDialog({ autoCheck: true });
+    };
+    if ($('updateAvailableBtn')) $('updateAvailableBtn').onclick = () => {
+      openUpdateDialog({ autoCheck: false });
+    };
+    scheduleStartupUpdateCheck();
 
     // Bind Home Workbench & apply user startup preference (default: clean Studio Home!)
     bindHomeWorkbench();
@@ -2020,6 +2042,453 @@
       window.GenmuDesktop.consumeLaunchFile(file => importScoreFile(file));
     }
   }
+
+  // ---- Desktop OTA Updater & Web/PWA Update Check ----
+  const UPD_AUTO_KEY = 'genmu_auto_update_check_v1';
+  const UPD_LAST_KEY = 'genmu_last_update_check_v1';
+  const UPD_SKIP_KEY = 'genmu_skip_update_ver_v1';
+  const UPD_MIRROR_KEY = 'genmu_updater_mirror_v1';
+  const UPD_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+  const UPD_APP_VERSION = '0.2.1';
+  const UPD_RELEASES_URL = 'https://github.com/g1331/Genmu/releases';
+
+  const updaterState = {
+    info: null,
+    lastCheck: null,
+    checking: false,
+    downloading: false,
+    progress: null,
+    error: '',
+    pwaStatus: '',
+    pwaWaitingReg: null,
+    unlistenProgress: null,
+  };
+
+  function getTauriCore() {
+    return window.__TAURI__?.core || null;
+  }
+
+  function isDesktopUpdaterEnv() {
+    return typeof getTauriCore()?.invoke === 'function';
+  }
+
+  function getAutoUpdatePref() {
+    try { return localStorage.getItem(UPD_AUTO_KEY) !== '0'; } catch (_) { return true; }
+  }
+
+  function setAutoUpdatePref(enabled) {
+    try { localStorage.setItem(UPD_AUTO_KEY, enabled ? '1' : '0'); } catch (_) {}
+  }
+
+  function getSavedMirrorEndpoint() {
+    try { return (localStorage.getItem(UPD_MIRROR_KEY) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function setSavedMirrorEndpoint(val) {
+    try {
+      const clean = String(val || '').trim();
+      if (clean) localStorage.setItem(UPD_MIRROR_KEY, clean);
+      else localStorage.removeItem(UPD_MIRROR_KEY);
+    } catch (_) {}
+  }
+
+  function getSkippedUpdateVersion() {
+    try { return (localStorage.getItem(UPD_SKIP_KEY) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function setSkippedUpdateVersion(ver) {
+    try {
+      const clean = String(ver || '').trim();
+      if (clean) localStorage.setItem(UPD_SKIP_KEY, clean);
+      else localStorage.removeItem(UPD_SKIP_KEY);
+    } catch (_) {}
+  }
+
+  function updateStatusPillUI() {
+    const pill = $('updateAvailableBtn');
+    if (!pill) return;
+    const en = window.GenmuI18n?.getLang?.() === 'en';
+    const chk = updaterState.lastCheck;
+    if (chk && chk.status === 'available' && chk.version && chk.version !== getSkippedUpdateVersion()) {
+      const vLabel = chk.version.startsWith('v') ? chk.version : 'v' + chk.version;
+      pill.textContent = en ? `Update ${vLabel}` : `发现新版本 ${vLabel}`;
+      pill.title = en ? `Genmu ${vLabel} is available — click to review` : `弦木 ${vLabel} 已发布，点击查看更新`;
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+
+  function formatInstallKindLabel(kind, canAuto, en) {
+    if (kind === 'nsis' || kind === 'msi' || kind === 'installed') {
+      return en ? 'Installed · Auto OTA' : '安装版 · 支持自动更新';
+    }
+    if (kind === 'app') {
+      return en ? 'macOS App · Auto OTA' : 'macOS 应用 · 支持自动更新';
+    }
+    if (kind === 'appimage') {
+      return en ? 'AppImage · Auto OTA' : 'AppImage · 支持自动更新';
+    }
+    if (kind === 'portable') {
+      return en ? 'Portable · Manual Download' : '便携版 · 手动下载更新';
+    }
+    if (kind === 'package') {
+      return en ? 'System Package · Manual Download' : '系统包安装 · 手动下载更新';
+    }
+    return canAuto
+      ? (en ? 'Desktop · Auto OTA' : '桌面端 · 支持自动更新')
+      : (en ? 'Desktop · Manual Download' : '桌面端 · 手动下载');
+  }
+
+  function fmtUpdateBytes(n) {
+    if (!Number.isFinite(n) || n <= 0) return '0 MB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  async function ensureUpdaterInfo() {
+    if (!isDesktopUpdaterEnv()) return null;
+    if (updaterState.info) return updaterState.info;
+    try {
+      updaterState.info = await getTauriCore().invoke('get_updater_info');
+    } catch (_) {
+      updaterState.info = {
+        version: UPD_APP_VERSION,
+        platform: 'desktop',
+        arch: '',
+        installKind: 'unknown',
+        canAutoUpdate: false,
+        defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+        releasePageUrl: UPD_RELEASES_URL,
+      };
+    }
+    return updaterState.info;
+  }
+
+  async function performUpdateCheck(opts = {}) {
+    const en = window.GenmuI18n?.getLang?.() === 'en';
+    updaterState.error = '';
+    updaterState.pwaStatus = '';
+
+    if (isDesktopUpdaterEnv()) {
+      updaterState.checking = true;
+      if (opts.onRender) opts.onRender();
+      try {
+        await ensureUpdaterInfo();
+        const customEndpoint = (opts.customEndpoint !== undefined ? opts.customEndpoint : getSavedMirrorEndpoint()).trim();
+        const res = await getTauriCore().invoke('check_for_update', {
+          customEndpoint: customEndpoint || null,
+        });
+        updaterState.lastCheck = res;
+        try { localStorage.setItem(UPD_LAST_KEY, String(Date.now())); } catch (_) {}
+        if (res.status === 'available' && res.version && !opts.silent) {
+          // Manual check clears any previous "skip this version" suppression for the discovered release
+          if (getSkippedUpdateVersion() === res.version) setSkippedUpdateVersion('');
+        }
+        updateStatusPillUI();
+        return res;
+      } catch (err) {
+        const msg = err?.message || String(err || (en ? 'Update check failed' : '检查更新失败'));
+        if (!opts.silent) updaterState.error = msg;
+        return null;
+      } finally {
+        updaterState.checking = false;
+        if (opts.onRender) opts.onRender();
+      }
+    }
+
+    // Web / PWA fallback
+    updaterState.checking = true;
+    if (opts.onRender) opts.onRender();
+    try {
+      if (location.protocol !== 'file:' && 'serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update();
+          if (reg.waiting) {
+            updaterState.pwaWaitingReg = reg;
+            updaterState.pwaStatus = en
+              ? 'A newer PWA version has been downloaded in the background. Reload to apply it.'
+              : '已在后台拉取到新版 PWA 资源，刷新页面即可立即生效。';
+          } else {
+            updaterState.pwaWaitingReg = null;
+            updaterState.pwaStatus = en
+              ? `PWA is up to date (v${UPD_APP_VERSION}). Updates apply automatically via Service Worker.`
+              : `当前 PWA 已是最新版本（v${UPD_APP_VERSION}），后续版本会通过 Service Worker 自动热更新。`;
+          }
+          return { status: reg.waiting ? 'pwa_ready' : 'up_to_date', currentVersion: UPD_APP_VERSION };
+        }
+      }
+      updaterState.pwaStatus = en
+        ? `Running standalone offline edition (v${UPD_APP_VERSION}). Visit GitHub Releases to download newer builds or the Desktop app with built-in OTA.`
+        : `当前为单文件离线版（v${UPD_APP_VERSION}），请前往 GitHub Releases 获取新版，或安装桌面端以启用应用内自动 OTA 更新。`;
+      return { status: 'standalone', currentVersion: UPD_APP_VERSION };
+    } catch (err) {
+      updaterState.error = err?.message || String(err);
+      return null;
+    } finally {
+      updaterState.checking = false;
+      if (opts.onRender) opts.onRender();
+    }
+  }
+
+  async function openExternalReleasePage(url) {
+    const target = url || UPD_RELEASES_URL;
+    if (isDesktopUpdaterEnv()) {
+      try {
+        await getTauriCore().invoke('open_release_page', { url: target });
+        return;
+      } catch (err) {
+        notify(err?.message || String(err));
+        return;
+      }
+    }
+    window.open(target, '_blank', 'noopener,noreferrer');
+  }
+
+  async function startDesktopUpdateInstall(onRender) {
+    const en = window.GenmuI18n?.getLang?.() === 'en';
+    if (!isDesktopUpdaterEnv() || updaterState.downloading) return;
+
+    // Protect unsaved user edits before installer restarts the app
+    if (typeof dirty !== 'undefined' && dirty) {
+      const ok = window.confirm(
+        en
+          ? 'You have unsaved changes in the current score. Installing the update will restart Genmu. Continue without saving?'
+          : '当前曲谱还有未保存的改动，安装更新后将自动重启弦木。确定继续更新吗？'
+      );
+      if (!ok) return;
+    }
+
+    updaterState.downloading = true;
+    updaterState.error = '';
+    updaterState.progress = { stage: 'downloading', downloaded: 0, total: null, percent: 0 };
+    onRender();
+
+    try {
+      const tauriEvent = window.__TAURI__?.event;
+      if (tauriEvent?.listen) {
+        if (updaterState.unlistenProgress) {
+          try { updaterState.unlistenProgress(); } catch (_) {}
+          updaterState.unlistenProgress = null;
+        }
+        updaterState.unlistenProgress = await tauriEvent.listen('genmu://update-progress', ev => {
+          updaterState.progress = ev?.payload || updaterState.progress;
+          onRender();
+        });
+      }
+      await getTauriCore().invoke('download_and_install_update');
+    } catch (err) {
+      updaterState.error = err?.message || String(err || (en ? 'Update installation failed' : '下载或安装更新失败'));
+    } finally {
+      if (updaterState.unlistenProgress) {
+        try { updaterState.unlistenProgress(); } catch (_) {}
+        updaterState.unlistenProgress = null;
+      }
+      updaterState.downloading = false;
+      onRender();
+    }
+  }
+
+  function openUpdateDialog(opts = {}) {
+    const isDesktop = isDesktopUpdaterEnv();
+    let dlg = document.getElementById('genmuUpdateDialog');
+    if (dlg) dlg.remove();
+    dlg = document.createElement('dialog');
+    dlg.id = 'genmuUpdateDialog';
+    dlg.className = 'gtp-modal';
+    document.body.appendChild(dlg);
+
+    let mirrorDraft = getSavedMirrorEndpoint();
+
+    const render = () => {
+      const en = window.GenmuI18n?.getLang?.() === 'en';
+      const info = updaterState.info;
+      const curVer = info?.version || updaterState.lastCheck?.currentVersion || UPD_APP_VERSION;
+      const chk = updaterState.lastCheck;
+      const hasUpdate = isDesktop && chk && chk.status === 'available' && chk.version;
+      const canAuto = isDesktop && !!(chk ? chk.canAutoUpdate : info?.canAutoUpdate);
+      const installKind = chk?.installKind || info?.installKind || (isDesktop ? 'desktop' : 'web');
+      const releaseUrl = chk?.releaseUrl || info?.releasePageUrl || UPD_RELEASES_URL;
+
+      let statusHtml = '';
+      if (updaterState.error) {
+        statusHtml = `<div class="updStatusBox err">${escapeHtml(updaterState.error)}</div>`;
+      } else if (updaterState.downloading) {
+        const p = updaterState.progress || {};
+        const pct = typeof p.percent === 'number' ? p.percent : 0;
+        const stageTxt = p.stage === 'installing'
+          ? (en ? 'Verifying Ed25519 signature & installing…' : '正在校验 Ed25519 签名并安装…')
+          : p.stage === 'restarting'
+            ? (en ? 'Update installed — restarting Genmu…' : '安装完成，正在重启弦木…')
+            : (en ? 'Downloading verified update package…' : '正在下载更新包…');
+        const bytesTxt = p.total
+          ? `${fmtUpdateBytes(p.downloaded)} / ${fmtUpdateBytes(p.total)}`
+          : fmtUpdateBytes(p.downloaded || 0);
+        statusHtml = `
+          <div class="updStatusBox">
+            <div class="updProgressWrap">
+              <div>${escapeHtml(stageTxt)}</div>
+              <div class="updProgressTrack"><div class="updProgressFill" style="width:${pct}%"></div></div>
+              <div class="updProgressMeta"><span>${escapeHtml(bytesTxt)}</span><span>${pct}%</span></div>
+            </div>
+          </div>`;
+      } else if (updaterState.checking) {
+        statusHtml = `<div class="updStatusBox">${en ? 'Checking for updates…' : '正在检查最新版本…'}</div>`;
+      } else if (hasUpdate) {
+        const nextLabel = chk.version.startsWith('v') ? chk.version : 'v' + chk.version;
+        const dateStr = chk.date ? ` · ${escapeHtml(String(chk.date).slice(0, 10))}` : '';
+        const modeHint = canAuto
+          ? (en
+              ? 'Cryptographic Ed25519 signature is verified automatically before installation. Your scores in Documents/Genmu/Scores are never touched.'
+              : '下载后将自动完成 Ed25519 签名校验再安装，你在 Documents/Genmu/Scores 中的个人曲谱不受影响。')
+          : (en
+              ? 'This build cannot self-replace in place (portable or system-managed package). Open GitHub Releases to download the new version.'
+              : '当前为便携版或系统包管理器安装形态，不支持原地自覆盖，请点击下方按钮前往 Releases 下载新版。');
+        statusHtml = `
+          <div class="updStatusBox warn">
+            <div><strong>${en ? `New version available: ${escapeHtml(nextLabel)}` : `发现新版本：${escapeHtml(nextLabel)}`}</strong><span class="muted">${dateStr}</span></div>
+            <div style="margin-top:4px;font-size:12px">${escapeHtml(modeHint)}</div>
+          </div>
+          ${chk.notes ? `<pre class="updNotes">${escapeHtml(chk.notes)}</pre>` : ''}`;
+      } else if (isDesktop && chk && chk.status === 'up_to_date') {
+        statusHtml = `<div class="updStatusBox">${en ? `You are up to date (v${escapeHtml(curVer)}).` : `当前已是最新版本（v${escapeHtml(curVer)}）。`}</div>`;
+      } else if (!isDesktop && updaterState.pwaStatus) {
+        statusHtml = `<div class="updStatusBox">${escapeHtml(updaterState.pwaStatus)}</div>`;
+      } else {
+        statusHtml = `<div class="updStatusBox">${en ? 'Click "Check Now" to check GitHub Releases for newer versions.' : '点击「立即检查」从 GitHub Releases 获取最新版本信息。'}</div>`;
+      }
+
+      const modeBadgeText = isDesktop
+        ? formatInstallKindLabel(installKind, canAuto, en)
+        : (location.protocol === 'file:' ? (en ? 'Standalone HTML' : '单文件离线版') : 'Web / PWA');
+
+      const desktopOptsHtml = isDesktop ? `
+        <div class="updOpts">
+          <label class="updCheckRow">
+            <input type="checkbox" id="updAutoCheck" ${getAutoUpdatePref() ? 'checked' : ''} ${updaterState.downloading ? 'disabled' : ''}>
+            <span>${en ? 'Check for updates silently on startup (once every 24h)' : '启动时静默检查更新（每 24 小时最多一次，离线不打扰）'}</span>
+          </label>
+          <details class="updMirrorDet" ${mirrorDraft ? 'open' : ''}>
+            <summary>${en ? 'Custom HTTPS mirror endpoint (optional)' : '自定义 HTTPS 更新镜像源（可选，适合加速访问 GitHub）'}</summary>
+            <div class="updMirrorBody">
+              <input type="url" id="updMirrorInput" value="${escapeHtml(mirrorDraft)}" placeholder="https://github.com/g1331/Genmu/releases/latest/download/latest.json" ${updaterState.downloading ? 'disabled' : ''}>
+              <small class="muted">${en ? 'Leave blank for official GitHub Releases. Only HTTPS .json endpoints are accepted; Ed25519 signature verification is always enforced.' : '留空使用官方 GitHub Releases；仅允许 HTTPS 的 .json 清单地址，下载后仍强制校验内置 Ed25519 公钥签名。'}</small>
+            </div>
+          </details>
+        </div>` : '';
+
+      let primaryBtn = '';
+      if (hasUpdate && canAuto) {
+        primaryBtn = `<button type="button" class="primary" id="updInstallBtn" ${updaterState.downloading ? 'disabled' : ''}>${en ? 'Download & Install' : '立即下载并安装'}</button>`;
+      } else if (hasUpdate && !canAuto) {
+        primaryBtn = `<button type="button" class="primary" id="updOpenRelBtn">${en ? 'Open Download Page' : '前往 Releases 下载'}</button>`;
+      } else if (!isDesktop && updaterState.pwaWaitingReg) {
+        primaryBtn = `<button type="button" class="primary" id="updReloadPwaBtn">${en ? 'Reload to Update' : '刷新应用新版'}</button>`;
+      } else {
+        primaryBtn = `<button type="button" class="primary" id="updRecheckBtn" ${updaterState.checking || updaterState.downloading ? 'disabled' : ''}>${en ? 'Check Now' : '立即检查'}</button>`;
+      }
+
+      const skipBtn = hasUpdate && !updaterState.downloading
+        ? `<button type="button" id="updSkipBtn">${en ? 'Skip This Version' : '跳过此版本'}</button>`
+        : '';
+      const relLinkBtn = !(hasUpdate && !canAuto)
+        ? `<button type="button" id="updOpenRelBtn">${en ? 'Releases' : '发行页'}</button>`
+        : '';
+
+      dlg.innerHTML = `
+        <div class="updModal">
+          <div class="updHeadRow">
+            <h2 style="margin:0">${en ? 'Software Updates' : '软件更新'}</h2>
+            <span class="updBadge ${hasUpdate ? 'accent' : 'ok'}">${escapeHtml(modeBadgeText)}</span>
+          </div>
+          <div class="updVerRow">
+            <span>Genmu v${escapeHtml(curVer)}</span>
+            ${hasUpdate ? `<span>→</span><span style="color:var(--ui-accent)">v${escapeHtml(chk.version.replace(/^v/i, ''))}</span>` : ''}
+          </div>
+          ${statusHtml}
+          ${desktopOptsHtml}
+          <div class="updActions">
+            ${relLinkBtn}
+            ${skipBtn}
+            <span class="spacer"></span>
+            <button type="button" id="updCloseBtn" ${updaterState.downloading ? 'disabled' : ''}>${en ? 'Close' : '关闭'}</button>
+            ${primaryBtn}
+          </div>
+        </div>`;
+
+      const autoCb = dlg.querySelector('#updAutoCheck');
+      if (autoCb) autoCb.onchange = () => setAutoUpdatePref(autoCb.checked);
+      const mirrorInput = dlg.querySelector('#updMirrorInput');
+      if (mirrorInput) {
+        mirrorInput.oninput = () => {
+          mirrorDraft = mirrorInput.value.trim();
+          setSavedMirrorEndpoint(mirrorDraft);
+        };
+      }
+      const closeBtn = dlg.querySelector('#updCloseBtn');
+      if (closeBtn) closeBtn.onclick = () => { if (!updaterState.downloading) dlg.close(); };
+      const recheckBtn = dlg.querySelector('#updRecheckBtn');
+      if (recheckBtn) recheckBtn.onclick = () => {
+        if (mirrorInput) {
+          mirrorDraft = mirrorInput.value.trim();
+          setSavedMirrorEndpoint(mirrorDraft);
+        }
+        performUpdateCheck({ customEndpoint: mirrorDraft, onRender: render });
+      };
+      const installBtn = dlg.querySelector('#updInstallBtn');
+      if (installBtn) installBtn.onclick = () => startDesktopUpdateInstall(render);
+      const openRelBtn = dlg.querySelector('#updOpenRelBtn');
+      if (openRelBtn) openRelBtn.onclick = () => openExternalReleasePage(releaseUrl);
+      const skipBtnEl = dlg.querySelector('#updSkipBtn');
+      if (skipBtnEl && chk?.version) {
+        skipBtnEl.onclick = () => {
+          setSkippedUpdateVersion(chk.version);
+          updateStatusPillUI();
+          dlg.close();
+          notify(en ? `Skipped v${chk.version}` : `已跳过 v${chk.version}`);
+        };
+      }
+      const reloadBtn = dlg.querySelector('#updReloadPwaBtn');
+      if (reloadBtn) reloadBtn.onclick = () => location.reload();
+    };
+
+    dlg.addEventListener('cancel', e => {
+      if (updaterState.downloading) e.preventDefault();
+    });
+    dlg.addEventListener('close', () => dlg.remove());
+    render();
+    dlg.showModal();
+    if (opts.autoCheck) {
+      performUpdateCheck({ customEndpoint: mirrorDraft, onRender: render });
+    } else if (isDesktop && !updaterState.info) {
+      ensureUpdaterInfo().then(render);
+    }
+  }
+
+  function scheduleStartupUpdateCheck() {
+    if (!isDesktopUpdaterEnv()) return;
+    if (!getAutoUpdatePref()) return;
+    try {
+      const last = Number(localStorage.getItem(UPD_LAST_KEY) || 0);
+      if (last > 0 && Date.now() - last < UPD_CHECK_INTERVAL_MS) return;
+    } catch (_) {}
+    setTimeout(() => {
+      if (!isDesktopUpdaterEnv() || !getAutoUpdatePref()) return;
+      performUpdateCheck({ silent: true });
+    }, 4500);
+  }
+
+  window.GenmuUpdater = {
+    openDialog: openUpdateDialog,
+    check: performUpdateCheck,
+    getState: () => ({
+      info: updaterState.info,
+      lastCheck: updaterState.lastCheck,
+      checking: updaterState.checking,
+      downloading: updaterState.downloading,
+      error: updaterState.error,
+    }),
+  };
 
   // Defer one microtask so app.js / studio.js / tabs.js / showcase.js finish initial bindings cleanly
   initWorkspaceV2();
