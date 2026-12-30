@@ -1,0 +1,17 @@
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+.cache/
+/assets/banks-bin/
+/dist/
+/coverage/
+/playwright-report/
+/test-results/
+/local-references/
+/renders/
+.env
+.env.local
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

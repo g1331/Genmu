@@ -1,0 +1,446 @@
+// A small modal companion to the sampled strings, shared across the entire phrase.
+// Each mode carries displacement and velocity. An orthogonal rotation exchanges
+// energy between the collective bridge velocity and the plate, in both directions.
+function resonanceTrack(p,events,from,end,probe){
+ const wood=typeof isWood228==='function'&&isWood228(p)
+ const six=typeof sixEnabled==="function"&&sixEnabled(p),H=six?12:4
+ const port=six?sixPort():null,amp=new Float64Array(6),begin=new Float64Array(6)
+ const sr=16000,B=6*H,N=B+(six?sixBoard.length:5),decay=new Float64Array(N),cs=new Float64Array(N),sn=new Float64Array(N),q=new Float64Array(N),v=new Float64Array(N)
+ const weights=new Float64Array(N),stop=new Float64Array(6),target=new Float64Array(6)
+ stop.fill(Infinity)
+ const rebound=new Int32Array(6)
+ const recirc=Array.from({length:6},()=>new Float32Array(250)),period=new Int32Array(6),impulse=new Float64Array(6),sounding=new Float64Array(6)
+ let brush=0,brushLow=0,palm=0,nail=0,buzz=0,knock=0,fretNoise=0,lp=0,air=0,randomUnit=random(844)
+ function set(k,hz,d){
+  let a=2*Math.PI*Math.min(7350,hz)/sr;cs[k]=Math.cos(a);sn[k]=Math.sin(a);decay[k]=Math.exp(-d/sr)
+ }
+ function tune(s,m){
+  let f=440*2**((m-69)/12)
+  if(six){
+   const profile=sixProfiles[s],stiffness=profile[3]*Math.max(.6,2**((m-p.tuning[s]-p.capo)/7))
+   let norm=0
+   for(let h=1;h<=H;h++){
+    const i=s*H+h-1,hz=f*h*Math.sqrt(1+stiffness*(h*h-1))
+    const loss=profile[2]+(h-1)*(s<3?.86:.58)+.023*h*h
+    set(i,hz,loss)
+    weights[i]=hz>7300?0:(h%2?1:-1)/Math.pow(h,.82)
+    norm+=weights[i]**2
+    if(!weights[i])v[i]=q[i]=0
+   }
+   if(norm)for(let i=s*H;i<(s+1)*H;i++)weights[i]/=Math.sqrt(6*norm)
+   return
+  }
+  for(let k=0;k<4;k++){
+   let h=k+1,i=s*H+k;set(i,f*h*(1+.00005*h*h),1.7+.64*k+.16*s)
+   weights[i]=(k%2?-1:1)*[.8,.48,.30,.20][k]/Math.sqrt(6*.999)
+  }
+ }
+ for(let s=0;s<6;s++)tune(s,p.tuning[s]+p.capo)
+ if(six)sixBoard.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss);weights[B+i]=w/port.norm})
+ else for(let i=0;i<5;i++){set(B+i,[96,182,211,352,531][i],[15,18,23,37,48][i]);weights[B+i]=[.62,.54,-.43,.32,-.19][i]/Math.sqrt(.9994)}
+ const continuous=p.firstString==='live227'
+ let lastPitch=p.tuning[0]+p.capo
+ // The close microphone already captures the string. Preserve bridge transfer
+ // while reducing the second copy of the direct modes and nail attack.
+ let micFirst=false
+ const timeline=[],rubbing=[],rubGain=(p.rub??43)/43
+ // Approximate travelling fingertip on the winding. Spacing in mm per wrap.
+ function scrape(e,to,until,dt,pressure){
+  if(!rubGain||dt<=0||e.f===to)return
+  const s=e.s,spacing=[0,0,.151,.193,.253,.308][s]
+  let distance=648*Math.abs(2**(-(e.f+p.capo)/12)-2**(-(to+p.capo)/12))
+  let span=Math.max(1,Math.round(sr*dt)),at=Math.max(0,Math.round((until-dt-from)*sr))
+  let speed=distance*(e.shift?.fraction??1)/dt
+  // A short grip change can unload the winding. Preserve explicit slides.
+  const unloaded=spacing&&e.shift?.grip&&!e.motion
+  if(unloaded)pressure*=Math.sqrt(clamp(distance/100,.35,1))
+  // Light contact during an inferred shift spreads the impulse across wraps.
+  // Filter only that contact before it excites the string and soundboard.
+  const smoothing=unloaded?1-Math.exp(-2*Math.PI*(2450+2200*clamp(pressure,0,1))/sr):1
+  timeline.push({at,rub:{s,at,span,smoothing,skin:0,pad:0,phase:0,prev:0,slow:0,fine:0,hz:spacing?speed/spacing:0,style:e.motion?.style||'auto',
+    gain:rubGain*pressure*Math.min(1.45,speed/870)*(spacing?(six&&e.shift?.grip?.044:.017):.0016)*Math.sqrt(e.velocity/84)}})
+ }
+ for(let e of events){
+  let at=Math.max(0,Math.round((e.at-from)*sr))
+  timeline.push({at,e})
+  if(e.s<6&&e.damp&&e.damp!=='link'&&e.damp!=='replace')timeline.push({at:Math.round((e.end-from)*sr),off:e})
+  if(e.shift)scrape(e,e.shift.to,e.shift.until,e.shift.dt,e.shift.pressure??.54)
+  if(e.s<6&&e.mute&&!e.fx.strict&&e.fx.hold!=='damp'){
+   timeline.push({at:Math.round((Math.max(e.end,Math.min(e.notatedEnd,e.at+.45))-from)*sr),free:e})
+  }
+  if(e.s<6&&e.fx.slide){
+   let dt=e.motion.length
+   scrape(e,e.f+e.fx.slide,e.motion.endAt,dt,1)
+   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:p.tuning[e.s]+p.capo+e.f+step.offset})
+  }
+ }
+ timeline.sort((a,b)=>a.at-b.at||Number(!!a.e)-Number(!!b.e))
+ // Wound strings struck across the windings. Resolve the short steel
+ // partials separately from the four longer bridge modes. A new touch or
+ // position change interrupts the same string's motion.
+ const upper=[[],[],[],[],[],[]]
+ function thumbLifts(e){
+  const f=e.fx
+  return f.thumb&&!f.mute&&!f.strict&&!f.short&&f.hold!=='damp'&&f.hold!=='lift'&&!p.guard?.[e.s]
+ }
+ function excite(e,t){
+  const s=e.s,fx=e.fx
+  if(s<3)return
+  upper[s].length=0
+  const bounce=thumbLifts(e)
+  if(fx.thumb&&!bounce)return
+  const reboundWire=bounce||(fx.handTap&&!e.mute&&!fx.dead&&fx.pitch==null)
+  if(!reboundWire&&(!e.sweep||e.mute||fx.am||fx.legato||fx.glideIn||fx.pitch!=null||fx.slide))return
+  const f=440*2**((p.tuning[s]+p.capo+e.f-69)/12)
+  const contact=(fx.up?.157:.184)+.013*Math.sin(e.beat*15.1+s)
+  const strength=(e.velocity/88)**1.16*(e.f?.52:1)*(fx.fan===1?.74:1)
+  // A rebounding thumb leaves steel partials above the low string model.
+  // Share the string's pitch and cancel at the next contact on this lane.
+  const modes=bounce?[13,15,17,19,21,24,27,30,33,37,41,45,49,53,57,61,66,71,76,81,86]:
+   reboundWire?[13,16,19,22,25,28,31,34,38,43,47,51,56,61]:[3,4,5,6,8,9,12,13,14,18,22,26,28,31]
+  const until=bounce?Math.min(t+sr*.44,Math.round(((fx.thumbStop??Infinity)-from)*sr)):t+Math.min(sr*.49,(e.end-e.at)*sr)
+  for(let i of modes){
+   const hz=f*i*Math.sqrt(1+(s===3?.000018:.000013)*i*i)
+   if(hz>6830)break
+   const z=6.283185*hz/sr,loss=Math.exp(-(bounce?6.2+hz*.00125:(reboundWire?12:3.65)+hz*.0017)/sr)
+   let body=.42+1.48*Math.exp(-(((hz-1840)/265)**2))+.68*Math.exp(-(((hz-3900)/470)**2))
+   const amp=(reboundWire?.017*clamp((hz-1600)/950,0,1):.027)*strength*body*Math.sin(Math.PI*i*contact)*(6/i)**.39
+   const steel=bounce?amp*(1.02-.26*clamp((hz-3450)/1200,0,1)):amp
+   upper[s].push({c:Math.cos(z)*loss,sn:Math.sin(z)*loss,x:0,y:steel,begin:t,end:until})
+  }
+ }
+ let cursor=0,index=0
+ function chunk(length){
+  let buf=context().createBuffer(1,length,sr),out=buf.getChannelData(0)
+  const guarded=p.guard
+  for(let k=0;k<length;k++,cursor++){
+   while(index<timeline.length&&timeline[index].at<=cursor){
+    let entry=timeline[index++];if(entry.rub){rubbing.push(entry.rub);continue}if(entry.friction){fretNoise+=(entry.s<2?.0017:.0042)*rubGain*entry.speed
+     // A finger passing a fret gives a short, partly muted bridge impulse.
+     let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
+     v[B+1]+=tap;v[B+3]-=.84*tap
+     if(continuous&&entry.s===0){
+      if(continuous227&2)changeLength(q,v,2**((lastPitch-entry.pitch)/12),H)
+      lastPitch=entry.pitch
+     }
+     tune(entry.s,entry.pitch);continue}
+    if(entry.free){
+     let n=entry.free
+     if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
+      tune(n.s,p.tuning[n.s]+p.capo);stop[n.s]=Infinity;target[n.s]=0
+     }
+     continue
+    }
+    if(entry.off){let n=entry.off
+     if(stop[n.s]===cursor){
+      if(n.damp==='lift'){
+       if(continuous&&movingFinger(n)&&n.f>0){
+        // The pad absorbs the ringing string. Only its remaining motion
+        // drives the bridge on release, with no second pick or knock.
+        const residual=Math.min(1,n.velocity/108)**2*Math.exp(-3.4*(n.end-n.at))*rubGain
+        fretNoise+=.00042*residual
+        v[B+1]+=.003*residual
+       }else fretNoise+=.00085
+      }
+      if(n.damp==='damp')knock+=.012
+      for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
+      if(n.damp==='lift'){tune(n.s,p.tuning[n.s]+p.capo);stop[n.s]=Infinity;target[n.s]=0}
+     }
+     continue
+    }
+    let e=entry.e,fx=e.fx,s=e.s
+    if(s===6){
+     if(fx.hand){
+      let impulse=e.gain
+      for(const lane of fx.adjacentStrings||[]){
+       if(target[lane]||guarded?.[lane]||stop[lane]<cursor)continue
+       for(let h=1;h<=H;h++){
+        const i=lane*H+h-1
+        if(weights[i])v[i]+=impulse*.11*Math.sin(1.45*h)/Math.sqrt(h)
+       }
+      }
+      for(let i=B;i<N;i++)v[i]+=impulse*weights[i]*(i===B?.61:1.07)
+      knock+=impulse*.26
+     }else if(fx.body){
+      let strength=(p.hitVolume??74)/74*e.gain
+      if(fx.pm)palm=sr*(.052+.018*strength)
+      for(let i=B;i<N;i++)v[i]+=strength*weights[i]*(fx.pm?.64:.31)
+      knock+=strength*(fx.pm?.22:.09)
+     }else if(fx.slap)buzz+=.021
+     continue
+    }
+    excite(e,cursor);let contact=fx.contact??1
+    let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
+    const frequencyKey=fx.pitch??(p.tuning[s]+p.capo+e.f)
+    const moving=continuous&&movingFinger(e)
+    if(continuous&&s===0){
+     micFirst=moving&&!e.modal
+     if(moving&&held&&(continuous227&2))changeLength(q,v,2**((lastPitch-frequencyKey)/12),H)
+     lastPitch=frequencyKey
+    }
+    tune(s,frequencyKey)
+    stop[s]=Math.round((e.end-from)*sr);target[s]=e.mute?1:0
+    // The thumb bounces off the wound string. A written choke still wins.
+    // Keep the same oscillator state through release, without a second attack.
+    rebound[s]=thumbLifts(e)?cursor+Math.round(sr*.0024):0
+    if(rebound[s]&&e.damp!=='rest')stop[s]=Math.round(((fx.thumbStop??Infinity)-from)*sr)
+    // Keep displacement and velocity on a legato landing, including
+    // follow-on slides. Fret contacts have already updated the resonators.
+    if(e.continuation)continue
+    if(six){
+     begin[s]=cursor
+     amp[s]=e.modal?1:0
+     if(!e.sweep&&!e.mute&&!fx.dead&&!fx.am&&!fx.tapH&&!held&&s<3){
+      // A normal displacement loads the air and top modes even when
+      // the played pitch is much higher. Scale the shared impulse per grip.
+      // The mic take already contains the initial soundboard response.
+      // Reduce only the extra impulse, leaving inter-string transfer intact.
+      const energy=force*(moving?.16*clamp(2**((64-frequencyKey)/9),.3,1):1)*(fx.octaveNode?.365:fx.natural?.155:.133)/
+       Math.sqrt(Math.max(1,fx.count||1))
+      v[B]+=energy
+      v[B+1]-=energy*1.54
+      v[B+2]+=energy*.19
+     }
+     if((fx.octaveNode||fx.natural)&&!fx.tapH){
+      // The touching finger takes time to leave the node. A short impulse
+      // excites the top before the sustained partial dominates.
+      const touch=force*(fx.octaveNode?.125:.042)
+      v[B+1]+=touch*.76;v[B+2]-=touch*.46;v[B+4]+=touch*.41
+      v[B+6]-=touch*.19;knock+=touch*.56;fretNoise+=touch*(fx.octaveNode?.31:.055)
+     }
+     if(e.modal){
+      const edge=fx.edge??(s>=3?.08:.49)
+      nail+=force*(.002+.012*edge)
+      knock+=force*(.031-.015*edge)
+      v[B+1]+=force*.016
+      v[B+3]-=force*.013
+      v[B+6]+=force*.010
+     }
+     force*=10**((e.roleDb??0)/20)
+    }
+    if(fx.am||fx.tapH||fx.dead){
+     if(fx.atBoard){
+      // Bridge and adjacent fret see one impulse. The hand traps the wire.
+      const snap=fx.strike*Math.max(.1,force-sign*v[s*H]*.4)
+      buzz+=snap*.041;fretNoise+=snap*.063
+      v[B]+=.059*snap;v[B+2]+=.063*snap;v[B+3]+=.092*snap;v[B+4]-=.046*snap
+     }else if(fx.dead&&!fx.am&&!('ghostBrush' in fx)){
+      // Damped strings drive the low bridge even when the pitch dies away.
+      v[B]+=.019*force;v[B+1]+=.022*force;v[B+3]+=.037*force
+     }
+     if(fx.tapH){
+      // A short fret impact depends on relative speed. Release keeps only
+      // the node-compatible string modes.
+      let hit=fx.strike*Math.max(0,force-v[s*H]*1.2)/Math.sqrt(fx.count)
+      buzz+=.095*hit
+      fretNoise+=.108*hit
+      v[B+3]+=.085*hit
+     }
+     if(fx.thumb){
+      knock+=.044*force;buzz+=.032*force
+      // The low body impulse survives even a deliberate left-hand choke.
+      v[B]+=(rebound[s]?.058:.31)*force
+     }
+     let incoming=v[s*H]+.43*v[s*H+1],d=fx.thumb?.118:fx.rake?.17:fx.am?.235:fx.tapH?.068:.043
+     let strength=Math.max(.012,force*d-sign*incoming*.23)
+     if(fx.ghostBrush!=null)strength*=fx.ghostBrush*.6
+     // Don't reuse the previous stroke's delay-line tail.
+     recirc[s].fill(0)
+     if(fx.am){
+      if(fx.rake){
+       // The nail flexes and releases the string. A stronger deflection
+       // can also bring the vibrating wire into momentary fret contact.
+       const strike=contact*Math.max(0,force-sign*incoming*.35)
+       const clack=Math.max(0,strike-.25)
+       nail+=.12*strike
+       buzz+=.15*clack
+       fretNoise+=.081*clack
+       v[B+2]+=.048*strike;v[B+4]-=.063*strike
+      }
+      strength*=contact*(fx.rake?.36:.30)
+     }
+     if(fx.tapH)strength*=fx.strike*1.08/Math.sqrt(fx.count)
+     if(wood&&fx.dead&&!fx.thumb&&!fx.am)strength*=.42
+     impulse[s]=strength*(rebound[s]?.52:1);sounding[s]=cursor+(fx.am?820:780)
+     period[s]=Math.min(249,Math.max(5,Math.round(sr/(440*2**(((fx.pitch??(p.tuning[s]+p.capo+e.f))-69)/12)))))
+     // Keep 100% of `tapH` fret-collision transient, `am`, and `thumb` intact!
+     nail+=strength*(wood&&!fx.am&&!fx.thumb&&!fx.tapH?.38:.55);buzz+=strength*(wood&&fx.dead&&!fx.thumb&&!fx.am?.36:.46)
+    }
+    if(fx.pressure!=null){
+     const tap=force*(1-.32*fx.pressure)
+     nail+=.022*tap*fx.pickEdge;knock+=.043*tap*(1-fx.pickEdge)
+     v[B]+=.011*tap;v[B+1]+=.015*tap;v[B+3]+=.008*tap
+    }
+    if(fx.brush)brush+=(wood?.42:1)*fx.brush*(.055+.043*(fx.edge??.53))*force
+    if(fx.edge!=null&&!(moving&&held)){
+     const scale=wood?.45:moving&&!e.modal?.08:six&&(fx.natural||fx.octaveNode)?.31:1
+     nail+=scale*force*.049*fx.edge**1.8
+     knock+=force*.054*(1-fx.edge)**2
+    }
+    if(moving&&(continuous227&8)){
+     const load=force*(held?.003:.0054)
+     v[B+1]-=load;v[B+3]+=load*.74;v[B+5]+=load*.52
+    }
+    if(held&&!moving)fretNoise+=(fx.link==='pull'?.015:.022)*force
+    for(let j=0;j<H;j++){
+      let i=s*H+j,prev=held?.69:e.mute?.02:.11
+      if(moving&&held&&(continuous227&2)&&weights[i]){
+       const h=j+1,hammer=fx.link==='hammer'
+       const loss=(hammer?.78:.85)*Math.exp(-.034*h)
+       v[i]*=loss;q[i]*=loss
+       const load=.038*force*Math.sin(.22*h)/h
+       if(hammer)v[i]+=load
+       else q[i]+=load
+       continue
+      }
+      // Nail contact depends on the incident velocity. Rebound excites upper partials.
+      let incident=v[i];v[i]*=prev;q[i]*=prev
+      if(rebound[s]&&weights[i]){
+       const h=j+1
+       v[i]+=(h===1?.16:h<=4?.117:.103)*force*Math.sin(h*1.02)/Math.sqrt(h)
+       continue
+      }
+      if(six){
+       if(!weights[i])continue
+       if(e.modal){
+        const load=sign*.044*force*modalRelease(e,j+1)
+        // Release from a displaced string. Harder contact transfers more
+        // initial velocity. Vary the release phase across partials.
+        const angle=(.22+.38*(fx.edge??.37))*(j+1)
+        q[i]+=load*Math.cos(angle)
+        v[i]+=load*Math.sin(angle)
+        continue
+       }
+       if(j>=4){
+        if(!e.mute&&!fx.dead&&fx.pitch==null)v[i]+=.022*force*modalRelease(e,j+1)
+        continue
+       }
+      }
+      if(fx.am){
+       let kick=contact*Math.max(0,(fx.rake?.105:.053)*force-sign*incident*.32)
+       v[i]+=sign*kick*Math.sin((j+1)*(fx.nearBridge?.42:1.26))
+       if(Math.abs(q[i])+kick>.10)buzz+=.009*Math.min(1,kick*5)
+      }
+      let amount=fx.pressure!=null?.043-.014*fx.pressure:e.mute?.023:fx.pitch!=null?.068:held?.032:.055
+      if(fx.edge!=null)amount*=Math.exp((fx.edge-.5)*j*.64)
+      v[i]+=amount*force*(fx.pitch!=null?[1,.32,.13,.035][j]:[1,.63,-.4,.23][j])
+    }
+   }
+   let direct=0,noise=randomUnit()*2-1,bridge=0,plate=0,str=0
+   lp+=.24*(noise-lp);air+=.054*(noise-air)
+   let wires=0
+   for(let s=0;s<6;s++)if(cursor<sounding[s]){
+    let line=recirc[s],pos=cursor%250,prev=line[(cursor+250-period[s])%250]
+    let hit=impulse[s]*(noise-lp),r=hit+.62*prev
+    let collision=Math.max(0,Math.abs(r)-.085)
+    line[pos]=r-Math.sign(r)*.48*collision
+    wires+=line[pos]+collision*.36
+    impulse[s]*=.992
+   }
+   let rasp=0
+   for(let j=rubbing.length-1;j>=0;j--){
+    let r=rubbing[j],u=(cursor-r.at)/r.span
+    if(u>=1){rubbing.splice(j,1);continue}
+    let ratio=speedAt(u,r.style),speed=ratio*Math.min(1,u*14,(1-u)*14),hz=r.hz*ratio*(1+.32*lp+.13*noise)
+    r.phase+=Math.min(6700,hz)*(2*Math.PI/sr)
+    let ridges=hz>0&&hz<6900?Math.sin(r.phase)+(hz<3400?.32*Math.sin(2*r.phase):0):0
+    // Finger compliance suppresses the white edge. Speed raises pitch
+    // as the finger moves faster over the wraps.
+    r.fine+=.61*(noise-r.fine);r.slow+=.20*(r.fine-r.slow)
+    // Short stick-slip bursts on wound strings. Plain steel has no wrap pitch.
+    const texture=six&&r.s>=2?
+     (.31*ridges+.56*(r.fine-r.slow))*(.65+.35*Math.cos(19*u+r.s))*(1-u*.42):
+     (.11*ridges+.73*(r.fine-r.slow))
+    let sample=r.gain*speed*texture
+    if(r.smoothing<1){
+     r.skin+=r.smoothing*(sample-r.skin)
+     r.pad+=r.smoothing*(r.skin-r.pad)
+     sample=r.pad
+    }
+    let scratch=sample-.16*r.prev;r.prev=sample
+    rasp+=scratch;v[r.s*H+2]+=.017*scratch
+   }
+   brushLow+=.78*(noise-brushLow)
+   let grain=rasp+brush*(brushLow-lp)+nail*(noise-lp)+buzz*lp+fretNoise*(noise-air)+knock*air+wires*.63
+   brush*=.991;nail*=.983;buzz*=.995;knock*=.993;fretNoise*=.972
+   v[B+2]+=grain*.049
+   let press=palm>0?Math.min(1,palm/160):0;if(palm>0)palm--
+   for(let i=0;i<N;i++){
+    let s=six?Math.floor(i/H):i>>2,drag=i>=B?1-press*(i===B?.00033:.0016):cursor>stop[s]?.996:target[s]?.997:1
+    if(i<B&&rebound[s]&&cursor>=rebound[s]&&cursor<=stop[s]){
+     target[s]=0
+     drag=1-(3.25+.19*(i%H))/sr
+    }
+    if(six&&i<B){
+     if(amp[s]&&cursor-begin[s]<1120){
+      // Lossy high partials during the loading/release transient.
+      drag*=1-(i%H)*.000096
+     }
+     if(guarded?.[s])drag*=.978
+     if(press)drag*=1-press*(.000035+.000009*(i%H))
+    }
+    let d=decay[i]*drag,x=q[i],y=v[i]
+    q[i]=(cs[i]*x+sn[i]*y)*d;v[i]=(cs[i]*y-sn[i]*x)*d
+    if(i<B){
+     bridge+=weights[i]*v[i]
+     if(six&&amp[s]&&cursor>=stop[s]+240)amp[s]=0
+     if(rebound[s]&&cursor>=rebound[s]){
+      const age=cursor-rebound[s],h=i%H+1
+      direct+=v[i]*Math.max(0,Math.min(1,age/38,(stop[s]-cursor)/96))*(h===1?.49:h<4?.10:.4)
+     }else if(six&&amp[s]){
+      const envelope=Math.max(0,Math.min(1,(cursor-begin[s])/36,(stop[s]-cursor)/145))
+      direct+=v[i]*envelope
+     }else if(s===0&&micFirst)str+=v[i]*(i===0?.43:.042)
+     else str+=v[i]*(i%H===0?1:.46)
+    }
+    else plate+=weights[i]*v[i]
+   }
+   let dv=-.000032*bridge+.008*plate,dp=-.008*bridge-.000032*plate
+   if(six){
+    dv=port.c*bridge+port.s*plate
+    dp=-port.s*bridge+port.c*plate
+    if(p.resonate===false)dv=dp=str=plate=0
+   }
+   for(let i=0;i<B;i++)v[i]+=weights[i]*dv
+   for(let i=B;i<N;i++)v[i]+=weights[i]*dp
+   let zing=0
+   for(let s=3;s<6;s++){
+    let part=upper[s]
+    if(!part.length)continue
+    if(guarded?.[s]){part.length=0;continue}
+    if(cursor>=part[0].end){part.length=0;continue}
+    let mix=0
+    for(let j=0;j<part.length;j++){
+     let a=part[j],x=a.x
+     a.x=x*a.c+a.y*a.sn;a.y=a.y*a.c-x*a.sn
+     mix+=a.x
+    }
+    zing+=mix*Math.min(1,(cursor-part[0].begin)/125,(part[0].end-cursor)/94)
+   }
+   out[k]=Math.tanh(direct+(six?.235:.20)*plate+(six?.109:.092)*str+grain*.64+zing)
+  }
+  if(probe)probe(Array.from({length:6},(_,s)=>{let en=0;for(let j=H*s;j<H*s+H;j++)en+=v[j]**2+q[j]**2;return en}))
+  return buf
+ }
+ const step=six?sr/4:sr
+ let blocks=[],size=Math.round((end-from)*sr)
+ for(let i=0;i<size;i+=step){
+  let offset=from+i/sr,n=Math.min(step,size-i)
+  // Each block advances the shared oscillator state exactly once.
+  let rendered
+  let id={create:()=>{
+   if(rendered)return rendered
+   if(cursor!==i)throw Error('琴体振动块调度顺序错误')
+   return rendered=chunk(n)
+  }}
+  blocks.push({id,s:7,at:offset,beat:offset,end:offset+n/sr,fx:{model:true}})
+ }
+ return blocks
+}
+function modelVoice(ctx,b,e,buf,zero){
+ let src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buf;src.connect(gain);gain.connect(b.input)
+ const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
+ if(late>=buf.duration)return ()=>{}
+ src.start(start+late,late)
+ return ()=>{gain.gain.setTargetAtTime(0,ctx.currentTime,.006);src.stop(ctx.currentTime+.04)}
+}

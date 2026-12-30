@@ -1,0 +1,359 @@
+#!/usr/bin/env node
+'use strict';
+
+// Repository-wide syntax, bundle-safety, CSS brace-balance, manifest integrity,
+// 5-way version consistency, WASM binary sanitization, and OSS hygiene linter.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+const spec = JSON.parse(fs.readFileSync(path.join(ROOT, 'instrument.json'), 'utf8'));
+
+let failures = 0;
+
+function check(ok, msg) {
+  if (!ok) {
+    console.error('FAIL:', msg);
+    failures++;
+  }
+}
+
+function readUtf8NoBom(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+}
+
+function sha256Buf(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+// 1. Copyright-free manifest check
+check(
+  Array.isArray(spec.scores) && spec.scores.length === 0,
+  `instrument.json scores[] must be empty for open-source distribution (found ${spec.scores?.length})`
+);
+
+// 2. Check every bundled JS script exists, parses cleanly, and concatenates cleanly
+const chunks = [];
+for (const rel of spec.scripts || []) {
+  const full = path.join(ROOT, rel);
+  check(fs.existsSync(full), `Missing script in instrument.json: ${rel}`);
+  if (!fs.existsSync(full)) continue;
+  const src = readUtf8NoBom(full).replace('/*STRING_WORKER*/', '""');
+  try {
+    new vm.Script(src, { filename: rel });
+  } catch (e) {
+    check(false, `JS syntax error in ${rel}: ${e.message}`);
+  }
+  chunks.push(src);
+}
+try {
+  new vm.Script(chunks.join('\n'), { filename: 'bundle-concat.js' });
+} catch (e) {
+  check(false, `Concatenated bundle syntax/collision error: ${e.message}`);
+}
+
+// 3. Check standalone JS/CJS modules across packages/ai, packages/mcp, packages/physics, tools, tests
+const EXTRA_JS_DIRS = [
+  'packages/ai',
+  'packages/mcp',
+  'packages/physics',
+  'tools',
+  'tests',
+  path.join('tests', 'lib'),
+];
+let extraJsChecked = 0;
+for (const dir of EXTRA_JS_DIRS) {
+  const fullDir = path.join(ROOT, dir);
+  if (!fs.existsSync(fullDir)) continue;
+  for (const ent of fs.readdirSync(fullDir, { withFileTypes: true })) {
+    if (!ent.isFile()) continue;
+    if (!ent.name.endsWith('.cjs') && !ent.name.endsWith('.js')) continue;
+    const rel = path.join(dir, ent.name).replace(/\\/g, '/');
+    const full = path.join(fullDir, ent.name);
+    const src = readUtf8NoBom(full)
+      .replace(/^#!.*\r?\n/, '')
+      .replace('/*STRING_WORKER*/', '""');
+    try {
+      new vm.Script(src, { filename: rel });
+      extraJsChecked++;
+    } catch (e) {
+      check(false, `Syntax error in ${rel}: ${e.message}`);
+    }
+  }
+}
+
+// 4. Check CSS files in instrument.json exist and have balanced braces
+for (const rel of spec.styles || []) {
+  const full = path.join(ROOT, rel);
+  check(fs.existsSync(full), `Missing style in instrument.json: ${rel}`);
+  if (!fs.existsSync(full)) continue;
+  const css = readUtf8NoBom(full)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '');
+  let depth = 0;
+  for (const ch of css) {
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    if (depth < 0) break;
+  }
+  check(depth === 0, `Unbalanced braces in ${rel} (final depth=${depth})`);
+}
+
+// 5. Audio bank validation (supports both local assets/banks/*.json and externalized OSS assets/banks-manifest.json)
+const listedBanks = spec.banks || [];
+const existingJsonBanks = listedBanks.filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+let banksMode = 'manifest';
+if (existingJsonBanks.length > 0) {
+  banksMode = 'local-json';
+  for (const rel of listedBanks) {
+    const full = path.join(ROOT, rel);
+    check(fs.existsSync(full), `Missing bank in instrument.json: ${rel}`);
+    if (!fs.existsSync(full)) continue;
+    try {
+      const parsed = JSON.parse(readUtf8NoBom(full));
+      check(
+        parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0,
+        `Empty or invalid audio bank JSON: ${rel}`
+      );
+    } catch (e) {
+      check(false, `Invalid JSON in bank ${rel}: ${e.message}`);
+    }
+  }
+}
+
+const banksManifestPath = path.join(ROOT, 'assets', 'banks-manifest.json');
+if (existingJsonBanks.length === 0) {
+  check(
+    fs.existsSync(banksManifestPath),
+    'Neither local assets/banks/*.json nor assets/banks-manifest.json exists'
+  );
+}
+if (fs.existsSync(banksManifestPath)) {
+  try {
+    const bm = JSON.parse(readUtf8NoBom(banksManifestPath));
+    check(bm && typeof bm === 'object', 'assets/banks-manifest.json must be a JSON object');
+    check(
+      bm.version === pkg.version,
+      `assets/banks-manifest.json version (${bm.version}) !== package.json (${pkg.version})`
+    );
+    check(/^[0-9a-f]{64}$/i.test(String(bm.sha256 || '')), 'assets/banks-manifest.json sha256 must be 64 hex chars');
+    check(Number.isInteger(bm.entryCount) && bm.entryCount > 0, 'assets/banks-manifest.json entryCount must be > 0');
+    check(
+      Number.isInteger(bm.totalAudioBytes) && bm.totalAudioBytes > 0,
+      'assets/banks-manifest.json totalAudioBytes must be > 0'
+    );
+    const manifestBankNames = new Set((bm.banks || []).map((b) => b.name));
+    for (const rel of listedBanks) {
+      const stem = path.basename(rel, '.json');
+      check(
+        manifestBankNames.has(stem),
+        `Bank "${stem}" from instrument.json missing in assets/banks-manifest.json`
+      );
+    }
+    const metaBinPath = path.join(ROOT, 'assets', 'banks-bin', 'banks-meta.json');
+    if (fs.existsSync(metaBinPath)) {
+      const metaBin = JSON.parse(readUtf8NoBom(metaBinPath));
+      check(
+        metaBin.entryCount === bm.entryCount,
+        `assets/banks-bin/banks-meta.json entryCount (${metaBin.entryCount}) !== banks-manifest.json (${bm.entryCount})`
+      );
+    }
+  } catch (e) {
+    check(false, `Invalid JSON in assets/banks-manifest.json: ${e.message}`);
+  }
+}
+
+for (const rel of spec.scores || []) {
+  check(fs.existsSync(path.join(ROOT, rel)), `Missing score in instrument.json: ${rel}`);
+}
+check(fs.existsSync(path.join(ROOT, 'apps', 'web', 'shell.html')), 'Missing apps/web/shell.html');
+
+// 6. Binary string.wasm validation: WebAssembly.validate(), dual hash integrity, and 0 private path literals
+const wasmPath = path.join(ROOT, 'packages', 'physics', 'string.wasm');
+const wasmShaPath = path.join(ROOT, 'packages', 'physics', 'string.wasm.sha256');
+const cppPath = path.join(ROOT, 'packages', 'physics', 'string.cpp');
+check(fs.existsSync(wasmPath), 'Missing packages/physics/string.wasm');
+check(fs.existsSync(wasmShaPath), 'Missing packages/physics/string.wasm.sha256');
+if (fs.existsSync(wasmPath)) {
+  const wasmBuf = fs.readFileSync(wasmPath);
+  check(WebAssembly.validate(wasmBuf), 'packages/physics/string.wasm failed WebAssembly.validate()');
+  // Dynamically constructed so linter never self-matches.
+  const WASM_FORBIDDEN_RE = new RegExp(
+    ['Genmu', 'Codebase', 'clang', 'Users[\\\\/]', 'ProgramData', '/home/'].join('|'),
+    'i'
+  );
+  const wasmLatin1 = wasmBuf.toString('latin1');
+  const wasmMatch = WASM_FORBIDDEN_RE.exec(wasmLatin1);
+  check(!wasmMatch, `Private/debug literal leaked in packages/physics/string.wasm: ${wasmMatch ? wasmMatch[0] : ''}`);
+
+  if (fs.existsSync(wasmShaPath) && fs.existsSync(cppPath)) {
+    const shaLines = readUtf8NoBom(wasmShaPath)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    const hashMap = {};
+    for (const ln of shaLines) {
+      if (ln.includes('=')) {
+        const [k, v] = ln.split('=', 2);
+        hashMap[k.trim().toLowerCase()] = v.trim().toLowerCase();
+      }
+    }
+    const cppNormalized = readUtf8NoBom(cppPath).replace(/\r\n/g, '\n');
+    const actualCppSha = sha256Buf(Buffer.from(cppNormalized, 'utf8'));
+    const actualWasmSha = sha256Buf(wasmBuf);
+    check(
+      hashMap['string.cpp'] === actualCppSha,
+      `packages/physics/string.wasm.sha256 string.cpp hash mismatch (expected ${actualCppSha}, found ${hashMap['string.cpp'] || 'missing'})`
+    );
+    check(
+      hashMap['string.wasm'] === actualWasmSha,
+      `packages/physics/string.wasm.sha256 string.wasm hash mismatch (expected ${actualWasmSha}, found ${hashMap['string.wasm'] || 'missing'})`
+    );
+  }
+}
+
+// 7. 5-way version consistency check: package.json, instrument.json, desktop, mcp, cli
+const expectedVer = String(pkg.version || '').trim();
+check(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expectedVer), `Invalid semver in package.json: ${expectedVer}`);
+check(
+  spec.version === expectedVer,
+  `Version mismatch: instrument.json (${spec.version}) !== package.json (${expectedVer})`
+);
+
+const desktopPkgPath = path.join(ROOT, 'desktop', 'package.json');
+if (fs.existsSync(desktopPkgPath)) {
+  const desktopPkg = JSON.parse(readUtf8NoBom(desktopPkgPath));
+  check(
+    desktopPkg.version === expectedVer,
+    `Version mismatch: desktop/package.json (${desktopPkg.version}) !== package.json (${expectedVer})`
+  );
+}
+const tauriConfPath = path.join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json');
+if (fs.existsSync(tauriConfPath)) {
+  const tauriConf = JSON.parse(readUtf8NoBom(tauriConfPath));
+  check(
+    tauriConf.version === expectedVer,
+    `Version mismatch: desktop/src-tauri/tauri.conf.json (${tauriConf.version}) !== package.json (${expectedVer})`
+  );
+}
+const cargoTomlPath = path.join(ROOT, 'desktop', 'src-tauri', 'Cargo.toml');
+if (fs.existsSync(cargoTomlPath)) {
+  const cargoText = readUtf8NoBom(cargoTomlPath);
+  const m = cargoText.match(/\[package\][\s\S]*?^\s*version\s*=\s*"([^"]+)"/m);
+  check(
+    Boolean(m && m[1] === expectedVer),
+    `Version mismatch: desktop/src-tauri/Cargo.toml (${m ? m[1] : 'missing'}) !== package.json (${expectedVer})`
+  );
+}
+
+const mcpPath = path.join(ROOT, 'packages', 'mcp', 'server.cjs');
+if (fs.existsSync(mcpPath)) {
+  const mcpText = readUtf8NoBom(mcpPath);
+  const m = mcpText.match(/SERVER_INFO\s*=\s*Object\.freeze\(\{[\s\S]*?version\s*:\s*['"]([^'"]+)['"]/);
+  check(
+    Boolean(m && m[1] === expectedVer),
+    `Version mismatch: packages/mcp/server.cjs (${m ? m[1] : 'missing'}) !== package.json (${expectedVer})`
+  );
+}
+
+const cliPath = path.join(ROOT, 'tools', 'genmu-cli.cjs');
+if (fs.existsSync(cliPath)) {
+  const cliText = readUtf8NoBom(cliPath);
+  const m = cliText.match(/CLI_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  check(
+    Boolean(m && m[1] === expectedVer),
+    `Version mismatch: tools/genmu-cli.cjs (${m ? m[1] : 'missing'}) !== package.json (${expectedVer})`
+  );
+}
+
+// 8. OSS hygiene check: ensure no personal filesystem paths leak into tracked text files
+const TEXT_EXTS = new Set([
+  '.js', '.cjs', '.mjs', '.ts', '.tsx', '.css', '.html', '.htm',
+  '.rs', '.toml', '.py', '.sh', '.ps1', '.json', '.md', '.yml', '.yaml',
+  '.cpp', '.h', '.txt', '.svg',
+]);
+const SKIP_DIRS = new Set(['node_modules', 'target', '.git', '.cache', 'dist', '__pycache__', 'banks-bin']);
+const isInternalDevRepo =
+  fs.existsSync(path.join(ROOT, 'research')) || fs.existsSync(path.join(ROOT, 'tools', 'export_oss.py'));
+const INTERNAL_ONLY_PREFIXES = ['research/', 'docs/', 'assets/scores/', 'apps/lab/'];
+
+// Constructed dynamically so this linter never self-matches on its own pattern definition.
+const PERSONAL_PATH_RE = new RegExp(
+  '(?:[A-Za-z]:[\\\\/]+(?:' + ['Users', 'ProgramData', 'Codebase'].join('|') + ')[\\\\/])' +
+    '|(?:(?:^|[\\s"\'`(])\\/(?:' + ['Users', 'home'].join('|') + ')\\/[A-Za-z0-9._-]+\\/)',
+  'i'
+);
+
+function collectTrackedFiles() {
+  if (fs.existsSync(path.join(ROOT, '.git'))) {
+    try {
+      const out = execFileSync('git', ['-c', 'core.quotepath=false', 'ls-files', '-z'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      return out
+        .split('\0')
+        .filter(Boolean)
+        .filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+    } catch (_) {
+      // Fall back to filesystem walk when git is unavailable.
+    }
+  }
+  const files = [];
+  function walk(relDir) {
+    const abs = relDir ? path.join(ROOT, relDir) : ROOT;
+    if (!fs.existsSync(abs)) return;
+    for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        if (!SKIP_DIRS.has(ent.name)) walk(rel);
+      } else if (ent.isFile()) {
+        files.push(rel.replace(/\\/g, '/'));
+      }
+    }
+  }
+  walk('');
+  return files;
+}
+
+const hygieneFiles = collectTrackedFiles();
+let hygieneScanned = 0;
+for (const rel of hygieneFiles) {
+  if (rel.startsWith('assets/banks/') && rel.endsWith('.json')) continue;
+  if (rel.startsWith('assets/banks-bin/')) continue;
+  if (isInternalDevRepo && INTERNAL_ONLY_PREFIXES.some((p) => rel.startsWith(p))) continue;
+  const ext = path.extname(rel).toLowerCase();
+  const base = path.basename(rel);
+  if (!TEXT_EXTS.has(ext) && base !== 'LICENSE' && base !== '.gitattributes' && base !== '.gitignore') continue;
+  const full = path.join(ROOT, rel);
+  let text;
+  try {
+    text = fs.readFileSync(full, 'utf8');
+  } catch (_) {
+    continue;
+  }
+  hygieneScanned++;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = PERSONAL_PATH_RE.exec(lines[i]);
+    if (m) {
+      check(false, `Personal path leak in ${rel}:${i + 1}: ${m[0].trim()}`);
+    }
+  }
+}
+
+if (failures) {
+  console.error(`Lint failed with ${failures} issue(s).`);
+  process.exit(1);
+}
+console.log(
+  `Lint PASSED (v${expectedVer}, ${(spec.scripts || []).length} app scripts, ${extraJsChecked} standalone JS/CJS, ` +
+    `${(spec.styles || []).length} stylesheets, ${listedBanks.length} banks [${banksMode}], ` +
+    `string.wasm valid & clean, ${hygieneScanned} tracked text files hygiene-checked, 0 embedded scores).`
+);

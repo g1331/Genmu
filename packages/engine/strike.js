@@ -1,0 +1,124 @@
+// Relative response by contact point and striking surface. Voiced by ear, not measured IRs.
+const spots=[
+ {name:'下琴腹',desc:'面板靠近琴尾，低频饱满',a:[1,.86,.66,.48,.24,.19,.11],decay:1.12,bass:1,top:.60},
+ {name:'琴桥旁',desc:'琴桥下方，起音结实，带弦的余振',a:[.71,.95,.8,.64,.4,.23,.15],decay:1,bass:.75,top:.88},
+ {name:'音孔边',desc:'音孔外沿，空腔共鸣明显',a:[.83,.39,.42,.69,.45,.35,.25],decay:.92,bass:.47,top:1.07},
+ {name:'上琴肩',desc:'靠近琴颈的面板，声音短而集中',a:[.27,.37,.55,.84,.59,.48,.31],decay:.72,bass:.26,top:1.19},
+ {name:'侧板',desc:'琴腰侧面，木质敲击声清脆',a:[.12,.18,.3,.39,.94,.77,.5],decay:.61,bass:.11,top:1.43}
+]
+const hands=[
+ {name:'掌根',low:1.15,detail:.37,snap:.13,cut:1350,attack:.0028,damp:.76},
+ {name:'指腹',low:.83,detail:.78,snap:.16,cut:2550,attack:.0016,damp:.9},
+ {name:'指尖',low:.43,detail:.98,snap:.34,cut:4800,attack:.0008,damp:1},
+ {name:'指甲',low:.13,detail:.67,snap:1.07,cut:12600,attack:.00018,damp:1.07},
+ {name:'指关节',low:.6,detail:1.1,snap:.53,cut:5900,attack:.00044,damp:1.16}
+]
+function hitInfo(h){let tap=h[2]==='tap';return {spot:h[3]??(tap?3:0),hand:h[4]??(tap?2:1),v:h[1]}}
+function hitEvent(h,j,beat,human,from){
+ let {spot,hand,v}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
+ let id=slap?'slap'+(j*3%7):['hit',spot,hand,variant,v<55?0:v<93?1:2].join('_')
+ let at=Math.max(from,beat+human*.003*Math.sin(j*2.27))
+ return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx:{body:true}}
+}
+const impacts=new Map()
+async function impactBuffer(id){
+ if(impacts.has(id))return impacts.get(id)
+ let [,loc,contact,j,layer]=id.split('_').map(Number),spot=spots[loc],hand=hands[contact]
+ let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(decode))
+ let ctx=context(),sr=ctx.sampleRate,buf=ctx.createBuffer(1,Math.floor(sr*.36),sr),data=buf.getChannelData(0)
+ let l=low.getChannelData(0),t=tap.getChannelData(0),s=snap.getChannelData(0)
+ let cutoff=hand.cut*spot.top*(.85+.15*layer),coeff=1-Math.exp(-2*Math.PI*cutoff/sr)
+ let filtered=0,slow=0,r=random(47+j*883),offset=Math.floor(sr*.001*r()),damping=spot.decay*hand.damp
+ let energy=0,peak=0
+ for(let i=0;i<data.length;i++){
+  let time=i/sr,body=l[i]||0,tick=t[i-offset]||0,edge=s[i]||0
+  slow+=.155*(edge-slow)
+  let attack=hand.detail*tick*spot.top*.63+hand.snap*(edge-slow)*spot.top*Math.exp(-time*92)
+  let x=hand.low*body*(.12+spot.bass)*.97+attack
+  filtered+=coeff*(x-filtered)
+  data[i]=filtered*Math.min(1,time/hand.attack)*Math.exp(-time*12*Math.max(0,1/damping-1))
+ }
+ let frequencies=[99,181,227,354,531,856,1420]
+ for(let k=0;k<7;k++){
+  let f=frequencies[k]*(1+(r()-.5)*.024),phase=r()*2,omega=2*Math.PI*f/sr
+  let a=spot.a[k]*(.09+.063*hand.low)*(1+(r()-.5)*.36)/Math.sqrt(1+(f/cutoff)**2)
+  if(contact===4&&k>1)a*=2.25
+  if(contact===4&&k<2)a*=.62
+  if(contact===3&&k>4)a*=1.65
+  let exp=Math.exp(-(19+k*10)/(sr*damping)),c=2*Math.cos(omega)*exp
+  let y0=a*Math.sin(phase-omega),y1=a*Math.sin(phase)
+  for(let i=0;i<data.length;i++){
+   let y=c*y1-exp*exp*y0;y0=y1;y1=y
+   data[i]+=y*Math.min(1,i/(sr*hand.attack))
+  }
+ }
+ if(loc===1){
+  for(let f of [110,147,196,247,330]){
+   let amp=.012*(.6+r()*.45)
+   for(let i=0;i<data.length;i++)data[i]+=amp*Math.sin(6.283185*f*i/sr)*Math.exp(-13*i/sr)*Math.min(i/120,1)
+  }
+ }
+ // Stiffer edges suppress the low mode. A knuckle adds a short, woody impact.
+ let hp=0,hpf=1-Math.exp(-2*Math.PI*[30,65,100,240,490][loc]/sr)
+ let woodPhase=r()*Math.PI
+ for(let i=0;i<data.length;i++){
+  let time=i/sr;hp+=hpf*(data[i]-hp)
+  data[i]-=hp*[.1,.3,.48,.83,.98][loc]
+  if(contact===4){
+   let a=Math.exp(-time*70)*Math.min(time*1800,1)
+   data[i]+=.29*a*(Math.sin(woodPhase+6.283185*(455+loc*79)*time)+.47*Math.sin(6.283185*1041*time))
+  }
+  if(contact===3){
+   let a=Math.exp(-time*410)*Math.min(time*6500,1)
+   data[i]+=.34*a*(Math.sin(6.283185*(2250+loc*247)*time)+.65*(r()-.5))
+  }
+ }
+ if(contact===4&&loc===0){
+  // Lower bout, firm contact. Fast skin impulse followed by air and plate.
+  for(let i=0;i<data.length;i++){
+   let t=i/sr
+   let shell=0
+   for(let [f,g,k] of [[98,.87,13],[209,.52,19],[353,.21,23],[450,.14,32]]){
+    shell+=g*Math.sin(6.283185*f*t+.12)*Math.exp(-t*k)
+   }
+   data[i]=.27*data[i]+shell*Math.min(t*600,1)
+  }
+ }
+ if(id.startsWith('kick_'))kick30(data,sr,l,t,s,layer,r)
+ else if(loc===2&&contact===0)palmContact(data,sr,l,t,s,layer,r)
+ else if(loc===0&&contact===0)lowerBout(data,sr,l,layer,r)
+ for(let i=0;i<data.length;i++){energy+=data[i]*data[i];peak=Math.max(peak,Math.abs(data[i]))}
+ let gain=Math.min(.92/Math.max(peak,.01),(id.startsWith('kick_')?.191:loc===2&&contact===0?.125:contact===4&&loc===0?.086:.042)/Math.sqrt(energy/data.length))
+ for(let i=0;i<data.length;i++)data[i]*=gain
+ if(impacts.size>=140)impacts.delete(impacts.keys().next().value)
+ impacts.set(id,buf)
+ return buf
+}
+
+// The lower bout gives under the heel. Drive the air and plate during
+// compression, then unload the plate with a smaller opposing impulse.
+function lowerBout(x,sr,raw,layer,rng){
+ const strength=[.8,1,1.22][layer],flex=rng()-.5
+ const dt=(.005+.0011*flex)/strength
+ const modes=[[87+3*flex,.86,12.7],[169+4*flex,.20,26],[214,.14,31],[338,.083,34],[488,.057,53]]
+ let warm=0,skin=0
+ for(let i=0;i<x.length;i++){
+  const t=i/sr
+  warm+=.057*((raw[i]||0)-warm)
+  skin+=.14*(x[i]-skin)
+  const rise=Math.min(1,t/.0016)
+  x[i]=rise*(.56*warm+.53*skin+strength*.16*(x[i]-skin)*Math.exp(-49*t))
+ }
+ for(const [hz,gain,loss] of modes){
+  const w=2*Math.PI*hz/sr,k=Math.exp(-loss/sr),a=Math.cos(w)*k,b=Math.sin(w)*k
+  let v=0,q=0
+  for(let i=0;i<x.length;i++){
+   const u=i/(dt*sr)
+   if(u<1)v+=gain*(1-Math.cos(u*2*Math.PI))/(dt*sr)
+   if(u>1.3&&u<2.3)v-=gain*.19*(1-Math.cos((u-1.3)*2*Math.PI))/(dt*sr)
+   const y=q*a+v*b;v=v*a-q*b;q=y
+   x[i]+=y
+  }
+ }
+ for(let i=0;i<x.length;i++)x[i]*=Math.min(1,(x.length-i)/(sr*.034))
+}

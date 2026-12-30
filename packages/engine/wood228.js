@@ -1,0 +1,898 @@
+// Genmu 2.28 ("原木 · 2.28") — 100% Free Native Acoustic Guitar Engine.
+// Unifies clean audited Meta Steel takes (Strings 1-5), native 7-layer bass.json
+// (String 6 down to Drop C2/C#2/D2 with zero pitch-shift), anti-nasal spruce
+// voicing with brief 0-14 ms steel attack sparkle, zero-compressor uncompressed
+// dynamics, full native AM/body-hit percussion, and a real 48 kHz OpenAIR wood
+// studio room IR dynamically controlled by each score's `room` parameter.
+
+const WOOD228_QUARANTINED=new Set([
+ '0_0_3','0_10_1','0_10_2','0_11_1','0_11_2','0_11_3','0_12_1','0_12_3','0_13_1','0_13_3',
+ '0_14_1','0_14_2','0_14_3','0_15_1','0_16_1','0_16_2','0_16_3','0_17_1','0_18_3','0_19_1',
+ '0_1_1','0_20_1','0_2_1','1_10_1','1_10_2','1_10_3','1_11_2','1_12_1','1_12_2','1_12_3',
+ '1_13_1','1_13_2','1_13_3','1_14_2','1_14_3','1_15_1','1_15_2','1_15_3','1_16_1','1_16_3',
+ '1_17_1','1_17_2','1_18_1','1_18_3','1_19_1','1_19_3','1_1_1','1_20_1','1_20_2','1_20_3',
+ '1_2_1','1_4_1','1_5_1','1_6_1','1_7_1','1_7_3','1_8_1','1_9_1','1_9_2','1_9_3',
+ '2_0_1','2_0_2','2_0_3','2_10_1','2_11_1','2_12_1','2_12_3','2_13_1','2_13_2','2_14_1',
+ '2_15_1','2_15_2','2_15_3','2_16_1','2_16_3','2_17_1','2_17_3','2_18_1','2_18_2','2_19_1',
+ '2_19_2','2_19_3','2_1_1','2_20_1','2_20_3','2_2_1','2_3_1','2_4_1','2_5_1','2_6_1',
+ '2_7_1','2_8_1','2_9_1','3_0_1','3_10_1','3_11_1','3_12_1','3_13_1','3_14_1','3_14_2',
+ '3_15_1','3_15_2','3_15_3','3_16_1','3_16_2','3_16_3','3_17_3','3_18_1','3_19_1','3_19_2',
+ '3_1_1','3_20_1','3_2_1','3_3_1','3_4_1','3_4_2','3_4_3','3_5_1','3_6_1','3_7_1',
+ '3_8_1','3_9_1','4_0_1','4_0_2','4_0_3','4_10_1','4_10_2','4_10_3','4_11_1','4_11_2',
+ '4_12_1','4_13_1','4_14_1','4_15_1','4_15_2','4_15_3','4_16_1','4_17_1','4_18_1','4_19_1',
+ '4_1_1','4_1_3','4_20_1','4_2_1','4_3_1','4_3_2','4_4_1','4_5_1','4_6_1','4_6_3',
+ '4_7_1','4_8_1','4_9_1','5_0_1','5_10_1','5_11_1','5_11_3','5_12_1','5_12_2','5_12_3',
+ '5_13_1','5_14_1','5_14_2','5_14_3','5_15_1','5_15_2','5_15_3','5_16_1','5_17_1','5_18_1',
+ '5_19_1','5_19_2','5_1_1','5_1_3','5_20_1','5_20_2','5_2_1','5_2_2','5_2_3','5_3_1',
+ '5_3_2','5_3_3','5_4_1','5_4_2','5_5_1','5_5_2','5_5_3','5_6_1','5_6_3','5_8_1',
+ '5_8_2','5_9_1'
+])
+
+function isWood228(p){
+ return !p||!p.firstString||p.firstString==='wood228'
+}
+
+const wood228IrCache=new WeakMap()
+function wood228RoomBuffer(ctx){
+ if(wood228IrCache.has(ctx))return wood228IrCache.get(ctx)
+ const rec=bank.room_wood228
+ if(!rec)return null
+ const peak=rec[1],frames=rec[2],raw=atob(rec[4])
+ const bytes=new Uint8Array(raw.length)
+ for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+ const view=new DataView(bytes.buffer)
+ const ir=ctx.createBuffer(2,frames,ctx.sampleRate)
+ const L=ir.getChannelData(0),R=ir.getChannelData(1),scale=peak/32767
+ for(let i=0;i<frames;i++){
+  L[i]=view.getInt16(i*4,true)*scale
+  R[i]=view.getInt16(i*4+2,true)*scale
+ }
+ wood228IrCache.set(ctx,ir)
+ return ir
+}
+
+function wood228WetGain(room){
+ const r=clamp(room??37,0,100)
+ return r<=0?0:.155*Math.pow(r/75,.85)
+}
+
+function wood228ToneDb(tone){
+ return clamp(((tone??62)-62)*.12,-4.5,4.5)
+}
+
+function wood228Bus(ctx,p,master=true){
+ const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
+ // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
+ // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
+ // directly so AM attack snap and 40-85 Hz body-hit chest thump remain 100% intact.
+ const cav=ctx.createBiquadFilter(),box=ctx.createBiquadFilter(),spruce=ctx.createBiquadFilter(),denasal=ctx.createBiquadFilter()
+ cav.type='peaking';cav.frequency.value=105;cav.Q.value=1.2;cav.gain.value=1.6
+ box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=-1.5
+ spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=1.5
+ denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=-3.2
+ stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(sum)
+ input.connect(sum)
+
+ const dcHp=ctx.createBiquadFilter(),tone=ctx.createBiquadFilter()
+ dcHp.type='highpass';dcHp.frequency.value=24;dcHp.Q.value=.707
+ tone.type='highshelf';tone.frequency.value=2800;tone.gain.value=wood228ToneDb(p.tone)
+ sum.connect(dcHp);dcHp.connect(tone)
+
+ // Real 48 kHz OpenAIR natural wood studio room IR (RT60=0.66s, 240 Hz HPF, 6.2 kHz LPF, rLR=0.81).
+ // `conv.normalize=false` keeps unit-L2 IR calibration exact across live & offline rendering.
+ const conv=ctx.createConvolver(),wet=ctx.createGain()
+ conv.normalize=false
+ const ir=wood228RoomBuffer(ctx)
+ if(ir)conv.buffer=ir
+ wet.gain.value=wood228WetGain(p.room)
+
+ // Transparent safety peak guard ONLY (zero compression/pumping on normal acoustic playing).
+ const lim=ctx.createDynamicsCompressor()
+ lim.threshold.value=-1.8;lim.knee.value=3;lim.ratio.value=20;lim.attack.value=.0015;lim.release.value=.045
+ tone.connect(lim)
+ if(ir){tone.connect(conv);conv.connect(wet);wet.connect(lim)}
+
+ const phrasing=ctx.createGain(),out=ctx.createGain()
+ lim.connect(phrasing)
+ if(master){
+  // Strictly linear below 0.80 (-1.9 dBFS); softly rounds only 1-ms simultaneous percussion spikes
+  // so exported WAVs keep natural ~20-21 dB acoustic crest without 3 dB peak-normalization drop.
+  const guard=ctx.createWaveShaper()
+  guard.curve=Float32Array.from({length:16385},(_,i)=>{
+   const x=(i/8192-1)*2.0,a=Math.abs(x)
+   return a<=.80?x:Math.sign(x)*(.80+.18*Math.tanh((a-.80)/.18))
+  })
+  phrasing.connect(guard);guard.connect(out)
+ }else phrasing.connect(out)
+ out.connect(ctx.destination)
+
+ const hits=ctx.createGain()
+ hits.gain.value=(p.hitVolume??74)/74
+ hits.connect(sum)
+
+ return {
+  input,stringInput,out,roomSend:ir?conv:null,wet,tone,conv,hits,phrasing,air:null,
+  isWood228:true,
+  updateTone(proj,t){
+   hits.gain.setTargetAtTime((proj.hitVolume??74)/74,t,.015)
+   tone.gain.setTargetAtTime(wood228ToneDb(proj.tone),t,.015)
+   wet.gain.setTargetAtTime(wood228WetGain(proj.room),t,.015)
+  }
+ }
+}
+
+function wood228VoiceChain(ctx,e,output,start){
+ const s=e.s,f=e.fx
+ let head=output
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ // Native 7-layer bass.json String 6 (`bo_`/`bf_`): full 40-100 Hz fundamental + cohesive bronze attack.
+ if(s===5&&/^b[of]_/.test(e.id)){
+  add('peaking',78,1.0,.8)
+  add('peaking',235,1.3,-1.5)
+  add('peaking',520,1.2,1.0)
+  add('peaking',1150,1.2,-1.8)
+  add('peaking',2450,.9,2.4)
+  if(!f.link){
+   const atk=add('peaking',2200,1.1,2.2)
+   atk.gain.setValueAtTime(2.2,start)
+   atk.gain.setTargetAtTime(0,start+.002,.007)
+  }
+  return head
+ }
+ // Strings 1-5 (and high-fret String 6 fallback) enter `b.stringInput` which already carries
+ // the shared spruce anti-nasal voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-3.2).
+ if(e.sweep&&!f.am&&!f.link){
+  // Preserve clear staggered right-hand sweep definition across chord strings (wood228 skips legacy `fx.edge`).
+  const sw=add('peaking',2600,1.2,2.0)
+  sw.gain.setValueAtTime(2.0,start)
+  sw.gain.setTargetAtTime(0,start+.003,.014)
+ }
+ if(s<=2){
+  add('highshelf',5800,.7,-1.0)
+  if(!f.link){
+   const sp=add('peaking',3800,1.4,1.8)
+   sp.gain.setValueAtTime(1.8,start)
+   sp.gain.setTargetAtTime(0,start+.002,.006)
+  }
+  if(e.id.endsWith('_3'))add('highshelf',6400,.7,-2.2)
+ }else if(s===3){
+  add('peaking',2800,.9,3.2)
+ }else if(s===4){
+  add('peaking',105,1.1,2.2)
+  add('peaking',2650,.9,2.4)
+ }else{
+  add('peaking',105,1.1,1.6)
+  add('peaking',2650,.9,2.2)
+ }
+ return head
+}
+
+// Pre-audited per-take calibration [onsetMs, bellRms(30-320ms), hfClickDb(0-18ms vs bell)] for all 54
+// studio-denoised 6-string Taylor 114 CE harmonics (`assets/banks/wood228-harmonics.json`, 48 kHz OGG/Opus).
+// Normalizing single NH/AH gain by true singing `bellRms` (instead of whole-file `rec[2]`) and driving
+// attack click taming from `hfClickDb` eliminates +2..5 dB layer pops and harsh nail clicks on harp cascades.
+const WOOD228_HARM_CAL={
+ rh_0_2_1:[1.4,.2870,-10.1],rh_0_2_2:[2.5,.1392,-2.5],rh_0_2_3:[3.4,.0957,0],
+ rh_0_3_1:[.5,.2650,-12.7],rh_0_3_2:[5.0,.1624,-6.2],rh_0_3_3:[4.3,.0879,-4.2],
+ rh_0_4_1:[2.2,.0947,3.5],rh_0_4_2:[5.1,.0592,6.3],rh_0_4_3:[4.9,.0344,9.4],
+ rh_1_2_1:[.7,.3047,-22.9],rh_1_2_2:[1.8,.1857,-6.9],rh_1_2_3:[4.5,.1257,-2.0],
+ rh_1_3_1:[1.1,.1237,-4.8],rh_1_3_2:[2.2,.0551,2.8],rh_1_3_3:[3.8,.0557,5.1],
+ rh_1_4_1:[4.3,.1423,-28.3],rh_1_4_2:[3.2,.0884,-.4],rh_1_4_3:[4.2,.0575,4.2],
+ rh_2_2_1:[1.4,.1970,-8.9],rh_2_2_2:[3.2,.0936,-.6],rh_2_2_3:[4.0,.0658,2.6],
+ rh_2_3_1:[1.1,.2609,-17.3],rh_2_3_2:[1.7,.1040,-5.0],rh_2_3_3:[5.5,.0617,-3.2],
+ rh_2_4_1:[1.7,.0841,-6.2],rh_2_4_2:[4.3,.0373,.2],rh_2_4_3:[5.2,.0389,4.4],
+ rh_3_2_1:[1.0,.2425,-21.0],rh_3_2_2:[2.0,.1575,-4.2],rh_3_2_3:[2.3,.1391,-2.3],
+ rh_3_3_1:[1.7,.3003,-14.4],rh_3_3_2:[2.3,.1762,-4.4],rh_3_3_3:[4.2,.1222,-3.1],
+ rh_3_4_1:[1.1,.1528,-8.5],rh_3_4_2:[1.5,.1151,-3.3],rh_3_4_3:[1.6,.0642,3.2],
+ rh_4_2_1:[1.4,.2189,-15.8],rh_4_2_2:[2.2,.1400,-8.3],rh_4_2_3:[2.1,.1049,-1.2],
+ rh_4_3_1:[1.3,.2535,-46.7],rh_4_3_2:[2.5,.0938,-4.7],rh_4_3_3:[1.2,.0936,-1.0],
+ rh_4_4_1:[1.5,.2610,-24.1],rh_4_4_2:[4.0,.1145,-5.5],rh_4_4_3:[4.0,.0987,-3.1],
+ rh_5_2_1:[2.6,.1942,-18.9],rh_5_2_2:[1.7,.1670,-9.2],rh_5_2_3:[.5,.1224,-2.8],
+ rh_5_3_1:[1.3,.0747,-7.2],rh_5_3_2:[1.5,.1111,-21.2],rh_5_3_3:[3.0,.0893,.3],
+ rh_5_4_1:[1.0,.1372,-26.7],rh_5_4_2:[2.1,.1004,-3.7],rh_5_4_3:[2.4,.0577,3.0]
+}
+
+// Unified 6-string real recorded harmonics (GiaFer Taylor 114 CE, AG-PT-set, CC BY 4.0)
+// for ALL three harmonic techniques in wood228: Natural (NH & rolled), Artificial (AH),
+// and Tapped Harmonics (tapH). Eliminates synthetic comb-filter `node:*`, muffled `nh_*`/`ah_*`,
+// and harsh `stoppedNode` high-passed noise paste.
+function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,handNote){
+ if(!bank.rh_0_2_2||mute)return null
+ // Keep 6-string rasgueado rolled harmonics (`c.roll`, rapid chordal harmonic fans) on the same Meta Steel
+ // guitar (`node:*` + `fingerFan`) so the 18 rapid grazes/releases blend seamlessly into the
+ // immediately following chords with zero "dubbed second guitar" seam.
+ if(c.roll&&!fx.tapH)return null
+ const openMidi=p.tuning[s]+p.capo+(fx.capoShift||0)
+ const isOctave=octaveHarmonic(fx,openMidi,f)
+ const natural=!fx.tapH&&!c.roll&&!fx.am&&(!fx.harmonicType||fx.harmonicType===1)
+ const partial=Math.round(2**((fx.pitch-openMidi)/12))
+ const isNaturalPitch=partial>=2&&partial<=8&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.28
+ if(!isOctave&&!isNaturalPitch)return null
+
+ let srcPartial=2
+ if(isOctave||fx.tapH){
+  // Pick the same-string real harmonic partial (P2, P3, or P4) closest in pitch
+  // so transposition stays tiny (<= +-3.5 semitones across the entire neck).
+  let bestErr=Infinity
+  for(const k of [2,3,4]){
+   const err=Math.abs(fx.pitch-(std[s]+12*Math.log2(k)))
+   if(err<bestErr){bestErr=err;srcPartial=k}
+  }
+ }else{
+  srcPartial=partial<=2?2:partial===3?3:4
+ }
+
+ const kind=isOctave?(fx.tapH?'tapAH':'ah'):natural?'nh':fx.tapH?'tapH':(c.roll?'roll':'nh')
+ const isSingleBell=(kind==='nh'||kind==='ah')
+ const prefix='rh_'+s+'_'+srcPartial+'_'
+ let l
+ if(isSingleBell){
+  // Velvety bell-first layer selection for NH/AH: keep soft & lyrical harp harmonics on pure,
+  // low-click L1 (v < 78) and balanced L2 (78 <= v < 98), alternating L1 <-> L2 on same-string
+  // repeats < 96 instead of jumping into harsh-nail L3 (reserved for forceful accents v >= 98).
+  l=velocity<78?1:velocity<98?2:3
+  if(last[s]?.id===prefix+l&&human>0){
+   l=velocity<96?(l===1?2:1):(l===3?2:3)
+  }
+ }else{
+  l=velocity<56?1:velocity<88?2:3
+  if(last[s]?.id===prefix+l&&human>0){
+   l=l===2?(velocity>72?3:1):2
+  }
+ }
+ const id=prefix+l,rec=bank[id]
+ if(!rec)return null
+
+ const srcMidi=std[s]+12*Math.log2(srcPartial)
+ const detune=100*(fx.pitch-srcMidi)-rec[3]+human*1.45*Math.sin(13*t+s)
+ const cal=WOOD228_HARM_CAL[id]
+ const rms=isSingleBell&&cal?Math.max(.028,cal[1]):Math.max(.030,rec[2])
+ let target=.044
+
+ if(isOctave){
+  fx.octaveNode=true
+  // Balanced cleanly alongside regular steel-string plucks (~-3.0 dB vs prior hot level)
+  // so cascading NH <-> AH harp scales and tapAH sit naturally without jumping out.
+  target=(fx.tapH?.033:.0225)*Math.pow(velocity/84,1.06)*(s>=4?.94:1)
+ }else if(natural){
+  fx.natural=partial
+  // Delicate acoustic harmonic level (~-2.7 dB rendered vs prior hot level) balanced cleanly
+  // against adjacent plain plucks; gentle velocity curve (1.06) avoids note-to-note drops.
+  target=.0215*Math.pow(velocity/84,1.06)*(s>=4?.94:1)*(partial>=4?.93:1)*(handNote?.inside?1.04:1)
+ }else if(fx.tapH){
+  const countScale=1/Math.sqrt(Math.max(1,order.length))
+  target=.037*Math.pow(velocity/88,1.15)*(.86+.14*(fx.strike||1))*countScale*(s>=4?.96:1.05)
+ }else{
+  // On 6-string rolled harmonics (`c.roll`), let the top strings (S1/S2) soar brightly over the roll
+  // just like real flamenco/fingerstyle rasgueado harmonics.
+  const rollTilt=c.roll?(s===0?1.45:s===1?1.18:s===2?1.02:.86):1
+  const countScale=c.roll?1/Math.sqrt(Math.max(1,order.length*.55)):1
+  target=.037*Math.pow(velocity/86,1.12)*countScale*rollTilt*(s>=4?.92:1)*(partial>=4?.94:1)
+ }
+
+ // Compensate pure L1 takes (+0.5 dB) so L1 <-> L2 round-robin stays seamless without volume dips.
+ if(isSingleBell&&l===1)target*=1.06
+
+ fx.node=true
+ fx.wood228Harm=kind
+ if(isSingleBell&&cal)fx.wood228HarmClick=cal[2]
+ return {id,detune,gain:target/rms,delay:0}
+}
+
+// Studio-clean, pitch-tracked harmonic voicing for real `rh_*` recordings.
+// Every harmonic gets a pitch-tracked sub-fundamental HPF (killing <120 Hz rumble & mains hum)
+// and a smooth pitch-aware upper LPF ceiling (silencing >9-12 kHz hiss while keeping partials
+// up to 6.5*f0 crystalline). NH & AH route through `b.stringInput` (shared spruce body) + room halo;
+// `tapH` & `roll` bypass the 1150 Hz spruce dip so high-fret tapped & rolled P4 bells stay radiant.
+function wood228HarmonicChain(ctx,v,env,e,start){
+ const kind=e.fx.wood228Harm
+ const pitch=e.fx.pitch||67
+ const f0=440*2**((pitch-69)/12)
+ let head=env
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ // Pitch-tracked sub-fundamental HPF kills mic rumble & sub-f0 noise cleanly on every register.
+ const hpHz=Math.max(95,Math.min(1800,f0*.70))
+ add('highpass',hpHz,.72,null)
+ // Pitch-aware gentle LPF ceiling preserves pure steel shimmer up to 6.5*f0 while silencing HF hiss.
+ const lpHz=Math.min(11500,Math.max(5500,f0*6.5))
+ add('lowpass',lpHz,.65,null)
+
+ if(kind==='roll'){
+  add('peaking',clamp(f0*3.0,2600,4800),1.2,2.0)
+  add('peaking',clamp(f0*4.5,4200,6800),1.1,1.2)
+ }else if(kind==='tapH'){
+  // Pure singing metallic rebound ring blooming AFTER the fret-slap impact (`onset = fx.lift`).
+  add('peaking',clamp(f0*3.0,2200,4400),1.2,1.6)
+  if(hpHz<290)add('peaking',360,1.0,.8)
+ }else if(kind==='tapAH'){
+  // Warm, glowing tapped octave harmonic blooming out of its underlying fretted steel string.
+  add('peaking',clamp(f0*2.6,2000,4200),1.2,1.1)
+  if(hpHz<290)add('peaking',360,1.0,.8)
+ }else{
+  // Studio-clean crystalline harmonic voicing for single NH & AH:
+  // 1) Keep warm-register harmonics balanced while trimming low-mid thickness when below HPF crossover.
+  if(hpHz<290){
+   const lowMidGain=pitch>=70?-1.2:pitch>=66?-.5:.6
+   add('peaking',340,1.0,lowMidGain)
+  }
+  // 2) Restore singing 2nd-partial glass clarity (counteracts b.stringInput's 1150 Hz -3.2 dB dip).
+  add('peaking',1350,.95,2.2)
+  // 3) Pitch-aware harmonic presence (replaces blunt +4.2 dB broadband 4.8-24 kHz hiss shelf!):
+  //    Illuminates actual 3rd-4.6th harmonic shimmer strictly below `lpHz`, while clicky L2/L3 takes
+  //    still suppress only the initial 0-12 ms nail spike before opening smoothly into pure bell ring.
+  const clickDb=e.fx.wood228HarmClick??-14
+  const excessClick=Math.max(0,clickDb+12)
+  const clickCut=excessClick>0?clamp(-2.0-excessClick*.48,-8.5,-2.0):0
+  const presHz=clamp(f0*3.0,2400,4800)
+  const presTarget=kind==='ah'?2.5:2.3
+  const bellPres=add('peaking',presHz,1.25,presTarget)
+  if(clickCut<0){
+   bellPres.gain.setValueAtTime(clickCut*.45,start)
+   bellPres.gain.setTargetAtTime(presTarget,start+.005,.012)
+  }
+  const airHz=Math.min(lpHz*.78,clamp(f0*4.6,4000,6600))
+  const airTarget=1.4
+  const shimmer=add('peaking',airHz,1.15,airTarget)
+  if(clickCut<0){
+   shimmer.gain.setValueAtTime(clickCut*.8,start)
+   shimmer.gain.setTargetAtTime(airTarget,start+.006,.016)
+  }
+ }
+ v.connect(head)
+}
+
+// Calibrated transient alignment [offsetSec, gainScale] for `contact.json` brush/back takes.
+// Aligns playback 5 ms before each take's true high-frequency bronze-wire rake peak (`hfPk`),
+// and normalizes +-15 dB brightness variance across takes so rapid 16th-note xx runs stay cohesive.
+const WOOD228_CONTACT_CAL={
+ back0:[.013,1.75],back1:[.051,.59],back2:[.041,1.02],back3:[.029,.92],back4:[.053,1.01],back5:[.037,.83],
+ brush0:[.021,1.55],brush1:[.015,.73],brush2:[.011,1.28],brush3:[.021,1.45],
+ brush4:[.000,1.30],brush5:[.011,.80],brush6:[.001,1.07],brush7:[.031,.80]
+}
+
+// Punchy woody-bronze damped steel-string voice for `xx` dead-note strokes & vertical slap-mutes in wood228.
+// Uses onset-aligned real `mu_*` muted guitar recordings with crisp steel-on-fret bite.
+function wood228DeadVoice(ctx,v,env,e,start,dur){
+ const s=e.s,ghost=e.fx.ghostBrush!=null?clamp(e.fx.ghostBrush,.35,1):1
+ const isSlap=!!e.fx.wood228SlapDead
+ const lp=ctx.createBiquadFilter(),warm=ctx.createBiquadFilter(),bite=ctx.createBiquadFilter()
+ lp.type='lowpass';lp.Q.value=.62
+ const hiStart=isSlap?(s>=4?5600:6800):((s>=4?3400:4400)*(.80+.20*ghost))
+ const hiEnd=isSlap?(s>=4?2200:2800):((s>=4?1350:1750)*(.82+.18*ghost))
+ lp.frequency.setValueAtTime(hiStart,start)
+ lp.frequency.setTargetAtTime(hiEnd,start+.003,isSlap?.016:.014)
+ warm.type='peaking';warm.frequency.value=s>=4?220:290;warm.Q.value=1.1;warm.gain.value=isSlap?-.8:1.8
+ bite.type='peaking';bite.frequency.value=isSlap?3250:2350;bite.Q.value=1.2;bite.gain.value=isSlap?4.6:2.6
+ bite.gain.setValueAtTime(isSlap?4.6:2.6,start)
+ bite.gain.setTargetAtTime(0,start+.003,isSlap?.016:.012)
+ v.connect(lp);lp.connect(warm);warm.connect(bite);bite.connect(env)
+ env.gain.setValueAtTime(e.gain,start+Math.min(.005,dur*.16))
+ env.gain.exponentialRampToValueAtTime(e.gain*(isSlap?.015:.022),start+dur)
+}
+
+// Vertical single-finger / flat-hand slap-struck real steel string voice (`R.H.T.` & `tapH` bass companion).
+// Unlike horizontal finger-plucking, striking vertically straight onto the fretboard drives the steel wire
+// into the nickel fret crown (+8 cent impact tension kick, bright 2.6-6 kHz bronze-on-fret clang, full
+// uncompressed sustaining string body, zero muddy cardboard thud or horizontal brush scrape).
+function wood228RightTapVoice(ctx,v,env,e,start,dur){
+ const s=e.s,vel=clamp((e.velocity||86)/92,.65,1.25)
+ const baseDetune=e.path?0:e.detune,pitchKick=8.2*vel
+ v.detune.setValueAtTime(baseDetune+pitchKick,start)
+ v.detune.setTargetAtTime(baseDetune,start+.002,.020)
+
+ let head=env
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ // Crisp vertical steel-on-fret clang + open metallic shimmer fading smoothly into natural steel sustain.
+ const clang=add('peaking',2750,1.0,4.8*vel)
+ clang.gain.setValueAtTime(4.8*vel,start)
+ clang.gain.setTargetAtTime(1.8,start+.006,.055)
+ const sheen=add('highshelf',5200,.7,2.4*vel)
+ sheen.gain.setValueAtTime(2.4*vel,start)
+ sheen.gain.setTargetAtTime(.5,start+.004,.042)
+ add('peaking',195,1.2,-2.2)
+ if(s===5&&/^b[of]_/.test(e.id)){
+  add('peaking',78,1.0,1.1)
+  add('peaking',1150,1.2,-1.6)
+ }
+ v.connect(head)
+ env.gain.setValueAtTime(e.gain,start+dur)
+}
+
+// Clean audited native string take selector (same-guitar `bass.json` on S6, non-quarantined
+// `steel.json` on S1-S5). Used for tapped-harmonic underlying string bleed (`wood228TapBody`),
+// vertical slap-struck notes (`rightTap`), and cleaning any quarantined `handTap` companion string.
+function wood228PickCleanString(s,note,open,seed,preferFirm=false){
+ if(s===5&&note>=(open?36:37)&&note<=(open?40:51)){
+  const layers=(preferFirm?[4,5,3,6]:[2,3,4,5]).filter(v=>bank[(open?'bo_':'bf_')+note+'_'+v])
+  if(layers.length){
+   const v=layers[Math.abs(seed)%layers.length]
+   return {id:(open?'bo_':'bf_')+note+'_'+v,base:note}
+  }
+ }
+ const rel=note-std[s],base=open?0:clamp(Math.round(rel),1,20)
+ const offsets=open?[0,1,2]:[base,base+1,base-1,base+2,base-2]
+ const cands=[]
+ for(const k of offsets){
+  if(k<0||k>20)continue
+  for(const l of preferFirm?[3,2,1]:[2,3,1]){
+   const id=[s,k,l].join('_')
+   if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
+   const lCost=preferFirm?(l===3?0:l===2?.25:1.2):(l===2?0:l===3?.3:1.1)
+   cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2+lCost})
+  }
+ }
+ if(!cands.length){
+  for(const k of open?[0]:[base,base+1,base-1]){
+   if(k<0||k>20)continue
+   for(const l of [3,2,1]){
+    const id=[s,k,l].join('_')
+    if(bank[id])cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2})
+   }
+  }
+ }
+ if(!cands.length)return null
+ cands.sort((a,b)=>a.cost-b.cost)
+ const top=cands.slice(0,Math.min(2,cands.length))
+ return top[Math.abs(seed)%top.length]
+}
+
+// Physical underlying steel-string resonance coupled into every tapped harmonic (`tapH`/`tapAH`).
+// When a guitarist slaps a string over a fret wire, the finger cannot isolate a zero-width
+// mathematical node: the actual open/fretted speaking length ALSO vibrates at `f0` + metallic
+// wire-on-fret overtones from t=0, damping faster than the sustaining harmonic bell while
+// fusing fret-slap impact and harmonic ring into one real acoustic steel guitar event.
+function wood228TapStringVoice(ctx,v,env,e,start,dur){
+ const s=e.fx.origS??2,isAH=e.fx.tapBodyKind==='tapAH'
+ const pitchKick=isAH?5.2:7.5
+ v.detune.setValueAtTime(e.detune+pitchKick,start)
+ v.detune.setTargetAtTime(e.detune,start+.002,.020)
+
+ let head=env
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ if(isAH){
+  // Tapped artificial harmonic (`tapAH`): shares the same vertical fretboard-slap DNA
+  // as chordal `tapH`—crisp string-on-fret rebound bite + warm fretted-string body blooming into octave AH.
+  const lp=add('lowpass',5200,.60,null)
+  lp.frequency.setValueAtTime(5200,start)
+  lp.frequency.setTargetAtTime(1750,start+.010,.085)
+  const tapBite=add('peaking',2650,1.1,3.2)
+  tapBite.gain.setValueAtTime(3.2,start)
+  tapBite.gain.setTargetAtTime(.8,start+.005,.030)
+ }else{
+  // Full-hand chordal tapped harmonic (`tapH`): crisp steel-on-fret clang
+  // + live metallic wire shimmer + real open-string `f0` chord body fusing into the harmonic bell.
+  const lp=add('lowpass',s>=4?6800:8600,.58,null)
+  lp.frequency.setValueAtTime(s>=4?6800:8600,start)
+  lp.frequency.setTargetAtTime(s>=4?2150:2950,start+.014,.165)
+  const clang=add('peaking',3100,1.0,5.2)
+  clang.gain.setValueAtTime(5.2,start)
+  clang.gain.setTargetAtTime(2.2,start+.008,.072)
+  const sheen=add('highshelf',5600,.7,2.2)
+  sheen.gain.setValueAtTime(2.2,start)
+  sheen.gain.setTargetAtTime(.4,start+.006,.048)
+  if(s>=4)add('peaking',195,1.2,-1.8)
+  if(s===5&&/^b[of]_/.test(e.id)){
+   add('peaking',80,1.0,1.2)
+   add('peaking',1150,1.2,-1.6)
+  }
+ }
+ v.connect(head)
+ const hold=Math.min(isAH?.004:.008,dur*.15)
+ env.gain.setValueAtTime(e.gain,start+hold)
+ env.gain.exponentialRampToValueAtTime(Math.max(.000001,e.gain*(isAH?.18:.30)),start+dur)
+}
+
+// Unified fingerstyle-calibrated vertical-slap, strum & `xx` muted-strum polishing for wood228:
+//   0. Restore uncompressed multi-string strum loudness (undoing legacy -6..-9 dB bus-comp cuts).
+//   0b. Unified Vertical Slap Physics across ALL four percussive-string techniques:
+//       - Tapped Harmonics (`tapH`/`tapAH`): real underlying steel-string body (`wood228TapBody`)
+//         + live steel-on-fret clang (chordal `tapH`) or warm fretted body (single-note `tapAH`).
+//       - Single-finger Vertical Slap-Struck Notes (`rightTap` / `R.H.T.`): native clean strings with
+//         vertical fret-collision rebound (`wood228RightTapVoice`), crisp wire-on-fret crack, subtle
+//         accidental harmonic shimmer, and removal of boomy cardboard `hit`/`wood`/`brush` mud.
+//       - Percussive Slap-Mute (`c.slap` + `fullStop`) & Fingerboard Slap (`boardSlap` / `atBoard`):
+//         eliminate stacked sub-400 Hz cardboard thuds, fix `atBoard` +16 dB dead-string overshoot,
+//         and deliver crisp metallic steel-wire-on-fret snare snap.
+//   1-3. Upgrade `xx` dead-note strums to onset-aligned real `mu_*`, normalize `brush`/`back`,
+//        replace synthetic `node:*` (`fx.caught`), and de-ring `fx.blocked`.
+function wood228PolishStrokes(events,p){
+ if(!isWood228(p))return events
+ const BRIGHT_SLAPS=['slap5','slap1','slap2','slap6']
+ const byBeat=new Map()
+ for(const e of events){
+  if(e.fx.model)continue
+  const k=Math.round(e.beat*1000)
+  let g=byBeat.get(k)
+  if(!g){g={deadStr:[],normStr:[],normSweep:0,fan:0,tapH:0,tapHHarms:[],handTapStr:[],tex:[],wire:[],pad:[],hand:[],slapEv:[],isUp:false,ghost:1};byBeat.set(k,g)}
+  if(e.s<6){
+   if(e.fx.dead&&!e.fx.thumb&&!e.fx.am){
+    g.deadStr.push(e)
+    if(e.fx.up)g.isUp=true
+    if(e.fx.ghostBrush!=null)g.ghost=Math.min(g.ghost,e.fx.ghostBrush)
+   }else if(e.sweep&&!e.mute&&!e.fx.am&&!e.fx.wood228Harm){
+    g.normSweep++
+    g.normStr.push(e)
+    if(e.fx.up)g.isUp=true
+   }
+   if(e.fx.fan)g.fan++
+   if(e.fx.tapH){
+    g.tapH++
+    if(e.fx.wood228Harm==='tapH'||e.fx.wood228Harm==='tapAH')g.tapHHarms.push(e)
+   }else if(e.fx.handTap&&e.fx.pitch==null&&!e.mute){
+    g.handTapStr.push(e)
+   }
+  }else if(e.fx.texture&&!e.fx.hit){
+   g.tex.push(e)
+  }else if(e.fx.wire){
+   g.wire.push(e)
+  }else if(e.fx.fingerPad){
+   g.pad.push(e)
+  }else if(e.fx.hand){
+   g.hand.push(e)
+  }else if(e.fx.slap){
+   g.slapEv.push(e)
+  }
+ }
+
+ const lastDead=[],extra=[]
+ for(const [beatKey,g] of byBeat.entries()){
+  const deadCount=g.deadStr.length
+  const hasDeadSweep=g.deadStr.some(e=>e.sweep)
+  const hasAtBoard=g.deadStr.some(e=>e.fx.atBoard)
+  const hasFullStopDead=deadCount>0&&!hasAtBoard&&g.deadStr.some(e=>e.fx.fullStop)
+  const hasFan=g.fan>0
+  const hasTapH=g.tapH>0
+  const isTapAH=g.tapHHarms.length>0&&g.tapHHarms.every(e=>e.fx.wood228Harm==='tapAH')
+  const isRightTap=!hasTapH&&g.handTapStr.length>0
+  const isUp=g.isUp
+
+  // 0. Restore natural perceived loudness on multi-string pitched strums (`sweep`):
+  //    Legacy `performance.js` + `expression()` + zero `roleDb` stack -6 to -9 dB of attenuation
+  //    on 4-6 string strums (designed for a heavy bus compressor). Without it, 5-string strums
+  //    (e.g. full 5-string chord sweeps) sat -4 to -6 dB weaker than adjacent fingerpicked notes.
+  if(g.normStr.length>=2&&!hasFan){
+   const n=g.normStr.length
+   for(const e of g.normStr){
+    const lift=n>=4?(e.s<3?2.15:1.78):n===3?(e.s<3?1.52:1.38):1.16
+    if(e.fx.voiced&&e.fx.target!=null)e.fx.target*=lift
+    else e.gain*=lift
+   }
+  }
+
+  // 0b. Real tapped-harmonic physics (`tapH` / `tapAH`): couple actual open/fretted steel-string
+  //     body (`wood228TapBody`) + vertical slap rebound on co-occurring bass strings + contextual wire/pad.
+  if(g.tapHHarms.length){
+   const tapCount=g.tapHHarms.length
+   for(const e of g.tapHHarms){
+    const origS=e.s,isOct=e.fx.wood228Harm==='tapAH'
+    const isOpen=!isOct||e.f===0
+    const baseMidi=e.midiOpen+(isOct?e.f:0)
+    const take=wood228PickCleanString(origS,baseMidi,isOpen,beatKey*13+origS*7,!isOct)
+    if(!take)continue
+    const rec=bank[take.id]
+    const rawDur=Math.max(.08,e.end-e.at)
+    const dur=Math.min(rawDur,isOct?.26:(origS>=4?.40:.32))
+    const vel=clamp(e.velocity||84,28,127)
+    const strike=.86+.14*(e.fx.strike||1)
+    const bodyTarget=isOct
+     ?(.022*Math.pow(vel/84,1.12)/Math.sqrt(Math.max(1,tapCount))*(origS===2?1.04:origS===1?.95:.86))
+     :(.039*Math.pow(vel/88,1.15)*strike/Math.sqrt(Math.max(1,tapCount))*(origS>=4?1.10:origS===3?.98:.90))
+    extra.push({
+     id:take.id,
+     beat:e.beat,
+     at:e.at,
+     end:e.at+dur,
+     s:6,
+     f:isOct?e.f:0,
+     capo:e.capo,
+     midiOpen:e.midiOpen,
+     velocity:vel,
+     delay:0,
+     detune:100*(baseMidi-take.base)-rec[3]+(Math.sin(beatKey*.017+origS)*2.2),
+     gain:bodyTarget/Math.max(.015,rec[2]),
+     fx:{
+      wood228TapBody:true,
+      origS,
+      tapBodyKind:e.fx.wood228Harm,
+      wood228Pan:(2.5-origS)*.135
+     }
+    })
+   }
+   // Co-occurring left-hand fretted `handTap` strings (e.g. fretted bass accompaniment under tap harmonics)
+   for(const e of g.handTapStr){
+    const baseMidi=e.midiOpen+e.f
+    const take=wood228PickCleanString(e.s,baseMidi,e.f===0,beatKey*17+e.s*5,!isTapAH)
+    if(take&&bank[take.id]){
+     const old=bank[e.id],rec=bank[take.id]
+     e.id=take.id;e.delay=0
+     e.detune=100*(baseMidi-take.base)-rec[3]
+     if(old)e.gain*=old[2]/Math.max(.015,rec[2])
+    }
+    if(!isTapAH){
+     // On chordal power `tapH`, give the slapped bass strings true vertical-slap rebound!
+     e.fx.wood228RightTap=true
+     e.gain*=1.26
+    }else{
+     e.fx.wood228=true
+    }
+   }
+   // Shared vertical-slap fretboard & wire impact across BOTH `tapH` and `tapAH`:
+   // Tapped artificial harmonics (`tapAH`) are still physically slapped onto the wooden fretboard
+   // and nickel fret wire—keep full tactile fretboard wood knock + crisp wire-on-fret rebound!
+   for(const w of g.wire){
+    if(w.id==='slap0'||w.id==='slap4')w.id=BRIGHT_SLAPS[Math.abs(beatKey)%BRIGHT_SLAPS.length]
+    if(isTapAH){
+     w.gain*=1.14
+     w.fx.wood228WireLp=8200
+    }else{
+     w.gain*=1.22
+     w.fx.wood228Offset=.003
+    }
+   }
+   for(const pd of g.pad){
+    pd.gain*=isTapAH?1.45:.96
+   }
+   for(const h of g.hand){
+    h.gain*=isTapAH?1.35:.78
+   }
+   // When a `tapAH` beat starts on a non-harmonic bass string (`a.fx.strike === 0` in roll.js),
+   // restore the missing subtle finger-on-fretboard & string-contact slap layer so `tapAH` shares
+   // the tactile fretboard-slap presence of `tapH` without harsh plastic wash.
+   if(isTapAH&&g.tex.length===0&&g.tapHHarms.length){
+    const ref=g.tapHHarms[0]
+    const velScale=Math.pow(clamp(ref.velocity||76,32,127)/84,1.12)
+    const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=WOOD228_CONTACT_CAL[bId]
+    if(bank[bId]&&cal){
+     extra.push({
+      id:bId,beat:ref.beat,at:ref.at,end:ref.at+.048,s:6,delay:0,detune:85+Math.sin(beatKey*.19)*40,
+      gain:.15*cal[1]*velScale,
+      fx:{texture:true,low:1500,high:7800,wood228Snap:.016,wood228Offset:cal[0]}
+     })
+    }
+    const wId='wood'+(1+(Math.abs(beatKey)%5))
+    if(bank[wId]){
+     extra.push({
+      id:wId,beat:ref.beat,at:ref.at,end:ref.at+.115,s:6,delay:0,detune:120+Math.sin(beatKey*.11)*35,
+      gain:.24*velScale,
+      fx:{texture:true,low:110,high:2400}
+     })
+    }
+   }
+  }
+
+  // 0c. Single-finger / flat-hand vertical slap-struck real notes (`c.rightTap` / `R.H.T.`):
+  //     Replace muffled cardboard thud + attack-chopped strings with native clean steel strings driven by
+  //     vertical fret-collision physics + crisp metallic wire-on-fret crack + subtle vertical-slap harmonic halo!
+  if(isRightTap){
+   const nTap=g.handTapStr.length
+   const at0=g.handTapStr[0].at,beat0=g.handTapStr[0].beat
+   let avgVel=0
+   for(const e of g.handTapStr){
+    avgVel+=clamp(e.velocity||86,32,127)
+    const baseMidi=e.midiOpen+e.f
+    const isOpen=e.f===0
+    if(!e.path){
+     const take=wood228PickCleanString(e.s,baseMidi,isOpen,beatKey*19+e.s*11,true)
+     if(take&&bank[take.id]){
+      const rec=bank[take.id]
+      e.id=take.id;e.delay=0
+      e.detune=100*(baseMidi-take.base)-rec[3]
+      const target=.092*Math.pow(clamp(e.velocity||86,32,127)/88,1.15)*(e.s>=4?1.08:1.0)/Math.sqrt(Math.max(1,nTap*.65))
+      e.gain=target/Math.max(.015,rec[2])
+     }
+    }
+    e.fx.wood228RightTap=true
+    // Whisper-subtle accidental 12th/19th fret harmonic shimmer naturally excited by vertical fretboard slap!
+    if(isOpen&&bank.rh_0_2_2){
+     const rhId='rh_'+e.s+'_2_'+(e.velocity>86?3:2),rhRec=bank[rhId]
+     if(rhRec){
+      const srcMidi=std[e.s]+12,hPitch=e.midiOpen+12
+      extra.push({
+       id:rhId,beat:e.beat,at:e.at+.006,end:Math.min(e.end,e.at+.20),s:6,f:12,capo:e.capo,midiOpen:e.midiOpen,
+       velocity:e.velocity,delay:0,detune:100*(hPitch-srcMidi)-rhRec[3],
+       gain:(.015*Math.pow(clamp(e.velocity||86,32,127)/88,1.1)/Math.sqrt(Math.max(1,nTap)))/Math.max(.03,rhRec[2]),
+       fx:{wood228Harm:'tapH',wood228Pan:(2.5-e.s)*.135}
+      })
+     }
+    }
+   }
+   avgVel/=nTap
+   const vScale=Math.pow(avgVel/88,1.15)
+   // Keep full tactile fretboard strike (`hand`/`wood` without premature wood228Snap cutoff!) + add crisp wire-on-fret crack!
+   for(const h of g.hand)h.gain*=.78
+   for(const tx of g.tex){
+    if(/^wood/.test(tx.id)){
+     tx.gain*=.72;tx.fx.low=120;tx.fx.high=3200
+    }else if(/^brush/.test(tx.id)){
+     tx.gain*=.45;tx.fx.low=1200;tx.fx.high=8600;tx.fx.wood228Snap=.014;tx.end=Math.min(tx.end,tx.at+.045)
+    }
+   }
+   // Crisp metallic steel-string-hitting-fret-wire impact ("KANG!", natural percussive envelope — no wood228Snap!)
+   const slapId=BRIGHT_SLAPS[Math.abs(beatKey*7+nTap)%BRIGHT_SLAPS.length]
+   if(bank[slapId]){
+    extra.push({
+     id:slapId,beat:beat0,at:at0,end:at0+.078,s:6,delay:0,detune:120+Math.sin(beatKey*.13)*45,
+     gain:.92*vScale*(.85+.15*Math.sqrt(nTap/3)),
+     fx:{texture:true,low:560,high:13200}
+    })
+   }
+  }
+
+  // 1. Real onset-aligned damped steel strings (`mu_{s}_{base}_{l}`) for `xx` dead-note strokes,
+  //    preserving full punchy `atBoard` (`boardSlap`) and crisp `slapDead` fret-snap!
+  for(const e of g.deadStr){
+   const s=e.s,base=clamp(e.f+(e.f?e.capo:0),0,15)
+   let l=1+((Math.floor(e.beat*19)+s*3+base)%3)
+   const prefix='mu_'+s+'_'+base+'_'
+   if(lastDead[s]===prefix+l)l=l%3+1
+   const id=prefix+l,rec=bank[id]
+   if(rec){
+    lastDead[s]=id
+    e.id=id;e.delay=0
+    e.detune=clamp((e.midiOpen+e.f-std[s]-base)*100-rec[3],-500,500)
+    e.fx.wood228Dead=true
+    if(e.fx.atBoard){
+     // `boardSlap`: crisp metallic wire-on-fret slap supporting `jointStrike` without muddying it.
+     e.fx.wood228SlapDead=true
+     const target=.036*Math.pow(clamp(e.velocity,24,127)/82,1.12)/Math.sqrt(Math.max(1,deadCount))
+     e.gain=target/Math.max(.015,rec[2])
+     e.end=Math.max(e.at+.024,Math.min(e.end,e.at+.038))
+    }else if(hasFullStopDead){
+     // `c.slap` percussive slap-mute: crisp steel-strings-smashing-fretboard bite!
+     e.fx.wood228SlapDead=true
+     const target=.052*Math.pow(clamp(e.velocity,24,127)/84,1.15)*(s>=4?1.08:.94)/Math.sqrt(Math.max(1,deadCount))
+     e.gain=target/Math.max(.015,rec[2])
+     e.end=Math.max(e.at+.026,Math.min(e.end,e.at+.044))
+    }else{
+     const ghost=e.fx.ghostBrush!=null?clamp(e.fx.ghostBrush,.35,1):1
+     const dirScale=e.fx.up?.90:1.12
+     const target=.054*Math.pow(clamp(e.velocity,24,127)/84,1.15)*ghost*dirScale*(s>=4?1.15:s===3?.95:.78)/Math.sqrt(Math.max(1,deadCount))
+     e.gain=target/Math.max(.015,rec[2])
+     const maxDur=(s>=4?.048:.038)*(e.fx.up?.80:1)*(.82+.18*ghost)
+     e.end=Math.max(e.at+.022,Math.min(e.end,e.at+maxDur))
+    }
+   }
+  }
+
+  // 1b. Balance `slapDead` (`c.slap`) & `boardSlap` (`atBoard`) percussion layers:
+  //     NEVER apply `wood228Snap` to `slap*`/`tap*`/`wood*`/`body*` (their peaks sit at 6-28 ms and
+  //     already carry natural percussive decay; wood228Snap crushed them by -7 to -12 dB before peak!).
+  if(hasFullStopDead){
+   for(const h of g.hand)h.gain*=.72
+   for(const sl of g.slapEv){
+    if(sl.id==='slap0'||sl.id==='slap4')sl.id=BRIGHT_SLAPS[Math.abs(beatKey)%BRIGHT_SLAPS.length]
+    sl.gain*=3.2
+    sl.fx.wood228SlapCrack=true
+    sl.end=Math.min(sl.end,sl.at+.085)
+   }
+   let woodSeen=0,slapBrushSeen=0
+   for(const tx of g.tex){
+    if(/^wood/.test(tx.id)){
+     tx.gain*=woodSeen===0?.65:.25
+     tx.fx.low=140;tx.fx.high=4800
+     woodSeen++
+    }else if(WOOD228_CONTACT_CAL[tx.id]){
+     const cal=WOOD228_CONTACT_CAL[tx.id]
+     tx.fx.wood228Offset=cal[0];tx.gain*=cal[1]*(slapBrushSeen===0?.62:.18)
+     tx.fx.low=950;tx.fx.high=9800;tx.fx.wood228Snap=.016
+     tx.end=Math.min(tx.end,tx.at+.048)
+     slapBrushSeen++
+    }
+   }
+  }else if(hasAtBoard){
+   // Preserve 100% of `jointStrike`'s punchy fingerboard+soundboard slap loudness (~-16 dB percussive peak)
+   // while upgrading dull `slap0/4` to bright metallic `slap5/1/2/6`.
+   for(const tx of g.tex){
+    if(/^slap/.test(tx.id)){
+     if(tx.id==='slap0'||tx.id==='slap4')tx.id=BRIGHT_SLAPS[Math.abs(beatKey)%BRIGHT_SLAPS.length]
+     tx.gain*=1.32
+    }else if(/^tap/.test(tx.id)){
+     tx.gain*=1.05
+    }else if(/^wood/.test(tx.id)){
+     tx.gain*=.95
+    }
+   }
+  }
+
+  // 2. Refine `fx.texture` friction layers while 100% preserving real strumming feel,
+  //    rasgueado fan sweep (`hasFan`), and tapped-harmonic fret-slap clack (`hasTapH`):
+  //    - Only tame brittle > 6.4-7.8 kHz plastic hiss & redundant stacked duplicates.
+  //    - Never strip duration or presence so strums keep lively sweeping motion!
+  if(!hasFullStopDead&&!hasAtBoard&&!isRightTap){
+   let brushSeen=0
+   for(const e of g.tex){
+    const cal=WOOD228_CONTACT_CAL[e.id]
+    const isSlap=/^slap/.test(e.id)
+    const isWoodTap=/^(tap|wood)/.test(e.id)
+    if(cal){
+     if(hasFan){
+      // Keep authentic 3-pass rasgueado sweep feel intact; just gently tame > 6.4 kHz hiss.
+      e.gain*=.92
+      e.fx.high=Math.min(e.fx.high,6400)
+     }else if(hasTapH){
+      // Preserve 100% percussive finger-and-string-slapping-fret impact on tapH!
+      e.gain*=.98
+      e.fx.high=Math.min(e.fx.high,9200)
+     }else if(hasDeadSweep){
+      e.fx.wood228Offset=cal[0]
+      e.gain*=cal[1]
+      if(brushSeen>=1){
+       e.gain*=.22
+      }else{
+       // Full-bodied, punchy acoustic muted-strum groove ("CHUK-ka") with crisp steel rake
+       // and natural 42-56 ms decay (removes 90 ms 12 kHz plastic wash without killing rhythm!).
+       e.gain*=isUp?.92:1.12
+       e.fx.low=isUp?420:260
+       e.fx.high=isUp?7400:7800
+       e.fx.wood228Snap=.016
+       e.end=Math.min(e.end,e.at+(isUp?.044:.056))
+      }
+     }else{
+      // Normal pitched strums: KEEP lively sweeping motion across strings (`0.72x`, full sweep duration!),
+      // only trim redundant 3rd/4th stacked duplicates and soften brittle > 6.4 kHz plastic edge.
+      if(brushSeen>=2){
+       e.gain*=.18
+      }else if(brushSeen===1){
+       e.gain*=.38
+       e.fx.high=Math.min(e.fx.high,6000)
+      }else{
+       e.gain*=.72
+       e.fx.low=Math.min(e.fx.low,520)
+       e.fx.high=Math.min(e.fx.high,6400)
+      }
+     }
+     brushSeen++
+    }else if(isSlap&&hasDeadSweep){
+     // Crisp percussive wire-on-fret clack for xx muted strums (tame > 7.4 kHz spike only)
+     e.gain*=isUp?.85:1.02
+     e.fx.low=680
+     e.fx.high=isUp?7200:7600
+     e.fx.wood228Snap=.015
+     e.end=Math.min(e.end,e.at+(isUp?.040:.048))
+    }else if(isWoodTap&&hasDeadSweep){
+     e.gain*=.94
+     e.fx.low=Math.min(e.fx.low,220)
+     e.fx.high=Math.min(e.fx.high,4400)
+    }
+   }
+  }
+ }
+
+ // 3. Replace 104 ms synthetic `node:*` (`fx.caught`) and de-ring `fx.blocked`
+ for(const e of events){
+  if(e.fx.caught&&typeof e.id==='string'&&e.id.startsWith('node:')&&bank.rh_0_3_2){
+   const parts=e.id.split(':').map(Number)
+   const s=clamp(parts[1]||0,0,5),l=clamp(parts[3]||2,1,3)
+   const rid='rh_'+s+'_3_'+l,rec=bank[rid]
+   if(rec){
+    e.id=rid;e.delay=0
+    e.detune=(p.tuning[s]+p.capo-std[s])*100-rec[3]
+    e.gain=(.013/Math.max(.03,rec[2]))*clamp(e.gain/.35,.4,1.3)
+    e.end=Math.min(e.end,e.at+.048)
+   }
+  }else if(e.fx.blocked){
+   e.gain*=.68
+   const cal=WOOD228_CONTACT_CAL[e.id]
+   if(cal){e.fx.wood228Offset=cal[0];e.gain*=cal[1]}
+   e.end=Math.min(e.end,e.at+.062)
+  }
+ }
+ if(extra.length)events.push(...extra)
+ return events
+}

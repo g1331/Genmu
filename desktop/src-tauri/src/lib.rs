@@ -1,0 +1,1198 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+use tauri::{DragDropEvent, Manager, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+
+const MAX_READ_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project files
+const MAX_WRITE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project saves
+const MAX_FILENAME_STEM_CHARS: usize = 120;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Stores the file path passed on the command line (e.g. double-clicking a
+/// `.gp` or `.genmu.json` file in Windows Explorer).
+struct LaunchState(Mutex<Option<String>>);
+
+/// Tracks canonicalized local score paths explicitly authorized by the user
+/// via CLI launch arguments, native drag-and-drop, or native OS dialogs.
+pub(crate) struct AuthorizedPaths(Mutex<HashSet<PathBuf>>);
+
+impl AuthorizedPaths {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(HashSet::new()))
+    }
+
+    /// Canonicalizes `path` and registers it if it points to an existing
+    /// regular file with an allowed score extension.
+    pub(crate) fn authorize_score_path(&self, path: &Path) -> Option<PathBuf> {
+        let canon = fs::canonicalize(path).ok()?;
+        if !canon.is_file() || !is_allowed_read_score_path(&canon) {
+            return None;
+        }
+        if let Ok(mut guard) = self.0.lock() {
+            guard.insert(canon.clone());
+        }
+        Some(canon)
+    }
+
+    pub(crate) fn contains(&self, canon_path: &Path) -> bool {
+        self.0
+            .lock()
+            .map(|guard| guard.contains(canon_path))
+            .unwrap_or(false)
+    }
+}
+
+pub(crate) fn is_allowed_read_score_path(path: &Path) -> bool {
+    let ext = match path.extension().and_then(|e| e.to_str()) {
+        Some(e) => e.to_ascii_lowercase(),
+        None => return false,
+    };
+    matches!(
+        ext.as_str(),
+        "gp" | "gp3" | "gp4" | "gp5" | "gp6" | "gp7" | "gp8" | "gpx" | "musicxml" | "xml" | "mxl" | "json"
+    )
+}
+
+pub(crate) fn is_allowed_write_score_path(path: &Path) -> bool {
+    let file_name = match path.file_name().and_then(|n| n.to_str()) {
+        Some(n) if !n.is_empty() && !n.starts_with('.') => n,
+        _ => return false,
+    };
+    let lower = file_name.to_ascii_lowercase();
+    (lower.ends_with(".genmu.json") && lower.len() > ".genmu.json".len())
+        || (lower.ends_with(".json") && lower.len() > ".json".len())
+}
+
+fn is_within_dir(canon_target: &Path, dir: &Path) -> bool {
+    match fs::canonicalize(dir) {
+        Ok(canon_dir) => canon_target != canon_dir && canon_target.starts_with(&canon_dir),
+        Err(_) => false,
+    }
+}
+
+fn resolve_write_target_path(target: &Path) -> Result<PathBuf, String> {
+    if fs::symlink_metadata(target).is_ok() {
+        let canon = fs::canonicalize(target)
+            .map_err(|e| format!("Failed to resolve target file '{}': {}", target.display(), e))?;
+        if !canon.is_file() {
+            return Err(format!(
+                "Target path is not a regular file: '{}'",
+                canon.display()
+            ));
+        }
+        return Ok(canon);
+    }
+
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| format!("Target path has no file name: '{}'", target.display()))?;
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let canon_parent = fs::canonicalize(parent).map_err(|e| {
+        format!(
+            "Failed to resolve parent directory '{}': {}",
+            parent.display(),
+            e
+        )
+    })?;
+    Ok(canon_parent.join(file_name))
+}
+
+/// Metadata for a managed `.genmu.json` score inside the local library directory.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScoreMeta {
+    pub id: String,
+    pub path: String,
+    pub file_name: String,
+    pub title: String,
+    pub bars_count: usize,
+    pub tracks_count: usize,
+    pub updated_at: u64,
+    pub size_bytes: u64,
+}
+
+/// Result returned by library save and Save As dialog commands.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    pub saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
+    pub path: String,
+    pub file_name: String,
+}
+
+/// Lightweight zero-allocation bar-count header parsed from `.genmu.json` files.
+#[derive(Debug, Deserialize)]
+struct MinimalTrackHeader {
+    #[serde(default)]
+    bars: Option<Vec<serde::de::IgnoredAny>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MinimalScoreHeader {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    bars: Option<Vec<serde::de::IgnoredAny>>,
+    #[serde(default)]
+    tracks: Option<Vec<MinimalTrackHeader>>,
+}
+
+fn extract_launch_arg<I>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    for raw in args.into_iter().skip(1) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            continue;
+        }
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn strip_score_suffix(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".genmu.json") {
+        &name[..name.len() - ".genmu.json".len()]
+    } else if lower.ends_with(".json") {
+        &name[..name.len() - ".json".len()]
+    } else {
+        name
+    }
+}
+
+/// Strictly sanitizes a score filename for the managed library directory:
+/// strips path separators, forbids `..`, replaces illegal filesystem characters,
+/// enforces `.genmu.json` suffix, and falls back to `untitled.genmu.json`.
+pub(crate) fn sanitize_library_filename(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        match ch {
+            '/' | '\\' => {}
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => cleaned.push('_'),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "");
+    }
+
+    let mut stem = strip_score_suffix(cleaned.trim())
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
+
+    while stem.contains("..") {
+        stem = stem.replace("..", "");
+    }
+    stem = stem
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .chars()
+        .take(MAX_FILENAME_STEM_CHARS)
+        .collect::<String>()
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
+
+    if stem.is_empty() {
+        stem = "untitled".to_string();
+    } else if is_windows_reserved_stem(&stem) {
+        stem = format!("_{}", stem);
+    }
+
+    format!("{}.genmu.json", stem)
+}
+
+fn write_text_atomic(target: &Path, content: &str) -> Result<(), String> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() && !parent.exists() {
+        return Err(format!(
+            "Parent directory does not exist: '{}'",
+            parent.display()
+        ));
+    }
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("genmu");
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{}.{}.{}.genmu.tmp",
+        file_name,
+        std::process::id(),
+        seq
+    ));
+
+    if let Err(e) = fs::write(&tmp_path, content.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write temporary file '{}': {}",
+            tmp_path.display(),
+            e
+        ));
+    }
+
+    match fs::rename(&tmp_path, target) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // On Windows, fs::rename can fail if destination is locked or cross-device; fall back cleanly.
+            let write_res = fs::write(target, content.as_bytes());
+            let _ = fs::remove_file(&tmp_path);
+            write_res.map_err(|e| format!("Failed to write '{}': {}", target.display(), e))
+        }
+    }
+}
+
+fn resolve_library_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Ok(doc_dir) = app.path().document_dir() {
+        let candidate = doc_dir.join("Genmu").join("Scores");
+        if fs::create_dir_all(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    let fallback = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve document or app data directory: {}", e))?
+        .join("Scores");
+    fs::create_dir_all(&fallback).map_err(|e| {
+        format!(
+            "Failed to create library directory '{}': {}",
+            fallback.display(),
+            e
+        )
+    })?;
+    Ok(fallback)
+}
+
+pub(crate) fn list_library_scores_in_dir(dir: &Path) -> Result<Vec<LibraryScoreMeta>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read library directory '{}': {}", dir.display(), e))?;
+
+    let mut items = Vec::new();
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        let file_name = match path.file_name().and_then(|n| n.to_str()) {
+            Some(n) => n.to_string(),
+            None => continue,
+        };
+        // Ignore hidden/temp files such as `.score.123.genmu.tmp`
+        if file_name.starts_with('.') {
+            continue;
+        }
+        let lower = file_name.to_ascii_lowercase();
+        if !lower.ends_with(".genmu.json") && !lower.ends_with(".json") {
+            continue;
+        }
+
+        let meta = match entry.metadata() {
+            Ok(m) if m.is_file() => m,
+            _ => continue,
+        };
+        let size_bytes = meta.len();
+        let updated_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let fallback_title = {
+            let s = strip_score_suffix(&file_name).trim();
+            if s.is_empty() {
+                file_name.clone()
+            } else {
+                s.to_string()
+            }
+        };
+
+        let (title, bars_count, tracks_count) = if size_bytes <= MAX_READ_BYTES {
+            match fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<MinimalScoreHeader>(&bytes).ok())
+            {
+                Some(header) => {
+                    let parsed_title = header
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or(fallback_title);
+                    let tracks_count = header
+                        .tracks
+                        .as_ref()
+                        .map(|t| t.len())
+                        .filter(|&n| n > 0)
+                        .unwrap_or(1);
+                    let top_bars = header.bars.as_ref().map(|b| b.len()).unwrap_or(0);
+                    let bars_count = if top_bars > 0 {
+                        top_bars
+                    } else {
+                        header
+                            .tracks
+                            .as_ref()
+                            .and_then(|t| t.first())
+                            .and_then(|tr| tr.bars.as_ref())
+                            .map(|b| b.len())
+                            .unwrap_or(0)
+                    };
+                    (parsed_title, bars_count, tracks_count)
+                }
+                None => (fallback_title, 0, 1),
+            }
+        } else {
+            (fallback_title, 0, 1)
+        };
+
+        let path_str = path.to_string_lossy().into_owned();
+        items.push(LibraryScoreMeta {
+            id: path_str.clone(),
+            path: path_str,
+            file_name,
+            title,
+            bars_count,
+            tracks_count,
+            updated_at,
+            size_bytes,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.file_name.cmp(&b.file_name))
+    });
+    Ok(items)
+}
+
+pub(crate) fn save_library_score_in_dir(
+    dir: &Path,
+    file_name: &str,
+    content: &str,
+) -> Result<SaveResult, String> {
+    if (content.len() as u64) > MAX_WRITE_BYTES {
+        return Err(format!(
+            "Score content exceeds the {} MB size limit.",
+            MAX_WRITE_BYTES / (1024 * 1024)
+        ));
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create library directory '{}': {}", dir.display(), e))?;
+    let safe_name = sanitize_library_filename(file_name);
+    if safe_name.contains('/') || safe_name.contains('\\') || safe_name.contains("..") {
+        return Err("Invalid sanitized filename.".into());
+    }
+    let target = dir.join(&safe_name);
+    if target.parent() != Some(dir) {
+        return Err("Target path escapes library directory.".into());
+    }
+
+    write_text_atomic(&target, content)?;
+    Ok(SaveResult {
+        saved: true,
+        cancelled: None,
+        path: target.to_string_lossy().into_owned(),
+        file_name: safe_name,
+    })
+}
+
+pub(crate) fn delete_library_score_in_dir(library_dir: &Path, path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Target file path is empty.".into());
+    }
+    let canon_dir = fs::canonicalize(library_dir).map_err(|e| {
+        format!(
+            "Failed to canonicalize library directory '{}': {}",
+            library_dir.display(),
+            e
+        )
+    })?;
+    let canon_target = fs::canonicalize(Path::new(trimmed))
+        .map_err(|e| format!("Failed to resolve target file '{}': {}", trimmed, e))?;
+
+    if canon_target == canon_dir || !canon_target.starts_with(&canon_dir) {
+        return Err("Refused to delete file outside the Genmu library directory.".into());
+    }
+    if !canon_target.is_file() {
+        return Err("Target path is not a regular file.".into());
+    }
+
+    fs::remove_file(&canon_target)
+        .map_err(|e| format!("Failed to delete '{}': {}", canon_target.display(), e))
+}
+
+pub(crate) fn read_local_file_b64_checked(
+    library_dir: &Path,
+    auth: &AuthorizedPaths,
+    path: &str,
+) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty.".into());
+    }
+    let canon_target = fs::canonicalize(Path::new(trimmed))
+        .map_err(|e| format!("Failed to resolve '{}': {}", trimmed, e))?;
+    if !is_allowed_read_score_path(&canon_target) {
+        return Err(format!(
+            "Refused to read '{}': unsupported score file extension.",
+            canon_target.display()
+        ));
+    }
+    if !is_within_dir(&canon_target, library_dir) && !auth.contains(&canon_target) {
+        return Err(format!(
+            "Refused to read unauthorized local file outside the Genmu library: '{}'",
+            canon_target.display()
+        ));
+    }
+    let meta = fs::metadata(&canon_target)
+        .map_err(|e| format!("Failed to inspect '{}': {}", canon_target.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "Path is not a regular file: '{}'",
+            canon_target.display()
+        ));
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "File '{}' exceeds the {} MB size limit.",
+            canon_target.display(),
+            MAX_READ_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = fs::read(&canon_target)
+        .map_err(|e| format!("Failed to read '{}': {}", canon_target.display(), e))?;
+    Ok(encode_base64(&bytes))
+}
+
+pub(crate) fn write_local_file_text_checked(
+    library_dir: &Path,
+    auth: &AuthorizedPaths,
+    path: &str,
+    content: &str,
+) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Target file path is empty.".into());
+    }
+    if (content.len() as u64) > MAX_WRITE_BYTES {
+        return Err(format!(
+            "Score content exceeds the {} MB size limit.",
+            MAX_WRITE_BYTES / (1024 * 1024)
+        ));
+    }
+    let canon_target = resolve_write_target_path(Path::new(trimmed))?;
+    if !is_allowed_write_score_path(&canon_target) {
+        return Err(format!(
+            "Refused to write '{}': only .genmu.json and .json score files are allowed.",
+            canon_target.display()
+        ));
+    }
+    if !is_within_dir(&canon_target, library_dir) && !auth.contains(&canon_target) {
+        return Err(format!(
+            "Refused to write unauthorized local file outside the Genmu library: '{}'",
+            canon_target.display()
+        ));
+    }
+    write_text_atomic(&canon_target, content)
+}
+
+/// Returns the CLI file argument captured when the app was launched, if any.
+#[tauri::command]
+fn get_launch_file(state: tauri::State<'_, LaunchState>) -> Option<String> {
+    state.0.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Reads an authorized or library-managed local score file as a standard Base64
+/// string so the web frontend can feed it into alphaTab or the Genmu JSON validator.
+#[tauri::command]
+fn read_local_file_b64(
+    app: tauri::AppHandle,
+    auth: tauri::State<'_, AuthorizedPaths>,
+    path: String,
+) -> Result<String, String> {
+    let dir = resolve_library_dir(&app)?;
+    read_local_file_b64_checked(&dir, &auth, &path)
+}
+
+/// Writes UTF-8 `.genmu.json` / `.json` text atomically in place for files
+/// inside the managed library or explicitly authorized by the user.
+#[tauri::command]
+fn write_local_file_text(
+    app: tauri::AppHandle,
+    auth: tauri::State<'_, AuthorizedPaths>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    let dir = resolve_library_dir(&app)?;
+    write_local_file_text_checked(&dir, &auth, &path, &content)
+}
+
+/// Resolves `<DocumentDir>/Genmu/Scores` (fallback `<AppDataDir>/Scores`),
+/// creates it if missing, and returns the directory path string.
+#[tauri::command]
+fn get_library_dir(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = resolve_library_dir(&app)?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Scans `.genmu.json` and `.json` files inside the managed library directory,
+/// returning metadata sorted newest-first.
+#[tauri::command]
+fn list_library_scores(app: tauri::AppHandle) -> Result<Vec<LibraryScoreMeta>, String> {
+    let dir = resolve_library_dir(&app)?;
+    list_library_scores_in_dir(&dir)
+}
+
+/// Sanitizes `file_name` strictly and writes `content` atomically into the
+/// managed library directory.
+#[tauri::command]
+fn save_library_score(
+    app: tauri::AppHandle,
+    file_name: String,
+    content: String,
+) -> Result<SaveResult, String> {
+    let dir = resolve_library_dir(&app)?;
+    save_library_score_in_dir(&dir, &file_name, &content)
+}
+
+/// Deletes a score file strictly inside the managed library directory after
+/// canonicalizing both the library root and target path.
+#[tauri::command]
+fn delete_library_score(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let dir = resolve_library_dir(&app)?;
+    delete_library_score_in_dir(&dir, &path)
+}
+
+/// Opens the managed library directory in the OS file manager without shell injection.
+#[tauri::command]
+fn open_library_dir(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = resolve_library_dir(&app)?;
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = Command::new("explorer").arg(&dir).spawn();
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = Command::new("open").arg(&dir).spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawn_res = Command::new("xdg-open").arg(&dir).spawn();
+
+    spawn_res
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open library directory '{}': {}", dir.display(), e))
+}
+
+/// Opens a native OS Save As dialog filtered for `.genmu.json` and atomically
+/// writes `content` to the chosen path, registering it in `AuthorizedPaths`.
+#[tauri::command]
+async fn save_score_as_dialog(
+    app: tauri::AppHandle,
+    default_name: String,
+    content: String,
+) -> Result<SaveResult, String> {
+    if (content.len() as u64) > MAX_WRITE_BYTES {
+        return Err(format!(
+            "Score content exceeds the {} MB size limit.",
+            MAX_WRITE_BYTES / (1024 * 1024)
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_default = sanitize_library_filename(&default_name);
+        let mut builder = app
+            .dialog()
+            .file()
+            .set_file_name(&safe_default)
+            .add_filter("Genmu Studio Score", &["genmu.json", "json"]);
+
+        if let Ok(lib_dir) = resolve_library_dir(&app) {
+            builder = builder.set_directory(&lib_dir);
+        }
+
+        match builder.blocking_save_file() {
+            None => Ok(SaveResult {
+                saved: false,
+                cancelled: Some(true),
+                path: String::new(),
+                file_name: String::new(),
+            }),
+            Some(file_path) => {
+                let target = file_path.into_path().map_err(|e| {
+                    format!("Selected path is not a local filesystem path: {}", e)
+                })?;
+                if !is_allowed_write_score_path(&target) {
+                    return Err(
+                        "Only .genmu.json or .json score files can be saved via Save As.".into(),
+                    );
+                }
+                write_text_atomic(&target, &content)?;
+                if let Some(auth) = app.try_state::<AuthorizedPaths>() {
+                    auth.authorize_score_path(&target);
+                }
+                let file_name = target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("untitled.genmu.json")
+                    .to_string();
+                Ok(SaveResult {
+                    saved: true,
+                    cancelled: Some(false),
+                    path: target.to_string_lossy().into_owned(),
+                    file_name,
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Save As dialog task failed: {}", e))?
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let launch_file = extract_launch_arg(std::env::args());
+    let authorized = AuthorizedPaths::new();
+    if let Some(ref raw) = launch_file {
+        authorized.authorize_score_path(Path::new(raw));
+    }
+
+    tauri::Builder::default()
+        .manage(LaunchState(Mutex::new(launch_file)))
+        .manage(authorized)
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+                if let Some(auth) = window.try_state::<AuthorizedPaths>() {
+                    for p in paths {
+                        auth.authorize_score_path(p);
+                    }
+                }
+            }
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            get_launch_file,
+            read_local_file_b64,
+            write_local_file_text,
+            get_library_dir,
+            list_library_scores,
+            save_library_score,
+            delete_library_score,
+            open_library_dir,
+            save_score_as_dialog
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Genmu desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        delete_library_score_in_dir, encode_base64, extract_launch_arg,
+        is_allowed_read_score_path, is_allowed_write_score_path, list_library_scores_in_dir,
+        read_local_file_b64_checked, sanitize_library_filename, save_library_score_in_dir,
+        write_local_file_text_checked, write_text_atomic, AuthorizedPaths, MAX_WRITE_BYTES,
+    };
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let id = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "genmu_storage_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test temp dir");
+        dir
+    }
+
+    #[test]
+    fn base64_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn launch_arg_skips_binary_and_flags() {
+        let args = vec![
+            "genmu-desktop.exe".to_string(),
+            "--devtools".to_string(),
+            r"C:\Scores\Example.gp".to_string(),
+        ];
+        assert_eq!(
+            extract_launch_arg(args),
+            Some(r"C:\Scores\Example.gp".to_string())
+        );
+        assert_eq!(extract_launch_arg(vec!["genmu-desktop.exe".to_string()]), None);
+    }
+
+    #[test]
+    fn sanitize_filename_strips_separators_traversal_and_enforces_suffix() {
+        assert_eq!(
+            sanitize_library_filename("Twilight Breeze"),
+            "Twilight Breeze.genmu.json"
+        );
+        assert_eq!(
+            sanitize_library_filename("暮色里的风"),
+            "暮色里的风.genmu.json"
+        );
+        assert_eq!(
+            sanitize_library_filename("Demo.genmu.json"),
+            "Demo.genmu.json"
+        );
+        assert_eq!(
+            sanitize_library_filename("Demo.JSON"),
+            "Demo.genmu.json"
+        );
+        assert_eq!(
+            sanitize_library_filename("Song.GENMU.JSON"),
+            "Song.genmu.json"
+        );
+
+        let traversal = sanitize_library_filename("../../etc/passwd");
+        assert!(!traversal.contains('/'));
+        assert!(!traversal.contains('\\'));
+        assert!(!traversal.contains(".."));
+        assert!(traversal.ends_with(".genmu.json"));
+
+        let win_traversal = sanitize_library_filename(r"..\..\secret\file.genmu.json");
+        assert!(!win_traversal.contains('/'));
+        assert!(!win_traversal.contains('\\'));
+        assert!(!win_traversal.contains(".."));
+        assert!(win_traversal.ends_with(".genmu.json"));
+
+        assert_eq!(sanitize_library_filename(".."), "untitled.genmu.json");
+        assert_eq!(sanitize_library_filename("...."), "untitled.genmu.json");
+        assert_eq!(sanitize_library_filename("///\\\\\\"), "untitled.genmu.json");
+        assert_eq!(sanitize_library_filename("   "), "untitled.genmu.json");
+        assert_eq!(sanitize_library_filename(""), "untitled.genmu.json");
+
+        let illegal = sanitize_library_filename(r#"A:B*C?D<E>F|G"H"#);
+        assert_eq!(illegal, "A_B_C_D_E_F_G_H.genmu.json");
+
+        assert_eq!(sanitize_library_filename("CON"), "_CON.genmu.json");
+        assert_eq!(sanitize_library_filename("nul.genmu.json"), "_nul.genmu.json");
+    }
+
+    #[test]
+    fn save_and_list_library_scores_roundtrip_and_sort_newest_first() {
+        let dir = make_temp_dir("save_list");
+        let older_json = r#"{"format":"genmu2","title":"Older Song","bars":[{},{},{}],"tracks":[{"bars":[{},{},{}]}]}"#;
+        let newer_json = r#"{"format":"genmu2","title":"晨光 Duo","bars":[{},{},{},{},{}],"tracks":[{"bars":[{}]},{"bars":[{}]},{"bars":[{}]}]}"#;
+
+        let res1 = save_library_score_in_dir(&dir, "older.genmu.json", older_json).expect("save older");
+        assert!(res1.saved);
+        assert_eq!(res1.file_name, "older.genmu.json");
+
+        // Ensure distinct filesystem mtime across coarse Windows timers
+        thread::sleep(Duration::from_millis(25));
+
+        let res2 = save_library_score_in_dir(&dir, "晨光 Duo", newer_json).expect("save newer");
+        assert!(res2.saved);
+        assert_eq!(res2.file_name, "晨光 Duo.genmu.json");
+
+        // Add a malformed JSON file (must not abort listing), an unrelated .txt file, and a hidden .tmp file
+        fs::write(dir.join("broken.json"), b"{ not valid json").expect("write broken");
+        fs::write(dir.join("notes.txt"), b"ignore me").expect("write txt");
+        fs::write(dir.join(".orphan.genmu.tmp"), b"{}").expect("write tmp");
+
+        let list = list_library_scores_in_dir(&dir).expect("list scores");
+        assert_eq!(list.len(), 3);
+
+        // Verify metadata parsing for valid scores and graceful fallback for broken JSON
+        let duo = list.iter().find(|s| s.file_name == "晨光 Duo.genmu.json").expect("find duo");
+        assert_eq!(duo.title, "晨光 Duo");
+        assert_eq!(duo.bars_count, 5);
+        assert_eq!(duo.tracks_count, 3);
+        assert_eq!(duo.size_bytes, newer_json.len() as u64);
+        assert_eq!(duo.id, duo.path);
+        assert!(duo.updated_at > 0);
+
+        let older = list.iter().find(|s| s.file_name == "older.genmu.json").expect("find older");
+        assert_eq!(older.title, "Older Song");
+        assert_eq!(older.bars_count, 3);
+        assert_eq!(older.tracks_count, 1);
+
+        let broken = list.iter().find(|s| s.file_name == "broken.json").expect("find broken");
+        assert_eq!(broken.title, "broken");
+        assert_eq!(broken.bars_count, 0);
+        assert_eq!(broken.tracks_count, 1);
+
+        // Newest-first ordering check: older must come after duo
+        let idx_duo = list.iter().position(|s| s.file_name == "晨光 Duo.genmu.json").unwrap();
+        let idx_older = list.iter().position(|s| s.file_name == "older.genmu.json").unwrap();
+        assert!(idx_duo < idx_older);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_library_score_enforces_strict_sandbox_boundary() {
+        let root = make_temp_dir("delete_sandbox");
+        let lib_dir = root.join("Scores");
+        fs::create_dir_all(&lib_dir).expect("create Scores dir");
+
+        let outside = root.join("outside.genmu.json");
+        fs::write(&outside, b"{}").expect("write outside");
+
+        let saved = save_library_score_in_dir(&lib_dir, "inside.genmu.json", r#"{"title":"Inside"}"#)
+            .expect("save inside");
+
+        // 1. Direct outside path must be rejected
+        assert!(delete_library_score_in_dir(&lib_dir, &outside.to_string_lossy()).is_err());
+        assert!(outside.exists(), "outside file must NOT be deleted");
+
+        // 2. Relative traversal escaping library dir must be rejected
+        let traversal = lib_dir.join("..").join("outside.genmu.json");
+        assert!(delete_library_score_in_dir(&lib_dir, &traversal.to_string_lossy()).is_err());
+        assert!(outside.exists(), "outside file must NOT be deleted via traversal");
+
+        // 3. Library dir itself must be rejected
+        assert!(delete_library_score_in_dir(&lib_dir, &lib_dir.to_string_lossy()).is_err());
+        assert!(lib_dir.exists());
+
+        // 4. Valid file inside library dir succeeds
+        delete_library_score_in_dir(&lib_dir, &saved.path).expect("delete inside score");
+        assert!(!PathBuf::from(&saved.path).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_text_atomic_replaces_existing_without_leaving_temp_files() {
+        let dir = make_temp_dir("atomic_write");
+        let target = dir.join("song.genmu.json");
+
+        write_text_atomic(&target, r#"{"title":"v1"}"#).expect("write v1");
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"title":"v1"}"#);
+
+        write_text_atomic(&target, r#"{"title":"v2 · 弦木"}"#).expect("write v2");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            r#"{"title":"v2 · 弦木"}"#
+        );
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".genmu.tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no .genmu.tmp files should remain");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn score_extension_whitelists_reject_non_score_files() {
+        for ok_read in [
+            "song.gp",
+            "song.gp3",
+            "song.gp4",
+            "song.gp5",
+            "song.gp6",
+            "song.gp7",
+            "song.gp8",
+            "song.gpx",
+            "song.GP5",
+            "song.musicxml",
+            "song.xml",
+            "song.mxl",
+            "song.json",
+            "song.genmu.json",
+        ] {
+            assert!(
+                is_allowed_read_score_path(std::path::Path::new(ok_read)),
+                "expected read allow for {}",
+                ok_read
+            );
+        }
+        for bad_read in [
+            "id_rsa",
+            ".env",
+            ".json",
+            "secret.txt",
+            "script.ps1",
+            "app.exe",
+            "config.toml",
+            "bashrc",
+        ] {
+            assert!(
+                !is_allowed_read_score_path(std::path::Path::new(bad_read)),
+                "expected read reject for {}",
+                bad_read
+            );
+        }
+
+        assert!(is_allowed_write_score_path(std::path::Path::new("song.genmu.json")));
+        assert!(is_allowed_write_score_path(std::path::Path::new("song.json")));
+        assert!(is_allowed_write_score_path(std::path::Path::new("SONG.GENMU.JSON")));
+        for bad_write in [
+            "song.gp",
+            "song.musicxml",
+            "song.txt",
+            "evil.bat",
+            ".json",
+            ".genmu.json",
+            ".hidden.json",
+        ] {
+            assert!(
+                !is_allowed_write_score_path(std::path::Path::new(bad_write)),
+                "expected write reject for {}",
+                bad_write
+            );
+        }
+    }
+
+    #[test]
+    fn read_local_file_b64_enforces_sandbox_and_extension_whitelist() {
+        let root = make_temp_dir("read_sandbox");
+        let lib_dir = root.join("Scores");
+        fs::create_dir_all(&lib_dir).expect("create Scores dir");
+        let auth = AuthorizedPaths::new();
+
+        let outside_secret = root.join("secret.txt");
+        let outside_score = root.join("outside.gp");
+        let outside_json = root.join("outside.genmu.json");
+        let lib_bad_ext = lib_dir.join("notes.txt");
+        let lib_score = lib_dir.join("inside.genmu.json");
+
+        fs::write(&outside_secret, b"TOP_SECRET").expect("write secret");
+        fs::write(&outside_score, b"PK\x03\x04gp").expect("write outside gp");
+        fs::write(&outside_json, b"{\"title\":\"Out\"}").expect("write outside json");
+        fs::write(&lib_bad_ext, b"not a score").expect("write lib txt");
+        fs::write(&lib_score, b"{\"title\":\"In\"}").expect("write lib score");
+
+        // 1. Unauthorized arbitrary path (even valid score extension) MUST fail
+        assert!(
+            read_local_file_b64_checked(&lib_dir, &auth, &outside_secret.to_string_lossy()).is_err()
+        );
+        assert!(
+            read_local_file_b64_checked(&lib_dir, &auth, &outside_score.to_string_lossy()).is_err()
+        );
+        assert!(
+            read_local_file_b64_checked(&lib_dir, &auth, &outside_json.to_string_lossy()).is_err()
+        );
+
+        // 2. Traversal escaping library dir MUST fail
+        let traversal = lib_dir.join("..").join("outside.genmu.json");
+        assert!(read_local_file_b64_checked(&lib_dir, &auth, &traversal.to_string_lossy()).is_err());
+
+        // 3. Disallowed extension inside library dir MUST fail
+        assert!(read_local_file_b64_checked(&lib_dir, &auth, &lib_bad_ext.to_string_lossy()).is_err());
+
+        // 4. Attempting to authorize non-score file MUST be ignored
+        assert!(auth.authorize_score_path(&outside_secret).is_none());
+        assert!(
+            read_local_file_b64_checked(&lib_dir, &auth, &outside_secret.to_string_lossy()).is_err()
+        );
+
+        // 5. Valid score inside library dir succeeds
+        let lib_b64 = read_local_file_b64_checked(&lib_dir, &auth, &lib_score.to_string_lossy())
+            .expect("read inside library score");
+        assert_eq!(lib_b64, encode_base64(b"{\"title\":\"In\"}"));
+
+        // 6. Explicitly authorized outside .gp score succeeds
+        assert!(auth.authorize_score_path(&outside_score).is_some());
+        let gp_b64 = read_local_file_b64_checked(&lib_dir, &auth, &outside_score.to_string_lossy())
+            .expect("read authorized gp score");
+        assert_eq!(gp_b64, encode_base64(b"PK\x03\x04gp"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_local_file_text_enforces_sandbox_extension_and_size_limit() {
+        let root = make_temp_dir("write_sandbox");
+        let lib_dir = root.join("Scores");
+        fs::create_dir_all(&lib_dir).expect("create Scores dir");
+        let auth = AuthorizedPaths::new();
+
+        let outside_script = root.join("startup.ps1");
+        let outside_json = root.join("outside.genmu.json");
+        let outside_gp = root.join("outside.gp");
+        let lib_txt = lib_dir.join("evil.txt");
+        let lib_gp = lib_dir.join("song.gp");
+        let lib_json = lib_dir.join("song.genmu.json");
+
+        fs::write(&outside_json, b"{\"title\":\"orig\"}").expect("write outside json");
+        fs::write(&outside_gp, b"orig_gp").expect("write outside gp");
+
+        // 1. Unauthorized arbitrary paths MUST be rejected without modifying disk
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &outside_script.to_string_lossy(),
+            "calc.exe"
+        )
+        .is_err());
+        assert!(!outside_script.exists());
+
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &outside_json.to_string_lossy(),
+            "{\"title\":\"pwned\"}"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&outside_json).unwrap(), "{\"title\":\"orig\"}");
+
+        // 2. Traversal escaping library dir MUST be rejected
+        let traversal = lib_dir.join("..").join("outside.genmu.json");
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &traversal.to_string_lossy(),
+            "{\"title\":\"pwned\"}"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&outside_json).unwrap(), "{\"title\":\"orig\"}");
+
+        // 3. Disallowed extensions inside library dir MUST be rejected
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &lib_txt.to_string_lossy(),
+            "hello"
+        )
+        .is_err());
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &lib_gp.to_string_lossy(),
+            "not json"
+        )
+        .is_err());
+
+        // 4. Authorized outside .gp file still CANNOT be written (write whitelist is .json/.genmu.json only)
+        assert!(auth.authorize_score_path(&outside_gp).is_some());
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &outside_gp.to_string_lossy(),
+            "corrupted"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&outside_gp).unwrap(), "orig_gp");
+
+        // 5. Library .genmu.json write succeeds
+        write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &lib_json.to_string_lossy(),
+            "{\"title\":\"saved\"}"
+        )
+        .expect("write inside library");
+        assert_eq!(fs::read_to_string(&lib_json).unwrap(), "{\"title\":\"saved\"}");
+
+        // 6. Authorized outside .genmu.json write succeeds
+        assert!(auth.authorize_score_path(&outside_json).is_some());
+        write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &outside_json.to_string_lossy(),
+            "{\"title\":\"updated\"}"
+        )
+        .expect("write authorized json");
+        assert_eq!(
+            fs::read_to_string(&outside_json).unwrap(),
+            "{\"title\":\"updated\"}"
+        );
+
+        // 7. Oversized (>50 MB) write MUST be rejected
+        let oversized = " ".repeat((MAX_WRITE_BYTES as usize) + 1);
+        assert!(write_local_file_text_checked(
+            &lib_dir,
+            &auth,
+            &lib_json.to_string_lossy(),
+            &oversized
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

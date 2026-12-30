@@ -1,0 +1,48 @@
+Physics Module & Acoustic Data Licensing Notice (`packages/physics/`)
+=====================================================================
+
+LAYERED LICENSING BOUNDARY
+--------------------------
+1. Original Source Code & Parametric Coefficients — MIT License
+   All original source files in `packages/physics/` (`*.js`, `string.cpp`,
+   `string.wasm`, `string.wasm.sha256`, and `body.json`) are licensed under the
+   repository root MIT License (`../../LICENSE`, Copyright (c) 2026 Tenko).
+
+2. Third-Party Acoustic Data Files — CC BY 4.0 (NOT LICENSED UNDER MIT)
+   The following two files in `packages/physics/` contain recordings and fitted
+   acoustic parameters derived from GuitarSet 1.1.0 and are NOT licensed under MIT.
+   They cannot be relicensed as MIT and remain strictly governed by Creative Commons
+   Attribution 4.0 International (CC BY 4.0):
+
+     - `packages/physics/radiation.json`
+       Contains 20 isolated single-note acoustic attack transient clips (`gs60_142`,
+       `gs60_153`, `gs61_2`, `gs61_60`, `gs61_66`, `gs62_0`, etc., encoded as 16-bit
+       PCM) and measured harmonic decay envelopes extracted from GuitarSet mono
+       microphone recordings.
+
+     - `packages/physics/profile.json`
+       Contains acoustic radiation and spectral decay profile parameters fitted from
+       GuitarSet mono microphone recordings (`"source": "GuitarSet/audio_mono-mic"`).
+
+---------------------------------------------------------------------
+Upstream Attribution (CC BY 4.0)
+---------------------------------------------------------------------
+- Dataset: GuitarSet 1.1.0
+- Authors: Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye, Juan P. Bello (2019)
+- Source:  https://zenodo.org/records/3371780
+- License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+           https://creativecommons.org/licenses/by/4.0/
+- Modifications:
+  Mono microphone recordings from `GuitarSet/audio_mono-mic` were note-segmented,
+  pitch-analyzed, windowed, level-calibrated, encoded as compact 16-bit PCM attack
+  clips (`radiation.json`), and parameterized into spectral/decay tables (`profile.json`).
+- No Endorsement:
+  The GuitarSet authors and licensors do not endorse Genmu (弦木) or your use of
+  these derived files.
+- Redistribution & No Relicensing:
+  Any redistribution of `radiation.json` or `profile.json` (alone or embedded inside
+  built artifacts) must retain this attribution, the CC BY 4.0 license link, the
+  modification notice, and the non-endorsement disclaimer, and may not relicense
+  these files under MIT or apply additional legal or technological restrictions.
+
+For complete project third-party notices, see `../../THIRD_PARTY_NOTICES.md`.

@@ -1,0 +1,159 @@
+// Follow the left hand in score time. A note length is not proof of a lift.
+// A written rest, explicit release and same-string replacement outrank inference.
+function resolveFingers(p,events,cuts,final){
+ const held=Array(6),groups=new Map()
+ 
+ for(let e of events)if(e.s<6){
+  if(!groups.has(e.beat))groups.set(e.beat,[])
+  groups.get(e.beat).push(e)
+ }
+ function stop(e,t,why){
+  if(!e||t>e.end+.0001)return
+  e.end=Math.max(e.at+.002,Math.min(t,e.end))
+  e.damp=why
+ }
+ function canReach(frets){
+  if(!frets.length)return true
+  let min=Math.min(...frets),max=Math.max(...frets)
+  // Count a repeated fret as a possible barré. Estimate spread along a 648 mm neck.
+  return new Set(frets).size<=4&&648*(2**(-min/12)-2**(-max/12))<=129
+ }
+ let boundaries=[...new Set([...groups.keys(),...cuts])].sort((a,b)=>a-b)
+ const rests=new Set(cuts)
+ for(let t of boundaries){
+  let chord=groups.get(t)||[],next=chord.map(e=>e.s)
+  let fingers=chord.filter(e=>e.f>0&&!e.fx.dead&&(e.fx.pitch==null||e.fx.harmonicType===2)).map(e=>e.f)
+  for(let n of held){
+   if(!n||n.end<=t-.08||next.includes(n.s))continue
+   if(chord.some(e=>e.fx.fullStop)){stop(n,t,'damp');continue}
+   if(n.s<2&&chord.some(e=>e.fx.muteHigh)){stop(n,t,'damp');continue}
+   if(rests.has(t)&&n.fx.hold!=='hold'&&!n.fx.writtenRing&&(t>=n.notatedEnd-.02||!n.fx.len)){stop(n,t,'rest');continue}
+   if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
+   if(n.fx.len&&t<n.notatedEnd-.015){if(n.f>0)fingers.push(n.f);continue}
+   if(n.f>0){
+    const reassign=n.fx.finger>0&&chord.some(e=>e.fx.finger===n.fx.finger&&e.f!==n.f)
+    if(reassign||!canReach([...fingers,n.f]))stop(n,t-.018,'lift')
+    else if(chord.length>=3&&!chord.some(e=>e.fx.thumb)&&chord.some(e=>e.fx.dead||e.sweep))stop(n,t-.014,'grip')
+    else fingers.push(n.f)
+   }
+   if(n.s>=4&&n.f>0&&chord.some(e=>e.s>=4&&!e.mute&&e.s!==n.s))stop(n,t-.007,'bass')
+  }
+  for(let e of chord){
+   let prior=held[e.s]
+   if(prior){
+    let move=e.at-prior.at
+    if(e.fx.link||e.fx.glideIn){
+     if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5)prior.end=e.at
+    }
+    if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08)prior.end=e.at
+    stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
+   }
+   let action=e.fx.hold
+   if(!e.mute&&!e.fx.slide&&!e.fx.short){
+    if(action==='lift'||action==='damp'){
+     e.end=Math.min(final,e.notatedEnd);e.damp=action
+    }else if(action==='hold'||e.fx.writtenRing)e.end=final
+    else if(p.resonate!==false&&!e.fx.strict){
+     // The hand can keep fretting across a compatible change of string.
+     if(e.f===0||(e.fx.pitch!=null&&e.fx.harmonicType!==2)||!e.fx.len)e.end=final
+     else if(e.fx.octaveNode)e.end=Math.min(final,e.notatedEnd+clamp(3.5*(e.notatedEnd-e.beat),1.34,3.1))
+     else e.end=Math.min(final,Math.max(e.ringUntil??e.notatedEnd,Math.min(e.notatedEnd+.92,e.barEnd+.26)))
+    }
+   }
+   held[e.s]=e
+  }
+ }
+ // A fretted grip displaced as a unit is stronger evidence of sliding
+ // contact than an isolated change of fret. Even two frets can span 4 cm.
+ if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){
+  const lane=[]
+  for(const t of boundaries){
+   if(rests.has(t))lane.fill(null)
+   const chord=groups.get(t)||[],movements=new Map()
+   for(const e of chord){
+    const a=lane[e.s]
+    lane[e.s]=e
+    if(!a||!a.f||!e.f||a.mute||e.mute||a.fx.strict||a.fx.short||
+       a.fx.pitch!=null||e.fx.pitch!=null||a.fx.slide||e.fx.link||e.fx.glideIn||
+       a.fx.dead||e.fx.dead||a.fx.hold&&a.fx.hold!=='auto'||a.damp==='rest'||
+       a.fx.finger&&e.fx.finger&&a.fx.finger!==e.fx.finger)continue
+    const delta=e.f-a.f
+    if(Math.abs(delta)<2||e.at-a.at>4.4)continue
+    if(!movements.has(delta))movements.set(delta,[])
+    movements.get(delta).push([a,e])
+   }
+   for(const move of movements.values()){
+    if(move.length<2)continue
+    // A still-fretted finger anchors the hand. A nearby chord change
+    // can pivot around it without dragging the bass across the winding.
+    const anchored=lane.some(n=>n&&n.beat<t&&n.f>0&&!n.mute&&!n.fx.dead&&
+     n.fx.pitch==null&&!n.fx.slide&&n.end>t+.055&&
+     move.every(([from,to])=>Math.max(Math.abs(from.f-n.f),Math.abs(to.f-n.f))<=3))
+    const pair=move.filter(([a,e])=>a.s>=2&&e.at-a.end<.055&&e.at-a.at<.85)
+     .sort(([a],[b])=>b.s-a.s)[0]
+    if(!pair)continue
+    const [a,e]=pair
+    const mm=648*Math.abs(2**(-(a.f+p.capo)/12)-2**(-(e.f+p.capo)/12))
+    const dt=Math.min(.096,.026+mm*.00085,(e.at-a.at)*.38)
+     // Open upper voices can ring through a released bass grip. Reduce
+     // sliding pressure when no upper finger needs to travel with it.
+     const freeTop=lane.slice(0,3).some(n=>n&&n.f===0&&n.end>t&&!n.mute)
+     // A short reposition under ringing open strings can be lifted clear.
+     // As travel increases there is less time to unload the fingertip.
+     const loaded=clamp((mm-30)/65,0,1)
+     // A pivot only brushes the last part of the winding on landing.
+     // Shorten distance and time together to preserve travel speed.
+     const fraction=anchored ? .65 : 1
+     if(dt>.018)a.shift={to:e.f,dt:dt*fraction,until:e.at-.005,grip:true,fraction,
+      pressure:freeTop ? .08+.6*loaded : 1.15}
+   }
+  }
+ }
+ // Prevent overlapping same-string dry sources, including a changed stroke direction.
+ let last=[]
+ for(let e of events)if(e.s<6){
+  let a=last[e.s]
+  if(a)a.tailStop=e.at
+  // A loose position change can brush a wound string. A detached lift or a
+  // hammer/pull has no sustained longitudinal contact.
+  if(a&&a.f>0&&e.f>0&&!a.mute&&!e.mute&&!a.fx.slide&&!e.fx.link&&!e.fx.glideIn&&
+   !a.fx.short&&!a.fx.strict&&(!a.fx.hold||a.fx.hold==='auto')&&
+   !a.damp?.match(/lift|rest|damp|grip|bass/)&&e.at-a.end<.035&&e.at-a.at<.85&&
+   a.fx.pitch==null&&e.fx.pitch==null&&Math.abs(e.f-a.f)>=3&&
+   !(e.fx.finger&&a.fx.finger&&e.fx.finger!==a.fx.finger)){
+    let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)
+    if(!a.shift&&dt>.014)a.shift={to:e.f,dt,until:e.at}
+  }
+  if(a&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  last[e.s]=e
+ }
+}
+
+
+// A velocity residual in MIDI units. Keep explicit per-note choices authoritative.
+function expression(c,s,order,j,beat,previous,next,fx,variation){
+ const count=order.length,top=Math.min(...order),bass=Math.max(...order)
+ const first=previous[s],age=first?Math.max(0,beat-first.beat):10
+ const changed=!first||first.f!==c.f[s],continues=next&&next.f[s]!=null&&next.f[s]!==c.f[s]
+ const goingUp=c.mode==='up',brush=goingUp||c.mode==='down'
+ let delta=0
+ if(count>=2){
+  if(s===top)delta+=(changed?5:2)+(continues?3:0)
+  else if(s===bass&&bass>=4)delta+=brush?(goingUp?-6:4):2
+  else delta-=count>=4?11:5
+  if(brush)delta+=(1-j/(count-1))*6-3
+  if(s!==top&&!changed&&continues===false)delta-=3
+ }
+ if(age<.21&&!changed)delta-=goingUp?9:4
+ if(age>.48&&s>=4&&c.f[s]===0)delta+=3
+ if(fx.link||fx.glideIn){
+  let remaining=(first?.velocity??c.v)*Math.exp(-age*(first?.mute?12:1.28))
+  let hand=fx.link==='hammer'?14:fx.link==='pull'?10:6
+  delta+=clamp(.44*remaining+hand-.41*c.v,-20,8)
+ }
+ if(fx.am)delta+=fx.dead?4:(j===0?5:-2)
+ if(c.mode==='up')delta-=4
+ return delta*variation
+}
+
+

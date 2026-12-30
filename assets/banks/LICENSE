@@ -1,0 +1,114 @@
+Audio Sample Asset Licensing Notice (`assets/banks/` and Release Soundbanks)
+============================================================================
+
+IMPORTANT — NOT LICENSED UNDER MIT
+----------------------------------
+The acoustic audio sample assets associated with `assets/banks/` — including the
+binary soundbank archives distributed via GitHub Releases (`genmu-banks-v*.tar.gz`)
+and unpacked into `assets/banks-bin/` by `npm run fetch-banks` — are NOT covered
+by the root repository's MIT License.
+
+Third-party audio recordings licensed under Creative Commons Attribution 4.0
+International (CC BY 4.0) cannot be relicensed under MIT. Each bank remains
+strictly governed by its upstream license listed below.
+
+For complete software, acoustic dataset, and trademark notices, see
+`../../THIRD_PARTY_NOTICES.md`.
+
+----------------------------------------------------------------------------
+1. CC0 1.0 Universal (Public Domain Dedication)
+   https://creativecommons.org/publicdomain/zero/1.0/
+----------------------------------------------------------------------------
+
+1.1 Meta Open Sound — Steel Acoustic Guitar
+    Banks:
+      - `steel` (active in `wood228`; 192 quarantined takes removed in v0.2.0)
+      - `bass` (active in `wood228`; includes derived Drop C2 / C#2 / D2 low-register
+        extensions `bo_36`–`bo_38` processed beyond upstream Meta Steel E2 range)
+      - `natural`, `artificial` (legacy archived banks; excluded from active v0.2.0 pack)
+    Upstream Source:
+      https://github.com/facebookincubator/Meta-open-sound
+    Modifications:
+      Sliced, pitch-calibrated, loudness-normalized, quality-audited, extended to
+      Drop C2 (`bass`), and encoded to Ogg Vorbis.
+
+1.2 Freesound Acoustic Body Percussion & String Contact
+    Banks:
+      - `body` (active in `wood228`)
+      - `contact` (active in `wood228`)
+    Upstream Sources (each verified CC0 1.0):
+      - `leaving.february` — https://freesound.org/people/leaving.february/sounds/674811/
+      - `CVLTIV8R` — https://freesound.org/people/CVLTIV8R/sounds/800563/
+      - `deadrobotmusic` — https://freesound.org/people/deadrobotmusic/sounds/570837/
+      - `shatterstars` — https://freesound.org/people/shatterstars/sounds/572480/
+    Modifications:
+      Sliced, denoised, pitch/level calibrated, filtered, and packed as 16-bit PCM.
+
+----------------------------------------------------------------------------
+2. Creative Commons Attribution 4.0 International (CC BY 4.0)
+   https://creativecommons.org/licenses/by/4.0/
+----------------------------------------------------------------------------
+
+Redistributors of these assets (including modified or packaged forms) MUST retain
+author attribution, a link to the CC BY 4.0 license, a notice of modifications,
+and the non-endorsement disclaimer, and MAY NOT relicense these recordings under
+MIT or apply legal terms or technological measures that legally restrict others
+from doing anything the CC BY 4.0 license permits.
+
+2.1 AG-PT-set (Acoustic Guitar Playing Techniques Dataset)
+    Banks:
+      - `wood228-harmonics` (active in `wood228`; 48 kHz Ogg/Opus)
+      - `microphone-and-mutes` (active `mu_*` palm-mute subset in `wood228`; Ogg Vorbis)
+      - `hammer` (active in `wood228`; Ogg Vorbis)
+      - `treble` (legacy archived bank shared with GuitarSet; excluded from active v0.2.0 pack)
+    Authors:
+      Domenico Stefani, Luca Turchet, University of Trento CIMIL (2023)
+    Upstream Source:
+      https://zenodo.org/records/10159492
+    Subsets Used:
+      - DavRos (Maton EBG-808, 2020-08-20 `soundholepick`, `naturalharmonics`,
+        `hammeron`; 2020-08-22 `palmmute`)
+      - GiaFer (Taylor 114 CE, LR Baggs Anthem, 2020-08-16 `p`/`mf`/`f`
+        1–6 string `naturalharmonics` in `wood228-harmonics`)
+    Modifications:
+      Note-segmented, hum-cleaned, pitch-calibrated, envelope-shaped, onset/bell-RMS
+      audited, MMSE-LSA denoised (`wood228-harmonics`), and transcoded to 48 kHz
+      Ogg Vorbis or 48 kHz Ogg/Opus.
+    No Endorsement:
+      The original authors and University of Trento CIMIL do not endorse Genmu (弦木)
+      or your use of these recordings.
+
+2.2 GuitarSet 1.1.0
+    Banks:
+      - `treble`, `contact227` (legacy archived banks; excluded from active v0.2.0 pack)
+      (Note: GuitarSet-derived acoustic physics data in `packages/physics/` is covered
+      separately in `../../packages/physics/LICENSE`.)
+    Authors:
+      Qingyang Xi, Rachel M. Bittner, Johan Pauwels, Xuzhou Ye, Juan P. Bello (2019)
+    Upstream Source:
+      https://zenodo.org/records/3371780
+    Modifications:
+      Single-note attacks and string-contact transients extracted from mono microphone
+      recordings, pitch-stabilized, filtered, and encoded as Ogg Vorbis or 16-bit PCM.
+    No Endorsement:
+      The GuitarSet authors do not endorse Genmu (弦木) or your use of these recordings.
+
+2.3 OpenAIR Library — Spring Lane Building Impulse Response
+    Banks:
+      - `wood228-room` (active in `wood228`; 48 kHz stereo 16-bit PCM)
+    Attribution:
+      Gavin Davies et al. / University of York, AudioLab (OpenAIR Library)
+    Upstream Source:
+      https://www.openair.hosted.york.ac.uk/ (Spring Lane Building dataset)
+    Modifications:
+      High-passed at 240 Hz, resonant room modes smoothed, reshaped to 0.66 s RT60
+      natural acoustic wood studio decay, and truncated to 0.95 s at 48 kHz stereo
+      16-bit PCM.
+    No Endorsement:
+      The original capture authors and University of York AudioLab do not endorse
+      Genmu (弦木) or your use of this impulse response.
+    Archival Verification & CC0 Replacement Note:
+      Because historical OpenAIR (`openairlib.net`) archive packages carried mixed
+      CC BY / CC BY-SA metadata on certain Spring Lane files, upstream dataset
+      metadata verification and replacement with an unambiguously CC0-licensed
+      wood-room impulse response is tracked for v0.2.x (see `../../ROADMAP.md`).
