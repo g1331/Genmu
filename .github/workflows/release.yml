@@ -138,6 +138,7 @@ jobs:
           find desktop/src-tauri/target/release/bundle \
             -maxdepth 3 -type f \
             \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
+            -not -name 'linuxdeploy*' \
             -exec cp -v {} dist/release-desktop/ \;
           ls -la dist/release-desktop/
 
