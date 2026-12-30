@@ -488,6 +488,7 @@ nav.wrap {
   justify-content: flex-start;
   text-align: left;
   flex: none;
+  transition: none;
 }
 
 .menuBar details.menu > div button:hover:not(:disabled) {

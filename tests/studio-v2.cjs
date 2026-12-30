@@ -581,9 +581,12 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
       for (const id of ['fileMenu', 'editMenu', 'scoreMenu', 'viewMenu', 'toolsMenu']) {
         const det = document.getElementById(id);
         const btns = [...det.querySelectorAll(':scope > div > button')];
-        // Disable transitions BEFORE opening <details> so prior hover fade-outs cannot be sampled mid-transition
+        // Disable transitions & cancel any frozen ::details-content hover animations before inspecting bg
         for (const btn of btns) btn.style.transition = 'none';
         det.open = true;
+        for (const btn of btns) {
+          if (btn.getAnimations) for (const anim of btn.getAnimations()) anim.cancel();
+        }
         const panelW = det.querySelector(':scope > div').getBoundingClientRect().width;
         for (const btn of btns) {
           const cs = getComputedStyle(btn);
