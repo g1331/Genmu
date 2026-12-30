@@ -576,13 +576,16 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     // First audit ALL 5 dropdown menus for uniform width, zero stray colored/gold fills, aligned text gutter, and visibility
     await page.mouse.move(1, 1);
     const menuAudit = await page.evaluate(() => {
+      document.activeElement?.blur?.();
       const flaws = [];
       for (const id of ['fileMenu', 'editMenu', 'scoreMenu', 'viewMenu', 'toolsMenu']) {
         const det = document.getElementById(id);
+        const btns = [...det.querySelectorAll(':scope > div > button')];
+        // Disable transitions BEFORE opening <details> so prior hover fade-outs cannot be sampled mid-transition
+        for (const btn of btns) btn.style.transition = 'none';
         det.open = true;
         const panelW = det.querySelector(':scope > div').getBoundingClientRect().width;
-        for (const btn of det.querySelectorAll(':scope > div > button')) {
-          btn.style.transition = 'none';
+        for (const btn of btns) {
           const cs = getComputedStyle(btn);
           const r = btn.getBoundingClientRect();
           if (cs.display === 'none') flaws.push(`${id}#${btn.id}:hidden`);
