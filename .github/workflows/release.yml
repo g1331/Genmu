@@ -74,10 +74,13 @@ jobs:
         include:
           - label: linux-x64
             os: ubuntu-22.04
-          - label: macos-arm64
-            os: macos-latest
           - label: windows-x64
             os: windows-latest
+          # macos-arm64 is temporarily deferred until the WKWebView Ogg Vorbis
+          # WASM fallback decoder lands in v0.2.x (see ROADMAP.md) and to avoid
+          # slow macOS runner queues during patch releases.
+          # - label: macos-arm64
+          #   os: macos-latest
     steps:
       - uses: actions/checkout@v4
 
