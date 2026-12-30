@@ -1,0 +1,3961 @@
+;(function(global){
+'use strict';
+
+// ============================================================================
+// Genmu 2.28 — Guitar Pro 8–Class Editor UX Engine (`window.GTPEditor`)
+// Exclusive file: apps/web/gtp-editor.js
+//
+// First-principles fingerstyle editor:
+//   1. Left collapsible symbol & technique palette (compact, high-signal,
+//      clear Chinese labels + standard marks + keyboard hints).
+//   2. Beat/range selection, multi-bar beat clipboard, chromatic transpose
+//      (0–24 frets + harmonic sync), and same-pitch string shift.
+//   3. Full muscle-memory GP8 keyboard engine (0–24 rapid entry, durations,
+//      dotted/triplet, techniques, clipboard, navigation).
+//   4. Modal editors: Time Signature, Tuning/Capo/Track, Section/Repeats/Tempo,
+//      and Visual SVG Fretboard Chord Picker (all 28 chords + audition).
+// ============================================================================
+
+const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+const STD_TUNING = [64, 59, 55, 50, 45, 40];
+
+const FALLBACK_TUNINGS = [
+ { name: '标准调弦', tuning: [64, 59, 55, 50, 45, 40] },
+ { name: 'Drop D', tuning: [64, 59, 55, 50, 45, 38] },
+ { name: 'Drop C♯', tuning: [64, 59, 54, 49, 44, 37] },
+ { name: 'Drop C', tuning: [64, 59, 55, 50, 45, 36] },
+ { name: 'DADGAD', tuning: [62, 57, 55, 50, 45, 38] },
+ { name: 'Open D', tuning: [62, 57, 54, 50, 45, 38] },
+ { name: 'Open G', tuning: [62, 59, 55, 50, 43, 38] },
+ { name: 'C G D G A D', tuning: [62, 57, 55, 50, 43, 36] },
+ { name: '降半音', tuning: [63, 58, 54, 49, 44, 39] },
+];
+
+const FALLBACK_CAPO_PRESETS = [
+ { id: 'none', name: '无变调夹', enName: 'No Capo', capos: [0, 0, 0, 0, 0, 0] },
+ { id: 'cut_dropd', name: 'Drop D 部分夹 (1–5弦 2品)', enName: 'Drop-D Cut Capo (1-5 @2)', capos: [2, 2, 2, 2, 2, 0] },
+ { id: 'spider_esus4', name: 'Esus4 蜘蛛夹 (3–5弦 2品)', enName: 'Esus4 Spider (3-5 @2)', capos: [0, 0, 2, 2, 2, 0] },
+ { id: 'spider_bass', name: '低音蜘蛛夹 (4–6弦 2品)', enName: 'Bass Spider (4-6 @2)', capos: [0, 0, 0, 2, 2, 2] },
+ { id: 'spider_treble', name: '高音蜘蛛夹 (1–3弦 2品)', enName: 'Treble Spider (1-3 @2)', capos: [2, 2, 2, 0, 0, 0] },
+ { id: 'spider_dadgad', name: 'DADGAD 蜘蛛夹 (2–4弦 2品)', enName: 'DADGAD Spider (2-4 @2)', capos: [0, 2, 2, 2, 0, 0] },
+ { id: 'spider_open_a', name: '开放和声蜘蛛夹 (2–5弦 2品)', enName: 'Open Spider (2-5 @2)', capos: [0, 2, 2, 2, 2, 0] },
+];
+
+const FALLBACK_TRACK_COLORS = ['#d97706', '#0d9488', '#2563eb', '#9333ea', '#e11d48', '#4f46e5'];
+
+const FALLBACK_SHAPES = {
+ C: 'x32010', Cmaj7: 'x32000', Cadd9: 'x32033', 'G/B': 'x20033',
+ G: '320033', G7: '320001', Am: 'x02210', Am7: 'x02010',
+ Fmaj7: 'xx3210', F: '133211', Dm: 'xx0231', Dm7: 'xx0211',
+ D: 'xx0232', Dsus4: 'xx0233', Dsus2: 'xx0230', 'D/F♯': '200232',
+ Em: '022000', Em7: '022033', E: '022100', E7: '020100',
+ A: 'x02220', A7: 'x02020', Asus2: 'x02200', B7: 'x21202',
+ Bm: 'x24432', Bm7: 'x24232', 'B♭': 'x13331', 'F♯m': '244222',
+};
+
+const DURATIONS = [3840, 1920, 960, 480, 240, 120];
+const DOTTED_LENS = [5760, 2880, 1440, 720, 360, 180];
+const TRIPLET_MAP = { 1920: 1280, 960: 640, 480: 320, 240: 160, 120: 80 };
+const TRIPLET_REV = { 1280: 1920, 640: 960, 320: 480, 160: 240, 80: 120 };
+
+const DYNAMICS = [
+ { label: 'ppp', v: 24 },
+ { label: 'pp',  v: 38 },
+ { label: 'p',   v: 52 },
+ { label: 'mp',  v: 66 },
+ { label: 'mf',  v: 80 },
+ { label: 'f',   v: 96 },
+ { label: 'ff',  v: 110 },
+ { label: 'fff', v: 122 },
+];
+
+// Natural harmonic sounding pitch offset above open+capo
+const NH_OFFSETS = { 5: 24, 7: 19, 12: 12, 19: 19, 4: 28, 9: 28, 16: 28, 3: 31 };
+const PRIMARY_NH_FRETS = [5, 7, 12, 19];
+
+const DIGIT_TIMEOUT_MS = 700;
+
+// ---- Pure Utility Helpers ----
+function uClamp(n, lo, hi){ return Math.max(lo, Math.min(hi, n)); }
+function uClone(x){ return JSON.parse(JSON.stringify(x)); }
+function uPitch(midi){ return NOTE_NAMES[((midi % 12) + 12) % 12]; }
+function uNoteOct(midi){ return uPitch(midi) + (Math.floor(midi / 12) - 1); }
+function uEsc(s){
+ return String(s ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function isEn(){ return global.GenmuI18n?.getLang?.() === 'en'; }
+
+// ---- Defensive Capo Helpers (defer to packages/score/model.js when present) ----
+function getCapoPresetsList(){
+ const src = typeof CAPO_PRESETS !== 'undefined' ? CAPO_PRESETS : global.CAPO_PRESETS;
+ return Array.isArray(src) && src.length ? src : FALLBACK_CAPO_PRESETS;
+}
+
+function normCapos(val, fallback = 0){
+ if(typeof normalizeCapos === 'function') return normalizeCapos(val, fallback);
+ if(Array.isArray(val) && val.length === 6){
+  return val.map(v => uClamp(Math.round(+v || 0), 0, 14));
+ }
+ if(typeof val === 'number' && Number.isFinite(val)){
+  return Array(6).fill(uClamp(Math.round(val), 0, 14));
+ }
+ if(fallback !== val) return normCapos(fallback, 0);
+ return [0, 0, 0, 0, 0, 0];
+}
+
+function checkUniformCapo(capos){
+ if(typeof isUniformCapo === 'function') return isUniformCapo(capos);
+ const a = normCapos(capos);
+ return a.every(v => v === a[0]);
+}
+
+function checkCaposEqual(a, b){
+ if(typeof caposEqual === 'function') return caposEqual(a, b);
+ const x = normCapos(a), y = normCapos(b);
+ return x.every((v, i) => v === y[i]);
+}
+
+function getBaseCapos(source){
+ if(typeof baseCaposOf === 'function') return baseCaposOf(source);
+ if(Array.isArray(source?.capos) && source.capos.length === 6) return normCapos(source.capos);
+ return normCapos(source?.capo || 0);
+}
+
+function getEffectiveCapoAt(source, barIdx = 0){
+ if(typeof effectiveCapoAt === 'function') return effectiveCapoAt(source, barIdx);
+ let cur = getBaseCapos(source);
+ const bars = source?.bars || [];
+ const hi = Math.min(barIdx, bars.length - 1);
+ for(let k = 0; k <= hi; k++){
+  if(bars[k]?.capo != null) cur = normCapos(bars[k].capo, cur);
+ }
+ return cur;
+}
+
+function getCapoSpec(capos){
+ if(typeof capoSpecFromArray === 'function') return capoSpecFromArray(capos);
+ const a = normCapos(capos);
+ return checkUniformCapo(a) ? a[0] : [...a];
+}
+
+function _formatStrRanges(indices){
+ if(!indices.length) return '';
+ const sorted = [...indices].sort((a, b) => a - b);
+ const out = [];
+ let start = sorted[0], prev = sorted[0];
+ for(let i = 1; i <= sorted.length; i++){
+  const cur = sorted[i];
+  if(cur === prev + 1){ prev = cur; continue; }
+  out.push(start === prev ? String(start) : `${start}–${prev}`);
+  start = prev = cur;
+ }
+ return out.join(',');
+}
+
+function fmtCapoLabel(capos, opts = {}){
+ if(typeof formatCapoLabel === 'function') return formatCapoLabel(capos, opts);
+ const a = normCapos(capos);
+ const en = !!opts.en;
+ const compact = !!opts.compact;
+ if(checkUniformCapo(a)){
+  const c = a[0];
+  if(c === 0) return opts.isMidChange ? (en ? 'Capo Off' : '撤夹') : (opts.showNone ? (en ? 'No Capo' : '无') : '');
+  return `Capo ${c}`;
+ }
+ const groups = new Map();
+ a.forEach((f, s) => {
+  if(f > 0){
+   if(!groups.has(f)) groups.set(f, []);
+   groups.get(f).push(s + 1);
+  }
+ });
+ const frets = [...groups.keys()].sort((x, y) => x - y);
+ if(frets.length === 1){
+  const f = frets[0];
+  const r = _formatStrRanges(groups.get(f));
+  if(compact) return en ? `Spider C${f} (${r.replace(/–/g, '-')})` : `蜘蛛 C${f} (${r})`;
+  return en ? `Spider Capo ${f} (str ${r.replace(/–/g, '-')})` : `蜘蛛夹 ${f}品 (${r}弦)`;
+ }
+ const minF = Math.min(...a);
+ if(minF > 0 && frets.length === 2){
+  const hiF = frets[1];
+  const r = _formatStrRanges(groups.get(hiF));
+  return en ? `C${minF} + Spider C${hiF} (${r.replace(/–/g, '-')})` : `C${minF} + 蜘蛛 C${hiF} (${r})`;
+ }
+ return frets.map(f => `C${f}(${_formatStrRanges(groups.get(f))})`).join(' + ');
+}
+
+function getShapesMap(){
+ if(typeof shapes !== 'undefined' && shapes) return shapes;
+ if(global.shapes) return global.shapes;
+ return FALLBACK_SHAPES;
+}
+
+function shapeToFrets(name){
+ const map = getShapesMap();
+ const pat = map[name];
+ if(!pat) return Array(6).fill(null);
+ return [...pat].reverse().map(ch => ch === 'x' || ch === 'X' ? null : Number(ch));
+}
+
+function getTuningPresets(){
+ const src = typeof TUNINGS !== 'undefined' ? TUNINGS : global.TUNINGS;
+ if(!src) return FALLBACK_TUNINGS;
+ if(Array.isArray(src)){
+  return src.map(item => ({
+   name: item.name || item.label || item.tuning.map(uPitch).reverse().join(' '),
+   tuning: [...(item.tuning || item.notes || STD_TUNING)],
+  }));
+ }
+ if(typeof src === 'object'){
+  return Object.entries(src).map(([name, val]) => ({
+   name,
+   tuning: Array.isArray(val) ? [...val] : [...(val.tuning || STD_TUNING)],
+  }));
+ }
+ return FALLBACK_TUNINGS;
+}
+
+function getTrackColors(){
+ const src = typeof TRACK_COLORS !== 'undefined' ? TRACK_COLORS : global.TRACK_COLORS;
+ return Array.isArray(src) && src.length ? src : FALLBACK_TRACK_COLORS;
+}
+
+function makeColumn(mode = 'pick', v = 76){
+ if(typeof column === 'function') return column(mode, v);
+ return { mode, v, f: Array(6).fill(null) };
+}
+
+function makeBar(n = 4, d = 4){
+ if(typeof bar === 'function') return bar(n, d);
+ return { n, d, len: Math.round(n * 3840 / d), cols: {}, name: '', tempo: [] };
+}
+
+function colHasPitch(c){
+ if(typeof hasPitch === 'function') return !!hasPitch(c);
+ return !!(c && Array.isArray(c.f) && c.f.some(n => n != null));
+}
+
+function colIsDeadStroke(c){
+ if(typeof isDeadStroke === 'function') return !!isDeadStroke(c);
+ return !!(c && !c.am && !c.tapH && !c.thumb && c.f.some(f => f != null) &&
+  c.f.every((f, s) => f == null || c.fx?.[s]?.dead || c.mode === 'mute'));
+}
+
+function colIsBoardStroke(c){
+ if(typeof boardStroke === 'function') return !!boardStroke(c);
+ return !!(c?.boardSlap && c.slap && colIsDeadStroke(c));
+}
+
+function colIsOctaveHarmonic(fx, open, f){
+ if(typeof octaveHarmonic === 'function') return !!octaveHarmonic(fx, open, f);
+ return !!(fx?.harmonicType === 2 && f != null && fx.pitch === open + f + 12);
+}
+
+function getBeatAt(b, x){
+ if(!b) return null;
+ if(typeof beatAt === 'function') return beatAt(b, x);
+ return b.rhythm?.find(r => r.x === x) || null;
+}
+
+function inferDenDots(len){
+ if(typeof inferredValue === 'function') return inferredValue(len);
+ const vals = [1, 2, 4, 8, 16, 32, 64, 128];
+ let best = { den: 4, dots: 0, err: Infinity };
+ for(const den of vals){
+  for(let dots = 0; dots < 3; dots++){
+   const err = Math.abs(3840 / den * (2 - 2 ** (-dots)) - len);
+   if(err < best.err) best = { den, dots, err };
+  }
+ }
+ return best;
+}
+
+function setWrittenBeat(b, x, len, rest = false, tie = false){
+ if(typeof writeBeat === 'function'){ writeBeat(b, x, len, rest, tie); return; }
+ b.rhythm = (b.rhythm || []).filter(r => r.x !== x);
+ if(len > 0){
+  const triplet = [80, 160, 320, 640, 1280].includes(len);
+  const { den, dots } = inferDenDots(triplet ? len * 1.5 : len);
+  b.rhythm.push({ x, len, den, dots, tuplet: triplet ? 3 : 0, rest: !!rest, tie: !!tie });
+ }
+ b.rhythm.sort((a, z) => a.x - z.x);
+ if(b.stops || rest){
+  b.stops = [...new Set([...(b.stops || []).filter(t => t !== x), ...(rest ? [x] : [])])].sort((a, z) => a - z);
+ }
+}
+
+function barStartTick(p, barIdx){
+ let acc = 0;
+ const bars = p?.bars || [];
+ for(let i = 0; i < barIdx && i < bars.length; i++){
+  acc += bars[i]?.len || 3840;
+ }
+ return acc;
+}
+
+function findPrevSoundingBeat(p, barIdx, x){
+ const bars = p?.bars || [];
+ for(let bi = barIdx; bi >= 0; bi--){
+  const b = bars[bi];
+  if(!b) continue;
+  const limit = bi === barIdx ? x : b.len;
+  const ticks = new Set();
+  for(const k of Object.keys(b.cols || {})){
+   const tx = Number(k);
+   if(tx < limit && colHasPitch(b.cols[tx])) ticks.add(tx);
+  }
+  for(const r of b.rhythm || []){
+   if(r.x < limit && (r.rest || r.tie)) ticks.add(r.x);
+  }
+  const sorted = [...ticks].sort((a, z) => z - a);
+  if(!sorted.length){
+   // An earlier completely empty bar acts as a whole-bar rest and stops a tie chain
+   if(bi < barIdx) return null;
+   continue;
+  }
+  for(const tx of sorted){
+   const col = b.cols?.[tx];
+   if(col && colHasPitch(col)){
+    return { barIdx: bi, x: tx, bar: b, col, absTick: barStartTick(p, bi) + tx };
+   }
+   const rb = getBeatAt(b, tx);
+   if(rb?.rest) return null;
+  }
+ }
+ return null;
+}
+
+function getActiveTrack(p){
+ if(!p) return null;
+ if(typeof activeTrackOf === 'function') return activeTrackOf(p);
+ if(Array.isArray(p.tracks) && p.tracks.length){
+  return p.tracks[uClamp(p.activeTrack || 0, 0, p.tracks.length - 1)] || p;
+ }
+ return p;
+}
+
+function syncProjectTracks(p){
+ if(!p) return;
+ if(typeof syncActiveTrack === 'function'){ syncActiveTrack(p); return; }
+ if(Array.isArray(p.tracks) && p.tracks.length){
+  const tr = p.tracks[uClamp(p.activeTrack || 0, 0, p.tracks.length - 1)];
+  if(tr){
+   tr.bars = p.bars;
+   tr.tuning = [...p.tuning];
+   tr.capo = p.capo;
+   if(Array.isArray(p.capos) && p.capos.length === 6) tr.capos = [...p.capos];
+   else delete tr.capos;
+   tr.withBody = p.withBody;
+   tr.pmBass = p.pmBass;
+   tr.hitVolume = p.hitVolume;
+  }
+  for(const other of p.tracks){
+   if(other === tr) continue;
+   while(other.bars.length < p.bars.length){
+    const ref = p.bars[other.bars.length];
+    other.bars.push(makeBar(ref.n, ref.d));
+   }
+   if(other.bars.length > p.bars.length) other.bars.length = p.bars.length;
+   for(let i = 0; i < p.bars.length; i++){
+    const src = p.bars[i], dst = other.bars[i];
+    dst.n = src.n; dst.d = src.d; dst.len = src.len;
+    dst.tempo = uClone(src.tempo || []);
+    if(src.section != null) dst.section = src.section; else delete dst.section;
+    if(src.repeatStart != null) dst.repeatStart = src.repeatStart; else delete dst.repeatStart;
+    if(src.repeatEnd != null) dst.repeatEnd = src.repeatEnd; else delete dst.repeatEnd;
+    if(src.ending != null) dst.ending = src.ending; else delete dst.ending;
+   }
+  }
+ }
+}
+
+function barStartTick(p, barIdx){
+ let t = 0;
+ for(let i = 0; i < barIdx && i < p.bars.length; i++) t += p.bars[i].len;
+ return t;
+}
+
+function getBarColumns(p, i, curPos, step){
+ const b = p.bars[i];
+ if(!b) return [0];
+ const set = new Set(Object.keys(b.cols || {}).map(Number));
+ for(const r of b.rhythm || []) if(r.x < b.len) set.add(r.x);
+ for(const hit of b.hits || []) if(hit[0] < b.len) set.add(hit[0]);
+ const st = Math.max(60, step || 480);
+ for(let x = 0; x < b.len; x += st) set.add(x);
+ if(curPos && i === curPos.i) set.add(curPos.x);
+ return [...set].filter(x => Number.isFinite(x) && x >= 0 && x < b.len).sort((a, z) => a - z);
+}
+
+function getNoteAt(p, i, x, s){
+ const b = p.bars[i];
+ const c = b?.cols?.[x];
+ if(!c || c.f[s] == null) return null;
+ return { i, x: +x, s, c, f: c.f[s], fx: c.fx?.[s] || {}, t: barStartTick(p, i) + (+x) };
+}
+
+function getNearby(p, n, dir){
+ if(!n) return null;
+ for(let i = n.i; i >= 0 && i < p.bars.length; i += dir){
+  const ticks = Object.keys(p.bars[i].cols || {}).map(Number).sort((a, z) => a - z);
+  if(dir < 0) ticks.reverse();
+  for(const x of ticks){
+   if(i === n.i && dir * (x - n.x) <= 0) continue;
+   const q = getNoteAt(p, i, x, n.s);
+   if(q) return q;
+  }
+ }
+ return null;
+}
+
+function getLinkKind(n, r){
+ if(!n || n.fx.dead) return '';
+ if(n.fx.exit) return n.fx.slide < 0 ? 'outDown' : 'outUp';
+ if(n.fx.slide) return n.fx.slideLegato ? 'slide' : 'shift';
+ if(r && !r.fx.dead && ['hammer', 'pull'].includes(r.fx.link)) return r.fx.link;
+ return '';
+}
+
+function doDropLink(n, r){
+ if(!n) return;
+ if(n.fx.slide){
+  if(!n.fx.exit && r && r.c.fx?.[r.s]) delete r.c.fx[r.s].glideIn;
+  if(n.fx.exit && n.fx.hold === 'lift') delete n.fx.hold;
+  for(const k of ['slide', 'slideLegato', 'motion', 'travelMs', 'exit']) delete n.fx[k];
+  const old = n.fx.beforeSlide;
+  if(old){
+   for(const k of ['len', 'short', 'hold', 'writtenRing']){
+    if(old[k] == null) delete n.fx[k]; else n.fx[k] = old[k];
+   }
+   delete n.fx.beforeSlide;
+  }
+ }
+ if(r && ['hammer', 'pull'].includes(r.fx.link)){
+  if(r.c.fx?.[r.s]){
+   delete r.c.fx[r.s].link;
+   delete r.c.fx[r.s].legato;
+  }
+ }
+}
+
+function doUnlinkAt(p, i, x, s){
+ const n = getNoteAt(p, i, x, s);
+ if(!n) return;
+ const left = getNearby(p, n, -1);
+ if(left && !left.fx.exit) doDropLink(left, n);
+ doDropLink(n, getNearby(p, n, 1));
+}
+
+function doClearRoll(b, x, c){
+ if(!c?.roll) return;
+ delete c.roll;
+ if(b?.annotations?.[x]){
+  b.annotations[x] = b.annotations[x].replace(/小轮扫[23]/g, '').trim();
+  if(!b.annotations[x]) delete b.annotations[x];
+ }
+}
+
+function doRemoveBeatContents(p, i, x){
+ const b = p.bars[i];
+ if(!b) return;
+ for(let s = 0; s < 6; s++) doUnlinkAt(p, i, x, s);
+ delete b.cols[x];
+ if(b.annotations) delete b.annotations[x];
+ if(b.hits) b.hits = b.hits.filter(h => h[0] !== x);
+ setWrittenBeat(b, x, 0, false);
+ if(x === 0) b.name = '';
+}
+
+function trimBarToLen(b, newLen){
+ for(const k of Object.keys(b.cols || {})){
+  if(+k >= newLen) delete b.cols[k];
+ }
+ if(b.annotations){
+  for(const k of Object.keys(b.annotations)) if(+k >= newLen) delete b.annotations[k];
+ }
+ if(b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
+ if(b.stops) b.stops = b.stops.filter(t => t < newLen);
+ if(b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
+ if(b.rhythm){
+  b.rhythm = b.rhythm.filter(r => r.x < newLen).map(r => r.x + r.len > newLen ? { ...r, len: newLen - r.x } : r);
+ }
+}
+
+function nearestDynamic(v){
+ const vel = Number.isFinite(v) ? v : 76;
+ let best = DYNAMICS[0], bestDist = Infinity;
+ for(const d of DYNAMICS){
+  const dist = Math.abs(d.v - vel);
+  if(dist < bestDist){ bestDist = dist; best = d; }
+ }
+ return best;
+}
+
+// ---- Module State ----
+let _defaultHost = null;
+let _selection = null;
+let _clipboard = null;
+let _paletteEl = null;
+let _paletteCollapsed = false;
+let _paletteButtons = new Map();
+let _digits = '';
+let _digitAt = 0;
+let _digitCell = '';
+let _lastStep = 480;
+let _styleInjected = false;
+
+// ---- Host Adapter ----
+function normalizeHost(raw){
+ const h = raw || _defaultHost || {};
+ const dom = typeof document !== 'undefined' ? document : null;
+ const byId = id => dom ? dom.getElementById(id) : null;
+
+ const adapter = {
+  _raw: h,
+  getProject(){
+   if(h.getProject) return h.getProject();
+   if(typeof project !== 'undefined') return project;
+   return global.project || null;
+  },
+  getPos(){
+   if(h.getPos) return h.getPos();
+   if(typeof pos !== 'undefined') return pos;
+   return global.pos || { i: 0, x: 0, s: 0 };
+  },
+  getStep(){
+   if(h.getStep) return h.getStep();
+   if(typeof step !== 'undefined') return step;
+   if(global.step != null) return global.step;
+   const el = byId('step');
+   return el ? (+el.value || _lastStep) : _lastStep;
+  },
+  setStep(val){
+   const v = uClamp(Math.round(val || 480), 60, 3840);
+   _lastStep = v;
+   if(h.setStep){ h.setStep(v); return; }
+   const el = byId('step');
+   if(el){
+    let opt = [...el.options].find(o => +o.value === v);
+    if(!opt){
+     const names = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符', 640: '四分三连音', 320: '八分三连音', 160: '十六分三连音' };
+     opt = new Option(names[v] || (v + ' tick'), String(v));
+     el.add(opt);
+    }
+    el.value = String(v);
+    el.dispatchEvent(new Event('change'));
+   }
+  },
+  getSelection(){
+   if(h.getSelection) return h.getSelection();
+   return _selection;
+  },
+  setSelection(sel){
+   _selection = sel ? uClone(sel) : null;
+   if(h.setSelection){ h.setSelection(_selection); }
+   else if(typeof ScoreCanvas !== 'undefined' && ScoreCanvas?.updateCursor){
+    ScoreCanvas.updateCursor(adapter.getPos(), normSelection(_selection));
+   }
+  },
+  getRegion(){
+   if(h.getRegion) return h.getRegion();
+   if(typeof region !== 'undefined') return region;
+   return global.region || null;
+  },
+  setRegion(r){
+   if(h.setRegion){ h.setRegion(r); return; }
+   if(typeof setRegion === 'function') setRegion(r);
+  },
+  getTiming(){
+   if(h.getTiming) return h.getTiming();
+   if(typeof tm !== 'undefined') return tm;
+   const p = adapter.getProject();
+   if(typeof timing === 'function' && p) return timing(p);
+   return null;
+  },
+  change(fn, editBeat = true){
+   if(h.change){
+    h.change(fn, editBeat);
+    syncPalette(adapter);
+    return;
+   }
+   if(typeof change === 'function'){
+    change(fn, editBeat);
+    syncPalette(adapter);
+    return;
+   }
+   fn();
+   adapter.redraw();
+   syncPalette(adapter);
+  },
+  put(fret){
+   if(h.put){ h.put(fret); syncPalette(adapter); return; }
+   if(typeof put === 'function'){ put(fret); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos();
+   const b = p?.bars?.[cur.i];
+   if(!b) return;
+   adapter.change(() => {
+    if(fret == null){
+     if(b.cols[cur.x]?.f[cur.s] == null) return;
+     doUnlinkAt(p, cur.i, cur.x, cur.s);
+     b.cols[cur.x].f[cur.s] = null;
+     if(b.cols[cur.x].fx) delete b.cols[cur.x].fx[cur.s];
+     if(!colHasPitch(b.cols[cur.x])) delete b.cols[cur.x];
+    }else{
+     const c = b.cols[cur.x] ??= makeColumn('pick', 76);
+     if(c.f[cur.s] != null) doUnlinkAt(p, cur.i, cur.x, cur.s);
+     c.f[cur.s] = fret;
+     if(c.fx) delete c.fx[cur.s];
+    }
+   });
+   if(fret != null) adapter.previewNote(cur.s, fret, b.cols[cur.x]);
+  },
+  selectCell(i, x, s){
+   if(h.selectCell){ h.selectCell(i, x, s); syncPalette(adapter); return; }
+   if(typeof selectCell === 'function'){ selectCell(i, x, s); syncPalette(adapter); return; }
+   const cur = adapter.getPos();
+   cur.i = i; cur.x = x; cur.s = s;
+   adapter.redraw();
+   syncPalette(adapter);
+  },
+  move(dx, ds){
+   if(h.move){ h.move(dx, ds); syncPalette(adapter); return; }
+   if(typeof move === 'function'){ move(dx, ds); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos();
+   if(!p) return;
+   const next = stepColPos(p, cur, adapter.getStep(), dx);
+   adapter.selectCell(next.i, next.x, uClamp(cur.s + ds, 0, 5));
+  },
+  audition(col, includeHit = false){
+   if(h.audition){ h.audition(col, includeHit); return; }
+   if(typeof audition === 'function') audition(col, includeHit);
+  },
+  previewNote(s, f, source){
+   if(h.previewNote){ h.previewNote(s, f, source); return; }
+   if(typeof previewNote === 'function') previewNote(s, f, source);
+  },
+  notify(msg){
+   if(h.notify){ h.notify(msg); return; }
+   if(typeof notify === 'function') notify(msg);
+  },
+  dialog(title, html, ok, action){
+   if(h.dialog){ h.dialog(title, html, ok, action); return; }
+   if(typeof dialog === 'function') dialog(title, html, ok, action);
+  },
+  redraw(){
+   if(h.redraw){ h.redraw(); return; }
+   if(typeof redraw === 'function') redraw();
+  },
+  togglePlay(){
+   if(h.togglePlay){ h.togglePlay(); return; }
+   if(typeof toggle === 'function') toggle();
+   else byId('play')?.click();
+  },
+  playSelection(){
+   if(h.playSelection){ h.playSelection(); return; }
+   const sel = normSelection(adapter.getSelection());
+   if(sel && typeof setRegion === 'function' && typeof playRegion === 'function'){
+    setRegion({ lo: sel.fromBar, hi: sel.toBar + 1 });
+    playRegion();
+    return;
+   }
+   if(typeof playRegion === 'function') playRegion();
+  },
+  undo(){
+   if(h.undo){ h.undo(); syncPalette(adapter); return; }
+   byId('undo')?.click();
+   syncPalette(adapter);
+  },
+  redo(){
+   if(h.redo){ h.redo(); syncPalette(adapter); return; }
+   byId('redo')?.click();
+   syncPalette(adapter);
+  },
+  addBar(){
+   if(h.addBar){ h.addBar(); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos();
+   if(!p) return;
+   if(p.bars.length >= 5000) return adapter.notify('最多可编辑 5000 小节。');
+   if(typeof insertMasterBar === 'function'){
+    adapter.change(() => {
+     insertMasterBar(p, cur.i + 1, false);
+     cur.i++; cur.x = 0;
+    }, false);
+    return;
+   }
+   if(typeof add === 'function'){ add(false); syncPalette(adapter); return; }
+   adapter.change(() => {
+    const b = p.bars[cur.i];
+    p.bars.splice(cur.i + 1, 0, makeBar(b?.n || 4, b?.d || 4));
+    cur.i++; cur.x = 0;
+    syncProjectTracks(p);
+   }, false);
+  },
+  copyBar(){
+   if(h.copyBar){ h.copyBar(); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos();
+   if(!p) return;
+   if(p.bars.length >= 5000) return adapter.notify('最多可编辑 5000 小节。');
+   if(typeof insertMasterBar === 'function'){
+    adapter.change(() => {
+     insertMasterBar(p, cur.i + 1, true);
+     cur.i++; cur.x = 0;
+    }, false);
+    return;
+   }
+   if(typeof add === 'function'){ add(true); syncPalette(adapter); return; }
+   adapter.change(() => {
+    const b = p.bars[cur.i];
+    p.bars.splice(cur.i + 1, 0, uClone(b));
+    cur.i++; cur.x = 0;
+    syncProjectTracks(p);
+   }, false);
+  },
+  deleteBar(){
+   if(h.deleteBar){ h.deleteBar(); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos();
+   if(!p) return;
+   if(typeof deleteMasterBar === 'function'){
+    adapter.change(() => {
+     deleteMasterBar(p, cur.i);
+     cur.i = Math.min(cur.i, p.bars.length - 1);
+     cur.x = 0;
+    }, false);
+    return;
+   }
+   adapter.change(() => {
+    p.bars.splice(cur.i, 1);
+    if(!p.bars.length) p.bars.push(makeBar());
+    cur.i = Math.min(cur.i, p.bars.length - 1);
+    cur.x = 0;
+    syncProjectTracks(p);
+   }, false);
+  },
+  toggleRest(){
+   if(h.toggleRest){ h.toggleRest(); syncPalette(adapter); return; }
+   if(typeof toggleRest === 'function'){ toggleRest(); syncPalette(adapter); return; }
+   const p = adapter.getProject(), cur = adapter.getPos(), st = adapter.getStep();
+   const b = p?.bars?.[cur.i];
+   if(!b) return;
+   const r = getBeatAt(b, cur.x);
+   const removing = !!(r?.rest && !colHasPitch(b.cols[cur.x]));
+   adapter.change(() => {
+    doRemoveBeatContents(p, cur.i, cur.x);
+    if(!removing) setWrittenBeat(b, cur.x, r?.len || st, true);
+   }, false);
+  },
+  spliceColumn(remove){
+   if(h.spliceColumn){ h.spliceColumn(remove); syncPalette(adapter); return; }
+   if(typeof spliceColumn === 'function'){ spliceColumn(remove); syncPalette(adapter); return; }
+   adapter.notify(remove ? '无法删除当前列' : '无法插入列');
+  },
+  applyTechnique(id, opts){
+   if(h.applyTechnique){
+    const res = h.applyTechnique(id, opts);
+    if(res !== false){ syncPalette(adapter); return res; }
+   }
+   return applyTechniqueInternal(adapter, id, opts);
+  },
+  openHitDialog(){
+   if(h.openHitDialog){ h.openHitDialog(); return; }
+   if(typeof strikeDialog === 'function'){ strikeDialog(); return; }
+   byId('configureHit')?.click();
+  },
+  getView(){
+   if(typeof h.getView === 'function') return h.getView();
+   if(global.ScoreCanvas?.getView) return global.ScoreCanvas.getView();
+   return { absoluteFrets: false };
+  },
+  setView(patch){
+   if(typeof h.setView === 'function'){ h.setView(patch); return; }
+   if(global.ScoreCanvas?.setView){
+    global.ScoreCanvas.setView(patch);
+    if(typeof paintNeck === 'function') paintNeck();
+    adapter.redraw();
+   }
+  },
+ };
+ return adapter;
+}
+
+function stepColPos(p, cur, step, dx){
+ let i = cur.i, x = cur.x;
+ const cols = getBarColumns(p, i, cur, step);
+ let idx = cols.indexOf(x);
+ if(idx < 0){
+  idx = cols.findIndex(v => v >= x);
+  if(idx < 0) idx = cols.length - 1;
+ }
+ idx += dx;
+ if(idx < 0 && i > 0){
+  i--;
+  x = getBarColumns(p, i, null, step).at(-1) ?? 0;
+ }else if(idx >= cols.length && i + 1 < p.bars.length){
+  i++;
+  x = 0;
+ }else{
+  x = cols[uClamp(idx, 0, cols.length - 1)] ?? x;
+ }
+ return { i, x };
+}
+
+// ============================================================================
+// 1. Scoped Styles (Low-specificity fallbacks compatible with themes.css)
+// ============================================================================
+function ensureStyles(){
+ if(_styleInjected || typeof document === 'undefined') return;
+ if(document.getElementById('gtp-editor-style')){ _styleInjected = true; return; }
+ _styleInjected = true;
+ const st = document.createElement('style');
+ st.id = 'gtp-editor-style';
+ st.textContent = `
+:where(.gtp-palette){display:flex;flex-direction:column;height:100%;min-height:0;background:var(--ui-panel,var(--paper,#1c2024));color:var(--ui-ink,var(--ink,#eef1f4));border-right:1px solid var(--ui-border,var(--line,#323840));font-size:12px;user-select:none}
+:where(.gtp-pal-head){display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-bottom:1px solid var(--ui-border,var(--line,#323840));gap:6px;flex:none}
+:where(.gtp-pal-title){font-weight:600;font-size:12px;letter-spacing:.3px;color:var(--ui-ink,var(--ink,#eef1f4));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.gtp-pal-toggle){width:24px;height:24px;padding:0;border-radius:5px;border:1px solid var(--ui-border,var(--line,#323840));background:var(--ui-elev,#252a30);color:var(--ui-dim,var(--dim,#98a3ad));display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;font-size:12px}
+:where(.gtp-pal-toggle:hover){color:var(--ui-accent,var(--gold,#ffbe6d));border-color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-pal-body){flex:1;overflow-y:auto;overflow-x:hidden;padding:6px 7px 14px;scrollbar-width:thin}
+:where(.gtp-pal-group){margin-bottom:8px}
+:where(.gtp-pal-group:last-child){margin-bottom:0}
+:where(.gtp-pal-ghead){font-size:10px;font-weight:600;color:var(--ui-dim,var(--dim,#98a3ad));padding:3px 2px 4px;letter-spacing:.5px;display:flex;align-items:center;justify-content:space-between}
+button.gtp-pal-ghead{width:100%;height:auto;min-height:22px;padding:3px 4px;margin:0;border:0;border-radius:4px;background:transparent;color:var(--ui-text-muted,var(--ui-dim,var(--dim,#98a3ad)));font-size:11px;font-weight:600;letter-spacing:.04em;display:flex;align-items:center;justify-content:space-between;gap:4px;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+button.gtp-pal-ghead:hover{background:var(--ui-hover,rgba(255,255,255,.065));color:var(--ui-text,var(--ui-ink,var(--ink,#eef1f4)))}
+.gtp-palette button.gtp-pal-ghead:active{transform:none}
+.gtp-pal-ghead .gtp-pal-gtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gtp-pal-ghead .gtp-pal-chev{font-size:10px;line-height:1;opacity:.7;flex:none;transition:opacity .12s ease,color .12s ease}
+button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--gold,#ffbe6d))}
+.gtp-pal-group.folded{gap:0}
+.gtp-pal-group.folded button.gtp-pal-ghead{color:var(--ui-text-secondary,var(--ui-dim,var(--dim,#98a3ad)));opacity:.88}
+.gtp-pal-group.folded button.gtp-pal-ghead:hover{opacity:1;color:var(--ui-text,var(--ui-ink,var(--ink,#eef1f4)))}
+.gtp-pal-group.folded .gtp-pal-grid{display:none}
+.gtp-palette.collapsed button.gtp-pal-ghead{display:none}
+.gtp-palette.collapsed .gtp-pal-group.folded .gtp-pal-grid{display:grid}
+:where(.gtp-pal-grid){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+:where(.gtp-pal-grid.cols-4){grid-template-columns:repeat(4,minmax(0,1fr))}
+:where(.gtp-pal-btn){display:flex;align-items:center;justify-content:center;gap:3px;height:27px;padding:0 4px;border-radius:5px;border:1px solid var(--ui-border,var(--line,#323840));background:var(--ui-elev,#252a30);color:var(--ui-ink,var(--ink,#eef1f4));font-size:11px;line-height:1;cursor:pointer;min-width:0;transition:background .12s,border-color .12s,color .12s;position:relative;overflow:hidden}
+:where(.gtp-pal-btn:hover){border-color:var(--ui-accent,var(--gold,#ffbe6d));color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-pal-btn.on){background:rgba(245,166,66,.18);border-color:var(--ui-accent,var(--gold,#ffbe6d));color:var(--ui-accent,var(--gold,#ffbe6d));font-weight:600}
+:where(.gtp-pal-btn.dimmed){opacity:.48}
+:where(.gtp-pal-btn .sym){font-family:var(--mono,Consolas,monospace);font-weight:700;font-size:12px;flex:none}
+:where(.gtp-pal-btn .lbl){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+:where(.gtp-pal-btn.dyn){font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:700;font-size:12px;height:25px}
+:where(.gtp-palette.collapsed){width:40px!important;min-width:40px!important}
+:where(.gtp-palette.collapsed .gtp-pal-title,:where(.gtp-palette.collapsed) .gtp-pal-ghead,:where(.gtp-palette.collapsed) .gtp-pal-btn .lbl){display:none}
+:where(.gtp-palette.collapsed .gtp-pal-head){justify-content:center;padding:7px 4px}
+:where(.gtp-palette.collapsed .gtp-pal-body){padding:4px 3px}
+:where(.gtp-palette.collapsed .gtp-pal-grid,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-4){grid-template-columns:1fr}
+:where(.gtp-palette.collapsed .gtp-pal-btn){padding:0;height:26px}
+:where(.gtp-modal){display:flex;flex-direction:column;gap:12px;margin-top:8px;font-size:13px}
+:where(.gtp-modal-sec){display:flex;flex-direction:column;gap:6px}
+:where(.gtp-modal-label){font-size:12px;font-weight:600;color:var(--ui-dim,var(--dim,#a1a6ab))}
+:where(.gtp-pills){display:flex;flex-wrap:wrap;gap:6px}
+:where(.gtp-pill){height:29px;padding:0 10px;border-radius:6px;border:1px solid var(--ui-border,var(--line,#3a4048));background:var(--ui-elev,#262b30);color:var(--ui-ink,var(--ink,#eef1f4));font:600 12px var(--mono,Consolas,monospace);cursor:pointer}
+:where(.gtp-pill.on,:where(.gtp-pill):hover){border-color:var(--ui-accent,var(--gold,#ffbe6d));color:var(--ui-accent,var(--gold,#ffbe6d));background:rgba(245,166,66,.15)}
+:where(.gtp-row){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+:where(.gtp-input){height:31px;padding:0 9px;border-radius:6px;border:1px solid var(--ui-border,var(--line,#3a4048));background:var(--ui-bg,#14171a);color:var(--ui-ink,var(--ink,#eef1f4));font:inherit}
+:where(.gtp-tune-row){display:grid;grid-template-columns:56px 1fr auto auto auto;align-items:center;gap:6px;padding:4px 8px;border-radius:6px;background:var(--ui-elev,#252a30);border:1px solid var(--ui-border,var(--line,#323840))}
+:where(.gtp-tune-note){font:700 13px var(--mono,Consolas,monospace);color:var(--ui-accent,var(--gold,#ffbe6d));text-align:center}
+:where(.gtp-swatches){display:flex;gap:7px;align-items:center}
+:where(.gtp-swatch){width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
+:where(.gtp-swatch.on){border-color:#fff;box-shadow:0 0 0 2px var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-chord-grid){display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px;max-height:340px;overflow-y:auto;padding:2px}
+:where(.gtp-chord-card){display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:104px;padding:8px 6px 6px;border-radius:6px;border:1px solid var(--ui-border,var(--line,#363c44));background:var(--ui-elev,#24292e);cursor:pointer;transition:border-color .1s ease,background-color .1s ease}
+:where(.gtp-chord-card) svg{width:68px;height:68px;flex:none}
+:where(.gtp-chord-card:hover,:where(.gtp-chord-card).on){border-color:var(--ui-accent,var(--gold,#ffbe6d));background:var(--ui-accent-soft,rgba(245,166,66,.13))}
+:where(.gtp-chord-card strong){font:700 12px var(--mono,Consolas,monospace);color:var(--ui-ink,var(--ink,#eef1f4))}
+:where(.gtp-chord-card.on strong){color:var(--ui-accent,var(--gold,#ffbe6d))}
+[data-ui-theme="light"] :where(.gtp-input){background:#fff;color:#1b2026;border-color:#cbd2db}
+[data-ui-theme="light"] :where(.gtp-pal-btn,:where(.gtp-pill),:where(.gtp-tune-row),:where(.gtp-chord-card)){background:#f5f7fa;color:#1b2026;border-color:#d2d8e0}
+[data-ui-theme="light"] :where(.gtp-pal-btn.on,:where(.gtp-pill).on,:where(.gtp-chord-card).on){background:var(--ui-accent-soft,rgba(158,76,0,.10));border-color:var(--ui-accent-border,rgba(158,76,0,.38));color:var(--ui-accent,#9e4c00)}
+[data-ui-theme="light"] button.gtp-pal-ghead{color:var(--ui-text-muted,#5e6976)}
+[data-ui-theme="light"] button.gtp-pal-ghead:hover{background:var(--ui-hover,rgba(15,23,42,.06));color:var(--ui-text,#1b2026)}
+[data-ui-theme="light"] .gtp-pal-group.folded button.gtp-pal-ghead{color:var(--ui-text-secondary,#5c6672)}
+[data-ui-theme="light"] .gtp-pal-group.folded button.gtp-pal-ghead:hover{color:var(--ui-text,#1b2026)}
+`;
+ document.head.append(st);
+}
+
+// ============================================================================
+// 2. Left Vertical GTP-Style Symbol & Technique Palette
+// ============================================================================
+const PALETTE_GROUPS = [
+ {
+  id: 'duration', title: '时值', enTitle: 'Duration', cols: 2, items: [
+   { id: 'dur:3840', sym: '𝅝', lbl: '全', tip: '全音符 (1) · -/+ 增减时值', enTip: 'Whole Note (1) · -/+ change duration' },
+   { id: 'dur:1920', sym: '𝅗𝅥', lbl: '二', tip: '二分音符 (2)', enTip: 'Half Note (2)' },
+   { id: 'dur:960',  sym: '♩', lbl: '四', tip: '四分音符 (4)', enTip: 'Quarter Note (4)' },
+   { id: 'dur:480',  sym: '♪', lbl: '八', tip: '八分音符 (8)', enTip: '8th Note (8)' },
+   { id: 'dur:240',  sym: '♬', lbl: '十六', tip: '十六分音符 (16)', enTip: '16th Note (16)' },
+   { id: 'dur:120',  sym: '𝅘𝅥𝅰', lbl: '三十二', tip: '三十二分音符 (32)', enTip: '32nd Note (32)' },
+   { id: 'dot',      sym: '·', lbl: '附点', tip: '切换附点时值 (.)', enTip: 'Toggle Dotted Duration (.)' },
+   { id: 'triplet',  sym: '3', lbl: '三连音', tip: '切换三连音 (/)', enTip: 'Toggle Triplet (/)' },
+   { id: 'rest',     sym: '𝄽', lbl: '休止', tip: '休止符 (R)', enTip: 'Rest (R)' },
+   { id: 'letRing',  sym: '⌒', lbl: '延音', tip: '自然延音 / 跨拍跨小节连音 Tie (L)', enTip: 'Let Ring / Cross-Bar Tie (L)' },
+  ],
+ },
+ {
+  id: 'dynamics', title: '力度', enTitle: 'Dynamics', cols: 4, isDyn: true, items: DYNAMICS.map(d => ({
+   id: 'dyn:' + d.v, sym: d.label, lbl: '', tip: `${d.label} · 力度 ${d.v}/127`, enTip: `${d.label} · Velocity ${d.v}/127`,
+  })),
+ },
+ {
+  id: 'lefthand', title: '左手与滑连', enTitle: 'Left Hand & Legato', cols: 2, items: [
+   { id: 'hp',          sym: 'H/P', lbl: '击勾', tip: '击弦/勾弦自动判定 (H)', enTip: 'Hammer-On / Pull-Off (H)' },
+   { id: 'slideLegato', sym: 'S',   lbl: '连滑', tip: '连滑 · 落点不重拨 (S)', enTip: 'Legato Slide · no re-pick (S)' },
+   { id: 'slideShift',  sym: 'S·',  lbl: '滑拨', tip: '滑拨 · 落点重拨 (Shift+S)', enTip: 'Shift Slide · re-pick target (Shift+S)' },
+   { id: 'slideIn',     sym: '↗',   lbl: '滑入', tip: '起音滑入', enTip: 'Slide In (Shift+Click toggles below/above)' },
+   { id: 'slideOut',    sym: '↘',   lbl: '滑出', tip: '滑出收音', enTip: 'Slide Out (Shift+Click toggles down/up)' },
+   { id: 'vibrato',     sym: '∿',   lbl: '揉弦', tip: '左手揉弦 (V)', enTip: 'Left-Hand Vibrato (V)' },
+   { id: 'dead',        sym: '×',   lbl: '制音', tip: '单弦制音 × (X)', enTip: 'Dead Note × (X)' },
+   { id: 'palmMute',    sym: 'P.M.',lbl: '闷音', tip: '掌侧有音高闷音 (P)', enTip: 'Palm Mute (P)' },
+   { id: 'buzz',        sym: 'B',   lbl: '打品', tip: '单音打品（点击开关，Shift+点击切换档位）', enTip: 'Per-Note Fret Buzz (Click toggle, Shift+Click cycle)' },
+   { id: 'clearFx',     sym: '✕',   lbl: '清技巧', tip: '清除当前音符与本列的全部技巧记号（保留音高）', enTip: 'Clear all techniques on current beat (keep pitch)' },
+  ],
+ },
+ {
+  id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 2, items: [
+   { id: 'nh',  sym: 'N.H.', lbl: '自然', tip: '自然泛音 5/7/12/19 品 (N)', enTip: 'Natural Harmonic 5/7/12/19 (N)' },
+   { id: 'ah',  sym: 'A.H.', lbl: '人工', tip: '八度人工泛音 +12 品轻触 (A)', enTip: 'Artificial Harmonic +12 touch (A)' },
+   { id: 'th',  sym: 'T.H.', lbl: '拍泛', tip: '右手拍泛音 (T)', enTip: 'Tapped Harmonic (T)' },
+   { id: 'ras', sym: 'Ras.', lbl: '轮扫', tip: '指弹小轮扫 ×2 / ×3', enTip: 'Fingerstyle Rasgueado Roll ×2 / ×3' },
+  ],
+ },
+ {
+  id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 2, items: [
+   { id: 'down',      sym: '↓',   lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
+   { id: 'up',        sym: '↑',   lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
+   { id: 'am',        sym: 'AM',  lbl: '同击', tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
+   { id: 'amDown',    sym: 'AM↓', lbl: '扫击', tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
+   { id: 'ta',        sym: 'TA',  lbl: '拇指', tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
+   { id: 'boardSlap', sym: '☒',   lbl: '板拍', tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
+   { id: 'pm',        sym: 'PM',  lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
+   { id: 'hitDialog', sym: '5×5', lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
+   { id: 'lightMute', sym: '轻×', lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
+  ],
+ },
+ {
+  id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 2, items: [
+   { id: 'bar:add',     sym: '+',  lbl: '小节', tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
+   { id: 'bar:copy',    sym: '⧉',  lbl: '复制', tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
+   { id: 'bar:delete',  sym: '−',  lbl: '删节', tip: '删除当前小节', enTip: 'Delete current bar' },
+   { id: 'bar:timeSig', sym: '4/4',lbl: '拍号', tip: '修改当前或后续小节拍号', enTip: 'Edit time signature' },
+   { id: 'bar:section', sym: '|:|',lbl: '反复', tip: '编辑段落标记、反复记号、反复跳房子与速度', enTip: 'Edit rehearsal sections, repeats, endings & tempo' },
+   { id: 'bar:tuning',  sym: '♯',  lbl: '调弦', tip: '切换特殊调弦、单弦微调、变调夹与轨色', enTip: 'Configure tuning, capo & track color' },
+   { id: 'bar:capo',    sym: 'C⇅', lbl: '换夹', tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
+   { id: 'bar:chord',   sym: '⊞',  lbl: '和弦', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
+  ],
+ },
+];
+
+const PAL_FOLDED_KEY = 'genmu_pal_folded_v1';
+const DEFAULT_FOLDED_GROUPS = ['bar'];
+const PALETTE_GROUP_IDS = new Set(PALETTE_GROUPS.map(g => g.id));
+let _foldedGroups = null;
+
+function loadFoldedGroups(){
+ if(typeof localStorage !== 'undefined'){
+  try{
+   const raw = localStorage.getItem(PAL_FOLDED_KEY);
+   if(raw != null){
+    const parsed = JSON.parse(raw);
+    if(Array.isArray(parsed)){
+     return new Set(parsed.filter(id => typeof id === 'string' && PALETTE_GROUP_IDS.has(id)));
+    }
+   }
+  }catch{}
+ }
+ return new Set(DEFAULT_FOLDED_GROUPS);
+}
+
+function saveFoldedGroups(set){
+ if(typeof localStorage === 'undefined') return;
+ try{
+  localStorage.setItem(PAL_FOLDED_KEY, JSON.stringify([...set]));
+ }catch{}
+}
+
+function getFoldedGroupSet(){
+ if(!_foldedGroups) _foldedGroups = loadFoldedGroups();
+ return _foldedGroups;
+}
+
+function applyGroupFoldDOM(sec, folded){
+ if(!sec) return;
+ sec.classList.toggle('folded', folded);
+ const gh = sec.querySelector('.gtp-pal-ghead');
+ if(gh){
+  gh.setAttribute('aria-expanded', String(!folded));
+  const en = isEn();
+  gh.title = folded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
+  const chev = gh.querySelector('.gtp-pal-chev');
+  if(chev) chev.textContent = folded ? '▸' : '▾';
+ }
+}
+
+function setGroupFolded(groupId, folded){
+ if(!PALETTE_GROUP_IDS.has(groupId)) return false;
+ const set = getFoldedGroupSet();
+ const next = !!folded;
+ if(next) set.add(groupId);
+ else set.delete(groupId);
+ saveFoldedGroups(set);
+ if(_paletteEl){
+  const sec = _paletteEl.querySelector(`.gtp-pal-group[data-group="${groupId}"]`);
+  applyGroupFoldDOM(sec, next);
+ }
+ return next;
+}
+
+function toggleGroupFolded(groupId){
+ if(!PALETTE_GROUP_IDS.has(groupId)) return false;
+ return setGroupFolded(groupId, !getFoldedGroupSet().has(groupId));
+}
+
+function getFoldedGroups(){
+ return [...getFoldedGroupSet()];
+}
+
+function mountPalette(el, rawHost){
+ if(!el) return null;
+ ensureStyles();
+ _defaultHost = rawHost || _defaultHost;
+ _paletteEl = el;
+ _paletteButtons.clear();
+ _foldedGroups = loadFoldedGroups();
+ const en = isEn();
+
+ el.classList.add('gtp-palette');
+ el.classList.toggle('collapsed', _paletteCollapsed);
+
+ const frag = document.createDocumentFragment();
+ const head = document.createElement('div');
+ head.className = 'gtp-pal-head';
+ const collapseTip = _paletteCollapsed
+  ? (en ? 'Expand palette' : '展开技巧面板')
+  : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
+ head.innerHTML = `<span class="gtp-pal-title">记号面板</span><button type="button" class="gtp-pal-toggle" data-gtp-collapse aria-expanded="${!_paletteCollapsed}" title="${uEsc(collapseTip)}">${_paletteCollapsed ? '»' : '«'}</button>`;
+ frag.append(head);
+
+ const body = document.createElement('div');
+ body.className = 'gtp-pal-body';
+
+ for(const grp of PALETTE_GROUPS){
+  const folded = _foldedGroups.has(grp.id);
+  const sec = document.createElement('section');
+  sec.className = 'gtp-pal-group' + (folded ? ' folded' : '');
+  sec.dataset.group = grp.id;
+
+  const gh = document.createElement('button');
+  gh.type = 'button';
+  gh.className = 'gtp-pal-ghead';
+  gh.dataset.gtpGroupToggle = grp.id;
+  gh.setAttribute('aria-expanded', String(!folded));
+  gh.setAttribute('aria-controls', `gtp-pal-grid-${grp.id}`);
+  gh.title = folded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
+  gh.innerHTML = `<span class="gtp-pal-gtitle">${uEsc(grp.title)}</span><span class="gtp-pal-chev" aria-hidden="true">${folded ? '▸' : '▾'}</span>`;
+  sec.append(gh);
+
+  const grid = document.createElement('div');
+  grid.id = `gtp-pal-grid-${grp.id}`;
+  grid.className = 'gtp-pal-grid' + (grp.cols === 4 ? ' cols-4' : '');
+
+  for(const item of grp.items){
+   const btn = document.createElement('button');
+   btn.type = 'button';
+   btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '');
+   btn.dataset.gtpAct = item.id;
+   btn.dataset.gtpTip = item.tip;
+   btn.dataset.gtpTipEn = item.enTip || item.tip;
+   const initTip = en ? (item.enTip || item.tip) : item.tip;
+   btn.title = initTip;
+   btn.setAttribute('aria-label', initTip);
+   if(grp.isDyn){
+    btn.textContent = item.sym;
+   }else{
+    btn.innerHTML = `<span class="sym">${uEsc(item.sym)}</span>${item.lbl ? `<span class="lbl">${uEsc(item.lbl)}</span>` : ''}`;
+   }
+   _paletteButtons.set(item.id, btn);
+   grid.append(btn);
+  }
+  sec.append(grid);
+  body.append(sec);
+ }
+ frag.append(body);
+ el.replaceChildren(frag);
+
+ // Single delegated click handler (replace previous if remounted)
+ if(el._gtpClickHandler) el.removeEventListener('click', el._gtpClickHandler);
+ el._gtpClickHandler = ev => {
+  const collapseBtn = ev.target.closest('[data-gtp-collapse]');
+  if(collapseBtn){
+   collapseBtn.blur();
+   setPaletteCollapsed(!_paletteCollapsed);
+   return;
+  }
+  const groupBtn = ev.target.closest('[data-gtp-group-toggle]');
+  if(groupBtn){
+   groupBtn.blur();
+   toggleGroupFolded(groupBtn.dataset.gtpGroupToggle);
+   return;
+  }
+  const btn = ev.target.closest('[data-gtp-act]');
+  if(!btn) return;
+  btn.blur(); // Return keyboard flow immediately to the score
+  const act = btn.dataset.gtpAct;
+  const host = normalizeHost(rawHost);
+  dispatchPaletteAction(host, act, { shiftKey: !!ev.shiftKey });
+ };
+ el.addEventListener('click', el._gtpClickHandler);
+
+ // Right-click on any active technique button immediately removes it
+ if(el._gtpContextHandler) el.removeEventListener('contextmenu', el._gtpContextHandler);
+ el._gtpContextHandler = ev => {
+  const btn = ev.target.closest('[data-gtp-act]');
+  if(!btn) return;
+  const act = btn.dataset.gtpAct;
+  if(act.startsWith('dur:') || act.startsWith('dyn:') || act.startsWith('bar:') || act === 'clearFx') return;
+  ev.preventDefault();
+  btn.blur();
+  const host = normalizeHost(rawHost);
+  dispatchPaletteAction(host, act, { forceOff: true });
+ };
+ el.addEventListener('contextmenu', el._gtpContextHandler);
+
+ syncPalette(rawHost);
+ return el;
+}
+
+function setPaletteCollapsed(collapsed){
+ _paletteCollapsed = !!collapsed;
+ if(!_paletteEl) return;
+ _paletteEl.classList.toggle('collapsed', _paletteCollapsed);
+ const btn = _paletteEl.querySelector('[data-gtp-collapse]');
+ if(btn){
+  const en = isEn();
+  btn.textContent = _paletteCollapsed ? '»' : '«';
+  btn.setAttribute('aria-expanded', String(!_paletteCollapsed));
+  btn.title = _paletteCollapsed
+   ? (en ? 'Expand palette' : '展开技巧面板')
+   : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
+ }
+}
+
+function dispatchPaletteAction(host, act, opts){
+ if(act.startsWith('dur:')){
+  setDuration(host, Number(act.slice(4)));
+ }else if(act.startsWith('dyn:')){
+  setDynamic(host, Number(act.slice(4)));
+ }else if(act === 'bar:add'){
+  host.addBar();
+ }else if(act === 'bar:copy'){
+  host.copyBar();
+ }else if(act === 'bar:delete'){
+  host.deleteBar();
+ }else if(act === 'bar:timeSig'){
+  openTimeSigDialog(host);
+ }else if(act === 'bar:section'){
+  openSectionDialog(host);
+ }else if(act === 'bar:tuning'){
+  openTuningDialog(host);
+ }else if(act === 'bar:capo'){
+  openBarCapoDialog(host);
+ }else if(act === 'bar:chord'){
+  openChordDialog(host);
+ }else{
+  host.applyTechnique(act, opts);
+ }
+}
+
+function syncPalette(rawHost){
+ if(!_paletteEl || !_paletteButtons.size) return;
+ const host = normalizeHost(rawHost);
+ const p = host.getProject();
+ const cur = host.getPos();
+ if(!p || !cur) return;
+ const b = p.bars[cur.i];
+ if(!b) return;
+ const c = b.cols?.[cur.x] || null;
+ const r = getBeatAt(b, cur.x);
+ const f = c?.f?.[cur.s] ?? null;
+ const fx = c?.fx?.[cur.s] || {};
+ const barCapos = getEffectiveCapoAt(p, cur.i);
+ const open = (p.tuning?.[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
+ const isRest = !!(r?.rest && !colHasPitch(c));
+ const isTie = !!(r?.tie && !colHasPitch(c));
+
+ // Effective duration
+ const rawLen = (isRest || isTie) ? r.len : (fx.len ?? (r?.len || host.getStep()));
+ const isTriplet = !!(r?.tuplet === 3 || TRIPLET_REV[rawLen]);
+ const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(rawLen));
+ let baseLen = rawLen;
+ if(TRIPLET_REV[baseLen]) baseLen = TRIPLET_REV[baseLen];
+ else if(isDot) baseLen = Math.round(baseLen * 2 / 3);
+ // Snap baseLen to nearest canonical duration
+ let activeDur = DURATIONS.reduce((best, d) => Math.abs(d - baseLen) < Math.abs(best - baseLen) ? d : best, 480);
+
+ const n = getNoteAt(p, cur.i, cur.x, cur.s);
+ const next = getNearby(p, n, 1);
+ const prev = getNearby(p, n, -1);
+ const lKind = getLinkKind(n, next);
+ const prevKind = prev && !prev.fx.exit ? getLinkKind(prev, n) : '';
+ const dyn = nearestDynamic(c?.v ?? (typeof defaultV !== 'undefined' ? defaultV : 76));
+ const hasColTapH = !!(c?.tapH || Object.values(c?.fx || {}).some(v => v?.tapH));
+ const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && h[2] !== 'pm');
+ const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
+
+ const activeMap = {
+  ['dur:' + activeDur]: true,
+  dot: isDot,
+  triplet: isTriplet,
+  rest: isRest,
+  letRing: !!(isTie || fx.naturalLength || fx.hold === 'hold'),
+  ['dyn:' + dyn.v]: true,
+  hp: lKind === 'hammer' || lKind === 'pull' || prevKind === 'hammer' || prevKind === 'pull' || fx.link === 'hammer' || fx.link === 'pull',
+  slideLegato: lKind === 'slide' || prevKind === 'slide',
+  slideShift: lKind === 'shift' || prevKind === 'shift',
+  slideIn: !!fx.entry,
+  slideOut: !!fx.exit,
+  vibrato: !!(fx.vib || fx.neckVib),
+  dead: !!fx.dead,
+  palmMute: !!(c && f != null && !fx.dead && (fx.mute || c.mode === 'mute')),
+  buzz: !!(fx.buzzMode && fx.buzzMode !== 'off'),
+  nh: !!(fx.pitch != null && !fx.tapH && fx.harmonicType !== 2),
+  ah: !!(f != null && !fx.tapH && (fx.harmonicType === 2 || colIsOctaveHarmonic(fx, open, f))),
+  th: hasColTapH,
+  ras: !!c?.roll,
+  down: !!(c && !c.am && c.mode === 'down'),
+  up: !!(c && !c.am && c.mode === 'up'),
+  am: !!(c?.am && c.mode === 'pick'),
+  amDown: !!(c?.am && c.mode === 'down'),
+  ta: !!c?.thumb,
+  boardSlap: colIsBoardStroke(c),
+  pm: hasPmHit,
+  hitDialog: hasBodyHit,
+  lightMute: !!(c && c.returnStyle === 'light' && colIsDeadStroke(c)),
+  'bar:capo': b.capo != null,
+ };
+
+ const toggleClearable = new Set([
+  'dot', 'triplet', 'rest', 'letRing',
+  'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz',
+  'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'pm', 'lightMute',
+ ]);
+ const hasAnyFx = ['letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute'].some(k => activeMap[k]);
+ const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah']);
+ const en = isEn();
+ const foldedSet = getFoldedGroupSet();
+ _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
+  const isFolded = foldedSet.has(gh.dataset.gtpGroupToggle);
+  gh.title = isFolded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
+ });
+ const collapseBtn = _paletteEl.querySelector('[data-gtp-collapse]');
+ if(collapseBtn){
+  collapseBtn.title = _paletteCollapsed
+   ? (en ? 'Expand palette' : '展开技巧面板')
+   : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
+ }
+ for(const [id, btn] of _paletteButtons){
+  const on = !!activeMap[id];
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', String(on));
+  if(id === 'clearFx'){
+   btn.classList.toggle('dimmed', !hasAnyFx);
+  }else{
+   btn.classList.toggle('dimmed', f == null && needsNote.has(id));
+  }
+  const baseTip = en ? (btn.dataset.gtpTipEn || btn.dataset.gtpTip || '') : (btn.dataset.gtpTip || '');
+  let finalTip = baseTip;
+  if(toggleClearable.has(id) && on){
+   finalTip = baseTip + (en ? ' · Click again to remove' : ' · 再次点击取消');
+  }else if(id === 'hitDialog' && on){
+   finalTip = baseTip + (en ? ' · Right-click to remove' : ' · 右键直接移除');
+  }
+  if(finalTip){
+   btn.title = finalTip;
+   btn.setAttribute('aria-label', finalTip);
+  }
+ }
+}
+
+// ============================================================================
+// 3. Duration, Dynamics & Technique Actions
+// ============================================================================
+function getEffectiveDuration(host){
+ const p = host.getProject(), cur = host.getPos();
+ const b = p?.bars?.[cur.i];
+ const c = b?.cols?.[cur.x];
+ const r = getBeatAt(b, cur.x);
+ const fx = c?.fx?.[cur.s];
+ const isRest = !!(r?.rest && !colHasPitch(c));
+ const isTie = !!(r?.tie && !colHasPitch(c));
+ if(isRest || isTie) return { len: r.len || host.getStep(), isRest, isTie, hasNote: false, r };
+ if(fx?.len) return { len: fx.len, isRest: false, hasNote: c?.f?.[cur.s] != null, r };
+ if(r?.len) return { len: r.len, isRest: false, hasNote: colHasPitch(c), r };
+ return { len: host.getStep(), isRest: false, hasNote: colHasPitch(c), r: null };
+}
+
+function setDuration(host, newLen){
+ const p = host.getProject(), cur = host.getPos();
+ const b = p?.bars?.[cur.i];
+ if(!b) return;
+ const c = b.cols?.[cur.x];
+ const r = getBeatAt(b, cur.x);
+ const isRest = !!(r?.rest && !colHasPitch(c));
+ const isTie = !!(r?.tie && !colHasPitch(c));
+ const clampedLen = uClamp(Math.round(newLen), 60, Math.max(3840, b.len));
+
+ // Update grid entry step smoothly when setting a canonical or triplet grid value
+ if(DURATIONS.includes(clampedLen) || TRIPLET_REV[clampedLen]){
+  host.setStep(clampedLen);
+ }
+
+ if(isRest || isTie || colHasPitch(c)){
+  host.change(() => {
+   setWrittenBeat(b, cur.x, clampedLen, isRest, isTie);
+   if(isTie){
+    const prev = findPrevSoundingBeat(p, cur.i, cur.x);
+    if(prev){
+     const endAbs = barStartTick(p, cur.i) + cur.x + clampedLen;
+     const needed = Math.max(1, endAbs - prev.absTick);
+     prev.col.fx ??= {};
+     for(let j = 0; j < 6; j++){
+      if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
+      const fxj = prev.col.fx[j] ??= {};
+      if(fxj.len !== 0 && !fxj.naturalLength) fxj.len = needed;
+     }
+    }
+   }
+   if(c && colHasPitch(c)){
+    c.fx ??= {};
+    // Apply duration to current note (or all pitched notes if cursor string is empty)
+    const targets = c.f[cur.s] != null ? [cur.s] : c.f.map((v, s) => v != null ? s : -1).filter(s => s >= 0);
+    for(const s of targets){
+     c.fx[s] ??= {};
+     delete c.fx[s].naturalLength;
+     c.fx[s].len = clampedLen;
+     c.fx[s].strict = true;
+    }
+   }
+  }, false);
+ }else{
+  syncPalette(host);
+ }
+}
+
+function stepDuration(host, direction){
+ // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120)
+ // direction = -1 -> double duration (GP8 '-': 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
+ const { len } = getEffectiveDuration(host);
+ let base = len;
+ if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
+ else if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
+ let idx = DURATIONS.findIndex(d => d === base);
+ if(idx < 0){
+  idx = DURATIONS.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(DURATIONS[bestI] - base) ? i : bestI, 3);
+ }
+ const nextIdx = uClamp(idx + direction, 0, DURATIONS.length - 1);
+ const nextLen = DURATIONS[nextIdx];
+ setDuration(host, nextLen);
+ const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符' };
+ host.notify('时值：' + (labels[nextLen] || nextLen));
+}
+
+function toggleDot(host){
+ const { len, r } = getEffectiveDuration(host);
+ const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(len));
+ const nextLen = isDot ? Math.round(len * 2 / 3) : Math.round(len * 1.5);
+ setDuration(host, nextLen);
+ host.notify(isDot ? '已取消附点' : '已设为附点时值');
+}
+
+function toggleTriplet(host){
+ const { len, r } = getEffectiveDuration(host);
+ let base = len;
+ if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
+ let nextLen;
+ if(r?.tuplet === 3 || TRIPLET_REV[base]){
+  nextLen = TRIPLET_REV[base] || Math.round(base * 1.5);
+  setDuration(host, nextLen);
+  host.notify('已取消三连音');
+ }else{
+  nextLen = TRIPLET_MAP[base] || 320;
+  setDuration(host, nextLen);
+  host.notify('已设为三连音');
+ }
+}
+
+function setDynamic(host, vel){
+ const p = host.getProject(), cur = host.getPos();
+ if(!p) return;
+ const v = uClamp(Math.round(vel), 1, 127);
+ const dyn = nearestDynamic(v);
+ const sel = normSelection(host.getSelection());
+
+ host.change(() => {
+  if(sel){
+   let touched = 0;
+   forEachInSelection(p, sel, (bi, x, c) => {
+    if(c && colHasPitch(c)){ c.v = v; touched++; }
+   });
+   if(!touched){
+    const b = p.bars[cur.i];
+    const c = b.cols[cur.x] ??= makeColumn('pick', v);
+    c.v = v;
+   }
+  }else{
+   const b = p.bars[cur.i];
+   const c = b.cols[cur.x] ??= makeColumn('pick', v);
+   c.v = v;
+  }
+ }, false);
+
+ const c = p.bars[cur.i]?.cols?.[cur.x];
+ if(c && colHasPitch(c)) host.audition(c, false);
+ host.notify(`力度：${dyn.label} (${v})`);
+}
+
+function applyLinkTechnique(host, mode, opts = {}){
+ const p = host.getProject(), cur = host.getPos();
+ let n = getNoteAt(p, cur.i, cur.x, cur.s);
+ if(!n) return host.notify('请先选中一个音符再设置同弦连接');
+ if(n.fx.dead) return host.notify('制音 × 无法添加连奏或滑音');
+
+ if(mode === 'slideOut'){
+  const curKind = getLinkKind(n, null);
+  let nextKind;
+  if(opts.forceOff){
+   if(!n.fx.exit) return;
+   nextKind = 'clear';
+  }else if(opts.shiftKey){
+   nextKind = curKind === 'outDown' ? 'outUp' : curKind === 'outUp' ? 'clear' : (n.f > 0 ? 'outDown' : 'outUp');
+  }else{
+   nextKind = (curKind === 'outDown' || curKind === 'outUp') ? 'clear' : (n.f > 0 ? 'outDown' : 'outUp');
+  }
+  if(typeof changeTouch === 'function'){
+   changeTouch(nextKind, n, null);
+   syncPalette(host);
+   host.notify(nextKind === 'clear' ? '已取消滑出收音' : (nextKind === 'outDown' ? '已设为低音滑出 ↘' : '已设为高音滑出 ↗'));
+   return;
+  }
+  host.change(() => {
+   doDropLink(n, null);
+   if(nextKind === 'clear') return;
+   n.c.fx ??= {};
+   const fx = n.c.fx[n.s] ??= {};
+   fx.slide = nextKind === 'outDown' ? -Math.min(n.f, 3) : Math.min(24 - n.f, 3);
+   fx.exit = true; fx.hold = 'lift'; fx.len = fx.len || host.getStep(); fx.slideLegato = false;
+  });
+  host.previewNote(n.s, n.f, n.c);
+  host.notify(nextKind === 'clear' ? '已取消滑出收音' : (nextKind === 'outDown' ? '已设为低音滑出 ↘' : '已设为高音滑出 ↗'));
+  return;
+ }
+
+ const isMatch = kind =>
+  (mode === 'hp' && (kind === 'hammer' || kind === 'pull')) ||
+  (mode === 'slideLegato' && kind === 'slide') ||
+  (mode === 'slideShift' && kind === 'shift');
+
+ const next = getNearby(p, n, 1);
+ const prev = getNearby(p, n, -1);
+ const outKind = getLinkKind(n, next);
+ const inKind = prev && !prev.fx.exit ? getLinkKind(prev, n) : '';
+
+ // If the requested link is already active on EITHER outgoing (n -> next) OR incoming (prev -> n), clear it first!
+ let r = null;
+ let targetKind = '';
+ if(isMatch(outKind)){
+  r = next;
+  targetKind = 'clear';
+ }else if(isMatch(inKind)){
+  r = n; n = prev;
+  targetKind = 'clear';
+ }else if(mode === 'hp' && (n.fx.link === 'hammer' || n.fx.link === 'pull')){
+  // Orphan hammer/pull marker whose previous note was removed
+  host.change(() => {
+   if(n.c.fx?.[n.s]){ delete n.c.fx[n.s].link; delete n.c.fx[n.s].legato; }
+  }, false);
+  host.notify('已取消击勾弦');
+  return;
+ }else{
+  if(opts.forceOff) return;
+  // Adding a new link: prefer forward (n -> next), fall back to (prev -> n)
+  if(next && !next.fx.dead && next.f !== n.f && next.t - n.t <= 7680){
+   r = next;
+  }else if(prev && !prev.fx.dead && prev.f !== n.f && n.t - prev.t <= 7680){
+   r = n; n = prev;
+  }else{
+   return host.notify('同弦相邻位置需要一个不同品位的音符');
+  }
+  if(mode === 'hp') targetKind = r.f > n.f ? 'hammer' : 'pull';
+  else if(mode === 'slideLegato') targetKind = 'slide';
+  else if(mode === 'slideShift') targetKind = 'shift';
+ }
+
+ const clearMsg = mode === 'hp' ? '已取消击勾弦' : mode === 'slideLegato' ? '已取消连滑' : '已取消滑拨';
+ const addMsg = targetKind === 'hammer' ? '已添加击弦 H' : targetKind === 'pull' ? '已添加勾弦 P' : targetKind === 'slide' ? '已添加连滑 S' : '已添加滑拨 S·';
+
+ if(typeof changeTouch === 'function'){
+  changeTouch(targetKind, n, r);
+  syncPalette(host);
+  host.notify(targetKind === 'clear' ? clearMsg : addMsg);
+  return;
+ }
+
+ host.change(() => {
+  doDropLink(n, r);
+  if(!targetKind || targetKind === 'clear') return;
+  n.c.fx ??= {}; const f = n.c.fx[n.s] ??= {};
+  f.len = r.t - n.t; delete f.short; delete f.writtenRing;
+  r.c.fx ??= {}; const landing = r.c.fx[n.s] ??= {};
+  if(targetKind === 'hammer' || targetKind === 'pull'){
+   landing.link = targetKind; landing.legato = true;
+  }else{
+   f.slide = r.f - n.f; f.slideLegato = targetKind === 'slide';
+   delete landing.entry; delete landing.entryMs;
+   if(f.slideLegato) landing.glideIn = true; else delete landing.glideIn;
+  }
+ });
+ if(typeof hearConnection === 'function' && targetKind !== 'clear') hearConnection(n, r);
+ else host.previewNote(n.s, n.f, n.c);
+ host.notify(targetKind === 'clear' ? clearMsg : addMsg);
+}
+
+function clearNoteAndBeatFx(host){
+ const p = host.getProject(), cur = host.getPos();
+ const b = p?.bars?.[cur.i];
+ if(!b) return false;
+ const x = cur.x, s = cur.s;
+ const c = b.cols?.[x];
+ const curBeat = getBeatAt(b, x);
+ const isTieBeat = !!(curBeat?.tie && !colHasPitch(c));
+ const hasHits = !!(b.hits?.some(h => h[0] === x));
+ if(!c && !hasHits && !isTieBeat){
+  host.notify(isEn() ? 'No techniques to clear here' : '当前位置没有可清除的技巧');
+  return true;
+ }
+ let changed = false;
+ host.change(() => {
+  if(isTieBeat){
+   setWrittenBeat(b, x, 0);
+   const prev = findPrevSoundingBeat(p, cur.i, x);
+   if(prev){
+    const tieStartAbs = barStartTick(p, cur.i) + x;
+    for(let j = 0; j < 6; j++){
+     const fxj = prev.col.fx?.[j];
+     if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+      fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+     }
+    }
+   }
+   changed = true;
+  }
+  if(b.hits?.some(h => h[0] === x)){
+   b.hits = b.hits.filter(h => h[0] !== x);
+   changed = true;
+  }
+  if(!c) return;
+  if(c.autoDeadStroke && colIsDeadStroke(c)){
+   delete b.cols[x];
+   changed = true;
+   return;
+  }
+  const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
+  const fxKeys = [
+   'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
+   'vib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
+   'beforeAH', 'tapH', 'wasNatural', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
+  ];
+  for(const j of targets){
+   const n = getNoteAt(p, cur.i, x, j);
+   if(n){
+    const left = getNearby(p, n, -1);
+    if(left && !left.fx.exit && getLinkKind(left, n)){ doDropLink(left, n); changed = true; }
+    const right = getNearby(p, n, 1);
+    if(getLinkKind(n, right)){ doDropLink(n, right); changed = true; }
+   }
+   const fx = c.fx?.[j];
+   if(fx){
+    if(fx.thumbAdded){
+     delete c.fx[j]; c.f[j] = null; changed = true; continue;
+    }
+    for(const k of fxKeys){
+     if(fx[k] != null){ delete fx[k]; changed = true; }
+    }
+   }
+  }
+  if(c.mode && c.mode !== 'pick'){ c.mode = 'pick'; changed = true; }
+  if(c.am){ c.am = false; changed = true; }
+  if(c.slap){ c.slap = false; changed = true; }
+  if(c.boardSlap){ delete c.boardSlap; changed = true; }
+  if(c.returnStyle){ delete c.returnStyle; changed = true; }
+  if(c.thumb){ delete c.thumb; changed = true; }
+  if(c.tapH){ delete c.tapH; changed = true; }
+  if(c.roll){ doClearRoll(b, x, c); changed = true; }
+  if(c.rollAutoDown){ delete c.rollAutoDown; }
+  if(c.autoDeadStroke){ delete c.autoDeadStroke; }
+  if(!colHasPitch(c)) delete b.cols[x];
+ }, false);
+ host.notify(changed ? '已清除当前音符与本列技巧' : '当前位置没有可清除的技巧');
+ return true;
+}
+
+function applyTechniqueInternal(host, id, opts = {}){
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return false;
+ const b = p.bars[cur.i];
+ if(!b) return false;
+ const s = cur.s, x = cur.x;
+ const forceOff = !!opts?.forceOff;
+ const shiftKey = !!opts?.shiftKey;
+
+ if(id === 'clearFx') return clearNoteAndBeatFx(host);
+ if(id === 'dot'){ if(forceOff && !getBeatAt(b, x)?.dots && !DOTTED_LENS.includes(getEffectiveDuration(host).len)) return true; toggleDot(host); return true; }
+ if(id === 'triplet'){ const eff = getEffectiveDuration(host); if(forceOff && !(eff.r?.tuplet === 3 || TRIPLET_REV[eff.len])) return true; toggleTriplet(host); return true; }
+ if(id === 'rest'){ const r = getBeatAt(b, x); if(forceOff && !(r?.rest && !colHasPitch(b.cols?.[x]))) return true; host.toggleRest(); return true; }
+ if(id === 'halveDur'){ stepDuration(host, +1); return true; }
+ if(id === 'doubleDur'){ stepDuration(host, -1); return true; }
+ if(id === 'hitDialog'){
+  if(forceOff){
+   const had = !!b.hits?.some(h => h[0] === x && h[2] !== 'pm');
+   if(!had) return true;
+   host.change(() => { b.hits = (b.hits || []).filter(h => !(h[0] === x && h[2] !== 'pm')); }, false);
+   host.notify('已移除当前列琴箱敲击');
+   return true;
+  }
+  host.openHitDialog();
+  return true;
+ }
+
+ // Let Ring (L) on pitched notes; Cross-Beat / Cross-Bar Tie sustain on empty beats/bars (GP8-style!)
+ if(id === 'letRing'){
+  const en = isEn();
+  const c = b.cols?.[x];
+  const curBeat = getBeatAt(b, x);
+  if(c && colHasPitch(c)){
+   const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
+   const already = targets.every(j => c.fx?.[j]?.naturalLength || c.fx?.[j]?.hold === 'hold');
+   if(forceOff && !already) return true;
+   host.change(() => {
+    c.fx ??= {};
+    for(const j of targets){
+     const fx = c.fx[j] ??= {};
+     if(already || forceOff){
+      delete fx.naturalLength;
+      if(fx.hold === 'hold') delete fx.hold;
+     }else{
+      delete fx.len; delete fx.strict;
+      fx.naturalLength = true; fx.hold = 'hold';
+     }
+    }
+   }, false);
+   host.notify((already || forceOff) ? (en ? 'Let Ring disabled' : '已关闭自然延音') : (en ? 'Let Ring enabled' : '已开启自然延音'));
+   return true;
+  }
+  // Existing Tie beat at cursor -> toggle OFF & restore preceding note's fx.len
+  if(curBeat?.tie){
+   const prev = findPrevSoundingBeat(p, cur.i, x);
+   const tieStartAbs = barStartTick(p, cur.i) + x;
+   host.change(() => {
+    setWrittenBeat(b, x, 0);
+    if(prev){
+     for(let j = 0; j < 6; j++){
+      const fxj = prev.col.fx?.[j];
+      if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+       fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+      }
+     }
+    }
+   }, false);
+   host.notify(en ? 'Tie sustain removed' : '已移除连音延音 Tie');
+   return true;
+  }
+  if(forceOff) return true;
+  // Empty beat or empty bar -> write a real cross-beat / cross-bar Tie beat from the preceding sounding note!
+  const prev = findPrevSoundingBeat(p, cur.i, x);
+  if(!prev){
+   host.notify(en ? 'No preceding sounding note to tie from' : '前拍或上一小节没有可延音的发声音符');
+   return true;
+  }
+  const barEmpty = !(b.rhythm?.length) && !Object.values(b.cols || {}).some(colHasPitch) && !(b.hits?.length);
+  let tieLen;
+  if(barEmpty){
+   tieLen = Math.max(120, b.len - x);
+  }else{
+   let nextTick = b.len;
+   for(const k of Object.keys(b.cols || {})){
+    const tx = Number(k);
+    if(tx > x && colHasPitch(b.cols[tx]) && tx < nextTick) nextTick = tx;
+   }
+   for(const r of b.rhythm || []){
+    if(r.x > x && (r.rest || r.tie) && r.x < nextTick) nextTick = r.x;
+   }
+   tieLen = Math.max(60, Math.min(host.getStep(), nextTick - x));
+  }
+  const tieEndAbs = barStartTick(p, cur.i) + x + tieLen;
+  const neededLen = Math.max(1, tieEndAbs - prev.absTick);
+  host.change(() => {
+   setWrittenBeat(b, x, tieLen, false, true);
+   prev.col.fx ??= {};
+   for(let j = 0; j < 6; j++){
+    if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
+    const fxj = prev.col.fx[j] ??= {};
+    if(fxj.len !== 0 && !fxj.naturalLength){
+     fxj.len = Math.max(fxj.len || 0, neededLen);
+    }
+   }
+  }, false);
+  const crossBar = prev.barIdx < cur.i;
+  host.notify(en
+   ? (crossBar ? 'Added cross-bar Tie sustain (press L again to remove)' : 'Added Tie sustain (press L again to remove)')
+   : (crossBar ? '已添加跨小节连音延音 Tie（再次按 L 移除）' : '已添加连音延音 Tie（再次按 L 移除）'));
+  return true;
+ }
+
+ // Links & Slides
+ if(id === 'hp' || id === 'slideLegato' || id === 'slideShift' || id === 'slideOut'){
+  applyLinkTechnique(host, id, opts);
+  return true;
+ }
+
+ // Entry slide (↗ 滑入): 1-click toggle ON/OFF; Shift+Click cycles low <-> high
+ if(id === 'slideIn'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null || f === 0) return forceOff ? true : host.notify('起音滑入需要选中 1 品以上的音符');
+  const curEntry = c.fx?.[s]?.entry || 0;
+  let nextEntry = 0;
+  if(forceOff){
+   if(!curEntry) return true;
+   nextEntry = 0;
+  }else if(shiftKey){
+   if(curEntry === 0) nextEntry = f >= 2 ? -2 : -1;
+   else if(curEntry < 0) nextEntry = f <= 22 ? 2 : 0;
+   else nextEntry = 0;
+  }else{
+   nextEntry = curEntry ? 0 : (f >= 2 ? -2 : -1);
+  }
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   delete c.fx[s].entryMs;
+   if(nextEntry) c.fx[s].entry = nextEntry; else delete c.fx[s].entry;
+  }, false);
+  host.audition(c, false);
+  host.notify(nextEntry < 0 ? `低 ${-nextEntry} 品滑入 ↗` : nextEntry > 0 ? `高 ${nextEntry} 品滑入 ↘` : '已取消起音滑入');
+  return true;
+ }
+
+ // Vibrato (V)
+ if(id === 'vibrato'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(!(f > 0)) return forceOff ? true : host.notify('揉弦需要选中 1 品以上的按弦音符');
+  const wasOn = !!(c.fx?.[s]?.vib || c.fx?.[s]?.neckVib);
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(on){ c.fx[s].vib = true; }
+   else{ delete c.fx[s].vib; delete c.fx[s].neckVib; }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? '已添加揉弦 ∿' : '已取消揉弦');
+  return true;
+ }
+
+ // Dead note (X)
+ if(id === 'dead'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify('请先选中一个音符再切换制音 ×');
+  const wasOn = !!c.fx?.[s]?.dead;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(on){
+    doUnlinkAt(p, cur.i, x, s);
+    c.fx[s].dead = true;
+    delete c.fx[s].mute;
+   }else{
+    delete c.fx[s].dead;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? '已设为制音 ×' : '已恢复实音');
+  return true;
+ }
+
+ // Palm mute (P)
+ if(id === 'palmMute'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify('请先选中一个音符再切换闷音 P.M.');
+  const wasOn = !!(c.mode === 'mute' || c.fx?.[s]?.mute);
+  if(forceOff && !wasOn) return true;
+  let on = false;
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(c.mode === 'mute'){
+    // Convert column-level mute cleanly to off on this string (keep others muted if multi-note)
+    c.mode = 'pick';
+    for(let j = 0; j < 6; j++){
+     if(j !== s && c.f[j] != null && !c.fx?.[j]?.dead){ c.fx[j] ??= {}; c.fx[j].mute = true; }
+    }
+    delete c.fx[s].mute;
+    on = false;
+   }else if(forceOff || c.fx[s].mute){
+    delete c.fx[s].mute;
+    on = false;
+   }else{
+    c.fx[s].mute = true;
+    delete c.fx[s].dead;
+    on = true;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? '已开启掌侧闷音 P.M.' : '已取消掌侧闷音');
+  return true;
+ }
+
+ // Buzz mode (B): 1-click toggle ON/OFF; Shift+Click cycles auto/light/grit/off
+ if(id === 'buzz'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify('请先选中一个音符再设置打品');
+  const order = ['off', 'auto', 'light', 'grit'];
+  const labels = { off: '干净', auto: '随力度', light: '轻碰', grit: '突出' };
+  const prev = c.fx?.[s]?.buzzMode || 'off';
+  let next;
+  if(forceOff){
+   if(prev === 'off') return true;
+   next = 'off';
+  }else if(shiftKey){
+   next = order[(order.indexOf(prev) + 1) % order.length];
+  }else{
+   next = prev !== 'off' ? 'off' : 'auto';
+  }
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(next === 'off') delete c.fx[s].buzzMode;
+   else c.fx[s].buzzMode = next;
+  }, false);
+  host.audition(c, false);
+  host.notify(next === 'off' ? '已取消打品' : `打品模式：${labels[next]}`);
+  return true;
+ }
+
+ // Natural Harmonic (N)
+ if(id === 'nh'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify('自然泛音请先在 5 / 7 / 12 / 19 品输入音符');
+  const open = (p.tuning?.[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, cur.i)[s];
+  const isNH = !!(c.fx?.[s]?.pitch != null && !c.fx?.[s]?.tapH && c.fx?.[s]?.harmonicType !== 2);
+  if(forceOff && !isNH) return true;
+  if(!isNH && NH_OFFSETS[f] == null){
+   return host.notify('自然泛音支持 5 / 7 / 12 / 19（及 3/4/9/16）品');
+  }
+  let sounding = null;
+  host.change(() => {
+   c.fx ??= {}; const fx = c.fx[s] ??= {};
+   if(isNH || forceOff){
+    delete fx.pitch; delete fx.harmonicType; delete fx.touch; delete fx.verifyNode;
+   }else{
+    sounding = open + NH_OFFSETS[f];
+    fx.pitch = sounding;
+    fx.harmonicType = 1;
+    delete fx.tapH; delete fx.dead;
+   }
+  }, false);
+  host.previewNote(s, f, c);
+  host.notify((isNH || forceOff) ? '已取消自然泛音' : `自然泛音 ${f}◇ ${uNoteOct(sounding)}`);
+  return true;
+ }
+
+ // Artificial Harmonic (A)
+ if(id === 'ah'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify('请先选中一个音符再切换人工泛音 A.H.');
+  const open = (p.tuning?.[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, cur.i)[s];
+  const isAH = !!(c.fx?.[s] && !c.fx[s].tapH && (c.fx[s].harmonicType === 2 || colIsOctaveHarmonic(c.fx[s], open, f)));
+  if(forceOff && !isAH) return true;
+  let sounding = open + f + 12;
+  host.change(() => {
+   c.fx ??= {}; const fx = c.fx[s] ??= {};
+   if(isAH || forceOff){
+    delete fx.pitch; delete fx.harmonicType; delete fx.tapH; delete fx.touch; delete fx.verifyNode;
+    if(fx.beforeAH && typeof fx.beforeAH === 'object'){
+     for(const k of ['pitch', 'harmonicType', 'touch', 'verifyNode']){
+      if(Object.prototype.hasOwnProperty.call(fx.beforeAH, k) && fx.beforeAH[k] !== undefined) fx[k] = fx.beforeAH[k];
+     }
+     delete fx.beforeAH;
+    }
+   }else{
+    if(fx.pitch != null) fx.beforeAH = { pitch: fx.pitch, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
+    delete fx.touch; delete fx.verifyNode; delete fx.dead; delete fx.tapH;
+    fx.pitch = sounding; fx.harmonicType = 2;
+   }
+  }, false);
+  host.previewNote(s, f, c);
+  host.notify((isAH || forceOff) ? '已取消人工泛音' : `人工泛音 A.H. · 按 ${f} 触 ${f + 12}◇ ${uNoteOct(sounding)}`);
+  return true;
+ }
+
+ // Tapped Harmonic (T)
+ if(id === 'th'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('拍泛音请先输入 5 / 7 / 12 / 19 品或人工泛音');
+  const isTH = !!(c.tapH || Object.values(c.fx || {}).some(v => v?.tapH));
+  if(forceOff && !isTH) return true;
+  const hasCandidate = c.f.some((fv, j) => PRIMARY_NH_FRETS.includes(fv) || c.fx?.[j]?.harmonicType === 2);
+  if(!isTH && !hasCandidate) return host.notify('拍泛音需要当前列包含 5 / 7 / 12 / 19 品');
+  const barCapos = getEffectiveCapoAt(p, cur.i);
+  const on = !forceOff && !isTH;
+  host.change(() => {
+   c.tapH = on;
+   if(!on) delete c.tapH;
+   if(on) doClearRoll(b, x, c);
+   c.fx ??= {};
+   const stopped = Object.values(c.fx).some(v => v.harmonicType === 2);
+   c.f.forEach((fv, j) => {
+    if(!on){
+     if(c.fx[j]?.tapH){
+      delete c.fx[j].tapH;
+      if(c.fx[j].harmonicType !== 2 && !c.fx[j].wasNatural) delete c.fx[j].pitch;
+      delete c.fx[j].wasNatural;
+     }
+     return;
+    }
+    if(c.fx[j]?.harmonicType === 2){
+     c.fx[j].tapH = true;
+     return;
+    }
+    if((stopped && !c.fx[j]?.tapH) || !PRIMARY_NH_FRETS.includes(fv) || c.fx[j]?.dead) return;
+    const fx = c.fx[j] ??= {};
+    fx.wasNatural = fx.pitch != null;
+    fx.tapH = true;
+    fx.pitch = (p.tuning?.[j] ?? STD_TUNING[j]) + barCapos[j] + NH_OFFSETS[fv];
+   });
+  }, false);
+  host.audition(c, true);
+  host.notify(on ? '已开启拍泛音 T.H.' : '已取消拍泛音');
+  return true;
+ }
+
+ // Rasgueado (Ras.): 1-click toggle ON/OFF; Shift+Click cycles x2 <-> x3
+ if(id === 'ras'){
+  const c = b.cols?.[x];
+  if(!c) return forceOff ? true : host.notify('轮扫需要当前列至少有 2 根弦音符');
+  const pitchedCount = c.f.filter((fv, j) => fv != null && !c.fx?.[j]?.dead).length;
+  if(!c.roll && pitchedCount < 2) return forceOff ? true : host.notify('轮扫需要当前列至少有 2 根弦音符');
+  let nextRoll;
+  if(forceOff){
+   if(!c.roll) return true;
+   nextRoll = 0;
+  }else if(shiftKey){
+   nextRoll = c.roll === 2 ? 3 : c.roll === 3 ? 0 : 2;
+  }else{
+   nextRoll = c.roll ? 0 : 2;
+  }
+  host.change(() => {
+   if(nextRoll){
+    c.roll = nextRoll;
+    if(c.mode === 'pick'){ c.mode = 'down'; c.rollAutoDown = true; }
+    c.am = false; c.tapH = false; c.slap = false;
+   }else{
+    delete c.roll;
+    if(c.rollAutoDown){ c.mode = 'pick'; delete c.rollAutoDown; }
+   }
+   b.annotations ??= {};
+   let tag = (b.annotations[x] || '').replace(/小轮扫[23]/g, '').trim();
+   if(nextRoll) tag = (tag + ' 小轮扫' + nextRoll).trim();
+   if(tag) b.annotations[x] = tag; else delete b.annotations[x];
+  }, false);
+  host.audition(c, true);
+  host.notify(nextRoll ? `已设为小轮扫 ×${nextRoll}` : '已取消轮扫');
+  return true;
+ }
+
+ // Down / Up strum (D / U)
+ if(id === 'down' || id === 'up'){
+  const curCol = b.cols?.[x];
+  const isAlready = !!(curCol && !curCol.am && curCol.mode === id);
+  if(forceOff && !isAlready) return true;
+  const nextMode = (forceOff || isAlready) ? 'pick' : id;
+  host.change(() => {
+   const c = b.cols[x] ??= makeColumn(id, 76);
+   c.am = false; c.slap = false; delete c.boardSlap; delete c.returnStyle; delete c.rollAutoDown;
+   c.mode = nextMode;
+   if(nextMode === 'pick') doClearRoll(b, x, c);
+   delete c.spread; delete c.brushTicks;
+   for(const fx of Object.values(c.fx || {})) delete fx.mute;
+   if(nextMode === 'pick' && !colHasPitch(c)) delete b.cols[x];
+  }, false);
+  const c = b.cols[x];
+  if(c && colHasPitch(c)) host.audition(c, false);
+  host.notify(nextMode === 'down' ? '已设为下扫 ↓' : nextMode === 'up' ? '已设为上扫 ↑' : (id === 'down' ? '已取消下扫' : '已取消上扫'));
+  return true;
+ }
+
+ // AM / AM↓
+ if(id === 'am' || id === 'amDown'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('AM 技巧请先在当前列写入音符');
+  const mode = id === 'amDown' ? 'down' : 'pick';
+  const wasOn = !!(c.am && c.mode === mode);
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.am = on;
+   c.mode = on ? mode : 'pick';
+   if(on){
+    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle;
+    doClearRoll(b, x, c);
+    for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
+   }
+  }, false);
+  host.audition(c, true);
+  host.notify(on ? (mode === 'down' ? 'AM 下扫 ↓' : 'AM 同击') : '已取消 AM');
+  return true;
+ }
+
+ // TA (Thumb Attack)
+ if(id === 'ta'){
+  if(forceOff && !b.cols?.[x]?.thumb) return true;
+  let on = false;
+  host.change(() => {
+   const c = b.cols[x] ??= makeColumn('pick', 76);
+   if(c.thumb || forceOff){
+    delete c.thumb;
+    if(c.fx?.[5]?.thumbAdded){
+     delete c.fx[5]; c.f[5] = null;
+     if(!colHasPitch(c)) delete b.cols[x];
+    }
+    on = false;
+    return;
+   }
+   if(c.f[5] == null){
+    c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: host.getStep(), dead: true, thumbAdded: true };
+   }
+   c.thumb = true; on = true;
+  }, false);
+  if(colHasPitch(b.cols[x])) host.audition(b.cols[x], true);
+  host.notify(on ? '已开启 TA 拇指击弦' : '已取消 TA 拇指击弦');
+  return true;
+ }
+
+ // Board Slap / Light Mute
+ if(id === 'boardSlap' || id === 'lightMute'){
+  const board = id === 'boardSlap';
+  const old = b.cols?.[x];
+  const isAlready = board ? colIsBoardStroke(old) : !!(old && old.returnStyle === 'light' && colIsDeadStroke(old));
+  if(forceOff && !isAlready) return true;
+  if(!isAlready && old && !colIsDeadStroke(old) && colHasPitch(old)){
+   return host.notify('请选择空白列或制音 × 列，以免覆盖当前旋律');
+  }
+  let added = false;
+  host.change(() => {
+   if(isAlready || forceOff){
+    if(!old) return;
+    if(board){ delete old.boardSlap; old.slap = false; }
+    else{ delete old.returnStyle; }
+    if(old.autoDeadStroke && colIsDeadStroke(old)){
+     delete b.cols[x];
+    }
+    added = false;
+    return;
+   }
+   const c = b.cols[x] ??= makeColumn(board ? 'pick' : 'up', board ? 82 : 63);
+   if(!colHasPitch(c)){
+    c.f = [null, null, null, 0, 0, 0];
+    c.autoDeadStroke = true;
+   }
+   c.fx ??= {}; doClearRoll(b, x, c);
+   c.f.forEach((fv, j) => {
+    if(fv != null){ const fx = c.fx[j] ??= { len: host.getStep() }; fx.dead = true; fx.mute = false; }
+   });
+   c.slap = board; c.boardSlap = board;
+   c.mode = board ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
+   if(board) delete c.returnStyle; else c.returnStyle = 'light';
+   added = true;
+  }, false);
+  if(added && b.cols[x]) host.audition(b.cols[x], true);
+  host.notify(added ? (board ? '已添加指板拍' : '已添加轻闷扫') : (board ? '已取消指板拍' : '已取消轻闷扫'));
+  return true;
+ }
+
+ // PM Bass Kick (掌根底鼓)
+ if(id === 'pm'){
+  let added = false;
+  const hadPm = !!b.hits?.some(h => h[0] === x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
+  if(forceOff && !hadPm) return true;
+  host.change(() => {
+   b.hits = b.hits || [];
+   const existing = b.hits.findIndex(h => h[0] === x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
+   if(existing >= 0){
+    b.hits.splice(existing, 1);
+    added = false;
+   }else{
+    b.hits = b.hits.filter(h => h[0] !== x);
+    b.hits.push([x, 78, 'pm']);
+    b.hits.sort((a, z) => a[0] - z[0]);
+    p.withBody = true;
+    added = true;
+   }
+  }, false);
+  if(added) host.audition(b.cols[x] || makeColumn(), true);
+  host.notify(added ? '已添加 PM 掌根底鼓' : '已移除 PM 底鼓');
+  return true;
+ }
+
+ return false;
+}
+
+// ============================================================================
+// 4. Granular Beat/Range Selection, Clipboard, Transpose & String Shift
+// ============================================================================
+function normSelection(sel){
+ if(!sel) return null;
+ if(sel.fromBar != null && sel.toBar != null){
+  const a = { i: sel.fromBar, x: sel.fromX ?? 0 };
+  const z = { i: sel.toBar, x: sel.toX ?? 0 };
+  if(a.i < z.i || (a.i === z.i && a.x <= z.x)) return { fromBar: a.i, fromX: a.x, toBar: z.i, toX: z.x };
+  return { fromBar: z.i, fromX: z.x, toBar: a.i, toX: a.x };
+ }
+ if(!sel.anchor || !sel.focus) return null;
+ const a = sel.anchor, f = sel.focus;
+ if(a.i < f.i || (a.i === f.i && a.x <= f.x)){
+  return { fromBar: a.i, fromX: a.x, toBar: f.i, toX: f.x };
+ }
+ return { fromBar: f.i, fromX: f.x, toBar: a.i, toX: a.x };
+}
+
+function forEachInSelection(p, normSel, fn){
+ for(let bi = normSel.fromBar; bi <= normSel.toBar && bi < p.bars.length; bi++){
+  const b = p.bars[bi];
+  const minX = bi === normSel.fromBar ? normSel.fromX : 0;
+  const maxX = bi === normSel.toBar ? normSel.toX : b.len - 1;
+  const ticks = new Set(Object.keys(b.cols || {}).map(Number));
+  for(const r of b.rhythm || []) ticks.add(r.x);
+  for(const h of b.hits || []) ticks.add(h[0]);
+  for(const x of [...ticks].sort((a, z) => a - z)){
+   if(x >= minX && x <= maxX) fn(bi, x, b.cols?.[x] || null, b);
+  }
+ }
+}
+
+function extendSelection(rawHost, dx){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return null;
+ const existing = host.getSelection();
+ const anchor = existing?.anchor ? { ...existing.anchor } : { i: cur.i, x: cur.x };
+ const next = stepColPos(p, cur, host.getStep(), dx);
+ const nextSel = { anchor, focus: { i: next.i, x: next.x } };
+ host.selectCell(next.i, next.x, cur.s);
+ host.setSelection(nextSel);
+ return nextSel;
+}
+
+function copySelection(rawHost, cut = false){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return null;
+
+ const sel = normSelection(host.getSelection());
+ const region = host.getRegion();
+
+ // Case 1: Granular beat/range selection across bars
+ if(sel){
+  const startAbs = barStartTick(p, sel.fromBar) + sel.fromX;
+  const items = [];
+  const toClear = [];
+
+  for(let bi = sel.fromBar; bi <= sel.toBar && bi < p.bars.length; bi++){
+   const b = p.bars[bi];
+   const bTick = barStartTick(p, bi);
+   const minX = bi === sel.fromBar ? sel.fromX : 0;
+   const maxX = bi === sel.toBar ? sel.toX : b.len - 1;
+
+   const ticks = new Set();
+   for(const k of Object.keys(b.cols || {})) ticks.add(+k);
+   for(const r of b.rhythm || []) ticks.add(r.x);
+   for(const h of b.hits || []) ticks.add(h[0]);
+   for(const k of Object.keys(b.annotations || {})) ticks.add(+k);
+   for(const t of b.stops || []) ticks.add(t);
+
+   for(const x of [...ticks].sort((a, z) => a - z)){
+    if(x < minX || x > maxX) continue;
+    const col = b.cols?.[x] ? uClone(b.cols[x]) : null;
+    const rhythm = b.rhythm ? b.rhythm.filter(r => r.x === x).map(uClone) : [];
+    const hits = b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [];
+    const annotation = b.annotations?.[x] ?? null;
+    const stop = !!(b.stops?.includes(x));
+    items.push({ relTick: bTick + x - startAbs, col, rhythm, hits, annotation, stop });
+    toClear.push([bi, x]);
+   }
+  }
+
+  _clipboard = {
+   kind: 'beats',
+   items,
+   tuning: p.tuning.join(','),
+   capo: p.capo || 0,
+   count: items.length,
+  };
+
+  if(cut && toClear.length){
+   host.change(() => {
+    for(const [bi, x] of toClear) doRemoveBeatContents(p, bi, x);
+   }, false);
+   host.setSelection(null);
+  }
+  host.notify(`${cut ? '已剪切' : '已复制'} ${items.length} 拍内容 (Ctrl+V 粘贴至光标处)`);
+  return _clipboard;
+ }
+
+ // Case 2: Whole-bar region selected
+ if(region && region.hi > region.lo){
+  const bars = uClone(p.bars.slice(region.lo, region.hi));
+  _clipboard = {
+   kind: 'bars',
+   bars,
+   tuning: p.tuning.join(','),
+   capo: p.capo || 0,
+   count: bars.length,
+  };
+  if(cut){
+   host.change(() => {
+    const delCount = region.hi - region.lo;
+    p.bars.splice(region.lo, delCount);
+    if(!p.bars.length) p.bars.push(makeBar());
+    cur.i = uClamp(region.lo, 0, p.bars.length - 1);
+    cur.x = 0;
+    syncProjectTracks(p);
+   }, false);
+   host.setRegion(null);
+  }
+  host.notify(`${cut ? '已剪切' : '已复制'} ${bars.length} 小节`);
+  return _clipboard;
+ }
+
+ // Case 3: Single current beat at cursor
+ const b = p.bars[cur.i];
+ if(!b) return null;
+ const x = cur.x;
+ const item = {
+  relTick: 0,
+  col: b.cols?.[x] ? uClone(b.cols[x]) : null,
+  rhythm: b.rhythm ? b.rhythm.filter(r => r.x === x).map(uClone) : [],
+  hits: b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [],
+  annotation: b.annotations?.[x] ?? null,
+  stop: !!(b.stops?.includes(x)),
+ };
+ _clipboard = {
+  kind: 'beats',
+  items: [item],
+  tuning: p.tuning.join(','),
+  capo: p.capo || 0,
+  count: 1,
+ };
+ if(cut){
+  host.change(() => { doRemoveBeatContents(p, cur.i, x); }, false);
+ }
+ host.notify(cut ? '已剪切当前拍' : '已复制当前拍');
+ return _clipboard;
+}
+
+function pasteSelection(rawHost){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return false;
+ if(!_clipboard){
+  host.notify('剪贴板为空，请先按 Ctrl+C 复制');
+  return false;
+ }
+
+ if(_clipboard.kind === 'bars'){
+  if(p.bars.length + _clipboard.bars.length > 5000){
+   host.notify('超出 5000 小节上限');
+   return false;
+  }
+  const at = cur.i + 1;
+  host.change(() => {
+   p.bars.splice(at, 0, ...uClone(_clipboard.bars));
+   cur.i = at; cur.x = 0;
+   syncProjectTracks(p);
+  }, false);
+  host.setRegion({ lo: at, hi: at + _clipboard.bars.length });
+  host.notify(`已粘贴 ${_clipboard.bars.length} 小节`);
+  return true;
+ }
+
+ // Beat-level paste starting at cursor (cur.i, cur.x)
+ if(!_clipboard.items.length){
+  host.notify('剪贴板内无可粘贴音符');
+  return false;
+ }
+
+ const originAbs = barStartTick(p, cur.i) + cur.x;
+ let endPos = { i: cur.i, x: cur.x };
+
+ host.change(() => {
+  for(const item of _clipboard.items){
+   const abs = originAbs + item.relTick;
+   // Locate destination bar & local tick, growing bars if needed
+   let bi = 0, acc = 0;
+   while(bi < p.bars.length && acc + p.bars[bi].len <= abs){
+    acc += p.bars[bi].len;
+    bi++;
+   }
+   while(bi >= p.bars.length){
+    if(p.bars.length >= 5000) break;
+    const ref = p.bars.at(-1) || makeBar();
+    p.bars.push(makeBar(ref.n, ref.d));
+    if(acc + p.bars[bi].len <= abs){
+     acc += p.bars[bi].len;
+     bi++;
+    }
+   }
+   if(bi >= p.bars.length) continue;
+   const b = p.bars[bi];
+   const lx = Math.round(abs - acc);
+   if(lx < 0 || lx >= b.len) continue;
+
+   // Clear existing slot cleanly before pasting
+   doRemoveBeatContents(p, bi, lx);
+
+   if(item.col) b.cols[lx] = uClone(item.col);
+   if(item.rhythm?.length){
+    b.rhythm = (b.rhythm || []).filter(r => r.x !== lx);
+    for(const r of item.rhythm){
+     const nr = uClone(r);
+     nr.x = lx;
+     nr.len = Math.min(nr.len, b.len - lx);
+     if(nr.len > 0) b.rhythm.push(nr);
+    }
+    b.rhythm.sort((a, z) => a.x - z.x);
+   }
+   if(item.hits?.length){
+    b.hits = (b.hits || []).filter(h => h[0] !== lx);
+    for(const h of item.hits){
+     const nh = uClone(h); nh[0] = lx;
+     b.hits.push(nh);
+    }
+    b.hits.sort((a, z) => a[0] - z[0]);
+   }
+   if(item.annotation != null){
+    b.annotations ??= {};
+    b.annotations[lx] = item.annotation;
+   }
+   if(item.stop){
+    b.stops = [...new Set([...(b.stops || []), lx])].sort((a, z) => a - z);
+   }
+   endPos = { i: bi, x: lx };
+  }
+  syncProjectTracks(p);
+ }, false);
+
+ host.setSelection(_clipboard.items.length > 1 ? { anchor: { i: cur.i, x: cur.x }, focus: endPos } : null);
+ host.notify(`已粘贴 ${_clipboard.items.length} 拍`);
+ return true;
+}
+
+function transposeSelection(rawHost, semis){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur || !semis) return false;
+
+ const sel = normSelection(host.getSelection());
+ const targets = [];
+
+ if(sel){
+  forEachInSelection(p, sel, (bi, x, c) => {
+   if(!c) return;
+   for(let s = 0; s < 6; s++){
+    if(c.f[s] != null && !c.fx?.[s]?.dead) targets.push({ bi, x, s, c });
+   }
+  });
+ }else{
+  const c = p.bars[cur.i]?.cols?.[cur.x];
+  if(c){
+   if(c.f[cur.s] != null && !c.fx?.[cur.s]?.dead){
+    targets.push({ bi: cur.i, x: cur.x, s: cur.s, c });
+   }else{
+    for(let s = 0; s < 6; s++){
+     if(c.f[s] != null && !c.fx?.[s]?.dead) targets.push({ bi: cur.i, x: cur.x, s, c });
+    }
+   }
+  }
+ }
+
+ if(!targets.length){
+  host.notify('没有可移调的音符');
+  return false;
+ }
+
+ // Validate 0..24 fret bounds (allow bringing >24 notes back inward)
+ for(const t of targets){
+  const curF = t.c.f[t.s];
+  const nf = curF + semis;
+  if(nf < 0 || (nf > 24 && nf > curF)){
+   host.notify('已达 0–24 品界限，无法继续移调');
+   return false;
+  }
+ }
+
+ const targetKeys = new Set(targets.map(t => `${t.bi}:${t.x}:${t.s}`));
+
+ host.change(() => {
+  for(const t of targets){
+   const oldF = t.c.f[t.s];
+   const newF = oldF + semis;
+   const open = (p.tuning?.[t.s] ?? STD_TUNING[t.s]) + getEffectiveCapoAt(p, t.bi)[t.s];
+   t.c.f[t.s] = newF;
+   const fx = t.c.fx?.[t.s];
+   if(fx){
+    if(fx.pitch != null){
+     if(fx.harmonicType === 2){
+      fx.pitch = open + newF + 12;
+     }else{
+      fx.pitch += semis;
+      if(fx.touch != null) fx.touch = uClamp(fx.touch + semis, 0, 24);
+     }
+    }
+    // Keep slide delta consistent if destination wasn't also transposed
+    if(fx.slide && !fx.exit){
+     const next = getNearby(p, { i: t.bi, x: t.x, s: t.s }, 1);
+     if(next && !targetKeys.has(`${next.i}:${next.x}:${next.s}`)){
+      fx.slide = next.f - newF;
+      if(fx.slide === 0) doDropLink(getNoteAt(p, t.bi, t.x, t.s), next);
+     }
+    }
+   }
+   // Also update incoming slide from an untransposed previous note
+   const prev = getNearby(p, { i: t.bi, x: t.x, s: t.s }, -1);
+   if(prev && prev.fx.slide && !prev.fx.exit && !targetKeys.has(`${prev.i}:${prev.x}:${prev.s}`)){
+    prev.fx.slide = newF - prev.f;
+    if(prev.fx.slide === 0) doDropLink(prev, getNoteAt(p, t.bi, t.x, t.s));
+   }
+  }
+ }, false);
+
+ const c = p.bars[cur.i]?.cols?.[cur.x];
+ if(c && colHasPitch(c)){
+  if(targets.length === 1) host.previewNote(targets[0].s, c.f[targets[0].s], c);
+  else host.audition(c, false);
+ }
+ host.notify(`已${semis > 0 ? '升高' : '降低'} ${Math.abs(semis)} 个半音 (${targets.length} 音)`);
+ return true;
+}
+
+function shiftString(rawHost, deltaS){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur || !deltaS) return false;
+
+ const targetS = cur.s + deltaS;
+ if(targetS < 0 || targetS > 5){
+  host.notify('已到最外侧琴弦');
+  return false;
+ }
+ const b = p.bars[cur.i];
+ const c = b?.cols?.[cur.x];
+ if(!c || c.f[cur.s] == null) return false;
+
+ const curFret = c.f[cur.s];
+ const barCapos = getEffectiveCapoAt(p, cur.i);
+ const openSrc = (p.tuning?.[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
+ const openDst = (p.tuning?.[targetS] ?? STD_TUNING[targetS]) + barCapos[targetS];
+ const midi = openSrc + curFret;
+ const newFret = midi - openDst;
+
+ if(newFret < 0 || newFret > 24){
+  host.notify(`${targetS + 1} 弦无同音品位 (0–24 品)`);
+  return false;
+ }
+ if(c.f[targetS] != null){
+  host.notify(`${targetS + 1} 弦当前拍已有音符`);
+  return false;
+ }
+
+ const srcS = cur.s;
+ host.change(() => {
+  doUnlinkAt(p, cur.i, cur.x, srcS);
+  const srcFx = c.fx?.[srcS] ? uClone(c.fx[srcS]) : null;
+  c.f[srcS] = null;
+  c.f[targetS] = newFret;
+  if(c.fx) delete c.fx[srcS];
+  if(srcFx){
+   // Clear stale links, preserve pitch/harmonics/expression
+   for(const k of ['slide', 'slideLegato', 'exit', 'glideIn', 'link', 'legato', 'beforeSlide']) delete srcFx[k];
+   if(srcFx.harmonicType === 2) srcFx.pitch = openDst + newFret + 12;
+   c.fx ??= {};
+   c.fx[targetS] = srcFx;
+  }
+  cur.s = targetS;
+ }, false);
+
+ host.previewNote(targetS, newFret, c);
+ host.notify(`换弦至 ${targetS + 1} 弦 ${newFret} 品 · ${uNoteOct(midi)}`);
+ return true;
+}
+
+// ============================================================================
+// 5. Full Guitar Pro 8 Keyboard Engine (`GTPEditor.handleKeydown(e, host)`)
+// ============================================================================
+function isBlockedContext(e){
+ if(e.defaultPrevented) return true;
+ const t = e.target;
+ if(typeof document !== 'undefined'){
+  if(document.querySelector('.ck-backdrop, .st-backdrop, .gtp-modal-backdrop, dialog[open]')) return true;
+  if(document.body?.classList.contains('showcasing') || document.body?.classList.contains('homing')) return true;
+  const sc = document.getElementById('showcaseView');
+  if(sc && !sc.hidden && t && typeof sc.contains === 'function' && sc.contains(t)) return true;
+ }
+ if(t && typeof t.closest === 'function'){
+  if(t.closest('input, textarea, select, [contenteditable="true"], dialog[open], #showcaseView, #homeView')) return true;
+ }else if(t && t.tagName){
+  const tag = String(t.tagName).toUpperCase();
+  if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+ }
+ return false;
+}
+
+function resetDigitBuffer(){
+ _digits = ''; _digitAt = 0; _digitCell = '';
+}
+
+function handleKeydown(e, rawHost){
+ if(!e || isBlockedContext(e)) return false;
+ const host = normalizeHost(rawHost);
+ const key = e.key;
+ const lower = key.toLowerCase();
+ const mod = !!(e.ctrlKey || e.metaKey);
+ const alt = !!e.altKey;
+ const shift = !!e.shiftKey;
+
+ // Reading & Music Stand Lock guard: block all editing mutations; allow only transport & safe navigation
+ if(typeof document !== 'undefined'){
+  const cl = document.body?.classList;
+  if(cl && (cl.contains('reading') || cl.contains('scoreReading') || cl.contains('standLocked'))){
+   if(!mod && !alt && !shift){
+    if(key === ' '){ e.preventDefault(); if(!e.repeat) host.togglePlay(); return true; }
+    if(!cl.contains('standLocked')){
+     if(key === 'ArrowRight'){ e.preventDefault(); host.move(1, 0); return true; }
+     if(key === 'ArrowLeft'){ e.preventDefault(); host.move(-1, 0); return true; }
+    }
+   }
+   return false;
+  }
+ }
+
+ // ---- Ctrl/Cmd shortcuts ----
+ if(mod && !alt){
+  if(lower === 'z'){
+   e.preventDefault();
+   if(shift) host.redo(); else host.undo();
+   resetDigitBuffer();
+   return true;
+  }
+  if(lower === 'y'){
+   e.preventDefault(); host.redo(); resetDigitBuffer(); return true;
+  }
+  if(lower === 'c' || lower === 'x'){
+   const textSel = typeof window !== 'undefined' && window.getSelection ? window.getSelection().toString() : '';
+   if(!textSel){
+    e.preventDefault();
+    if(!e.repeat) copySelection(host, lower === 'x');
+    resetDigitBuffer();
+    return true;
+   }
+  }
+  if(lower === 'v'){
+   e.preventDefault();
+   if(!e.repeat) pasteSelection(host);
+   resetDigitBuffer();
+   return true;
+  }
+  if(!shift && lower === 'b'){
+   e.preventDefault();
+   if(!e.repeat){
+    if(typeof global.GenmuLayout?.toggleLeft === 'function'){
+     global.GenmuLayout.toggleLeft();
+    }else{
+     setPaletteCollapsed(!_paletteCollapsed);
+    }
+   }
+   resetDigitBuffer();
+   return true;
+  }
+  if(!shift && lower === 'i'){
+   e.preventDefault();
+   if(!e.repeat) global.GenmuLayout?.toggleRight?.();
+   resetDigitBuffer();
+   return true;
+  }
+  if(!shift && lower === 'j'){
+   e.preventDefault();
+   if(!e.repeat) global.GenmuLayout?.toggleDrawer?.();
+   resetDigitBuffer();
+   return true;
+  }
+  return false;
+ }
+
+ // ---- Alt + ArrowUp / ArrowDown: Transpose ±1 semitone ----
+ if(alt && !mod){
+  if(key === 'ArrowUp'){ e.preventDefault(); transposeSelection(host, +1); resetDigitBuffer(); return true; }
+  if(key === 'ArrowDown'){ e.preventDefault(); transposeSelection(host, -1); resetDigitBuffer(); return true; }
+  return false;
+ }
+
+ // ---- Shift + Arrows: Beat Range Select (L/R) & Same-Pitch String Shift (U/D) ----
+ if(shift && !mod && !alt){
+  if(key === 'ArrowLeft'){ e.preventDefault(); extendSelection(host, -1); resetDigitBuffer(); return true; }
+  if(key === 'ArrowRight'){ e.preventDefault(); extendSelection(host, +1); resetDigitBuffer(); return true; }
+  if(key === 'ArrowUp' || key === 'ArrowDown'){
+   const p = host.getProject(), cur = host.getPos();
+   const hasNote = p?.bars?.[cur.i]?.cols?.[cur.x]?.f?.[cur.s] != null;
+   if(hasNote){
+    e.preventDefault();
+    shiftString(host, key === 'ArrowUp' ? -1 : +1);
+    resetDigitBuffer();
+    return true;
+   }
+  }
+  if(lower === 's'){
+   e.preventDefault();
+   if(!e.repeat) host.applyTechnique('slideShift');
+   resetDigitBuffer();
+   return true;
+  }
+  if(key === 'Delete'){
+   e.preventDefault();
+   if(!e.repeat) host.spliceColumn(true);
+   resetDigitBuffer();
+   return true;
+  }
+  if(key === ' '){
+   e.preventDefault();
+   if(!e.repeat) host.playSelection();
+   return true;
+  }
+ }
+
+ // ---- + / = and - : Halve / Double Duration (allow Shift for '+' on US keyboards) ----
+ if(!mod && !alt){
+  if(key === '+' || key === '='){
+   e.preventDefault();
+   if(!e.repeat) stepDuration(host, +1);
+   resetDigitBuffer();
+   return true;
+  }
+  if(key === '-' || key === '_'){
+   e.preventDefault();
+   if(!e.repeat) stepDuration(host, -1);
+   resetDigitBuffer();
+   return true;
+  }
+ }
+
+ if(mod || alt || shift) return false;
+
+ // ---- Plain Navigation Arrows ----
+ const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+ if(dirs[key]){
+  e.preventDefault();
+  if(key === 'ArrowLeft' || key === 'ArrowRight') host.setSelection(null);
+  host.move(...dirs[key]);
+  resetDigitBuffer();
+  return true;
+ }
+
+ // ---- Transport & Audition ----
+ if(key === ' '){
+  e.preventDefault();
+  if(!e.repeat) host.togglePlay();
+  return true;
+ }
+ if(key === 'Enter'){
+  if(!e.target?.closest?.('button, summary')){
+   e.preventDefault();
+   const p = host.getProject(), cur = host.getPos();
+   const c = p?.bars?.[cur.i]?.cols?.[cur.x];
+   if(c) host.audition(c, true);
+   return true;
+  }
+ }
+ if(key === 'Escape'){
+  if(host.getSelection()){
+   e.preventDefault();
+   host.setSelection(null);
+   return true;
+  }
+  if(host.getRegion()){
+   e.preventDefault();
+   host.setRegion(null);
+   return true;
+  }
+  return false;
+ }
+
+ // ---- Rapid 2-Digit Fret Entry (0–24 relative, up to 36 in absolute fret mode) ----
+ if(/^[0-9]$/.test(key)){
+  e.preventDefault();
+  const cur = host.getPos();
+  const now = Date.now();
+  const cellKey = `${cur.i}:${cur.x}:${cur.s}`;
+  const maxEntryFret = host.getView()?.absoluteFrets ? 36 : 24;
+  if(cellKey === _digitCell && (now - _digitAt) < DIGIT_TIMEOUT_MS && _digits.length === 1 && Number(_digits + key) <= maxEntryFret){
+   _digits += key;
+  }else{
+   _digits = key;
+  }
+  _digitCell = cellKey;
+  _digitAt = now;
+  const fret = Number(_digits);
+  host.put(fret);
+  return true;
+ }
+
+ // ---- Insert / Delete / Backspace ----
+ if(key === 'Insert'){
+  e.preventDefault();
+  if(!e.repeat) host.spliceColumn(false);
+  resetDigitBuffer();
+  return true;
+ }
+ if(key === 'Delete' || key === 'Backspace'){
+  e.preventDefault();
+  resetDigitBuffer();
+  const sel = normSelection(host.getSelection());
+  if(sel){
+   const p = host.getProject();
+   const slots = [];
+   forEachInSelection(p, sel, (bi, x) => slots.push([bi, x]));
+   if(slots.length){
+    host.change(() => { for(const [bi, x] of slots) doRemoveBeatContents(p, bi, x); }, false);
+   }
+   host.setSelection(null);
+   return true;
+  }
+  host.put(null);
+  return true;
+ }
+
+ // ---- Dotted & Triplet ----
+ if(key === '.'){ e.preventDefault(); if(!e.repeat) toggleDot(host); resetDigitBuffer(); return true; }
+ if(key === '/'){ e.preventDefault(); if(!e.repeat) toggleTriplet(host); resetDigitBuffer(); return true; }
+
+ // ---- Pro Workspace Drawer Shortcuts (plain, no modifiers) ----
+ if(lower === 'g'){
+  e.preventDefault();
+  if(!e.repeat) global.GenmuLayout?.openDrawer?.('overview');
+  resetDigitBuffer();
+  return true;
+ }
+ if(lower === 'm'){
+  e.preventDefault();
+  if(!e.repeat) global.GenmuLayout?.openDrawer?.('mixer');
+  resetDigitBuffer();
+  return true;
+ }
+ if(lower === 'f'){
+  e.preventDefault();
+  if(!e.repeat){
+   if(typeof global.GenmuLayout?.openDrawer === 'function'){
+    global.GenmuLayout.openDrawer('fretboard');
+   }else if(typeof document !== 'undefined'){
+    document.getElementById('foldBoard')?.click();
+   }
+  }
+  resetDigitBuffer();
+  return true;
+ }
+
+ // ---- Single-Key GP8 Technique Shortcuts ----
+ const techKeys = {
+  r: 'rest',
+  l: 'letRing',
+  x: 'dead',
+  h: 'hp',
+  s: 'slideLegato',
+  v: 'vibrato',
+  n: 'nh',
+  a: 'ah',
+  t: 'th',
+  p: 'palmMute',
+  d: 'down',
+  u: 'up',
+ };
+ if(techKeys[lower]){
+  e.preventDefault();
+  if(!e.repeat) host.applyTechnique(techKeys[lower]);
+  resetDigitBuffer();
+  return true;
+ }
+
+ return false;
+}
+
+// ============================================================================
+// 6. Professional Modal Editors
+// ============================================================================
+
+// ---- 6.1 Time Signature Dialog ----
+function openTimeSigDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const b = p.bars[cur.i];
+ const presets = [[4, 4], [3, 4], [6, 8], [2, 4], [5, 4], [7, 8], [12, 8]];
+ let draftN = b.n, draftD = b.d;
+
+ const html = `<div class="gtp-modal" id="gtpTimeSigModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Common Time Signatures' : '常用拍号'}</span>
+   <div class="gtp-pills">${presets.map(([n, d]) => `<button type="button" class="gtp-pill${n === draftN && d === draftD ? ' on' : ''}" data-ts="${n}/${d}">${n}/${d}</button>`).join('')}</div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Custom Meter' : '自定义拍号'}</span>
+   <div class="gtp-row">
+    <input type="number" id="gtpTsN" class="gtp-input" min="1" max="32" value="${draftN}" style="width:74px" aria-label="${en ? 'Beats per bar' : '每小节拍数'}"/>
+    <span style="font-size:18px;font-weight:700">/</span>
+    <select id="gtpTsD" class="gtp-input" style="width:84px;margin:0" aria-label="${en ? 'Beat unit denominator' : '拍值分母'}">
+     ${[2, 4, 8, 16].map(d => `<option value="${d}"${d === draftD ? ' selected' : ''}>${d}</option>`).join('')}
+    </select>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Apply Scope' : '应用范围'}</span>
+   <label class="gtp-row"><input type="radio" name="gtpTsScope" value="one" checked/> ${en ? `Current Bar ${cur.i + 1} only` : `仅当前第 ${cur.i + 1} 小节`}</label>
+   <label class="gtp-row"><input type="radio" name="gtpTsScope" value="from"/> ${en ? `From Bar ${cur.i + 1} to end (${p.bars.length - cur.i} bars)` : `从第 ${cur.i + 1} 小节至曲尾（共 ${p.bars.length - cur.i} 小节）`}</label>
+   <label class="gtp-row"><input type="radio" name="gtpTsScope" value="all"/> ${en ? `Entire score (all ${p.bars.length} bars)` : `整首曲谱（全部 ${p.bars.length} 小节）`}</label>
+  </div>
+ </div>`;
+
+ host.dialog(en ? 'Time Signature' : '拍号设置', html, en ? 'Apply Meter' : '应用拍号', () => {
+  const nEl = document.getElementById('gtpTsN');
+  const dEl = document.getElementById('gtpTsD');
+  const scope = document.querySelector('input[name="gtpTsScope"]:checked')?.value || 'one';
+  const n = uClamp(Math.round(Number(nEl?.value || draftN)), 1, 32);
+  const d = [2, 4, 8, 16].includes(Number(dEl?.value)) ? Number(dEl.value) : draftD;
+  const newLen = Math.round(n * 3840 / d);
+  const fromIdx = scope === 'all' ? 0 : cur.i;
+  const toIdx = scope === 'one' ? cur.i + 1 : p.bars.length;
+
+  host.change(() => {
+   for(let i = fromIdx; i < toIdx; i++){
+    const barObj = p.bars[i];
+    barObj.n = n; barObj.d = d; barObj.len = newLen;
+    trimBarToLen(barObj, newLen);
+   }
+   if(cur.x >= newLen) cur.x = 0;
+   syncProjectTracks(p);
+  }, false);
+  host.notify(en ? `Time signature set to ${n}/${d}` : `拍号已更新为 ${n}/${d}`);
+ });
+
+ const modal = document.getElementById('gtpTimeSigModal');
+ if(!modal) return;
+ const nInput = document.getElementById('gtpTsN');
+ const dInput = document.getElementById('gtpTsD');
+ const syncPills = () => {
+  const curTag = `${nInput.value}/${dInput.value}`;
+  modal.querySelectorAll('[data-ts]').forEach(btn => btn.classList.toggle('on', btn.dataset.ts === curTag));
+ };
+ modal.addEventListener('click', ev => {
+  const pill = ev.target.closest('[data-ts]');
+  if(!pill) return;
+  const [n, d] = pill.dataset.ts.split('/').map(Number);
+  nInput.value = n; dInput.value = d;
+  syncPills();
+ });
+ nInput?.addEventListener('input', syncPills);
+ dInput?.addEventListener('change', syncPills);
+}
+
+// ---- 6.2 Shared Spider / Partial Capo Editor Helper ----
+const SPIDER_PRESET_SHORT = {
+ cut_dropd:      { zh: 'Drop D 部分夹',       en: 'Drop D Cut (1-5)' },
+ spider_esus4:   { zh: 'Esus4 蜘蛛夹 3–5弦',  en: 'Esus4 Spider (3-5)' },
+ spider_bass:    { zh: '低音蜘蛛夹 4–6弦',    en: 'Bass Spider (4-6)' },
+ spider_treble:  { zh: '高音蜘蛛夹 1–3弦',    en: 'Treble Spider (1-3)' },
+ spider_dadgad:  { zh: 'DADGAD 蜘蛛夹',       en: 'DADGAD Spider (2-4)' },
+ spider_open_a:  { zh: '开放和声 2–5弦',      en: 'Open Spider (2-5)' },
+};
+
+function renderSpiderCapoMarkup(prefix, en){
+ const presets = getCapoPresetsList().filter(pr => pr.id !== 'none' && Array.isArray(pr.capos) && pr.capos.some(v => v > 0));
+ const fretOpts = Array.from({ length: 12 }, (_, i) => {
+  const f = i + 1;
+  return `<option value="${f}">${en ? 'Fret ' + f : f + ' 品'}</option>`;
+ }).join('');
+ // Display left-to-right: 6th string (index 5) -> 1st string (index 0)
+ const strCells = [5, 4, 3, 2, 1, 0].map(s => `
+  <div class="gtp-capo-cell" data-capo-cell="${s}">
+   <span class="gtp-capo-str">${en ? 'S' + (s + 1) : (s + 1) + ' 弦'}</span>
+   <button type="button" class="gtp-capo-toggle" data-toggle-s="${s}" aria-pressed="false">${en ? 'Off' : '松'}</button>
+   <input type="number" class="gtp-capo-fret" data-fret-s="${s}" min="0" max="12" value="0" aria-label="${en ? 'String ' + (s + 1) + ' capo fret' : (s + 1) + ' 弦变调夹品位'}"/>
+   <button type="button" class="gtp-capo-pitch" data-try-s="${s}" title="${en ? 'Audition open string' : '点击试听空弦音'}">--</button>
+  </div>`).join('');
+
+ return `<div class="gtp-spider-pane" id="${prefix}SpiderRoot">
+  <div class="gtp-capo-presets" id="${prefix}SpiderPresets">
+   ${presets.map(pr => {
+    const shortLbl = SPIDER_PRESET_SHORT[pr.id]?.[en ? 'en' : 'zh'] || (en ? (pr.enName || pr.name) : pr.name);
+    return `<button type="button" class="gtp-pill gtp-capo-preset" data-capo-preset="${uEsc(pr.id)}" title="${uEsc(en ? (pr.enName || pr.name) : pr.name)}">${uEsc(shortLbl)}</button>`;
+   }).join('')}
+  </div>
+  <div class="gtp-capo-uni-row">
+   <span class="gtp-modal-label">${en ? 'Spider Fret' : '蜘蛛夹统一品位'}</span>
+   <div class="gtp-capo-uni-ctrl">
+    <button type="button" class="gtp-pill gtp-capo-step" data-uni-step="-1" aria-label="${en ? 'Lower fret' : '降一品'}">−</button>
+    <select class="gtp-input gtp-capo-uni-sel" id="${prefix}SpiderFret" aria-label="${en ? 'Unified spider capo fret' : '蜘蛛夹统一品位'}">${fretOpts}</select>
+    <button type="button" class="gtp-pill gtp-capo-step" data-uni-step="1" aria-label="${en ? 'Raise fret' : '升一品'}">+</button>
+    <button type="button" class="gtp-pill gtp-capo-clear" data-capo-clear="1">${en ? 'Clear' : '全松'}</button>
+   </div>
+  </div>
+  <div class="gtp-capo-matrix" id="${prefix}CapoMatrix" role="group" aria-label="${en ? 'Per-string capo clamps (6th to 1st string)' : '逐弦变调夹设置（6 弦至 1 弦）'}">
+   ${strCells}
+  </div>
+  <div class="gtp-capo-foot">
+   <span class="gtp-capo-foot-hint">${en ? '6th → 1st string · Enter independent frets for stacked dual-capo' : '6 弦 → 1 弦（吉他手视角）· 单独改品位可叠加双变调夹'}</span>
+   <strong class="gtp-capo-summary mono" id="${prefix}SpiderSummary"></strong>
+  </div>
+ </div>`;
+}
+
+function bindSpiderCapoEditor(prefix, opts){
+ const root = document.getElementById(prefix + 'SpiderRoot');
+ if(!root) return { sync(){} };
+ const en = !!opts.en;
+ const presets = getCapoPresetsList();
+ const fretSel = document.getElementById(prefix + 'SpiderFret');
+ const summaryEl = document.getElementById(prefix + 'SpiderSummary');
+
+ const initArr = normCapos(opts.getCapos());
+ let spiderFret = uClamp(initArr.find(v => v > 0) || 2, 1, 12);
+ if(fretSel) fretSel.value = String(spiderFret);
+
+ function sync(skipFretInputS = -1){
+  const capos = normCapos(opts.getCapos());
+  const tuning = opts.getTuning() || STD_TUNING;
+  const nonZero = capos.filter(v => v > 0);
+  if(nonZero.length && nonZero.every(v => v === nonZero[0])){
+   spiderFret = uClamp(nonZero[0], 1, 12);
+  }
+  if(fretSel && document.activeElement !== fretSel) fretSel.value = String(spiderFret);
+
+  for(let s = 0; s < 6; s++){
+   const cell = root.querySelector(`[data-capo-cell="${s}"]`);
+   if(!cell) continue;
+   const f = uClamp(capos[s] || 0, 0, 12);
+   const clamped = f > 0;
+   cell.classList.toggle('clamped', clamped);
+   const tgl = cell.querySelector('[data-toggle-s]');
+   if(tgl){
+    tgl.setAttribute('aria-pressed', String(clamped));
+    tgl.textContent = clamped ? (en ? 'On' : '夹') : (en ? 'Off' : '松');
+   }
+   const inp = cell.querySelector('[data-fret-s]');
+   if(inp && skipFretInputS !== s) inp.value = String(f);
+   const pitchBtn = cell.querySelector('[data-try-s]');
+   if(pitchBtn) pitchBtn.textContent = uNoteOct((tuning[s] ?? STD_TUNING[s]) + f);
+  }
+
+  // Highlight matching preset when clamped string mask matches with a uniform non-zero fret
+  const singleFret = nonZero.length > 0 && nonZero.every(v => v === nonZero[0]);
+  const maskKey = capos.map(v => v > 0 ? '1' : '0').join('');
+  root.querySelectorAll('[data-capo-preset]').forEach(btn => {
+   const pr = presets.find(x => x.id === btn.dataset.capoPreset);
+   const prMask = pr?.capos?.map(v => v > 0 ? '1' : '0').join('');
+   btn.classList.toggle('on', Boolean(singleFret && pr && prMask === maskKey));
+  });
+
+  if(summaryEl) summaryEl.textContent = fmtCapoLabel(capos, { en, showNone: true });
+ }
+
+ function applyUnifiedFret(nextFret){
+  spiderFret = uClamp(Math.round(nextFret), 1, 12);
+  if(fretSel) fretSel.value = String(spiderFret);
+  const cur = normCapos(opts.getCapos());
+  if(cur.some(v => v > 0)){
+   const next = cur.map(v => v > 0 ? spiderFret : 0);
+   opts.setCapos(next);
+  }
+  sync();
+ }
+
+ root.addEventListener('click', ev => {
+  const presetBtn = ev.target.closest('[data-capo-preset]');
+  if(presetBtn){
+   const pr = presets.find(x => x.id === presetBtn.dataset.capoPreset);
+   if(pr && Array.isArray(pr.capos)){
+    const prNZ = pr.capos.filter(v => v > 0);
+    const prSingle = prNZ.length > 0 && prNZ.every(v => v === prNZ[0]);
+    const next = prSingle ? pr.capos.map(v => v > 0 ? spiderFret : 0) : normCapos(pr.capos);
+    opts.setCapos(next);
+    sync();
+   }
+   return;
+  }
+
+  const stepBtn = ev.target.closest('[data-uni-step]');
+  if(stepBtn){
+   applyUnifiedFret(spiderFret + Number(stepBtn.dataset.uniStep));
+   return;
+  }
+
+  if(ev.target.closest('[data-capo-clear]')){
+   opts.setCapos([0, 0, 0, 0, 0, 0]);
+   sync();
+   return;
+  }
+
+  const tglBtn = ev.target.closest('[data-toggle-s]');
+  if(tglBtn){
+   const s = Number(tglBtn.dataset.toggleS);
+   const next = normCapos(opts.getCapos());
+   next[s] = next[s] > 0 ? 0 : spiderFret;
+   opts.setCapos(next);
+   sync();
+   opts.onAudition?.(s);
+   return;
+  }
+
+  const tryBtn = ev.target.closest('[data-try-s]');
+  if(tryBtn){
+   opts.onAudition?.(Number(tryBtn.dataset.tryS));
+  }
+ });
+
+ fretSel?.addEventListener('change', () => applyUnifiedFret(Number(fretSel.value)));
+
+ root.addEventListener('input', ev => {
+  const inp = ev.target.closest('[data-fret-s]');
+  if(!inp) return;
+  const s = Number(inp.dataset.fretS);
+  const raw = inp.value.trim();
+  if(raw === '') return;
+  const f = uClamp(Math.round(Number(raw) || 0), 0, 12);
+  const next = normCapos(opts.getCapos());
+  next[s] = f;
+  opts.setCapos(next);
+  sync(s);
+ });
+
+ root.addEventListener('change', ev => {
+  const inp = ev.target.closest('[data-fret-s]');
+  if(!inp) return;
+  const s = Number(inp.dataset.fretS);
+  const f = uClamp(Math.round(Number(inp.value) || 0), 0, 12);
+  inp.value = String(f);
+  const next = normCapos(opts.getCapos());
+  next[s] = f;
+  opts.setCapos(next);
+  sync();
+ });
+
+ sync();
+ return { sync, setSpiderFret(f){ spiderFret = uClamp(Math.round(f || 2), 1, 12); sync(); } };
+}
+
+// ---- 6.3 Tuning, Capo & Track Settings Dialog ----
+function openTuningDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject();
+ if(!p) return;
+ const en = isEn();
+ const tr = getActiveTrack(p) || p;
+ const presets = getTuningPresets();
+ const colors = getTrackColors();
+
+ let draftTuning = [...(tr.tuning || p.tuning || STD_TUNING)];
+ let draftCapos = getBaseCapos(tr).map(v => uClamp(v, 0, 12));
+ let capoMode = checkUniformCapo(draftCapos) ? 'uniform' : 'spider';
+ let lastSpiderCapos = capoMode === 'spider' ? [...draftCapos] : null;
+ let draftName = tr.name || '钢弦木吉他';
+ let draftColor = tr.color || colors[0];
+
+ const matchedPresetIdx = presets.findIndex(pr => pr.tuning.join(',') === draftTuning.join(','));
+ const initUniformFret = checkUniformCapo(draftCapos) ? draftCapos[0] : (draftCapos.find(v => v > 0) || 0);
+
+ const html = `<div class="gtp-modal gtp-capo-modal" id="gtpTuningModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Tuning Preset' : '调弦预设'}</span>
+   <select id="gtpTunePreset" style="margin:0">
+    <option value="-1"${matchedPresetIdx < 0 ? ' selected' : ''}>${en ? 'Custom Tuning' : '自定义调弦'}</option>
+    ${presets.map((pr, idx) => `<option value="${idx}"${idx === matchedPresetIdx ? ' selected' : ''}>${uEsc(pr.name)} · ${pr.tuning.map(uPitch).reverse().join(' ')}</option>`).join('')}
+   </select>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Per-String Tuning (1st High → 6th Low)' : '六弦独立调音（1 弦高音 → 6 弦低音）'}</span>
+   <div id="gtpStringRows" style="display:flex;flex-direction:column;gap:4px"></div>
+  </div>
+  <div class="gtp-modal-sec">
+   <div class="gtp-capo-head-row">
+    <span class="gtp-modal-label">${en ? 'Capo (Initial Position):' : '变调夹（初始把位）：'} <strong id="gtpCapoLabel" class="gold">${uEsc(fmtCapoLabel(draftCapos, { en, showNone: true }))}</strong></span>
+   </div>
+   <div class="gtp-seg" id="gtpTuneCapoTabs" role="tablist">
+    <button type="button" role="tab" data-capo-mode="uniform" aria-selected="${capoMode === 'uniform'}" class="${capoMode === 'uniform' ? 'on' : ''}">${en ? 'Full Capo (All 6)' : '整夹 (全弦)'}</button>
+    <button type="button" role="tab" data-capo-mode="spider" aria-selected="${capoMode === 'spider'}" class="${capoMode === 'spider' ? 'on' : ''}">${en ? 'Spider / Partial Capo' : '蜘蛛夹 / 部分夹'}</button>
+   </div>
+   <div id="gtpTuneUniformPane"${capoMode !== 'uniform' ? ' hidden' : ''}>
+    <div class="gtp-row">
+     <button type="button" class="gtp-pill" id="gtpCapoDec">−</button>
+     <input type="range" id="gtpCapoRange" min="0" max="12" value="${initUniformFret}" style="flex:1"/>
+     <button type="button" class="gtp-pill" id="gtpCapoInc">+</button>
+     <span class="gtp-capo-val mono" id="gtpCapoUniformVal">${initUniformFret ? (en ? 'Fret ' + initUniformFret : initUniformFret + ' 品') : (en ? 'Off' : '无')}</span>
+    </div>
+   </div>
+   <div id="gtpTuneSpiderPane"${capoMode !== 'spider' ? ' hidden' : ''}>
+    ${renderSpiderCapoMarkup('gtpTune', en)}
+   </div>
+   <label class="gtp-capo-keep" style="margin-top:4px"><input type="checkbox" id="gtpTuneAbsFrets"${host.getView()?.absoluteFrets ? ' checked' : ''}/> <span>${en ? 'Display physical (absolute) fret numbers on TAB' : '六线谱显示真实指板绝对品数（蜘蛛夹推荐）'}</span></label>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Track Name & Color' : '轨道名称与标识色'}</span>
+   <div class="gtp-row">
+    <input type="text" id="gtpTrackName" class="gtp-input" maxlength="32" value="${uEsc(draftName)}" style="flex:1" aria-label="${en ? 'Track Name' : '轨道名称'}"/>
+    <div class="gtp-swatches" id="gtpTrackSwatches">
+     ${colors.map(col => `<button type="button" class="gtp-swatch${col === draftColor ? ' on' : ''}" data-color="${col}" style="background:${col}" title="${col}" aria-label="${en ? 'Track color ' + col : '轨道颜色 ' + col}"></button>`).join('')}
+    </div>
+   </div>
+  </div>
+ </div>`;
+
+ host.dialog(en ? 'Tuning, Capo & Track' : '调弦、变调夹与轨道', html, en ? 'Apply' : '保存设置', () => {
+  draftName = (document.getElementById('gtpTrackName')?.value || '').trim() || '钢弦木吉他';
+  const uniform = checkUniformCapo(draftCapos);
+  host.change(() => {
+   p.tuning = [...draftTuning];
+   if(uniform){
+    p.capo = draftCapos[0];
+    delete p.capos;
+   }else{
+    p.capo = 0;
+    p.capos = [...draftCapos];
+   }
+   if(tr && tr !== p){
+    tr.tuning = [...draftTuning];
+    if(uniform){
+     tr.capo = draftCapos[0];
+     delete tr.capos;
+    }else{
+     tr.capo = 0;
+     tr.capos = [...draftCapos];
+    }
+    tr.name = draftName;
+    tr.color = draftColor;
+   }
+   syncProjectTracks(p);
+  }, false);
+  const insBtn = document.getElementById('insert');
+  if(insBtn) insBtn.disabled = p.tuning.join() !== STD_TUNING.join();
+  if(typeof paintNeck === 'function') paintNeck();
+  const cLbl = fmtCapoLabel(draftCapos, { en, compact: true });
+  host.notify((en ? 'Tuning: ' : '调弦：') + draftTuning.map(uPitch).reverse().join(' ') + (cLbl ? ' · ' + cLbl : ''));
+ });
+
+ const rowsEl = document.getElementById('gtpStringRows');
+ const presetEl = document.getElementById('gtpTunePreset');
+ const capoRange = document.getElementById('gtpCapoRange');
+ const capoLabel = document.getElementById('gtpCapoLabel');
+ const capoUniformVal = document.getElementById('gtpCapoUniformVal');
+ const tabsEl = document.getElementById('gtpTuneCapoTabs');
+ const uniformPane = document.getElementById('gtpTuneUniformPane');
+ const spiderPane = document.getElementById('gtpTuneSpiderPane');
+ const swatchesEl = document.getElementById('gtpTrackSwatches');
+ if(!rowsEl) return;
+
+ const spiderEditor = bindSpiderCapoEditor('gtpTune', {
+  en,
+  getTuning: () => draftTuning,
+  getCapos: () => draftCapos,
+  setCapos: next => {
+   draftCapos = normCapos(next).map(v => uClamp(v, 0, 12));
+   lastSpiderCapos = [...draftCapos];
+   syncCapoReadout();
+  },
+  onAudition: s => auditionPreviewPitch(host, p, s, draftTuning, draftCapos),
+ });
+
+ function renderStringRows(){
+  rowsEl.innerHTML = draftTuning.map((midi, s) => {
+   const c = draftCapos[s] || 0;
+   const eff = midi + c;
+   return `<div class="gtp-tune-row" data-s="${s}">
+    <span>${en ? 'S' + (s + 1) : (s + 1) + ' 弦'}</span>
+    <span class="gtp-tune-note">${uNoteOct(midi)}${c ? ` <small style="opacity:.75">→ ${uNoteOct(eff)} (C${c})</small>` : ''}</span>
+    <button type="button" class="gtp-pill" data-shift="-1" title="${en ? 'Semitone down' : '降半音'}">−</button>
+    <button type="button" class="gtp-pill" data-shift="1" title="${en ? 'Semitone up' : '升半音'}">+</button>
+    <button type="button" class="gtp-pill" data-try="${s}" title="${en ? 'Audition open string' : '试听此弦空弦音'}">${en ? 'Play' : '试听'}</button>
+   </div>`;
+  }).join('');
+  const mIdx = presets.findIndex(pr => pr.tuning.join(',') === draftTuning.join(','));
+  if(presetEl) presetEl.value = String(mIdx);
+ }
+
+ function syncCapoReadout(){
+  if(capoLabel) capoLabel.textContent = fmtCapoLabel(draftCapos, { en, showNone: true });
+  if(capoMode === 'uniform'){
+   const u = draftCapos[0] || 0;
+   if(capoRange) capoRange.value = String(u);
+   if(capoUniformVal) capoUniformVal.textContent = u ? (en ? 'Fret ' + u : u + ' 品') : (en ? 'Off' : '无');
+  }
+  renderStringRows();
+ }
+
+ function setUniformFret(v){
+  const u = uClamp(Math.round(v), 0, 12);
+  draftCapos = Array(6).fill(u);
+  syncCapoReadout();
+ }
+
+ function setMode(nextMode){
+  if(nextMode === capoMode) return;
+  if(capoMode === 'spider' && !checkUniformCapo(draftCapos)){
+   lastSpiderCapos = [...draftCapos];
+  }
+  capoMode = nextMode;
+  tabsEl?.querySelectorAll('[data-capo-mode]').forEach(btn => {
+   const on = btn.dataset.capoMode === capoMode;
+   btn.classList.toggle('on', on);
+   btn.setAttribute('aria-selected', String(on));
+  });
+  if(uniformPane) uniformPane.hidden = capoMode !== 'uniform';
+  if(spiderPane) spiderPane.hidden = capoMode !== 'spider';
+  if(capoMode === 'uniform'){
+   const u = checkUniformCapo(draftCapos) ? draftCapos[0] : (draftCapos.find(v => v > 0) || 0);
+   setUniformFret(u);
+  }else{
+   if(lastSpiderCapos && !checkUniformCapo(lastSpiderCapos) && checkUniformCapo(draftCapos) && draftCapos[0] === (lastSpiderCapos.find(v => v > 0) || 0)){
+    draftCapos = [...lastSpiderCapos];
+   }
+   spiderEditor.setSpiderFret(draftCapos.find(v => v > 0) || 2);
+   spiderEditor.sync();
+   syncCapoReadout();
+  }
+ }
+
+ tabsEl?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-capo-mode]');
+  if(btn) setMode(btn.dataset.capoMode);
+ });
+
+ rowsEl.addEventListener('click', ev => {
+  const row = ev.target.closest('[data-s]');
+  if(!row) return;
+  const s = Number(row.dataset.s);
+  const shiftBtn = ev.target.closest('[data-shift]');
+  if(shiftBtn){
+   draftTuning[s] = uClamp(draftTuning[s] + Number(shiftBtn.dataset.shift), 24, 88);
+   renderStringRows();
+   spiderEditor.sync();
+   auditionPreviewPitch(host, p, s, draftTuning, draftCapos);
+   return;
+  }
+  if(ev.target.closest('[data-try]')){
+   auditionPreviewPitch(host, p, s, draftTuning, draftCapos);
+  }
+ });
+
+ presetEl?.addEventListener('change', () => {
+  const idx = Number(presetEl.value);
+  if(idx >= 0 && presets[idx]){
+   draftTuning = [...presets[idx].tuning];
+   renderStringRows();
+   spiderEditor.sync();
+  }
+ });
+
+ capoRange?.addEventListener('input', () => setUniformFret(Number(capoRange.value)));
+ document.getElementById('gtpCapoDec')?.addEventListener('click', () => setUniformFret((draftCapos[0] || 0) - 1));
+ document.getElementById('gtpCapoInc')?.addEventListener('click', () => setUniformFret((draftCapos[0] || 0) + 1));
+
+ swatchesEl?.addEventListener('click', ev => {
+  const sw = ev.target.closest('[data-color]');
+  if(!sw) return;
+  draftColor = sw.dataset.color;
+  swatchesEl.querySelectorAll('.gtp-swatch').forEach(el => el.classList.toggle('on', el === sw));
+ });
+ document.getElementById('gtpTuneAbsFrets')?.addEventListener('change', ev => {
+  host.setView({ absoluteFrets: !!ev.target.checked });
+ });
+
+ renderStringRows();
+}
+
+function auditionPreviewPitch(host, p, s, tuning, capos){
+ // Temporarily swap tuning/capo/bar.capo during synchronous audition scheduling
+ const arr = normCapos(capos);
+ const cur = host.getPos();
+ const curBar = p?.bars?.[cur?.i];
+ const savedT = p.tuning, savedC = p.capo, savedCs = p.capos;
+ const hadBarCapo = !!(curBar && Object.prototype.hasOwnProperty.call(curBar, 'capo'));
+ const savedBarCapo = curBar?.capo;
+ try{
+  p.tuning = tuning;
+  if(checkUniformCapo(arr)){
+   p.capo = arr[0];
+   delete p.capos;
+  }else{
+   p.capo = 0;
+   p.capos = [...arr];
+  }
+  if(curBar) curBar.capo = getCapoSpec(arr);
+  host.previewNote(s, 0);
+ }finally{
+  p.tuning = savedT;
+  p.capo = savedC;
+  if(savedCs !== undefined) p.capos = savedCs; else delete p.capos;
+  if(curBar){
+   if(hadBarCapo) curBar.capo = savedBarCapo; else delete curBar.capo;
+  }
+ }
+}
+
+// ---- 6.4 Mid-Song Bar Capo & Spider Capo Change Dialog ----
+function openBarCapoDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const tr = getActiveTrack(p) || p;
+ if(tr.kind === 'percussion'){
+  host.notify(en ? 'Switch to a guitar track to set mid-song capo.' : '当前为琴箱打击轨，请切换到吉他轨再设置中途换夹');
+  return;
+ }
+ const bars = tr.bars || p.bars || [];
+ const barIdx = uClamp(cur.i || 0, 0, Math.max(0, bars.length - 1));
+ const b = bars[barIdx];
+ if(!b) return;
+ const tuning = [...(tr.tuning || p.tuning || STD_TUNING)];
+
+ function getInherited(){
+  return barIdx === 0 ? getBaseCapos(tr) : getEffectiveCapoAt(tr, barIdx - 1);
+ }
+
+ const initInherited = getInherited();
+ const initHasExplicit = b.capo != null;
+ const initExplicit = initHasExplicit ? normCapos(b.capo).map(v => uClamp(v, 0, 12)) : null;
+
+ let mode = !initHasExplicit ? 'inherit' : (checkUniformCapo(initExplicit) ? 'uniform' : 'spider');
+ let uniformFret = initHasExplicit && checkUniformCapo(initExplicit)
+  ? initExplicit[0]
+  : uClamp(initInherited.find(v => v > 0) || 0, 0, 12);
+ let spiderCapos = initHasExplicit && !checkUniformCapo(initExplicit)
+  ? [...initExplicit]
+  : initInherited.map(v => uClamp(v, 0, 12));
+
+ function findSegmentEnd(){
+  let end = barIdx;
+  for(let bi = barIdx + 1; bi < bars.length; bi++){
+   if(bars[bi]?.capo != null) break;
+   end = bi;
+  }
+  return end;
+ }
+
+ const title = en ? `Mid-Song Capo · Bar ${barIdx + 1}` : `中途换变调夹 · 第 ${barIdx + 1} 小节`;
+
+ const html = `<div class="gtp-modal gtp-capo-modal" id="gtpBarCapoModal">
+  <div class="gtp-capo-context" id="gtpBarCapoContext"></div>
+  <div class="gtp-modal-sec">
+   <div class="gtp-seg" id="gtpBarCapoTabs" role="tablist">
+    <button type="button" role="tab" data-bar-mode="inherit" aria-selected="${mode === 'inherit'}" class="${mode === 'inherit' ? 'on' : ''}">${en ? 'Inherit Previous' : '沿用前节'}</button>
+    <button type="button" role="tab" data-bar-mode="uniform" aria-selected="${mode === 'uniform'}" class="${mode === 'uniform' ? 'on' : ''}">${en ? 'Full / Capo Off' : '整夹 / 撤夹'}</button>
+    <button type="button" role="tab" data-bar-mode="spider" aria-selected="${mode === 'spider'}" class="${mode === 'spider' ? 'on' : ''}">${en ? 'Spider / Partial' : '蜘蛛 / 部分夹'}</button>
+   </div>
+  </div>
+  <div class="gtp-modal-sec" id="gtpBarInheritPane"${mode !== 'inherit' ? ' hidden' : ''}>
+   <div class="gtp-capo-note" id="gtpBarInheritText"></div>
+  </div>
+  <div class="gtp-modal-sec" id="gtpBarUniformPane"${mode !== 'uniform' ? ' hidden' : ''}>
+   <div class="gtp-capo-head-row">
+    <span class="gtp-modal-label">${en ? 'Capo Fret (0 = Capo Off):' : '整夹品位（0 品 = 撤夹）：'} <strong id="gtpBarUniLabel" class="gold"></strong></span>
+    <button type="button" class="gtp-pill gtp-capo-clear" id="gtpBarCapoOffBtn">${en ? 'Capo Off' : '撤夹'}</button>
+   </div>
+   <div class="gtp-row">
+    <button type="button" class="gtp-pill" id="gtpBarUniDec">−</button>
+    <input type="range" id="gtpBarUniRange" min="0" max="12" value="${uniformFret}" style="flex:1"/>
+    <button type="button" class="gtp-pill" id="gtpBarUniInc">+</button>
+   </div>
+   <div class="gtp-capo-preview-strip" id="gtpBarUniPitches"></div>
+  </div>
+  <div class="gtp-modal-sec" id="gtpBarSpiderPane"${mode !== 'spider' ? ' hidden' : ''}>
+   ${renderSpiderCapoMarkup('gtpBar', en)}
+  </div>
+  <div class="gtp-modal-sec gtp-capo-keep-wrap">
+   <label class="gtp-capo-keep"><input type="checkbox" id="gtpCapoKeepPitch"/> <span>${en ? 'Keep original sounding pitch (auto-convert frets in this segment)' : '保持原实音音高（自动换算本段已有品位）'}</span></label>
+   <small class="gtp-capo-keep-hint" id="gtpBarKeepHint"></small>
+   <label class="gtp-capo-keep" style="margin-top:2px"><input type="checkbox" id="gtpBarAbsFrets"${host.getView()?.absoluteFrets ? ' checked' : ''}/> <span>${en ? 'Display physical (absolute) fret numbers on TAB' : '六线谱显示真实指板绝对品数（蜘蛛夹推荐）'}</span></label>
+  </div>
+  <div class="gtp-modal-sec gtp-capo-list-sec">
+   <div class="gtp-capo-list-head">
+    <span class="gtp-modal-label">${en ? 'Active Mid-Song Capo Changes' : '当前轨道中途换夹列表'}</span>
+    <span class="gtp-capo-count mono" id="gtpBarCapoCount">0</span>
+   </div>
+   <div class="gtp-capo-list" id="gtpBarCapoList"></div>
+  </div>
+ </div>`;
+
+ host.dialog(title, html, en ? 'Apply' : '应用换夹', () => {
+  const inheritedNow = getInherited();
+  const prevCapos = getEffectiveCapoAt(tr, barIdx);
+  const nextCapos = mode === 'inherit'
+   ? [...inheritedNow]
+   : mode === 'uniform'
+    ? Array(6).fill(uniformFret)
+    : [...spiderCapos];
+  const keepPitch = !!document.getElementById('gtpCapoKeepPitch')?.checked;
+  const segEnd = findSegmentEnd();
+  const deltas = prevCapos.map((pv, s) => pv - nextCapos[s]);
+  const needsShift = keepPitch && deltas.some(d => d !== 0);
+
+  if(needsShift){
+   // Validate every pitched note in [barIdx..segEnd] stays within 0..24 before mutating anything
+   for(let bi = barIdx; bi <= segEnd; bi++){
+    const barObj = bars[bi];
+    if(!barObj?.cols) continue;
+    for(const c of Object.values(barObj.cols)){
+     if(!c?.f) continue;
+     for(let s = 0; s < 6; s++){
+      if(c.f[s] == null || c.fx?.[s]?.dead || deltas[s] === 0) continue;
+      const nf = c.f[s] + deltas[s];
+      if(nf < 0 || nf > 24){
+       host.notify(en
+        ? `Cannot keep pitch: Bar ${bi + 1} string ${s + 1} would become fret ${nf} (out of 0–24). Change aborted.`
+        : `无法保持原实音：第 ${bi + 1} 小节 ${s + 1} 弦换算后为 ${nf} 品（超出 0–24 品），已取消换夹。`);
+       return;
+      }
+     }
+    }
+   }
+  }
+
+  let shiftedCount = 0;
+  host.change(() => {
+   if(mode === 'inherit'){
+    delete b.capo;
+   }else{
+    b.capo = getCapoSpec(nextCapos);
+   }
+
+   if(needsShift){
+    const shiftedKeys = new Set();
+    for(let bi = barIdx; bi <= segEnd; bi++){
+     const barObj = bars[bi];
+     if(!barObj?.cols) continue;
+     for(const [xKey, c] of Object.entries(barObj.cols)){
+      if(!c?.f) continue;
+      for(let s = 0; s < 6; s++){
+       if(c.f[s] == null || c.fx?.[s]?.dead || deltas[s] === 0) continue;
+       c.f[s] += deltas[s];
+       shiftedKeys.add(`${bi}:${+xKey}:${s}`);
+       shiftedCount++;
+      }
+     }
+    }
+    // Keep slide deltas coherent across segment boundaries
+    for(let bi = barIdx; bi <= segEnd; bi++){
+     const barObj = bars[bi];
+     if(!barObj?.cols) continue;
+     for(const [xKey, c] of Object.entries(barObj.cols)){
+      const x = +xKey;
+      for(let s = 0; s < 6; s++){
+       if(!shiftedKeys.has(`${bi}:${x}:${s}`)) continue;
+       const fx = c.fx?.[s];
+       if(fx?.slide && !fx.exit){
+        const next = getNearby(p, { i: bi, x, s }, 1);
+        if(next && !shiftedKeys.has(`${next.i}:${next.x}:${next.s}`)){
+         fx.slide = next.f - c.f[s];
+         if(fx.slide === 0) doDropLink(getNoteAt(p, bi, x, s), next);
+        }
+       }
+       const prev = getNearby(p, { i: bi, x, s }, -1);
+       if(prev && prev.fx.slide && !prev.fx.exit && !shiftedKeys.has(`${prev.i}:${prev.x}:${prev.s}`)){
+        prev.fx.slide = c.f[s] - prev.f;
+        if(prev.fx.slide === 0) doDropLink(prev, getNoteAt(p, bi, x, s));
+       }
+      }
+     }
+    }
+   }
+
+   syncProjectTracks(p);
+  }, false);
+
+  if(typeof paintNeck === 'function') paintNeck();
+  host.redraw();
+
+  if(mode === 'inherit'){
+   host.notify(en
+    ? `Bar ${barIdx + 1}: reverted to inherited capo` + (shiftedCount ? ` (${shiftedCount} notes converted)` : '')
+    : `第 ${barIdx + 1} 小节已沿用前节变调夹` + (shiftedCount ? `（换算 ${shiftedCount} 音）` : ''));
+  }else{
+   const lbl = fmtCapoLabel(nextCapos, { en, compact: true, isMidChange: true });
+   host.notify(en
+    ? `Bar ${barIdx + 1}: ${lbl}` + (shiftedCount ? ` (${shiftedCount} notes converted)` : '')
+    : `第 ${barIdx + 1} 小节：${lbl}` + (shiftedCount ? `（保持实音换算 ${shiftedCount} 音）` : ''));
+  }
+ });
+
+ const modal = document.getElementById('gtpBarCapoModal');
+ if(!modal) return;
+ const ctxEl = document.getElementById('gtpBarCapoContext');
+ const tabsEl = document.getElementById('gtpBarCapoTabs');
+ const inheritPane = document.getElementById('gtpBarInheritPane');
+ const inheritText = document.getElementById('gtpBarInheritText');
+ const uniformPane = document.getElementById('gtpBarUniformPane');
+ const spiderPane = document.getElementById('gtpBarSpiderPane');
+ const uniLabel = document.getElementById('gtpBarUniLabel');
+ const uniRange = document.getElementById('gtpBarUniRange');
+ const uniOffBtn = document.getElementById('gtpBarCapoOffBtn');
+ const uniPitches = document.getElementById('gtpBarUniPitches');
+ const keepHint = document.getElementById('gtpBarKeepHint');
+ const listEl = document.getElementById('gtpBarCapoList');
+ const countEl = document.getElementById('gtpBarCapoCount');
+
+ const spiderEditor = bindSpiderCapoEditor('gtpBar', {
+  en,
+  getTuning: () => tuning,
+  getCapos: () => spiderCapos,
+  setCapos: next => {
+   spiderCapos = normCapos(next).map(v => uClamp(v, 0, 12));
+  },
+  onAudition: s => auditionPreviewPitch(host, p, s, tuning, spiderCapos),
+ });
+
+ function syncContextAndInherit(){
+  const inh = getInherited();
+  const inhLbl = fmtCapoLabel(inh, { en, showNone: true });
+  const curHas = b.capo != null;
+  const curLbl = curHas ? fmtCapoLabel(normCapos(b.capo), { en, compact: true, isMidChange: true }) : '';
+  if(ctxEl){
+   ctxEl.innerHTML = `<span class="gtp-capo-ctx-item"><span>${en ? 'Active before bar:' : '当前生效：'}</span><strong class="mono">${uEsc(inhLbl)}</strong></span>`
+    + (curHas ? `<span class="gtp-capo-ctx-badge mono">${en ? 'This bar: ' : '本节已设：'}${uEsc(curLbl)}</span>` : '');
+  }
+  if(inheritText){
+   inheritText.textContent = en
+    ? `Removes any explicit capo change on Bar ${barIdx + 1} and inherits: ${inhLbl}.`
+    : `移除第 ${barIdx + 1} 小节的独立换夹标记，沿用前节把位：${inhLbl}。`;
+  }
+  const segEnd = findSegmentEnd();
+  if(keepHint){
+   keepHint.textContent = en
+    ? `Affects Bar ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} (until next capo change). Aborts safely if any fret leaves 0–24.`
+    : `影响范围：第 ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} 小节（至下一处换夹前）；超出 0–24 品将自动中止。`;
+  }
+ }
+
+ function syncUniform(){
+  uniformFret = uClamp(Math.round(uniformFret), 0, 12);
+  if(uniRange) uniRange.value = String(uniformFret);
+  if(uniLabel){
+   uniLabel.textContent = uniformFret === 0
+    ? (en ? '0 · Capo Off' : '0 品 · 撤夹')
+    : (en ? `Capo ${uniformFret}` : `Capo ${uniformFret}（${uniformFret} 品）`);
+  }
+  if(uniOffBtn) uniOffBtn.disabled = uniformFret === 0;
+  if(uniPitches){
+   uniPitches.innerHTML = [5, 4, 3, 2, 1, 0].map(s =>
+    `<button type="button" class="gtp-capo-pitch-chip mono" data-uni-try="${s}" title="${en ? 'Audition open string' : '试听空弦音'}"><small>${s + 1}</small>${uNoteOct(tuning[s] + uniformFret)}</button>`
+   ).join('');
+  }
+ }
+
+ function renderActiveList(){
+  if(!listEl) return;
+  const changes = [];
+  for(let bi = 0; bi < bars.length; bi++){
+   if(bars[bi]?.capo != null) changes.push({ bi, capos: normCapos(bars[bi].capo) });
+  }
+  if(countEl) countEl.textContent = String(changes.length);
+  if(!changes.length){
+   listEl.innerHTML = `<div class="gtp-capo-empty">${en ? 'No mid-song capo changes on this track.' : '当前轨道尚无中途换夹标记'}</div>`;
+   return;
+  }
+  listEl.innerHTML = changes.map(({ bi, capos }) => {
+   const lbl = fmtCapoLabel(capos, { en, compact: true, isMidChange: true });
+   const isCur = bi === barIdx;
+   return `<div class="gtp-capo-item${isCur ? ' current' : ''}">
+    <span class="gtp-capo-item-bar mono">${en ? 'Bar ' + (bi + 1) : '第 ' + (bi + 1) + ' 小节'}</span>
+    <span class="gtp-capo-item-lbl mono">${uEsc(lbl)}</span>
+    ${isCur ? `<span class="gtp-capo-item-tag">${en ? 'Here' : '本节'}</span>` : ''}
+    <div class="gtp-capo-item-act">
+     <button type="button" class="gtp-pill" data-jump-bar="${bi}">${en ? 'Jump' : '跳转'}</button>
+     <button type="button" class="gtp-pill gtp-capo-del" data-del-bar="${bi}">${en ? 'Remove' : '移除'}</button>
+    </div>
+   </div>`;
+  }).join('');
+ }
+
+ function setBarMode(nextMode){
+  mode = nextMode;
+  tabsEl?.querySelectorAll('[data-bar-mode]').forEach(btn => {
+   const on = btn.dataset.barMode === mode;
+   btn.classList.toggle('on', on);
+   btn.setAttribute('aria-selected', String(on));
+  });
+  if(inheritPane) inheritPane.hidden = mode !== 'inherit';
+  if(uniformPane) uniformPane.hidden = mode !== 'uniform';
+  if(spiderPane) spiderPane.hidden = mode !== 'spider';
+  if(mode === 'uniform') syncUniform();
+  if(mode === 'spider') spiderEditor.sync();
+ }
+
+ tabsEl?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-bar-mode]');
+  if(btn) setBarMode(btn.dataset.barMode);
+ });
+
+ uniRange?.addEventListener('input', () => { uniformFret = Number(uniRange.value); syncUniform(); });
+ document.getElementById('gtpBarUniDec')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret - 1, 0, 12); syncUniform(); });
+ document.getElementById('gtpBarUniInc')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret + 1, 0, 12); syncUniform(); });
+ uniOffBtn?.addEventListener('click', () => { uniformFret = 0; syncUniform(); });
+ uniPitches?.addEventListener('click', ev => {
+  const chip = ev.target.closest('[data-uni-try]');
+  if(chip) auditionPreviewPitch(host, p, Number(chip.dataset.uniTry), tuning, Array(6).fill(uniformFret));
+ });
+ document.getElementById('gtpBarAbsFrets')?.addEventListener('change', ev => {
+  host.setView({ absoluteFrets: !!ev.target.checked });
+ });
+
+ listEl?.addEventListener('click', ev => {
+  const jumpBtn = ev.target.closest('[data-jump-bar]');
+  if(jumpBtn){
+   const targetBi = Number(jumpBtn.dataset.jumpBar);
+   document.getElementById('popup')?.close();
+   host.selectCell(targetBi, 0, cur.s);
+   if(typeof paintNeck === 'function') paintNeck();
+   return;
+  }
+  const delBtn = ev.target.closest('[data-del-bar]');
+  if(delBtn){
+   const targetBi = Number(delBtn.dataset.delBar);
+   if(!bars[targetBi] || bars[targetBi].capo == null) return;
+   host.change(() => {
+    delete bars[targetBi].capo;
+    syncProjectTracks(p);
+   }, false);
+   if(typeof paintNeck === 'function') paintNeck();
+   if(targetBi === barIdx) setBarMode('inherit');
+   syncContextAndInherit();
+   renderActiveList();
+   host.notify(en ? `Removed capo change on Bar ${targetBi + 1}` : `已移除第 ${targetBi + 1} 小节的换夹标记`);
+  }
+ });
+
+ syncContextAndInherit();
+ syncUniform();
+ spiderEditor.sync();
+ renderActiveList();
+}
+
+// ---- 6.3 Section, Repeat, Ending & Bar Tempo Dialog ----
+function openSectionDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const b = p.bars[cur.i];
+ const barTempo0 = b.tempo?.find(([t]) => t === 0)?.[1] ?? null;
+ const quickSections = ['Intro', 'Verse', 'Pre-Chorus', 'Chorus', 'Bridge', 'Solo', 'Outro'];
+ const quickEndings = ['', '1', '2', '1,2'];
+
+ const html = `<div class="gtp-modal" id="gtpSectionModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? `Section Marker (Bar ${cur.i + 1})` : `段落标记（第 ${cur.i + 1} 小节）`}</span>
+   <input type="text" id="gtpSecName" class="gtp-input" maxlength="40" value="${uEsc(b.section || '')}" placeholder="${en ? 'e.g. Intro, A, Chorus…' : '如 Intro、A、Chorus…'}"/>
+   <div class="gtp-pills">${quickSections.map(lbl => `<button type="button" class="gtp-pill${b.section === lbl ? ' on' : ''}" data-sec="${lbl}">${lbl}</button>`).join('')}<button type="button" class="gtp-pill" data-sec="">${en ? 'Clear' : '清除'}</button></div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Repeat Signs' : '反复记号'}</span>
+   <div class="gtp-row">
+    <label class="gtp-row"><input type="checkbox" id="gtpRepStart"${b.repeatStart ? ' checked' : ''}/> ${en ? 'Repeat Start (|:)' : '反复起点 (|:)'}</label>
+    <label class="gtp-row" style="margin-left:10px">${en ? 'Repeat End Count (:|)' : '反复结束次数 (:|)'}
+     <input type="number" id="gtpRepEnd" class="gtp-input" min="0" max="16" value="${b.repeatEnd || 0}" style="width:64px"/>
+    </label>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Volta / Alternate Endings' : '反复跳房子'}</span>
+   <div class="gtp-row">
+    <div class="gtp-pills">${quickEndings.map(e => `<button type="button" class="gtp-pill${(b.ending || '') === e ? ' on' : ''}" data-end="${e}">${e || (en ? 'None' : '无')}</button>`).join('')}</div>
+    <input type="text" id="gtpEnding" class="gtp-input" maxlength="12" value="${uEsc(b.ending || '')}" placeholder="${en ? 'e.g. 1,2' : '如 1,2'}" style="width:78px"/>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Bar Tempo Marker' : '小节速度标记'}</span>
+   <div class="gtp-row">
+    <label class="gtp-row"><input type="checkbox" id="gtpTempoOn"${barTempo0 != null ? ' checked' : ''}/> ${en ? 'Change tempo at start of this bar' : '在本小节开头改变速度'}</label>
+    <input type="number" id="gtpTempoVal" class="gtp-input" min="20" max="400" value="${barTempo0 ?? p.base ?? p.bpm}" style="width:76px"${barTempo0 == null ? ' disabled' : ''}/>
+    <small>BPM</small>
+   </div>
+  </div>
+ </div>`;
+
+ host.dialog(en ? `Section & Repeats · Bar ${cur.i + 1}` : `段落与反复 · 第 ${cur.i + 1} 小节`, html, en ? 'Save Markers' : '保存标记', () => {
+  const secVal = (document.getElementById('gtpSecName')?.value || '').trim();
+  const repStart = !!document.getElementById('gtpRepStart')?.checked;
+  const repEnd = uClamp(Math.round(Number(document.getElementById('gtpRepEnd')?.value || 0)), 0, 16);
+  const endingVal = (document.getElementById('gtpEnding')?.value || '').trim();
+  const tempoOn = !!document.getElementById('gtpTempoOn')?.checked;
+  const tempoVal = uClamp(Math.round(Number(document.getElementById('gtpTempoVal')?.value || p.base || 86)), 20, 400);
+
+  host.change(() => {
+   if(secVal) b.section = secVal; else delete b.section;
+   if(repStart) b.repeatStart = true; else delete b.repeatStart;
+   if(repEnd >= 2) b.repeatEnd = repEnd; else delete b.repeatEnd;
+   if(endingVal) b.ending = endingVal; else delete b.ending;
+   b.tempo = (b.tempo || []).filter(([t]) => t !== 0);
+   if(tempoOn){
+    b.tempo.unshift([0, tempoVal]);
+    b.tempo.sort((a, z) => a[0] - z[0]);
+   }
+   syncProjectTracks(p);
+  }, false);
+  host.notify(en ? `Updated markers on Bar ${cur.i + 1}` : `已更新第 ${cur.i + 1} 小节结构标记`);
+ });
+
+ const modal = document.getElementById('gtpSectionModal');
+ if(!modal) return;
+ const secIn = document.getElementById('gtpSecName');
+ const endIn = document.getElementById('gtpEnding');
+ const tOn = document.getElementById('gtpTempoOn');
+ const tVal = document.getElementById('gtpTempoVal');
+
+ modal.addEventListener('click', ev => {
+  const sb = ev.target.closest('[data-sec]');
+  if(sb && secIn){
+   secIn.value = sb.dataset.sec;
+   modal.querySelectorAll('[data-sec]').forEach(el => el.classList.toggle('on', el === sb && sb.dataset.sec !== ''));
+  }
+  const eb = ev.target.closest('[data-end]');
+  if(eb && endIn){
+   endIn.value = eb.dataset.end;
+   modal.querySelectorAll('[data-end]').forEach(el => el.classList.toggle('on', el === eb));
+  }
+ });
+ tOn?.addEventListener('change', () => { if(tVal) tVal.disabled = !tOn.checked; });
+}
+
+// ---- 6.4 Visual SVG Fretboard Chord Picker Dialog (All 28 Chords) ----
+function renderChordSVG(name, pat){
+ // pat is string 6 -> string 1 (e.g. 'x32010')
+ const vals = [...pat].map(ch => ch === 'x' || ch === 'X' ? null : Number(ch));
+ const fretted = vals.filter(v => v != null && v > 0);
+ const maxF = fretted.length ? Math.max(...fretted) : 4;
+ const minF = fretted.length ? Math.min(...fretted) : 1;
+ const baseFret = maxF > 4 ? minF : 1;
+ const w = 78, h = 76;
+ const x0 = 14, y0 = 16, dx = 10, dy = 13;
+ let svg = `<svg viewBox="0 0 ${w} ${h}" width="78" height="76" aria-hidden="true">`;
+ // Nut or base fret label
+ if(baseFret === 1){
+  svg += `<line x1="${x0 - 1}" y1="${y0}" x2="${x0 + 5 * dx + 1}" y2="${y0}" stroke="currentColor" stroke-width="2.6"/>`;
+ }else{
+  svg += `<text x="2" y="${y0 + 10}" font-size="9" font-family="Consolas,monospace" fill="var(--ui-accent,var(--gold,#ffbe6d))">${baseFret}fr</text>`;
+  svg += `<line x1="${x0}" y1="${y0}" x2="${x0 + 5 * dx}" y2="${y0}" stroke="currentColor" stroke-opacity=".45" stroke-width="1"/>`;
+ }
+ // Horizontal fret wires (4 frets)
+ for(let r = 1; r <= 4; r++){
+  svg += `<line x1="${x0}" y1="${y0 + r * dy}" x2="${x0 + 5 * dx}" y2="${y0 + r * dy}" stroke="currentColor" stroke-opacity=".35" stroke-width="1"/>`;
+ }
+ // Vertical strings (6 -> 1)
+ for(let i = 0; i < 6; i++){
+  const sx = x0 + i * dx;
+  svg += `<line x1="${sx}" y1="${y0}" x2="${sx}" y2="${y0 + 4 * dy}" stroke="currentColor" stroke-opacity="${.58 - i * .05}" stroke-width="${1.35 - i * .1}"/>`;
+  const f = vals[i];
+  if(f == null){
+   svg += `<text x="${sx}" y="${y0 - 4}" text-anchor="middle" font-size="9" font-family="Consolas,monospace" fill="currentColor" opacity=".6">×</text>`;
+  }else if(f === 0){
+   svg += `<circle cx="${sx}" cy="${y0 - 7}" r="2.7" fill="none" stroke="currentColor" stroke-opacity=".75" stroke-width="1.1"/>`;
+  }else{
+   const rel = f - baseFret + 1;
+   if(rel >= 1 && rel <= 4){
+    const cy = y0 + (rel - 0.5) * dy;
+    svg += `<circle cx="${sx}" cy="${cy}" r="3.9" fill="var(--ui-accent,var(--gold,#ffbe6d))"/>`;
+   }
+  }
+ }
+ svg += '</svg>';
+ return svg;
+}
+
+function classifyChord(name){
+ if(/sus|add/.test(name)) return 'ext';
+ if(/7/.test(name)) return 'sev';
+ if(/m(?!aj)/.test(name)) return 'min';
+ return 'maj';
+}
+
+function openChordDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const map = getShapesMap();
+ const allNames = Object.keys(map);
+ let selected = allNames[0] || 'C';
+ let strokeMode = 'down';
+ let cat = 'all';
+
+ const nonStd = p.tuning.join(',') !== STD_TUNING.join(',');
+
+ function insertChord(name){
+  const frets = shapeToFrets(name);
+  const b = p.bars[cur.i];
+  if(!b) return;
+  host.change(() => {
+   const old = b.cols[cur.x];
+   for(let s = 0; s < 6; s++) doUnlinkAt(p, cur.i, cur.x, s);
+   if(old) doClearRoll(b, cur.x, old);
+   const col = makeColumn(strokeMode, old?.v || 78);
+   col.f = frets;
+   b.cols[cur.x] = col;
+   if(cur.x === 0) b.name = name;
+  });
+  host.audition(b.cols[cur.x], false);
+  host.notify(en ? `Inserted chord ${name}` : `已填入和弦 ${name}`);
+ }
+
+ const html = `<div class="gtp-modal" id="gtpChordModal">
+  ${nonStd ? `<small style="color:var(--ui-accent,var(--gold,#ffbe6d))">${en ? 'Note: Alternate tuning active; diagrams insert standard fret shapes' : '提示：当前为特殊调弦，指法图按标准品位填入'}</small>` : ''}
+  <div class="gtp-row">
+   <input type="search" id="gtpChordSearch" class="gtp-input" placeholder="${en ? 'Search chords, e.g. Cmaj7, Am, G/B, F♯m…' : '搜索和弦，如 Cmaj7、Am、G/B、F♯m…'}" style="flex:1" aria-label="${en ? 'Search chords' : '搜索和弦'}"/>
+   <select id="gtpChordMode" class="gtp-input" style="width:94px;margin:0" aria-label="${en ? 'Stroke mode' : '填入奏法'}">
+    <option value="down">${en ? 'Down ↓' : '下扫 ↓'}</option>
+    <option value="pick">${en ? 'Pick' : '齐拨'}</option>
+    <option value="up">${en ? 'Up ↑' : '上扫 ↑'}</option>
+   </select>
+  </div>
+  <div class="gtp-pills" id="gtpChordCats">
+   <button type="button" class="gtp-pill on" data-cat="all">${en ? `All (${allNames.length})` : `全部 (${allNames.length})`}</button>
+   <button type="button" class="gtp-pill" data-cat="maj">${en ? 'Major' : '大调'}</button>
+   <button type="button" class="gtp-pill" data-cat="min">${en ? 'Minor' : '小调'}</button>
+   <button type="button" class="gtp-pill" data-cat="sev">${en ? '7th' : '七和弦'}</button>
+   <button type="button" class="gtp-pill" data-cat="ext">${en ? 'Sus / Add' : '挂留/加九'}</button>
+  </div>
+  <div class="gtp-chord-grid" id="gtpChordGrid"></div>
+  <div class="gtp-row" style="justify-content:space-between;padding-top:4px;border-top:1px solid var(--ui-border,var(--line,#323840))">
+   <span id="gtpChordPicked">${en ? 'Selected: ' : '已选：'}<strong class="gold">${uEsc(selected)}</strong></span>
+   <button type="button" class="gtp-pill" id="gtpChordTry">${en ? 'Audition Chord' : '试听和弦'}</button>
+  </div>
+ </div>`;
+
+ host.dialog(en ? 'Chord Library' : '和弦指法库', html, en ? 'Insert at Beat' : '填入当前拍', () => insertChord(selected));
+
+ const grid = document.getElementById('gtpChordGrid');
+ const searchEl = document.getElementById('gtpChordSearch');
+ const catsEl = document.getElementById('gtpChordCats');
+ const modeEl = document.getElementById('gtpChordMode');
+ const pickedEl = document.getElementById('gtpChordPicked');
+ const tryBtn = document.getElementById('gtpChordTry');
+ if(!grid) return;
+
+ function auditionSelected(){
+  const col = makeColumn(strokeMode, 80);
+  col.f = shapeToFrets(selected);
+  host.audition(col, false);
+ }
+
+ function renderGrid(){
+  const q = (searchEl?.value || '').trim().toLowerCase().replace(/#/g, '♯').replace(/b/g, '♭');
+  const list = allNames.filter(n => {
+   if(cat !== 'all' && classifyChord(n) !== cat) return false;
+   if(q && !n.toLowerCase().includes(q) && !n.toLowerCase().replace(/♯/g, '#').includes(q.replace(/♯/g, '#'))) return false;
+   return true;
+  });
+  grid.innerHTML = list.map(name => `<button type="button" class="gtp-chord-card${name === selected ? ' on' : ''}" data-chord="${uEsc(name)}"><strong>${uEsc(name)}</strong>${renderChordSVG(name, map[name])}</button>`).join('') || `<small style="grid-column:1/-1;text-align:center;padding:18px">${en ? 'No matching chords' : '未找到匹配和弦'}</small>`;
+ }
+
+ grid.addEventListener('click', ev => {
+  const card = ev.target.closest('[data-chord]');
+  if(!card) return;
+  selected = card.dataset.chord;
+  if(pickedEl) pickedEl.innerHTML = `${en ? 'Selected: ' : '已选：'}<strong class="gold">${uEsc(selected)}</strong>`;
+  grid.querySelectorAll('.gtp-chord-card').forEach(el => el.classList.toggle('on', el === card));
+  auditionSelected();
+ });
+ grid.addEventListener('dblclick', ev => {
+  const card = ev.target.closest('[data-chord]');
+  if(!card) return;
+  selected = card.dataset.chord;
+  document.getElementById('popup')?.close();
+  insertChord(selected);
+ });
+ searchEl?.addEventListener('input', renderGrid);
+ modeEl?.addEventListener('change', () => { strokeMode = modeEl.value; });
+ catsEl?.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-cat]');
+  if(!b) return;
+  cat = b.dataset.cat;
+  catsEl.querySelectorAll('[data-cat]').forEach(el => el.classList.toggle('on', el === b));
+  renderGrid();
+ });
+ tryBtn?.addEventListener('click', auditionSelected);
+ renderGrid();
+}
+
+// ============================================================================
+// Public API (`window.GTPEditor`)
+// ============================================================================
+const GTPEditor = {
+ DURATIONS,
+ DYNAMICS,
+ PALETTE_GROUPS,
+
+ setHost(host){ _defaultHost = host; },
+ mountPalette,
+ syncPalette,
+ setPaletteCollapsed,
+ setGroupFolded,
+ toggleGroupFolded,
+ getFoldedGroups,
+
+ normSelection,
+ getSelection(host){ return normalizeHost(host).getSelection(); },
+ setSelection(host, sel){ normalizeHost(host).setSelection(sel); },
+ extendSelection,
+
+ copySelection,
+ pasteSelection,
+ getClipboard(){ return _clipboard; },
+ clearClipboard(){ _clipboard = null; },
+
+ transposeSelection,
+ shiftString,
+
+ setDuration,
+ stepDuration,
+ toggleDot,
+ toggleTriplet,
+ setDynamic,
+ applyTechnique(host, id, opts){ return normalizeHost(host).applyTechnique(id, opts); },
+
+ handleKeydown,
+ resetDigitBuffer,
+
+ openTimeSigDialog,
+ openTuningDialog,
+ openBarCapoDialog,
+ openSectionDialog,
+ openChordDialog,
+ renderChordSVG,
+};
+
+if(typeof document !== 'undefined'){
+ document.addEventListener('genmu:langchange', () => {
+  if(_paletteEl && _defaultHost) syncPalette(_defaultHost);
+ });
+}
+
+global.GTPEditor = GTPEditor;
+if(typeof module !== 'undefined' && module.exports) module.exports = GTPEditor;
+})(typeof window !== 'undefined' ? window : globalThis);

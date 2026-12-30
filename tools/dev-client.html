@@ -1,0 +1,17 @@
+<script>
+if(location.protocol==='http:' && location.hostname==='127.0.0.1'){
+ let rev=0,interacted=false
+ for(const type of ['pointerdown','keydown','input'])document.addEventListener(type,()=>interacted=true,{once:true})
+ setInterval(async()=>{
+  try{
+   const stamp=await (await fetch('/revision',{cache:'no-store'})).text()
+   if(rev&&stamp!==rev){
+    if(!interacted&&!dirty&&!running&&!active.length&&!$('export').disabled&&!$('popup').open)location.reload()
+    else {$('devRefresh').hidden=false}
+   }
+   rev=stamp
+  }catch{}
+ },2000)
+}
+</script>
+<button id="devRefresh" hidden style="position:fixed;right:16px;bottom:36px;z-index:100;background:#ffbe6d;color:#15181c" onclick="location.reload()">DEV 有更新 · 重新载入</button>

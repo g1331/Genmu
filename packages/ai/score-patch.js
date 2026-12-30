@@ -1,0 +1,1670 @@
+'use strict';
+
+const {
+  loadGenmuCore,
+  resolveTuning,
+  resolveCapoSpec,
+  midiToNoteName,
+} = require('./runtime.js');
+
+const NH_OFFSETS = Object.freeze({
+  3: 31,
+  4: 28,
+  5: 24,
+  7: 19,
+  9: 28,
+  12: 12,
+  16: 28,
+  19: 19,
+});
+const PRIMARY_NH_FRETS = new Set([5, 7, 12, 19]);
+
+const VALID_MODES = new Set(['pick', 'down', 'up', 'mute']);
+const VALID_HIT_KINDS = new Set(['pm', 'body', 'tap', 'slap', 'none']);
+const VALID_TECHNIQUES = new Set([
+  'hp', 'hammer', 'pull', 'slide', 'shift', 'slideIn', 'slideOut',
+  'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
+  'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'lightMute',
+]);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_FX_KEYS = new Set([
+  'accent', 'ai', 'bend', 'buzzMode', 'capoShift', 'dead',
+  'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn',
+  'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
+  'mute', 'nail', 'naturalLength', 'neckVib', 'pitch', 'short',
+  'slide', 'slideLegato', 'strict', 'tapH', 'thumbAdded', 'touch',
+  'travelMs', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing',
+]);
+
+function stripForbiddenKeys(value, depth = 0) {
+  if (depth > 8 || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => stripForbiddenKeys(item, depth + 1));
+  }
+  const clean = {};
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    clean[key] = stripForbiddenKeys(value[key], depth + 1);
+  }
+  return clean;
+}
+
+function sanitizeFxObject(rawFx) {
+  if (!rawFx || typeof rawFx !== 'object' || Array.isArray(rawFx)) return {};
+  const clean = {};
+  for (const key of Object.keys(rawFx)) {
+    if (FORBIDDEN_KEYS.has(key) || !ALLOWED_FX_KEYS.has(key)) continue;
+    clean[key] = stripForbiddenKeys(rawFx[key], 1);
+  }
+  return clean;
+}
+
+function roundBeat(tick) {
+  return Math.round((tick / 960 + 1) * 10000) / 10000;
+}
+
+function getEffectiveTracks(project, core) {
+  if (Array.isArray(project.tracks) && project.tracks.length) {
+    const activeIdx = Number.isInteger(project.activeTrack)
+      ? core.clamp(project.activeTrack, 0, project.tracks.length - 1)
+      : 0;
+    return { tracks: project.tracks, activeTrack: activeIdx };
+  }
+  const fallback = {
+    id: 'tr_1',
+    name: '原声吉他',
+    kind: 'guitar',
+    tuning: Array.isArray(project.tuning) ? project.tuning : [...core.std],
+    capo: project.capo ?? 0,
+    ...(Array.isArray(project.capos) ? { capos: project.capos } : {}),
+    volume: 85,
+    pan: 0,
+    mute: false,
+    solo: false,
+    bars: Array.isArray(project.bars) ? project.bars : [],
+  };
+  return { tracks: [fallback], activeTrack: 0 };
+}
+
+function computeBarTempos(project, bars) {
+  let cur = Number.isFinite(project.bpm) ? project.bpm : (project.base || 100);
+  const out = [];
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const atZero = (b.tempo || []).find(([x]) => x === 0);
+    if (atZero) cur = atZero[1];
+    out.push(cur);
+    for (const [x, v] of b.tempo || []) {
+      if (x > 0) cur = v;
+    }
+  }
+  return out;
+}
+
+function collectBarTechniques(b, core) {
+  const tags = new Set();
+  for (const h of b.hits || []) {
+    const kind = h[2] || 'body';
+    tags.add(kind);
+  }
+  for (const c of Object.values(b.cols || {})) {
+    if (!c) continue;
+    if (c.am) tags.add(c.mode === 'down' ? 'amDown' : 'am');
+    else if (c.mode === 'down') tags.add('down');
+    else if (c.mode === 'up') tags.add('up');
+    else if (c.mode === 'mute') tags.add('palmMute');
+    if (c.roll) tags.add('ras');
+    if (c.thumb) tags.add('ta');
+    if (core.boardStroke(c)) tags.add('boardSlap');
+    if (c.returnStyle === 'light' && core.isDeadStroke(c)) tags.add('lightMute');
+    if (c.tapH) tags.add('th');
+
+    for (let s = 0; s < 6; s++) {
+      if (c.f?.[s] == null) continue;
+      const fx = c.fx?.[s];
+      if (!fx) continue;
+      if (fx.link === 'hammer') tags.add('hammer');
+      if (fx.link === 'pull') tags.add('pull');
+      if (fx.link === 'tap') tags.add('tap');
+      if (fx.slide) {
+        if (fx.exit) tags.add('slideOut');
+        else tags.add(fx.slideLegato ? 'slide' : 'shift');
+      }
+      if (fx.entry) tags.add('slideIn');
+      if (fx.vib || fx.neckVib || fx.wideVib) tags.add('vibrato');
+      if (fx.dead) tags.add('dead');
+      if (fx.mute) tags.add('palmMute');
+      if (fx.buzzMode && fx.buzzMode !== 'off') tags.add('buzz');
+      if (fx.tapH) tags.add('th');
+      else if (fx.harmonicType === 2) tags.add('ah');
+      else if (fx.pitch != null || fx.harmonicType === 1) tags.add('nh');
+      if (fx.writtenRing || fx.naturalLength || fx.hold === 'hold') tags.add('letRing');
+    }
+  }
+  return [...tags].sort();
+}
+
+function computeMeterIssues(bars, core) {
+  const issues = [];
+  for (let i = 0; i < bars.length; i++) {
+    const summary = core.barSummary(bars[i]);
+    if (!summary.empty && !summary.ok) {
+      issues.push({
+        bar: i + 1,
+        deltaTicks: summary.deltaTicks,
+        status: summary.status,
+      });
+    }
+  }
+  return issues;
+}
+
+function getScoreOverview(project) {
+  if (!project || typeof project !== 'object') {
+    throw new Error('getScoreOverview requires a valid project object.');
+  }
+  const core = loadGenmuCore();
+  const { tracks, activeTrack } = getEffectiveTracks(project, core);
+  const active = tracks[activeTrack] || tracks[0];
+  const bars = active?.bars || project.bars || [];
+  const barTempos = computeBarTempos(project, bars);
+
+  const trackSummaries = tracks.map((tr, index) => {
+    const capos = core.baseCaposOf(tr);
+    const uniform = core.isUniformCapo(capos);
+    return {
+      index,
+      id: tr.id || `tr_${index + 1}`,
+      name: tr.name || (tr.kind === 'percussion' ? '琴体打击乐' : '原声吉他'),
+      kind: tr.kind || 'guitar',
+      tuning: Array.isArray(tr.tuning) ? [...tr.tuning] : [...core.std],
+      tuningName: core.tuningLabel(tr.tuning || core.std),
+      capo: uniform ? capos[0] : 0,
+      capos: [...capos],
+      capoLabel: core.formatCapoLabel(capos, { en: true, showNone: true }),
+      volume: tr.volume ?? 85,
+      pan: tr.pan ?? 0,
+      mute: !!tr.mute,
+      solo: !!tr.solo,
+    };
+  });
+
+  const sections = [];
+  const meterIssues = [];
+  const barsSummary = [];
+
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (b.section) {
+      sections.push({ bar: i + 1, name: b.section });
+    }
+    const summary = core.barSummary(b);
+    if (!summary.empty && !summary.ok) {
+      meterIssues.push({
+        bar: i + 1,
+        deltaTicks: summary.deltaTicks,
+        status: summary.status,
+      });
+    }
+    let noteCount = 0;
+    for (const c of Object.values(b.cols || {})) {
+      if (Array.isArray(c?.f)) {
+        for (let s = 0; s < 6; s++) if (c.f[s] != null) noteCount++;
+      }
+    }
+    const effCapos = core.effectiveCapoAt(active, i);
+    barsSummary.push({
+      bar: i + 1,
+      timeSig: [b.n, b.d],
+      tempo: barTempos[i],
+      section: b.section || null,
+      capo: core.capoSpecFromArray(effCapos),
+      noteCount,
+      hitCount: (b.hits || []).length,
+      chordName: b.name || null,
+      techniques: collectBarTechniques(b, core),
+    });
+  }
+
+  return {
+    title: project.title || '',
+    format: project.format || 'genmu2',
+    bpm: project.bpm ?? project.base ?? 100,
+    trackCount: tracks.length,
+    activeTrack,
+    tracks: trackSummaries,
+    barCount: bars.length,
+    sections,
+    meterIssues,
+    barsSummary,
+  };
+}
+
+function compactFx(rawFx) {
+  if (!rawFx || typeof rawFx !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rawFx)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'accent' && v === 0) continue;
+    out[k] = typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v;
+  }
+  return out;
+}
+
+function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
+  if (!project || typeof project !== 'object') {
+    throw new Error('readBars requires a valid project object.');
+  }
+  const core = loadGenmuCore();
+  const { tracks, activeTrack } = getEffectiveTracks(project, core);
+  const trIdx = trackIndex != null
+    ? core.clamp(Math.round(Number(trackIndex)), 0, tracks.length - 1)
+    : activeTrack;
+  const tr = tracks[trIdx];
+  const bars = tr.bars || [];
+  const barCount = bars.length;
+
+  const clampedFrom = barCount === 0 ? 1 : core.clamp(Math.round(Number(fromBar) || 1), 1, barCount);
+  const clampedTo = barCount === 0
+    ? 0
+    : core.clamp(Math.round(toBar != null ? Number(toBar) : barCount), clampedFrom, barCount);
+
+  const tuning = Array.isArray(tr.tuning) && tr.tuning.length === 6 ? [...tr.tuning] : [...core.std];
+  const baseCapos = core.baseCaposOf(tr);
+  const barTempos = computeBarTempos(project, bars);
+
+  const outBars = [];
+  for (let bNum = clampedFrom; bNum <= clampedTo; bNum++) {
+    const i = bNum - 1;
+    const b = bars[i];
+    const effCapos = core.effectiveCapoAt(tr, i);
+    const summary = core.barSummary(b);
+
+    const tickSet = new Set();
+    for (const k of Object.keys(b.cols || {})) tickSet.add(Number(k));
+    for (const r of b.rhythm || []) if (r.x >= 0 && r.x < b.len) tickSet.add(r.x);
+    for (const h of b.hits || []) if (h[0] >= 0 && h[0] < b.len) tickSet.add(h[0]);
+    for (const k of Object.keys(b.annotations || {})) {
+      const tk = Number(k);
+      if (tk >= 0 && tk < b.len) tickSet.add(tk);
+    }
+
+    const sortedTicks = [...tickSet].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, z) => a - z);
+    const beats = [];
+
+    for (let j = 0; j < sortedTicks.length; j++) {
+      const tick = sortedTicks[j];
+      const nextTick = j + 1 < sortedTicks.length ? sortedTicks[j + 1] : b.len;
+      const c = b.cols?.[tick] || null;
+      const r = core.beatAt(b, tick);
+      const hasNotes = core.hasPitch(c);
+      const isRest = !hasNotes && !!(r?.rest || b.stops?.includes(tick));
+
+      let len = r?.len;
+      if (!len) {
+        const fxLens = c?.fx ? Object.values(c.fx).map(f => f?.len).filter(v => v > 0) : [];
+        len = fxLens.length ? Math.min(...fxLens) : Math.min(480, Math.max(15, nextTick - tick));
+      }
+
+      const notes = [];
+      if (c && Array.isArray(c.f)) {
+        for (let s = 0; s < 6; s++) {
+          const f = c.f[s];
+          if (f == null) continue;
+          const fx = compactFx(c.fx?.[s]);
+          if (c.am) fx.am = true;
+          if (c.roll) fx.roll = c.roll;
+          if (c.tapH && fx.tapH == null) fx.tapH = true;
+          if (c.thumb && s === 5) fx.thumb = true;
+          if (c.boardSlap) fx.boardSlap = true;
+          if (c.returnStyle === 'light') fx.lightMute = true;
+          const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + effCapos[s] + f);
+          notes.push({
+            s,
+            f,
+            midi,
+            note: midiToNoteName(midi),
+            fx,
+          });
+        }
+      }
+
+      const hits = (b.hits || [])
+        .filter(h => h[0] === tick)
+        .map(h => ({
+          kind: h[2] || 'body',
+          velocity: h[1],
+          spot: h[3] ?? (h[2] === 'pm' ? 2 : h[2] === 'tap' ? 3 : 0),
+          hand: h[4] ?? (h[2] === 'pm' ? 0 : h[2] === 'tap' ? 2 : 1),
+        }));
+
+      beats.push({
+        tick,
+        beat: roundBeat(tick),
+        len,
+        rest: isRest,
+        mode: c?.mode || 'pick',
+        velocity: c?.v ?? 76,
+        notes,
+        hits,
+        annotation: b.annotations?.[tick] || null,
+      });
+    }
+
+    outBars.push({
+      bar: bNum,
+      timeSig: [b.n, b.d],
+      len: b.len,
+      tempo: barTempos[i],
+      section: b.section || null,
+      capo: core.capoSpecFromArray(effCapos),
+      repeatStart: !!b.repeatStart,
+      repeatEnd: b.repeatEnd || 0,
+      ending: b.ending || null,
+      chordName: b.name || null,
+      meterOk: summary.ok || summary.empty,
+      beats,
+    });
+  }
+
+  return {
+    trackIndex: trIdx,
+    trackName: tr.name || (tr.kind === 'percussion' ? '琴体打击乐' : '原声吉他'),
+    kind: tr.kind || 'guitar',
+    tuning,
+    capo: core.isUniformCapo(baseCapos) ? baseCapos[0] : 0,
+    capos: [...baseCapos],
+    fromBar: clampedFrom,
+    toBar: clampedTo,
+    bars: outBars,
+  };
+}
+
+// ---- Transactional Patch Helpers ----
+
+function barStartTick(bars, barIdx) {
+  let t = 0;
+  for (let i = 0; i < barIdx && i < bars.length; i++) t += bars[i].len;
+  return t;
+}
+
+function getNoteNode(bars, barIdx, tick, s) {
+  const b = bars[barIdx];
+  const c = b?.cols?.[tick];
+  if (!c || c.f[s] == null) return null;
+  return { i: barIdx, x: +tick, s, c, f: c.f[s], fx: c.fx?.[s] || {}, t: barStartTick(bars, barIdx) + (+tick) };
+}
+
+function findNearbyNote(bars, node, dir) {
+  if (!node) return null;
+  for (let i = node.i; i >= 0 && i < bars.length; i += dir) {
+    const ticks = Object.keys(bars[i].cols || {}).map(Number).sort((a, z) => a - z);
+    if (dir < 0) ticks.reverse();
+    for (const x of ticks) {
+      if (i === node.i && dir * (x - node.x) <= 0) continue;
+      const q = getNoteNode(bars, i, x, node.s);
+      if (q) return q;
+    }
+  }
+  return null;
+}
+
+function dropLinkBetween(n, r) {
+  if (!n) return;
+  if (n.fx.slide) {
+    if (!n.fx.exit && r && r.c.fx?.[r.s]) delete r.c.fx[r.s].glideIn;
+    if (n.fx.exit && n.fx.hold === 'lift') delete n.fx.hold;
+    for (const k of ['slide', 'slideLegato', 'motion', 'travelMs', 'exit']) {
+      if (n.c.fx?.[n.s]) delete n.c.fx[n.s][k];
+    }
+  }
+  if (r && (r.fx.link === 'hammer' || r.fx.link === 'pull')) {
+    if (r.c.fx?.[r.s]) {
+      delete r.c.fx[r.s].link;
+      delete r.c.fx[r.s].legato;
+    }
+  }
+}
+
+function unlinkStringNote(bars, barIdx, tick, s) {
+  const n = getNoteNode(bars, barIdx, tick, s);
+  if (!n) return;
+  const prev = findNearbyNote(bars, n, -1);
+  if (prev && !prev.fx.exit) dropLinkBetween(prev, n);
+  dropLinkBetween(n, findNearbyNote(bars, n, 1));
+}
+
+function trimBarEvents(b, newLen) {
+  for (const k of Object.keys(b.cols || {})) {
+    if (+k >= newLen) delete b.cols[k];
+  }
+  if (b.annotations) {
+    for (const k of Object.keys(b.annotations)) {
+      if (+k >= newLen) delete b.annotations[k];
+    }
+  }
+  if (b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
+  if (b.stops) b.stops = b.stops.filter(t => t <= newLen);
+  if (b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
+  if (b.rhythm) {
+    b.rhythm = b.rhythm
+      .filter(r => r.x < newLen)
+      .map(r => (r.x + r.len > newLen ? { ...r, len: newLen - r.x } : r));
+  }
+}
+
+function resolveOpBar(op, bars, field = 'bar') {
+  const val = op[field];
+  if (!Number.isInteger(val) || val < 1 || val > bars.length) {
+    return { error: `Invalid ${field}: ${val}. Expected integer in 1..${bars.length}.` };
+  }
+  return { barIdx: val - 1, barObj: bars[val - 1] };
+}
+
+function resolveOpTick(op, barObj) {
+  let tick;
+  if (op.tick !== undefined && op.tick !== null) {
+    if (!Number.isInteger(op.tick)) {
+      return { error: `Invalid tick: ${op.tick}. Expected integer.` };
+    }
+    tick = op.tick;
+  } else if (op.beat !== undefined && op.beat !== null) {
+    const beatNum = Number(op.beat);
+    if (!Number.isFinite(beatNum) || beatNum < 1) {
+      return { error: `Invalid beat: ${op.beat}. Expected number >= 1.` };
+    }
+    tick = Math.round((beatNum - 1) * 960);
+  } else {
+    return { error: 'Operation requires either "tick" or "beat".' };
+  }
+  if (tick < 0 || tick >= barObj.len) {
+    return { error: `Tick ${tick} out of range for bar length ${barObj.len} (0..${barObj.len - 1}).` };
+  }
+  return { tick };
+}
+
+function patchBars(project, ops, { trackIndex } = {}) {
+  const core = loadGenmuCore();
+  if (!project || typeof project !== 'object') {
+    return { ok: false, errors: ['project must be a valid Genmu project object.'] };
+  }
+  if (!Array.isArray(ops)) {
+    return { ok: false, errors: ['ops must be an array of patch operations.'] };
+  }
+
+  let next;
+  try {
+    next = core.clone(project);
+    core.ensureMultiTrack(next);
+  } catch (err) {
+    return { ok: false, errors: [`Invalid base project: ${err.message}`] };
+  }
+
+  const origActive = next.activeTrack;
+  let targetTrackIdx = origActive;
+  if (trackIndex !== undefined && trackIndex !== null) {
+    if (!Number.isInteger(trackIndex) || trackIndex < 0 || trackIndex >= next.tracks.length) {
+      return {
+        ok: false,
+        errors: [`Invalid trackIndex: ${trackIndex}. Expected integer in 0..${next.tracks.length - 1}.`],
+      };
+    }
+    targetTrackIdx = trackIndex;
+  }
+
+  if (targetTrackIdx !== origActive) {
+    core.selectTrack(next, targetTrackIdx);
+  }
+
+  const errors = [];
+  const warnings = [];
+  let applied = 0;
+  let trackSelectionChanged = false;
+
+  const fail = (idx, msg) => {
+    errors.push(`op[${idx}] (${ops[idx]?.op || 'unknown'}): ${msg}`);
+  };
+
+  for (let idx = 0; idx < ops.length; idx++) {
+    const op = ops[idx];
+    if (!op || typeof op !== 'object' || typeof op.op !== 'string') {
+      fail(idx, 'Operation must be an object with a string "op" field.');
+      continue;
+    }
+
+    const tr = core.activeTrackOf(next);
+    const bars = next.bars;
+
+    switch (op.op) {
+      case 'set_note': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+
+        const s = op.string !== undefined ? op.string : op.s;
+        const f = op.fret !== undefined ? op.fret : op.f;
+        if (!Number.isInteger(s) || s < 0 || s > 5) {
+          fail(idx, `Invalid string: ${s}. Expected integer 0..5.`);
+          break;
+        }
+        if (!Number.isInteger(f) || f < 0 || f > 24) {
+          fail(idx, `Invalid fret: ${f}. Expected integer 0..24.`);
+          break;
+        }
+        if (op.mode !== undefined && !VALID_MODES.has(op.mode)) {
+          fail(idx, `Invalid mode: "${op.mode}". Expected pick|down|up|mute.`);
+          break;
+        }
+        if (op.velocity !== undefined && (!Number.isFinite(op.velocity) || op.velocity < 1 || op.velocity > 127)) {
+          fail(idx, `Invalid velocity: ${op.velocity}. Expected 1..127.`);
+          break;
+        }
+        if (op.len !== undefined && (!Number.isFinite(op.len) || op.len < 15 || op.len > Math.max(3840, br.barObj.len))) {
+          fail(idx, `Invalid len: ${op.len}.`);
+          break;
+        }
+
+        const b = br.barObj;
+        const tick = tk.tick;
+        const c = (b.cols[tick] ??= core.column(op.mode || 'pick', op.velocity != null ? Math.round(op.velocity) : 76));
+        if (op.mode !== undefined) c.mode = op.mode;
+        if (op.velocity !== undefined) c.v = Math.round(op.velocity);
+        c.f[s] = f;
+        c.fx ??= {};
+        c.fx[s] ??= {};
+
+        if (op.fx && typeof op.fx === 'object') {
+          Object.assign(c.fx[s], sanitizeFxObject(op.fx));
+        }
+        if (op.ai && typeof op.ai === 'object' && !Array.isArray(op.ai)) {
+          c.fx[s].ai = stripForbiddenKeys(op.ai);
+        }
+        if (op.len !== undefined) {
+          const roundedLen = Math.round(op.len);
+          c.fx[s].len = roundedLen;
+          core.writeBeat(b, tick, roundedLen, false);
+        } else {
+          const existingBeat = core.beatAt(b, tick);
+          if (!existingBeat || existingBeat.rest) {
+            const fallbackLen = c.fx[s].len > 0 ? c.fx[s].len : Math.min(480, b.len - tick);
+            core.writeBeat(b, tick, fallbackLen, false);
+          }
+        }
+        applied++;
+        break;
+      }
+
+      case 'delete_note': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+        const s = op.string !== undefined ? op.string : op.s;
+        if (!Number.isInteger(s) || s < 0 || s > 5) {
+          fail(idx, `Invalid string: ${s}. Expected integer 0..5.`);
+          break;
+        }
+        const b = br.barObj;
+        const tick = tk.tick;
+        const c = b.cols[tick];
+        if (c && c.f[s] != null) {
+          unlinkStringNote(bars, br.barIdx, tick, s);
+          c.f[s] = null;
+          if (c.fx) delete c.fx[s];
+          if (!core.hasPitch(c)) {
+            delete b.cols[tick];
+            const existingBeat = core.beatAt(b, tick);
+            if (existingBeat && !existingBeat.rest && !(b.hits || []).some(h => h[0] === tick)) {
+              core.writeBeat(b, tick, 0, false);
+            }
+          }
+        }
+        applied++;
+        break;
+      }
+
+      case 'set_beat': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+
+        if (op.mode !== undefined && !VALID_MODES.has(op.mode)) {
+          fail(idx, `Invalid mode: "${op.mode}". Expected pick|down|up|mute.`);
+          break;
+        }
+        if (op.velocity !== undefined && (!Number.isFinite(op.velocity) || op.velocity < 1 || op.velocity > 127)) {
+          fail(idx, `Invalid velocity: ${op.velocity}. Expected 1..127.`);
+          break;
+        }
+        if (op.len !== undefined && (!Number.isFinite(op.len) || op.len < 15 || op.len > Math.max(3840, br.barObj.len))) {
+          fail(idx, `Invalid len: ${op.len}.`);
+          break;
+        }
+
+        const b = br.barObj;
+        const tick = tk.tick;
+
+        // Validate notes array up front before mutating
+        if (op.notes !== undefined) {
+          if (!Array.isArray(op.notes)) {
+            fail(idx, 'set_beat "notes" must be an array.');
+            break;
+          }
+          let badNote = null;
+          for (const n of op.notes) {
+            const ns = n?.s !== undefined ? n.s : n?.string;
+            const nf = n?.f !== undefined ? n.f : n?.fret;
+            if (!Number.isInteger(ns) || ns < 0 || ns > 5) {
+              badNote = `Invalid note string: ${ns}. Expected 0..5.`;
+              break;
+            }
+            if (!Number.isInteger(nf) || nf < 0 || nf > 24) {
+              badNote = `Invalid note fret: ${nf}. Expected 0..24.`;
+              break;
+            }
+          }
+          if (badNote) { fail(idx, badNote); break; }
+        }
+
+        // Validate hits up front if provided
+        if (op.hits !== undefined && !Array.isArray(op.hits)) {
+          fail(idx, 'set_beat "hits" must be an array.');
+          break;
+        }
+
+        if (op.rest === true) {
+          for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
+          delete b.cols[tick];
+          const beatLen = Math.round(op.len ?? core.beatAt(b, tick)?.len ?? Math.min(480, b.len - tick));
+          core.writeBeat(b, tick, beatLen, true);
+        } else if (Array.isArray(op.notes)) {
+          for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
+          if (op.notes.length > 0) {
+            const vel = op.velocity != null ? Math.round(op.velocity) : (b.cols[tick]?.v ?? 76);
+            const mode = op.mode || b.cols[tick]?.mode || 'pick';
+            const c = { ...core.column(mode, vel), fx: {} };
+            for (const n of op.notes) {
+              const ns = n.s !== undefined ? n.s : n.string;
+              const nf = n.f !== undefined ? n.f : n.fret;
+              c.f[ns] = nf;
+              const fx = n.fx && typeof n.fx === 'object' ? sanitizeFxObject(n.fx) : {};
+              if (n.ai && typeof n.ai === 'object' && !Array.isArray(n.ai)) fx.ai = stripForbiddenKeys(n.ai);
+              if (op.len != null && fx.len == null && !fx.writtenRing && !fx.naturalLength) {
+                fx.len = Math.round(op.len);
+              }
+              c.fx[ns] = fx;
+            }
+            b.cols[tick] = c;
+            const beatLen = Math.round(op.len ?? core.beatAt(b, tick)?.len ?? Math.min(480, b.len - tick));
+            core.writeBeat(b, tick, beatLen, false);
+          } else {
+            delete b.cols[tick];
+            if (op.len != null) core.writeBeat(b, tick, Math.round(op.len), false);
+            else core.writeBeat(b, tick, 0, false);
+          }
+        } else {
+          const c = b.cols[tick];
+          if (c) {
+            if (op.mode !== undefined) c.mode = op.mode;
+            if (op.velocity !== undefined) c.v = Math.round(op.velocity);
+          }
+          if (op.len !== undefined) {
+            const roundedLen = Math.round(op.len);
+            const existingR = core.beatAt(b, tick);
+            const isRest = !core.hasPitch(c) && !!existingR?.rest;
+            core.writeBeat(b, tick, roundedLen, isRest);
+            if (c && core.hasPitch(c)) {
+              c.fx ??= {};
+              for (let s = 0; s < 6; s++) {
+                if (c.f[s] != null) {
+                  c.fx[s] ??= {};
+                  if (!c.fx[s].writtenRing && !c.fx[s].naturalLength) c.fx[s].len = roundedLen;
+                }
+              }
+            }
+          }
+        }
+
+        if (Array.isArray(op.hits)) {
+          b.hits = (b.hits || []).filter(h => h[0] !== tick);
+          let hitErr = null;
+          for (const h of op.hits) {
+            const kind = typeof h === 'string' ? h : (Array.isArray(h) ? (h[1] || 'body') : (h?.kind || 'body'));
+            if (!VALID_HIT_KINDS.has(kind) || kind === 'none') {
+              if (kind === 'none') continue;
+              hitErr = `Invalid hit kind: "${kind}".`;
+              break;
+            }
+            const vel = Array.isArray(h)
+              ? Number(h[0] ?? 76)
+              : Number(h?.velocity ?? (kind === 'pm' ? 78 : kind === 'slap' ? 68 : 64));
+            const spot = Array.isArray(h)
+              ? Number(h[2] ?? (kind === 'pm' ? 2 : kind === 'tap' ? 3 : 0))
+              : Number(h?.spot ?? (kind === 'pm' ? 2 : kind === 'slap' || kind === 'tap' ? 3 : 0));
+            const hand = Array.isArray(h)
+              ? Number(h[3] ?? (kind === 'pm' ? 0 : kind === 'tap' ? 2 : 1))
+              : Number(h?.hand ?? (kind === 'pm' ? 0 : kind === 'tap' ? 2 : 1));
+            if (!Number.isFinite(vel) || vel < 1 || vel > 127 ||
+                !Number.isInteger(spot) || spot < 0 || spot > 4 ||
+                !Number.isInteger(hand) || hand < 0 || hand > 4) {
+              hitErr = 'Invalid hit velocity/spot/hand values.';
+              break;
+            }
+            b.hits.push([tick, Math.round(vel), kind, spot, hand]);
+            next.withBody = true;
+            tr.withBody = true;
+          }
+          if (hitErr) { fail(idx, hitErr); break; }
+          b.hits.sort((a, z) => a[0] - z[0]);
+        }
+
+        if (op.annotation !== undefined) {
+          if (op.annotation && String(op.annotation).trim()) {
+            b.annotations ??= {};
+            b.annotations[tick] = String(op.annotation).trim();
+          } else if (b.annotations) {
+            delete b.annotations[tick];
+          }
+        }
+
+        applied++;
+        break;
+      }
+
+      case 'clear_beat': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+        const b = br.barObj;
+        const tick = tk.tick;
+        for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
+        delete b.cols[tick];
+        if (b.hits) b.hits = b.hits.filter(h => h[0] !== tick);
+        if (b.annotations) delete b.annotations[tick];
+        if (b.stops) b.stops = b.stops.filter(t => t !== tick);
+        core.writeBeat(b, tick, 0, false);
+        applied++;
+        break;
+      }
+
+      case 'set_technique': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+
+        const tech = op.technique;
+        if (!VALID_TECHNIQUES.has(tech)) {
+          fail(idx, `Unsupported technique: "${tech}".`);
+          break;
+        }
+        const enabled = op.enabled !== undefined ? Boolean(op.enabled) : true;
+        const b = br.barObj;
+        const tick = tk.tick;
+        const effCapos = core.effectiveCapoAt(tr, br.barIdx);
+        const tuning = tr.tuning || next.tuning;
+
+        let s = op.string !== undefined ? op.string : op.s;
+        if (s !== undefined && s !== null && (!Number.isInteger(s) || s < 0 || s > 5)) {
+          fail(idx, `Invalid string: ${s}. Expected integer 0..5.`);
+          break;
+        }
+
+        const pickTargetString = col => {
+          if (s !== undefined && s !== null) return s;
+          if (!col || !Array.isArray(col.f)) return null;
+          const found = col.f.findIndex(v => v != null);
+          return found >= 0 ? found : null;
+        };
+
+        let techErr = null;
+
+        if (tech === 'hp' || tech === 'hammer' || tech === 'pull') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const node = getNoteNode(bars, br.barIdx, tick, ts);
+            const nextN = findNearbyNote(bars, node, 1);
+            const prevN = findNearbyNote(bars, node, -1);
+            if (!enabled) {
+              if (prevN && (node.fx.link === 'hammer' || node.fx.link === 'pull')) dropLinkBetween(prevN, node);
+              if (nextN && (nextN.fx.link === 'hammer' || nextN.fx.link === 'pull')) dropLinkBetween(node, nextN);
+              if (c.fx?.[ts]) { delete c.fx[ts].link; delete c.fx[ts].legato; }
+            } else if (tech === 'hp') {
+              let src = null, dst = null;
+              if (nextN && !nextN.fx.dead && nextN.f !== node.f) { src = node; dst = nextN; }
+              else if (prevN && !prevN.fx.dead && prevN.f !== node.f) { src = prevN; dst = node; }
+              if (!src || !dst) {
+                techErr = 'Technique "hp" requires an adjacent note on the same string with a different fret.';
+              } else {
+                const kind = dst.f > src.f ? 'hammer' : 'pull';
+                src.c.fx ??= {}; src.c.fx[ts] ??= {};
+                src.c.fx[ts].len = dst.t - src.t;
+                dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                dst.c.fx[ts].link = kind;
+                dst.c.fx[ts].legato = true;
+              }
+            } else {
+              const wantHigher = tech === 'hammer';
+              let src = null, dst = null;
+              if (nextN && !nextN.fx.dead && (wantHigher ? nextN.f > node.f : nextN.f < node.f)) {
+                src = node; dst = nextN;
+              } else if (prevN && !prevN.fx.dead && (wantHigher ? node.f > prevN.f : node.f < prevN.f)) {
+                src = prevN; dst = node;
+              }
+              if (src && dst) {
+                src.c.fx ??= {}; src.c.fx[ts] ??= {};
+                src.c.fx[ts].len = dst.t - src.t;
+                dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                dst.c.fx[ts].link = tech;
+                dst.c.fx[ts].legato = true;
+              } else {
+                // Allow marking landing note directly when building sequentially
+                c.fx ??= {}; c.fx[ts] ??= {};
+                c.fx[ts].link = tech;
+                c.fx[ts].legato = true;
+                warnings.push(`bar ${op.bar} tick ${tick} string ${ts}: marked ${tech} without matching neighbor note.`);
+              }
+            }
+          }
+        } else if (tech === 'slide' || tech === 'shift') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const node = getNoteNode(bars, br.barIdx, tick, ts);
+            const nextN = findNearbyNote(bars, node, 1);
+            const prevN = findNearbyNote(bars, node, -1);
+            const isLegato = tech === 'slide';
+            if (!enabled) {
+              dropLinkBetween(node, nextN);
+              if (prevN && prevN.fx.slide && !prevN.fx.exit) dropLinkBetween(prevN, node);
+            } else if (typeof op.value === 'number' && Number.isInteger(op.value) && op.value !== 0) {
+              c.fx ??= {}; c.fx[ts] ??= {};
+              c.fx[ts].slide = core.clamp(op.value, -24, 24);
+              c.fx[ts].slideLegato = isLegato;
+              delete c.fx[ts].exit;
+              if (nextN && nextN.f === node.f + c.fx[ts].slide) {
+                nextN.c.fx ??= {}; nextN.c.fx[ts] ??= {};
+                if (isLegato) nextN.c.fx[ts].glideIn = true;
+                else delete nextN.c.fx[ts].glideIn;
+              }
+            } else {
+              let src = null, dst = null;
+              if (nextN && !nextN.fx.dead && nextN.f !== node.f) { src = node; dst = nextN; }
+              else if (prevN && !prevN.fx.dead && prevN.f !== node.f) { src = prevN; dst = node; }
+              if (!src || !dst) {
+                techErr = `Technique "${tech}" requires an adjacent note on the same string with a different fret (or non-zero delta "value").`;
+              } else {
+                dropLinkBetween(src, dst);
+                src.c.fx ??= {}; src.c.fx[ts] ??= {};
+                src.c.fx[ts].len = dst.t - src.t;
+                src.c.fx[ts].slide = dst.f - src.f;
+                src.c.fx[ts].slideLegato = isLegato;
+                delete src.c.fx[ts].exit;
+                dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                if (isLegato) dst.c.fx[ts].glideIn = true;
+                else delete dst.c.fx[ts].glideIn;
+              }
+            }
+          }
+        } else if (tech === 'slideIn') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "slideIn" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const f = c.f[ts];
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].entry;
+              delete c.fx[ts].entryMs;
+            } else if (f === 0) {
+              techErr = 'Technique "slideIn" requires fret > 0.';
+            } else {
+              const delta = typeof op.value === 'number' && op.value !== 0
+                ? core.clamp(Math.round(op.value), -3, 3)
+                : (f >= 2 ? -2 : -1);
+              c.fx[ts].entry = delta;
+            }
+          }
+        } else if (tech === 'slideOut') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "slideOut" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const f = c.f[ts];
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].exit;
+              delete c.fx[ts].slide;
+              delete c.fx[ts].slideLegato;
+              if (c.fx[ts].hold === 'lift') delete c.fx[ts].hold;
+            } else {
+              const delta = typeof op.value === 'number' && op.value !== 0
+                ? core.clamp(Math.round(op.value), -3, 3)
+                : (f > 0 ? -Math.min(f, 3) : Math.min(24 - f, 3));
+              c.fx[ts].slide = delta;
+              c.fx[ts].exit = true;
+              c.fx[ts].hold = 'lift';
+              c.fx[ts].slideLegato = false;
+            }
+          }
+        } else if (tech === 'vibrato') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "vibrato" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].vib;
+              delete c.fx[ts].neckVib;
+              delete c.fx[ts].wideVib;
+            } else {
+              c.fx[ts].vib = true;
+              if (op.value === 'neck') c.fx[ts].neckVib = true;
+              if (op.value === 'wide') c.fx[ts].wideVib = true;
+            }
+          }
+        } else if (tech === 'dead') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "dead" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].dead;
+            } else {
+              unlinkStringNote(bars, br.barIdx, tick, ts);
+              c.fx[ts].dead = true;
+              delete c.fx[ts].mute;
+              delete c.fx[ts].pitch;
+              delete c.fx[ts].harmonicType;
+              delete c.fx[ts].touch;
+            }
+          }
+        } else if (tech === 'palmMute') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "palmMute" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null ? [s] : c.f.map((v, j) => (v != null ? j : -1)).filter(j => j >= 0);
+            if (s != null && c.f[s] == null) {
+              techErr = `No note on string ${s} at bar ${op.bar} tick ${tick}.`;
+            } else {
+              c.fx ??= {};
+              for (const j of targets) {
+                c.fx[j] ??= {};
+                if (enabled) {
+                  c.fx[j].mute = true;
+                  delete c.fx[j].dead;
+                } else {
+                  delete c.fx[j].mute;
+                }
+              }
+              if (!enabled && c.mode === 'mute') c.mode = 'pick';
+            }
+          }
+        } else if (tech === 'buzz') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "buzz" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].buzzMode;
+            } else {
+              const mode = ['auto', 'light', 'grit'].includes(op.value) ? op.value : 'auto';
+              c.fx[ts].buzzMode = mode;
+            }
+          }
+        } else if (tech === 'nh') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "nh" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].pitch;
+              delete c.fx[ts].harmonicType;
+              delete c.fx[ts].touch;
+              delete c.fx[ts].verifyNode;
+            } else {
+              const f = c.f[ts];
+              const off = NH_OFFSETS[f];
+              if (off == null) {
+                techErr = `Natural harmonic requires a node fret (3/4/5/7/9/12/16/19), got fret ${f}.`;
+              } else {
+                const open = tuning[ts] + effCapos[ts];
+                c.fx[ts].pitch = open + off;
+                c.fx[ts].harmonicType = 1;
+                c.fx[ts].touch = f;
+                delete c.fx[ts].tapH;
+                delete c.fx[ts].dead;
+              }
+            }
+          }
+        } else if (tech === 'ah') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "ah" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].pitch;
+              delete c.fx[ts].harmonicType;
+              delete c.fx[ts].touch;
+            } else {
+              const f = c.f[ts];
+              const offset = typeof op.value === 'number' && op.value > 0 ? Math.round(op.value) : 12;
+              const open = tuning[ts] + effCapos[ts];
+              c.fx[ts].pitch = open + f + offset;
+              c.fx[ts].harmonicType = 2;
+              delete c.fx[ts].tapH;
+              delete c.fx[ts].dead;
+            }
+          }
+        } else if (tech === 'th') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "th" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {};
+            if (!enabled) {
+              delete c.tapH;
+              for (let j = 0; j < 6; j++) {
+                if (c.fx[j]?.tapH) {
+                  delete c.fx[j].tapH;
+                  if (c.fx[j].harmonicType !== 2 && !c.fx[j].wasNatural) {
+                    delete c.fx[j].pitch;
+                    delete c.fx[j].harmonicType;
+                  }
+                  delete c.fx[j].wasNatural;
+                }
+              }
+            } else {
+              const targets = s != null
+                ? [s]
+                : c.f.map((fv, j) => (fv != null && (PRIMARY_NH_FRETS.has(fv) || c.fx[j]?.harmonicType === 2) ? j : -1)).filter(j => j >= 0);
+              if (!targets.length || (s != null && c.f[s] == null)) {
+                techErr = 'Technique "th" requires a note on 5/7/12/19 fret or artificial harmonic.';
+              } else {
+                c.tapH = true;
+                delete c.roll;
+                for (const j of targets) {
+                  const fv = c.f[j];
+                  c.fx[j] ??= {};
+                  c.fx[j].wasNatural = c.fx[j].pitch != null;
+                  c.fx[j].tapH = true;
+                  delete c.fx[j].dead;
+                  if (c.fx[j].harmonicType !== 2) {
+                    const off = NH_OFFSETS[fv] != null ? NH_OFFSETS[fv] : fv + 12;
+                    c.fx[j].pitch = tuning[j] + effCapos[j] + off;
+                    c.fx[j].harmonicType = NH_OFFSETS[fv] != null ? 1 : 4;
+                  }
+                }
+              }
+            }
+          }
+        } else if (tech === 'letRing') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "letRing" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null ? [s] : c.f.map((v, j) => (v != null ? j : -1)).filter(j => j >= 0);
+            if (s != null && c.f[s] == null) {
+              techErr = `No note on string ${s} at bar ${op.bar} tick ${tick}.`;
+            } else {
+              c.fx ??= {};
+              for (const j of targets) {
+                c.fx[j] ??= {};
+                if (enabled) {
+                  delete c.fx[j].len;
+                  c.fx[j].writtenRing = true;
+                  c.fx[j].naturalLength = true;
+                  c.fx[j].hold = 'hold';
+                } else {
+                  delete c.fx[j].writtenRing;
+                  delete c.fx[j].naturalLength;
+                  if (c.fx[j].hold === 'hold') delete c.fx[j].hold;
+                }
+              }
+            }
+          }
+        } else if (tech === 'ras') {
+          const c = b.cols[tick];
+          if (!enabled) {
+            if (c) {
+              delete c.roll;
+              if (b.annotations?.[tick]) {
+                b.annotations[tick] = b.annotations[tick].replace(/小轮扫[23]/g, '').trim();
+                if (!b.annotations[tick]) delete b.annotations[tick];
+              }
+            }
+          } else {
+            const pitched = c ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
+            if (!c || pitched < 2) {
+              techErr = 'Technique "ras" requires at least 2 pitched strings in the beat.';
+            } else {
+              const rolls = op.value === 3 ? 3 : 2;
+              c.roll = rolls;
+              if (c.mode === 'pick') c.mode = 'down';
+              c.am = false;
+              c.tapH = false;
+              c.slap = false;
+              b.annotations ??= {};
+              const cleaned = (b.annotations[tick] || '').replace(/小轮扫[23]/g, '').trim();
+              b.annotations[tick] = (cleaned + ' 小轮扫' + rolls).trim();
+            }
+          }
+        } else if (tech === 'down' || tech === 'up') {
+          const c = b.cols[tick];
+          if (!enabled) {
+            if (c && c.mode === tech) {
+              c.mode = 'pick';
+              delete c.roll;
+            }
+          } else {
+            const col = (b.cols[tick] ??= core.column(tech, 76));
+            col.mode = tech;
+            col.am = false;
+            col.slap = false;
+            delete col.boardSlap;
+            delete col.returnStyle;
+          }
+        } else if (tech === 'am' || tech === 'amDown') {
+          const c = b.cols[tick];
+          if (!enabled) {
+            if (c) {
+              c.am = false;
+              if (tech === 'amDown' && c.mode === 'down') c.mode = 'pick';
+            }
+          } else if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "${tech}" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.am = true;
+            c.mode = tech === 'amDown' ? 'down' : 'pick';
+            c.slap = false;
+            c.thumb = false;
+            delete c.boardSlap;
+            delete c.returnStyle;
+            delete c.roll;
+            for (const fx of Object.values(c.fx || {})) {
+              delete fx.dead;
+              delete fx.mute;
+            }
+          }
+        } else if (tech === 'ta') {
+          if (!enabled) {
+            const c = b.cols[tick];
+            if (c) {
+              delete c.thumb;
+              if (c.fx?.[5]?.thumbAdded) {
+                delete c.fx[5];
+                c.f[5] = null;
+                if (!core.hasPitch(c)) delete b.cols[tick];
+              }
+            }
+          } else {
+            const c = (b.cols[tick] ??= core.column('pick', 76));
+            c.fx ??= {};
+            if (c.f[5] == null) {
+              c.f[5] = 0;
+              c.fx[5] = { len: Math.min(480, b.len - tick), dead: true, thumbAdded: true };
+            }
+            c.thumb = true;
+            if (!core.beatAt(b, tick)) core.writeBeat(b, tick, Math.min(480, b.len - tick), false);
+          }
+        } else if (tech === 'boardSlap' || tech === 'lightMute') {
+          const isBoard = tech === 'boardSlap';
+          const old = b.cols[tick];
+          if (!enabled) {
+            if (old) {
+              if (isBoard) { delete old.boardSlap; old.slap = false; }
+              else { delete old.returnStyle; }
+              if (old.autoDeadStroke && core.isDeadStroke(old)) delete b.cols[tick];
+            }
+          } else {
+            const c = (b.cols[tick] ??= core.column(isBoard ? 'pick' : 'up', isBoard ? 82 : 63));
+            if (!core.hasPitch(c)) {
+              c.f = [null, null, null, 0, 0, 0];
+              c.autoDeadStroke = true;
+            }
+            c.fx ??= {};
+            delete c.roll;
+            for (let j = 0; j < 6; j++) {
+              if (c.f[j] != null) {
+                c.fx[j] ??= { len: Math.min(480, b.len - tick) };
+                c.fx[j].dead = true;
+                delete c.fx[j].mute;
+              }
+            }
+            c.slap = isBoard;
+            c.boardSlap = isBoard;
+            c.mode = isBoard ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
+            if (isBoard) delete c.returnStyle;
+            else c.returnStyle = 'light';
+            if (!core.beatAt(b, tick)) core.writeBeat(b, tick, Math.min(480, b.len - tick), false);
+          }
+        }
+
+        if (techErr) { fail(idx, techErr); break; }
+        applied++;
+        break;
+      }
+
+      case 'set_hit': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const tk = resolveOpTick(op, br.barObj);
+        if (tk.error) { fail(idx, tk.error); break; }
+
+        const kind = op.kind;
+        if (!VALID_HIT_KINDS.has(kind)) {
+          fail(idx, `Invalid hit kind: "${kind}". Expected pm|body|tap|slap|none.`);
+          break;
+        }
+        const b = br.barObj;
+        const tick = tk.tick;
+        b.hits = (b.hits || []).filter(h => h[0] !== tick);
+
+        if (kind !== 'none') {
+          const vel = op.velocity !== undefined
+            ? Number(op.velocity)
+            : (kind === 'pm' ? 78 : kind === 'slap' ? 68 : kind === 'tap' ? 58 : 72);
+          const spot = op.spot !== undefined
+            ? Number(op.spot)
+            : (kind === 'pm' ? 2 : kind === 'slap' || kind === 'tap' ? 3 : 0);
+          const hand = op.hand !== undefined
+            ? Number(op.hand)
+            : (kind === 'pm' ? 0 : kind === 'tap' ? 2 : 1);
+
+          if (!Number.isFinite(vel) || vel < 1 || vel > 127) {
+            fail(idx, `Invalid hit velocity: ${op.velocity}. Expected 1..127.`);
+            break;
+          }
+          if (!Number.isInteger(spot) || spot < 0 || spot > 4) {
+            fail(idx, `Invalid hit spot: ${op.spot}. Expected integer 0..4.`);
+            break;
+          }
+          if (!Number.isInteger(hand) || hand < 0 || hand > 4) {
+            fail(idx, `Invalid hit hand: ${op.hand}. Expected integer 0..4.`);
+            break;
+          }
+
+          b.hits.push([tick, Math.round(vel), kind, spot, hand]);
+          b.hits.sort((a, z) => a[0] - z[0]);
+          next.withBody = true;
+          tr.withBody = true;
+        }
+
+        applied++;
+        break;
+      }
+
+      case 'set_bar_meta': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        const b = br.barObj;
+
+        if (op.timeSig !== undefined) {
+          if (!Array.isArray(op.timeSig) || op.timeSig.length !== 2) {
+            fail(idx, 'Invalid timeSig: expected [numerator, denominator].');
+            break;
+          }
+          const [n, d] = op.timeSig.map(Number);
+          if (!Number.isInteger(n) || n < 1 || n > 64 || !Number.isInteger(d) || d < 1 || d > 128) {
+            fail(idx, `Invalid timeSig values: [${n}, ${d}].`);
+            break;
+          }
+          const newLen = Math.round(n * 3840 / d);
+          b.n = n;
+          b.d = d;
+          b.len = newLen;
+          trimBarEvents(b, newLen);
+        }
+
+        if (op.tempo !== undefined) {
+          if (op.tempo === null) {
+            b.tempo = (b.tempo || []).filter(([x]) => x !== 0);
+          } else {
+            const tv = Number(op.tempo);
+            if (!Number.isFinite(tv) || tv < 20 || tv > 400) {
+              fail(idx, `Invalid tempo: ${op.tempo}. Expected 20..400.`);
+              break;
+            }
+            if (br.barIdx === 0) {
+              next.bpm = tv;
+              next.base = tv;
+            }
+            b.tempo = (b.tempo || []).filter(([x]) => x !== 0);
+            b.tempo.unshift([0, tv]);
+          }
+        }
+
+        if (op.section !== undefined) {
+          if (op.section === null || op.section === '') {
+            delete b.section;
+          } else if (typeof op.section !== 'string' || op.section.length > 80) {
+            fail(idx, 'Invalid section: expected string with length <= 80.');
+            break;
+          } else {
+            b.section = op.section;
+          }
+        }
+
+        if (op.capo !== undefined) {
+          if (op.capo === null) {
+            delete b.capo;
+          } else {
+            try {
+              const spec = resolveCapoSpec(op.capo, undefined, core);
+              b.capo = spec.capos ? spec.capos : spec.capo;
+            } catch (err) {
+              fail(idx, err.message);
+              break;
+            }
+          }
+        }
+
+        if (op.repeatStart !== undefined) {
+          if (typeof op.repeatStart !== 'boolean') {
+            fail(idx, 'repeatStart must be a boolean.');
+            break;
+          }
+          if (op.repeatStart) b.repeatStart = true;
+          else delete b.repeatStart;
+        }
+
+        if (op.repeatEnd !== undefined) {
+          if (op.repeatEnd === null || op.repeatEnd === 0) {
+            delete b.repeatEnd;
+          } else if (!Number.isInteger(op.repeatEnd) || op.repeatEnd < 1 || op.repeatEnd > 64) {
+            fail(idx, `Invalid repeatEnd: ${op.repeatEnd}. Expected integer 0..64.`);
+            break;
+          } else {
+            b.repeatEnd = op.repeatEnd;
+          }
+        }
+
+        if (op.ending !== undefined) {
+          if (op.ending === null || op.ending === '') {
+            delete b.ending;
+          } else if (typeof op.ending !== 'string' || op.ending.length > 40) {
+            fail(idx, 'Invalid ending: expected string <= 40 chars.');
+            break;
+          } else {
+            b.ending = op.ending;
+          }
+        }
+
+        if (op.chordName !== undefined) {
+          b.name = op.chordName == null ? '' : String(op.chordName);
+        }
+
+        applied++;
+        break;
+      }
+
+      case 'insert_bar': {
+        const afterBar = op.afterBar;
+        if (!Number.isInteger(afterBar) || afterBar < 0 || afterBar > bars.length) {
+          fail(idx, `Invalid afterBar: ${afterBar}. Expected integer in 0..${bars.length}.`);
+          break;
+        }
+        const count = op.count !== undefined ? op.count : 1;
+        if (!Number.isInteger(count) || count < 1 || bars.length + count > 5000) {
+          fail(idx, `Invalid count: ${count}.`);
+          break;
+        }
+        let copyIdx = null;
+        if (op.copyFromBar !== undefined && op.copyFromBar !== null) {
+          if (!Number.isInteger(op.copyFromBar) || op.copyFromBar < 1 || op.copyFromBar > bars.length) {
+            fail(idx, `Invalid copyFromBar: ${op.copyFromBar}. Expected integer in 1..${bars.length}.`);
+            break;
+          }
+          copyIdx = op.copyFromBar - 1;
+        }
+        let customSig = null;
+        if (op.timeSig !== undefined) {
+          if (!Array.isArray(op.timeSig) || op.timeSig.length !== 2) {
+            fail(idx, 'Invalid timeSig: expected [numerator, denominator].');
+            break;
+          }
+          const [n, d] = op.timeSig.map(Number);
+          if (!Number.isInteger(n) || n < 1 || n > 64 || !Number.isInteger(d) || d < 1 || d > 128) {
+            fail(idx, `Invalid timeSig values: [${n}, ${d}].`);
+            break;
+          }
+          customSig = [n, d];
+        }
+
+        core.syncActiveTrack(next);
+        const refIdx = copyIdx != null ? copyIdx : Math.max(0, afterBar - 1);
+        const masterRef = next.tracks[next.activeTrack].bars[refIdx];
+        const templates = next.tracks.map(track => {
+          if (copyIdx != null && track.bars[copyIdx]) {
+            return core.clone(track.bars[copyIdx]);
+          }
+          const n = customSig ? customSig[0] : (masterRef?.n || 4);
+          const d = customSig ? customSig[1] : (masterRef?.d || 4);
+          return core.bar(n, d);
+        });
+
+        for (let k = 0; k < count; k++) {
+          const insertPos = afterBar + k;
+          for (let ti = 0; ti < next.tracks.length; ti++) {
+            const nb = core.clone(templates[ti]);
+            if (customSig) {
+              nb.n = customSig[0];
+              nb.d = customSig[1];
+              nb.len = Math.round(customSig[0] * 3840 / customSig[1]);
+              trimBarEvents(nb, nb.len);
+            }
+            next.tracks[ti].bars.splice(insertPos, 0, nb);
+          }
+        }
+        next.bars = next.tracks[next.activeTrack].bars;
+        applied++;
+        break;
+      }
+
+      case 'delete_bar': {
+        const br = resolveOpBar(op, bars);
+        if (br.error) { fail(idx, br.error); break; }
+        if (bars.length <= 1) {
+          fail(idx, 'Cannot delete the only remaining bar in the score.');
+          break;
+        }
+        core.deleteMasterBar(next, br.barIdx);
+        applied++;
+        break;
+      }
+
+      case 'set_tuning': {
+        let newTuning;
+        try {
+          newTuning = resolveTuning(op.tuning, core);
+        } catch (err) {
+          fail(idx, err.message);
+          break;
+        }
+        let capoSpec = null;
+        if (op.capo !== undefined || op.capos !== undefined) {
+          try {
+            capoSpec = resolveCapoSpec(op.capo, op.capos, core);
+          } catch (err) {
+            fail(idx, err.message);
+            break;
+          }
+        }
+        tr.tuning = [...newTuning];
+        next.tuning = tr.tuning;
+        if (capoSpec) {
+          tr.capo = capoSpec.capo;
+          next.capo = capoSpec.capo;
+          if (capoSpec.capos) {
+            tr.capos = [...capoSpec.capos];
+            next.capos = [...capoSpec.capos];
+          } else {
+            delete tr.capos;
+            delete next.capos;
+          }
+        }
+        applied++;
+        break;
+      }
+
+      case 'set_track': {
+        const action = op.action;
+        if (!['add', 'update', 'select'].includes(action)) {
+          fail(idx, `Invalid set_track action: "${action}". Expected add|update|select.`);
+          break;
+        }
+        if (action === 'select') {
+          if (!Number.isInteger(op.trackIndex) || op.trackIndex < 0 || op.trackIndex >= next.tracks.length) {
+            fail(idx, `Invalid trackIndex: ${op.trackIndex}. Expected integer in 0..${next.tracks.length - 1}.`);
+            break;
+          }
+          core.selectTrack(next, op.trackIndex);
+          trackSelectionChanged = true;
+          applied++;
+          break;
+        }
+
+        if (op.kind !== undefined && op.kind !== 'guitar' && op.kind !== 'percussion') {
+          fail(idx, `Invalid track kind: "${op.kind}". Expected guitar|percussion.`);
+          break;
+        }
+        if (op.volume !== undefined && (!Number.isFinite(op.volume) || op.volume < 0 || op.volume > 100)) {
+          fail(idx, `Invalid track volume: ${op.volume}. Expected 0..100.`);
+          break;
+        }
+        if (op.pan !== undefined && (!Number.isFinite(op.pan) || op.pan < -100 || op.pan > 100)) {
+          fail(idx, `Invalid track pan: ${op.pan}. Expected -100..100.`);
+          break;
+        }
+
+        let resolvedTuning = null;
+        if (op.tuning !== undefined) {
+          try { resolvedTuning = resolveTuning(op.tuning, core); }
+          catch (err) { fail(idx, err.message); break; }
+        }
+        let capoSpec = null;
+        if (op.capo !== undefined || op.capos !== undefined) {
+          try { capoSpec = resolveCapoSpec(op.capo, op.capos, core); }
+          catch (err) { fail(idx, err.message); break; }
+        }
+
+        if (action === 'add') {
+          if (next.tracks.length >= 32) {
+            fail(idx, 'Maximum track limit (32) reached.');
+            break;
+          }
+          const addOpts = {
+            select: op.select !== false,
+          };
+          if (op.name !== undefined) addOpts.name = String(op.name).slice(0, 80);
+          if (resolvedTuning) addOpts.tuning = resolvedTuning;
+          if (capoSpec) {
+            addOpts.capo = capoSpec.capo;
+            if (capoSpec.capos) addOpts.capos = capoSpec.capos;
+          }
+          if (op.volume !== undefined) addOpts.volume = op.volume;
+          if (op.pan !== undefined) addOpts.pan = op.pan;
+          if (op.mute !== undefined) addOpts.mute = Boolean(op.mute);
+          if (op.solo !== undefined) addOpts.solo = Boolean(op.solo);
+
+          core.addTrack(next, op.kind || 'guitar', addOpts);
+          if (addOpts.select) trackSelectionChanged = true;
+          applied++;
+          break;
+        }
+
+        // action === 'update'
+        const updIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+        if (!Number.isInteger(updIdx) || updIdx < 0 || updIdx >= next.tracks.length) {
+          fail(idx, `Invalid trackIndex: ${updIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
+          break;
+        }
+        const target = next.tracks[updIdx];
+        if (op.kind !== undefined) {
+          target.kind = op.kind;
+          if (op.kind === 'percussion') target.withBody = true;
+        }
+        if (op.name !== undefined) target.name = String(op.name).slice(0, 80);
+        if (resolvedTuning) target.tuning = [...resolvedTuning];
+        if (capoSpec) {
+          target.capo = capoSpec.capo;
+          if (capoSpec.capos) target.capos = [...capoSpec.capos];
+          else delete target.capos;
+        }
+        if (op.volume !== undefined) target.volume = op.volume;
+        if (op.pan !== undefined) target.pan = op.pan;
+        if (op.mute !== undefined) target.mute = Boolean(op.mute);
+        if (op.solo !== undefined) target.solo = Boolean(op.solo);
+
+        if (updIdx === next.activeTrack) {
+          next.tuning = target.tuning;
+          next.capo = target.capo;
+          if (target.capos) next.capos = [...target.capos];
+          else delete next.capos;
+          next.withBody = target.kind === 'percussion' ? true : !!target.withBody;
+        }
+        applied++;
+        break;
+      }
+
+      default:
+        fail(idx, `Unknown operation type: "${op.op}".`);
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  if (!trackSelectionChanged && targetTrackIdx !== origActive && origActive < next.tracks.length) {
+    core.selectTrack(next, origActive);
+  }
+
+  try {
+    core.syncActiveTrack(next);
+    core.validate(next);
+  } catch (err) {
+    return { ok: false, errors: [`Validation failed after patching: ${err.message}`] };
+  }
+
+  const checkTrack = trackSelectionChanged
+    ? next.tracks[next.activeTrack]
+    : next.tracks[Math.min(targetTrackIdx, next.tracks.length - 1)];
+  const meterIssues = computeMeterIssues(checkTrack.bars, core);
+
+  return {
+    ok: true,
+    applied,
+    project: core.toHostProject(next),
+    meterIssues,
+    warnings,
+  };
+}
+
+module.exports = {
+  getScoreOverview,
+  readBars,
+  patchBars,
+};

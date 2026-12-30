@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genmu · 弦木 — Acoustic Fingerstyle Guitar Studio</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#121416;--paper:#1b1e21;--line:#32363a;--dim:#a1a6ab;--gold:#ffbe6d;--ink:#f3f1e9;--mono:Consolas,monospace}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 "Segoe UI","Microsoft Yahei UI",sans-serif}button,select,input{font:inherit;color:inherit;accent-color:var(--gold)}button,select{cursor:pointer;border:1px solid transparent;border-radius:7px;background:transparent;height:35px;padding:0 11px;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:background .15s,color .15s;white-space:nowrap}button:hover,select:hover{background:#ffffff0e;color:#fff}button:disabled{opacity:.34;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #ffc279;outline-offset:1px}select,.box{background:#262a2e;border:1px solid #363b40}select{padding:0 7px}option{background:#22262a}button svg,nav svg,.brand svg{display:block;width:18px;height:18px;flex:none}button.primary{background:var(--gold);color:#24190d;font-weight:600}button.primary:hover{background:#ffd195}
+.wrap{width:min(1450px,94%);margin:auto}.row,header,nav,.tools,.brand,.control,.tags{display:flex;align-items:center;gap:10px}.spacer{flex:1}.muted,small{color:var(--dim);font-size:12px}.gold{color:var(--gold)}h2{font-size:15px;font-weight:600;margin:0}.icon{padding:0;width:34px;color:#c8cacc}.icon svg{width:19px;height:19px}.line{width:1px;height:21px;background:var(--line);margin:0 8px}.on,.on:hover{color:var(--gold);background:#ffb3551b}.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+header{border-bottom:1px solid var(--line)}nav{height:70px;gap:7px}.brand{gap:9px;margin-right:6px;font-size:21px;letter-spacing:2px;font-weight:700}.brand svg{width:34px;height:37px}.brand b{font:11px var(--mono);letter-spacing:2px;color:#cead88;margin:4px 0 0 0}#title{min-width:80px;width:180px;height:33px;background:transparent;border:1px solid transparent;border-radius:5px;padding:0 6px;font-weight:500;font-size:15px}#title:hover,#title:focus{border-color:var(--line)}#dirty{font-size:22px;color:var(--gold)}.control{height:82px;gap:12px}.control .line{height:27px}#play{width:46px;height:46px;border-radius:50%;padding:0;flex:none}#play svg{width:23px;height:23px}#bpm{appearance:textfield;width:50px;border:none;background:transparent;font:600 21px var(--mono);text-align:center}#bpm::-webkit-inner-spin-button{display:none}.control .box{border-radius:7px;gap:0;padding-right:3px}.control .box .icon{width:30px}.clock{display:flex;align-items:center;gap:15px;flex:1;margin:0 12px}.clock span{min-width:44px;font:15px var(--mono)}.clock input{min-width:50px;width:100%}input[type=range]{--v:0%;margin:0;appearance:none;background:linear-gradient(to right,var(--gold) var(--v),#43474b var(--v)) center/100% 4px no-repeat;height:20px;cursor:pointer}input[type=range]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;background:var(--gold);border-radius:50%;box-shadow:0 0 0 3px #1a1c1f}input[type=range]:hover::-webkit-slider-thumb{box-shadow:0 0 0 5px #ffbd6b30}#vol{width:90px}
+.board{border:1px solid #433930;border-radius:13px;overflow:hidden;background:#241d19;box-shadow:0 4px 16px #0003}.boardtop{background:#211f1e;height:44px;padding:0 18px;gap:13px}.boardtop small{color:#c2b5a5}.boardtop .line{background:#4b4139}.boardtop button{height:29px;font-size:13px}#neckScroll{overflow:auto;scrollbar-width:thin}#neck{height:clamp(174px,22vh,245px);min-width:745px;position:relative;user-select:none;touch-action:manipulation}#neck canvas{width:100%;height:100%;position:absolute}#neck button{position:absolute;padding:0;border-radius:0;height:calc((100% - 28px)/6);font:600 14px var(--mono);color:transparent}#neck button:hover{background:#ffc87319}#neck button span{pointer-events:none;display:grid;place-items:center;height:25px;width:25px;border-radius:50%}#neck button:hover span,#neck button.lit span{color:#24190d;background:#f5a642;box-shadow:0 0 15px #f3983555}#neck button.hit span{background:#fff0c3;transform:scale(1.09);transition:transform .15s}#neck button.open{color:#ece6de}#neck button.open span{border:1px solid #897664;background:#302a26}#neck button.open:hover span,#neck button.open.lit span{color:#24190d;background:#f5a642}.fnum{position:absolute;bottom:4px;font:12px var(--mono);color:#b7aba2;transform:translateX(-50%)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 294px;gap:16px;margin-top:18px}.panel{border-radius:12px;background:var(--paper);border:1px solid var(--line);min-width:0;overflow:hidden}.tools{padding:0 17px;gap:7px;height:58px;border-bottom:1px solid var(--line)}.tools select,.tools button{height:31px;font-size:13px}.tools h2{margin-right:6px}.tools .line{margin:0 3px}.tools .icon{width:29px}.tools .icon svg{width:17px}
+#sheet{overflow:auto;padding:7px 16px 11px;scrollbar-width:thin;scrollbar-color:#5b5d61 transparent}#grid{display:grid;position:relative}.col{display:grid;grid-template-rows:27px repeat(6,clamp(26px,3.65vh,39px)) 24px;align-items:stretch;position:relative;min-width:0;border-left:1px dashed #ffffff0a}.col.beat{border-left:1px solid #383d41}.col.start{border-left:2px solid #6c7071}.col:last-child{border-right:2px solid #6c7071}.col.active{background:#ffb75c0e}.col.playing{background:#ffb45926;box-shadow:inset 2px 0 var(--gold)}.col button{border-radius:0;padding:0;min-width:0;height:auto;border:none;position:relative}.col button:before{content:"";display:block;position:absolute;width:100%;height:1px;top:50%;background:#51565a}.col button span{position:relative;font:600 17px var(--mono);background:var(--paper);border-radius:5px;min-width:21px;line-height:23px}.col button span:empty{background:transparent}.col button.focus span,.col.playing button span:not(:empty){background:var(--gold);color:#1a1816;box-shadow:0 1px 6px #0002}.col .count,.col .art{font:12px var(--mono);color:#979ea3}.col .art{color:#e9b477;font-size:15px}.col .count:before,.col .art:before{content:none}.col.active .count{color:var(--gold)}.col.label{border:none;justify-items:start;align-items:center;color:#b4bdc2;font:13px var(--mono)}.col.label span:first-child{font-size:10px;color:#899299}.foot{border-top:1px solid var(--line);min-height:44px;padding:6px 17px;font-size:12px;color:var(--dim);gap:14px;flex-wrap:wrap}.foot button{font-size:12px;height:25px;padding:0 6px}.foot strong{font-weight:500;color:var(--gold)}
+aside{padding:17px 19px}aside .row{justify-content:space-between}aside .segment{display:flex;background:#121517;border-radius:7px;padding:3px;margin:13px 0;gap:2px}.segment button{font-size:13px;flex:1;padding:0;height:32px;color:#c1c5c8}.segment button.on{background:#483725;color:var(--gold)}aside select{flex:1;min-width:0}aside .insert{font-size:13px}.slider{display:block;margin-top:15px;font-size:13px}.slider input{width:100%;display:block;margin-top:3px}.value{color:var(--gold);font:14px var(--mono)}aside hr{border:0;border-top:1px solid var(--line);margin:16px 0}footer{padding:14px 2px 18px;color:#969da3;font-size:12px}footer button{height:25px;padding:0 4px}kbd{border:1px solid #424649;font:12px var(--mono);padding:2px 5px;border-radius:4px;margin:0 3px;color:#c4c8cb}
+dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24px;color:var(--ink);width:min(475px,92vw);box-shadow:0 24px 100px #0008}dialog::backdrop{background:#070809b8}dialog h2{font-size:19px}dialog p{color:#c4c7ca;line-height:1.8}dialog select{width:100%;margin:8px auto}dialog a{color:var(--gold)}#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#f4d3a9;color:#28190d;padding:10px 19px;border-radius:7px;box-shadow:0 2px 18px #0006;max-width:90vw;z-index:4}#toast:empty,[hidden]{display:none!important}
+@media(max-width:1050px){.brand b,.optional{display:none}.wrap{width:96%}main{grid-template-columns:minmax(0,1fr) 245px;gap:10px}.tools{gap:4px;padding:0 9px}.control{gap:6px}.clock{gap:6px;margin:0 4px}aside{padding:16px 12px}#title{width:135px}}
+@media(max-width:820px){main{grid-template-columns:1fr}.control{height:auto;min-height:64px;flex-wrap:wrap;padding:10px 0}nav{flex-wrap:wrap;height:auto;padding:10px 0}.clock{order:5;flex-basis:100%}.control .line,nav .line,.boardtop .line{display:none}.boardtop{padding:0 10px;gap:6px}.boardtop small{font-size:11px}.boardtop button{padding:0 5px}nav button{padding:0 7px}#vol{width:63px}.tools{flex-wrap:wrap;height:auto;min-height:50px;padding:7px}.foot{gap:6px}#neck{min-width:700px}footer{flex-wrap:wrap}.brand{font-size:18px}#title{width:115px}.wrap{width:96%}}
+@media(max-width:560px){.brand{width:26%}nav .spacer{flex-basis:12%}nav{gap:4px}nav button{font-size:12px;padding:0 5px}nav button svg{width:14px}#vol,.volicon,.tools .line,.hideSm{display:none}.control{justify-content:space-between}.tools select{max-width:85px}.tools h2{font-size:14px}.tools .icon{width:26px}.line{margin:0 2px}.tools button{padding:0 4px}#sheet{padding:5px 9px}.boardtop{font-size:12px}.boardtop h2{font-size:13px}#help{margin-left:auto}}
+.foot select{height:27px;font-size:12px}.foot select:disabled{opacity:.4}.col button.focus span:empty{background:#ffbe6d29;border:1px solid #ffbe6d;height:22px}.col button.focus span{min-width:24px}.boardtop h2{white-space:nowrap}
+@media(max-height:840px) and (min-width:821px){nav{height:56px}.control{height:64px}.boardtop{height:36px}#neck{height:155px}main{margin-top:12px}.tools{height:46px}.col{grid-template-rows:23px repeat(6,26px) 19px}aside{padding:11px 15px}aside .segment{margin:7px 0}.slider{margin-top:8px}aside hr{margin:8px 0}.slider input{height:16px}.foot{min-height:39px}footer{padding-top:7px}#sheet{padding:4px 13px 7px}}
+@media(max-width:560px){#tuning{display:none}#toast{width:85vw;text-align:center}.boardtop{gap:3px}.tools h2{margin-right:0}.tools{gap:2px}.tools .icon{width:23px}.tools select{max-width:70px}.tools button{font-size:12px}.foot{padding:7px 8px}.foot select{max-width:90px}}
+.col button.harm span{color:#e7ba83}.col button.harm span:after{content:"◇";position:absolute;font-size:10px;line-height:10px;right:-6px;top:-3px}.col .art{font-size:13px}.col .art b{font:11px var(--mono);color:#8dc4c2;margin-left:1px}
+@media(max-width:560px){.boardtop{height:auto;min-height:44px;flex-wrap:wrap}.boardtop button{font-size:12px;padding:0 3px}.boardtop svg{display:none}}
+#hitVolume{width:76px}.boardtop #body.on{color:#a0dacf;background:#2c433e}.foot{column-gap:10px;flex-wrap:wrap}#hitVolume:disabled{opacity:.37}
+@media(max-width:700px){#hitVolume{width:45px}.boardtop{gap:4px}.boardtop #tuning{display:none}.foot{column-gap:5px}}
+.col button.harm.focus span,.col.playing button.harm span{color:#211807}.foot{padding:6px 12px}.foot .box{padding:0 8px}.foot #configureHit{color:#a2d3cc}.foot select{max-width:106px}
+#grid .col.label,.col.label span{pointer-events:none}
+.col[data-i]:nth-last-child(2){border-right:2px solid #6c7071}
+.tabLinks{pointer-events:none;position:absolute;inset:0;z-index:1;overflow:visible}
+.tabLinks text{font:700 13px var(--mono);text-anchor:middle;paint-order:stroke;stroke:#1b1f22;stroke-width:3px;stroke-linejoin:round}
+#touch.marked{color:#87e4d1}
+#touch{max-width:122px;font-size:12px}
+#touch:disabled{opacity:.55}
+.keyList{display:grid;grid-template-columns:80px 1fr;row-gap:11px;align-items:baseline}
+.keyList b{font:600 14px var(--mono);color:#99dfcf}
+.col button.harm span:after{content:"◇";right:-6px}
+.col .art.fan{color:#ffd081}
+#guidePos{font-variant-numeric:tabular-nums;margin-left:auto;letter-spacing:.03em}
+#grid{padding-top:65px}
+.metricLayer{pointer-events:none;position:absolute;top:0;left:0;overflow:visible;z-index:2}
+#reader{display:none}
+.reading .board,.reading main,.reading footer{display:none}
+.reading #reader{display:block}
+.bookTop{display:flex;gap:12px;align-items:center;padding:5px 15px 7px;border-bottom:1px solid var(--line)}
+.bookTop button{height:27px;font-size:12px;color:#98d9d1}
+#reader{border:1px solid #373b3d;border-radius:12px;background:#1b1e21;overflow:hidden}
+#scorebook{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#566565 transparent;height:calc(100dvh - 256px);min-height:280px;padding:0 2px 5px;scrollbar-gutter:stable}
+.musicLine{overflow-x:auto;overflow-y:hidden;padding:8px 0 5px;scrollbar-width:thin;scrollbar-color:#526261 transparent;border-bottom:1px solid #34393a}
+.musicLine svg{display:block;height:219px;user-select:none;font-family:Consolas,'Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums}
+.musicLine .target{cursor:pointer;fill:transparent}
+.beatSpot.cursor .target{fill:#ffbc6220;stroke:#ffbc6277;stroke-width:1}
+.beatSpot:hover .target{fill:#b4e8e517}
+.beatSpot text,.beatSpot path{pointer-events:none}
+.fretInk,.arcInk{paint-order:stroke;stroke:#1b1e21;stroke-linejoin:round;stroke-width:4px}
+.arcInk{stroke-width:2.6px}
+#scorebook .cursor .fretInk{fill:#ffd899}
+.fretRow{font-size:13px;margin-top:9px;gap:6px}
+.fretRow select{max-width:108px;font-size:13px;height:29px;padding:0 6px}
+.fretRow select:disabled{opacity:.5}
+@media(min-width:821px){aside.panel .slider{margin-top:8px}aside.panel .slider input{margin-top:1px}aside.panel hr{margin:10px 0}}
+.col button .boxHit{border:1px solid #ffc074;border-radius:1px;color:#ffcb8c;line-height:15px;padding:0 1px}
+.col button .softX{font-weight:400;color:#9eb9b7}
+.palmNote{border-bottom:2px solid #78c4b4}
+
+#slideEditor{padding:9px 0 5px;border-bottom:1px solid #383d40;margin-bottom:8px}
+#slideEditor[hidden],#slideEditor button[hidden]{display:none}
+#slideEditor .slideHead{display:flex;justify-content:space-between;color:#a9b5b7;font-size:12px;margin-bottom:6px}
+#slideEditor strong{color:#efede6;font-weight:600}
+.stringSlide{display:flex;align-items:center;gap:4px;min-height:32px;font-size:12px}
+.stringSlide span{color:#b0babe}.stringSlide b{font:600 12px Consolas,monospace;color:#ffc16d;flex:1;white-space:nowrap}
+.stringSlide button{padding:0 6px;min-width:0;height:25px;font-size:12px;border-radius:5px;background:#2c3235;color:#d1d9da}
+.stringSlide button:hover:not(:disabled){background:#4d4937;color:#ffe0aa}
+.stringSlide button[aria-pressed=true]{background:#184640;color:#77ebd7}
+.stringSlide button[data-slide=clear]:enabled{background:#432e27;color:#ffc69f}
+.stringSlide small{color:#adb8ba;font-size:11px}
+</style><style>/*STUDIO*/</style></head>
+<body>
+<header><nav class="wrap">
+<div class="headerLeft">
+<div class="brand" aria-label="弦木"><svg fill="none" viewBox="0 0 40 44"><path d="M20 2C9 2 2 6 2 14c0 9 11 28 18 28s18-19 18-28C38 6 31 2 20 2Z" fill="#ffbe6d"></path><path d="M10 16v8m5-12v15m5-19v24m5-19v14m5-11v7" stroke="#1c1d1c" stroke-linecap="round" stroke-width="2.4"></path></svg><span>弦木</span></div>
+<div class="menuBar" role="menubar" aria-label="主菜单">
+<details class="menu" id="fileMenu"><summary role="menuitem">文件</summary><div role="menu">
+<button type="button" id="openWelcome" title="打开我的曲谱库与工作台"><span>我的曲谱库 / 工作台</span></button>
+<button type="button" data-i="music" id="demo" title="单吉他指弹示范曲"><span>示范：暮色里的风</span></button>
+<button type="button" id="demoDuo" title="双吉他与拍箱多轨示范曲"><span>示范：晨光 · 双吉他</span></button>
+<hr>
+<button type="button" data-i="file" id="new" title="在新标签中创建空白曲谱 (Ctrl+N)"><span>新建曲谱</span><kbd>Ctrl+N</kbd></button>
+<button type="button" data-i="folder" id="open" title="导入 GP / MusicXML / 弦木工程 (Ctrl+O)"><span>导入曲谱…</span><kbd>Ctrl+O</kbd></button>
+<button type="button" data-i="save" id="save" title="保存到曲谱库或原地保存工程 (Ctrl+S)"><span>保存</span><kbd>Ctrl+S</kbd></button>
+<button type="button" id="saveAsProject" title="另存工程到指定磁盘路径 (Ctrl+Shift+S)"><span>另存工程为…</span><kbd>Ctrl+Shift+S</kbd></button>
+<hr>
+<button type="button" data-i="download" id="export" title="导出 48 kHz 立体声 WAV"><span>导出 WAV</span></button>
+<button type="button" id="exportStems" title="按轨分别导出 WAV"><span>分轨 WAV</span></button>
+<button type="button" id="exportMore" title="导出当前小节或选区"><span>导出选区 WAV</span></button>
+<button type="button" id="exportProject" title="导出 .genmu.json 曲谱工程文件用于分享或备份"><span>导出工程 (.json)</span></button>
+<button type="button" id="exportGp" title="导出 Guitar Pro 7/8 (.gp) 文件（含功能降级说明）"><span>导出 Guitar Pro (.gp)</span></button>
+<button type="button" id="exportXml" title="导出 MusicXML 4.0"><span>导出 MusicXML</span></button>
+<button type="button" id="exportMidi" title="导出多轨 MIDI"><span>导出 MIDI</span></button>
+<button type="button" id="printMenuBtn" title="打印或导出 PDF (Ctrl+P)"><span>打印 / 导出 PDF</span><kbd>Ctrl+P</kbd></button>
+</div></details>
+<details class="menu" id="editMenu"><summary role="menuitem">编辑</summary><div role="menu">
+<button type="button" id="menuUndo" title="撤销 (Ctrl+Z)"><span>撤销</span><kbd>Ctrl+Z</kbd></button>
+<button type="button" id="menuRedo" title="重做 (Ctrl+Y)"><span>重做</span><kbd>Ctrl+Y</kbd></button>
+<hr>
+<button type="button" id="restNote" title="替换当前列为休止符，再次点击移除 (R)"><span>切换休止</span><kbd>R</kbd></button>
+<button type="button" id="insertColumn" title="插入一列 (Insert)"><span>插入列</span><kbd>Ins</kbd></button>
+<button type="button" id="removeColumn" title="删除并前移 (Shift+Del)"><span>删除列</span><kbd>Shift+Del</kbd></button>
+<button type="button" id="clear" title="只清空这一列，保留后面的拍点"><span>清空本列</span></button>
+<button type="button" data-i="erase" id="erase" title="擦除当前音符 (Del)"><span>擦除音符</span><kbd>Del</kbd></button>
+<hr>
+<button type="button" data-i="plus" id="add" title="在后面插入新小节（全轨同步）"><span>新增小节</span></button>
+<button type="button" data-i="copy" id="copy" title="复制当前小节（全轨同步）"><span>复制小节</span></button>
+<button type="button" data-i="trash" id="trash" title="删除当前小节（全轨同步）"><span>删除小节</span></button>
+</div></details>
+<details class="menu" id="scoreMenu"><summary role="menuitem">曲谱</summary><div role="menu">
+<button type="button" id="openTimeSig" title="设置小节拍号"><span>拍号设置</span></button>
+<button type="button" id="openTuning" title="设置轨道调弦与变调夹"><span>调弦与变调夹</span></button>
+<button type="button" id="openBarCapo" title="在当前小节中途换变调夹或设置蜘蛛变调夹"><span>中途换夹 / 蜘蛛夹</span></button>
+<button type="button" id="openSection" title="设置段落名、反复线与速度"><span>乐段、反复与速度</span></button>
+<button type="button" id="openChord" title="可视化和弦指法库"><span>和弦指法库</span></button>
+<button type="button" id="menuLocateProblem" title="跳到下一个缺拍或超拍小节 (F8)"><span>定位问题小节</span><kbd>F8</kbd></button>
+<hr>
+<button type="button" id="symbols" title="查看六线谱符号说明"><span>记号说明</span></button>
+</div></details>
+<details class="menu" id="viewMenu"><summary role="menuitem">视图</summary><div role="menu">
+<button type="button" id="staffToggle" class="menuCheck" aria-pressed="false" title="同时显示标准五线谱与六线谱"><span>五线谱 + 六线谱</span></button>
+<button type="button" id="grandToggle" class="menuCheck" aria-pressed="false" title="多轨总谱垂直对齐显示"><span>多轨总谱视图</span></button>
+<button type="button" id="menuNotationStyle" class="menuCheck" aria-pressed="false" title="切换乐谱记号风格：标准 GP 记号 / 日系指弹记号"><span>记号风格：标准</span></button>
+<button type="button" id="absFretToggle" class="menuCheck" aria-pressed="false" title="切换相对夹位品数 / 真实指板绝对品数"><span>品位：相对</span></button>
+<button type="button" id="velocityLane" class="menuCheck" aria-pressed="false" title="在乐谱下方切换力度编辑条"><span>力度编辑条</span></button>
+<button type="button" id="followPlayBtn" class="menuCheck on" aria-pressed="true" title="播放时自动跟随乐谱；滑动谱面自动切为自由浏览"><span>播放自动跟随</span></button>
+<hr>
+<button type="button" id="uiThemeBtn" title="切换界面明暗主题（暗 / 亮 / 自动）"><span>界面主题：暗</span></button>
+<div class="menuInlineRow"><label for="paperThemeSelect">谱纸</label><select id="paperThemeSelect" aria-label="谱纸主题" title="切换谱纸颜色"><option value="white" selected>白纸</option><option value="warm">暖纸</option><option value="dark">暗夜</option></select></div>
+<button type="button" id="langBtn" title="切换界面语言 (中文 / English)"><span>语言：中文 / English</span></button>
+</div></details>
+<details class="menu" id="toolsMenu"><summary role="menuitem">工具</summary><div role="menu">
+<button type="button" id="openTuner"><span>吉他调音器</span></button>
+<button type="button" id="toggleAudioSync" class="menuCheck" aria-pressed="false"><span>对照音轨</span></button>
+<button type="button" id="openCreator"><span>录屏谱条</span></button>
+<button type="button" id="toggleStandLock" class="menuCheck" aria-pressed="false"><span>谱架只读锁</span></button>
+<hr>
+<button type="button" id="openCmdPalette" title="命令面板 (Ctrl+K)"><span>命令面板</span><kbd>Ctrl+K</kbd></button>
+</div></details>
+<button type="button" id="help" class="menuTrigger" role="menuitem" title="使用帮助与快捷键">帮助</button>
+</div>
+<input accept=".gp,.gp3,.gp4,.gp5,.gpx,.gp7,.gp8,.musicxml,.xml,.mxl,.json" hidden="" id="file" type="file"/>
+</div>
+<div class="headerCenter">
+<input aria-label="曲名" id="title" maxlength="60" placeholder="曲名" title="点击修改曲名"/>
+<span id="dirty" aria-hidden="true"></span>
+</div>
+<div class="headerRight">
+<div class="viewSwitch" role="group" aria-label="工作模式"><button type="button" id="homeViewBtn" aria-pressed="false" title="我的曲谱库与工作台主页">主页</button><button type="button" id="editView" aria-pressed="true">编辑</button><button type="button" aria-pressed="false" id="reading" title="收起侧栏专注读谱">读谱</button><button type="button" aria-pressed="false" id="showcaseBtn" title="技巧与音效全览">音效</button></div>
+<span class="line headerLine"></span>
+<div id="panelToggles" class="panelToggles" role="group" aria-label="面板布局切换">
+ <button type="button" id="toggleLeftPal" class="panelToggleBtn" aria-pressed="true" title="切换左侧记号面板 (Ctrl+B)" aria-label="切换左侧记号面板"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.5"/><path class="paneFill" d="M2.25 2.75h3.5v10.5h-3.5z" fill="currentColor" stroke="none"/><path d="M5.75 2.25v11.5"/></svg></button>
+ <button type="button" id="toggleBottomDrawer" class="panelToggleBtn" aria-pressed="false" title="切换底部抽屉：概览 / 混音 / 指板 (Ctrl+J)" aria-label="切换底部抽屉"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.5"/><path class="paneFill" d="M2.25 9.75h11.5v3.5h-11.5z" fill="currentColor" stroke="none"/><path d="M1.75 9.75h12.5"/></svg></button>
+ <button type="button" id="toggleRightInsp" class="panelToggleBtn" aria-pressed="true" title="切换右侧属性栏 (Ctrl+I)" aria-label="切换右侧属性栏"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1.5"/><path class="paneFill" d="M10.25 2.75h3.5v10.5h-3.5z" fill="currentColor" stroke="none"/><path d="M10.25 2.25v11.5"/></svg></button>
+</div>
+<div id="winControls" class="winControls" hidden aria-label="窗口控制">
+ <button type="button" id="winMin" class="winBtn" title="最小化" aria-label="最小化"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M2 6h8"/></svg></button>
+ <button type="button" id="winMax" class="winBtn" title="最大化" aria-label="最大化"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg></button>
+ <button type="button" id="winClose" class="winBtn winClose" title="关闭" aria-label="关闭"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+</div>
+</div>
+</nav></header>
+<div id="scoreBar">
+<button id="scorePrev" data-i="left" title="上一张曲谱 (Alt + [)"></button>
+<div id="scoreTabs" role="tablist" aria-label="已打开的曲谱"></div>
+<button id="scoreNext" data-i="right" title="下一张曲谱 (Alt + ])"></button>
+<button id="scoreNew" data-i="plus" title="新建曲谱"></button>
+</div>
+<div class="wrap studio" id="scorePanel" role="tabpanel" aria-label="当前曲谱">
+<div class="control">
+<div class="transport"><button class="icon" data-i="home" id="home" title="回到开头"></button>
+<button class="icon" data-i="stop" id="stop" title="停止并回到选区起点或曲首"></button>
+<button class="primary" data-i="play" id="play" title="播放 / 暂停（空格）"></button>
+<button class="icon" data-i="loop" id="loop" title="循环播放选区或全曲 (Shift+L)"></button></div>
+<div class="readout" title="小节 · 拍 · 拍内刻度与速度"><span id="counter">001.01.000</span><span class="mono" id="meter"></span><span class="bpmCluster"><button class="icon" data-i="minus" id="slower" title="减速"></button><input aria-label="每分钟节拍数" id="bpm" max="400" min="20" type="number"/><small class="bpmUnit">BPM</small><button class="icon" data-i="plus" id="faster" title="加速"></button></span></div>
+<details class="menu" id="speeds"><summary>变速</summary><div><button id="written" title="恢复曲谱原速 (100%)">原速 100%</button>
+<button data-speed-pct="50">50%</button>
+<button data-speed-pct="75">75%</button>
+<button data-speed-pct="85">85%</button>
+<button data-speed-pct="90">90%</button>
+<button data-speed-pct="110">110%</button>
+<button id="slow60" title="每分钟 60 拍">60 BPM</button>
+<button id="mid92" title="每分钟 92 拍">92 BPM</button>
+<button id="openSpeedTrainer" title="循环播放时每遍自动提速练琴">循环渐加速…</button></div></details>
+<span id="speedTrainerBadge" class="pk-speed-badge"></span>
+<button type="button" id="metronomeBtn" class="box" aria-pressed="false" title="开关声学木节拍器">节拍器</button>
+<button type="button" id="countInBtn" class="box" aria-pressed="false" title="播放前自动打 1 小节预备拍">预备拍</button>
+<div class="clock"><span class="gold" id="elapsed">00:00</span><input aria-label="播放进度" id="seek" max="100000" min="0" step="1" type="range" value="0"/><span class="muted" id="total"></span></div>
+<div class="listen"><button class="icon volicon" data-i="vol" id="mute" title="静音"></button>
+<input aria-label="监听音量" id="vol" type="range" value="78"/><canvas id="meterOut" width="184" height="36" aria-label="监听电平"></canvas></div>
+<span class="line ctrlDivider"></span>
+<div class="scoreQuickTools">
+<button class="icon" data-i="undo" id="undo" title="撤销 Ctrl+Z"></button>
+<button class="icon" data-i="redo" id="redo" title="重做 Ctrl+Y"></button>
+<button type="button" id="layoutToggle" class="box" aria-pressed="true" title="切换单页 / 双页对开 / 连续流式排版">页式</button>
+<button type="button" id="notationStyleToggle" class="box" aria-pressed="false" title="切换标准 GP 记号 / 日系指弹记号">标准记号</button>
+<select id="scoreZoom" aria-label="谱面缩放" title="谱面缩放比例"><option value="75">75%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="115">115%</option><option value="130">130%</option></select>
+<select aria-label="录入时值" id="step" title="新音符默认时值与光标步长"><option value="960">四分</option><option value="480" selected>八分</option><option value="240">十六分</option><option value="320">三连音</option></select>
+</div>
+</div>
+<div id="legacyControls" hidden aria-hidden="true">
+<select id="zoom" aria-label="每页小节数"><option value="1">1</option><option selected value="2">2</option><option value="4">4</option></select>
+<button class="icon" data-i="left" id="prev"></button><small class="mono" id="page"></small><button class="icon" data-i="right" id="next"></button>
+</div>
+<section id="reader">
+<div class="bookTop"><strong>六线谱</strong><small>按演奏顺序展开　·　点拍定位</small><div class="spacer"></div><button id="bookKey">读谱说明</button></div>
+<div aria-label="全曲六线谱" id="scorebook" tabindex="0"></div>
+</section>
+<section id="homeView" class="homeView" aria-label="工作台主页" hidden>
+ <div class="hmWrap">
+  <div class="hmHeader">
+   <div class="hmTitleBlock">
+    <h1 class="hmTitle">我的工作台</h1>
+    <div class="hmStorageLine" id="hmStorageLine"></div>
+   </div>
+   <div class="hmPrimaryActions">
+    <button type="button" id="hmNewBtn" class="primary">+ 新建曲谱</button>
+    <button type="button" id="hmImportBtn" class="box">导入曲谱…</button>
+    <button type="button" id="hmContinueBtn" class="box" hidden>回到当前曲谱</button>
+   </div>
+  </div>
+  <div class="hmSection">
+   <div class="hmSecHead">
+    <strong class="hmSecTitle">快速开始</strong>
+   </div>
+   <div class="hmQuickGrid">
+    <button type="button" class="hmQuickCard" data-hm-act="blank">
+     <span class="hmQuickBadge">E A D G B e</span>
+     <strong>空白钢弦六线谱</strong>
+     <small>标准调弦 · 4/4 拍从零打谱</small>
+    </button>
+    <button type="button" class="hmQuickCard" data-hm-act="dadgad">
+     <span class="hmQuickBadge">D A D G A D</span>
+     <strong>DADGAD 指弹模板</strong>
+     <small>开放调弦 · 8 小节即刻编曲</small>
+    </button>
+    <button type="button" class="hmQuickCard" data-hm-act="demo">
+     <span class="hmQuickBadge">单轨示范</span>
+     <strong>暮色里的风</strong>
+     <small>单吉他指弹与琴箱节奏 · 11 小节</small>
+    </button>
+    <button type="button" class="hmQuickCard" data-hm-act="duo">
+     <span class="hmQuickBadge">三轨 · Capo 5</span>
+     <strong>晨光 · 双吉他</strong>
+     <small>主奏 + 伴奏 + 琴箱打击乐 · 8 小节</small>
+    </button>
+    <button type="button" class="hmQuickCard" data-hm-act="showcase">
+     <span class="hmQuickBadge">49 技巧</span>
+     <strong>技巧与音效全览</strong>
+     <small>实时试听 49 项指弹技巧与 5×5 敲击</small>
+    </button>
+   </div>
+  </div>
+  <div class="hmSection hmLibSection">
+   <div class="hmSecHead">
+    <div class="hmSecTitleGroup">
+     <strong class="hmSecTitle">我的曲谱库</strong>
+     <span class="hmCountPill" id="hmLibCount"></span>
+    </div>
+    <div class="hmLibTools">
+     <input type="search" id="hmSearch" class="hmSearch" aria-label="搜索曲谱" placeholder="搜索曲名…"/>
+     <select id="hmSort" class="hmSort" aria-label="排序方式">
+      <option value="recent" selected>最近修改</option>
+      <option value="title">按名称</option>
+     </select>
+    </div>
+   </div>
+   <div id="hmLibGrid" class="hmLibGrid"></div>
+   <div id="hmDropZone" class="hmDropZone" tabindex="0" role="button" aria-label="点击或拖入曲谱文件" hidden>
+    <strong>曲谱库还是空的 — 拖入曲谱文件即可开始</strong>
+    <small>支持 Guitar Pro (.gp / .gp3–.gp8 / .gpx)、MusicXML (.musicxml / .xml) 与弦木工程 (.genmu.json)</small>
+   </div>
+  </div>
+  <div class="hmFoot">
+   <label class="hmStartupOpt">
+    <span>启动时默认</span>
+    <select id="hmStartupMode" aria-label="启动时默认界面">
+     <option value="home">打开主页工作台</option>
+     <option value="recent">自动打开最近曲谱</option>
+    </select>
+   </label>
+   <span class="hmFootHint"><kbd>Ctrl+O</kbd> <span>导入</span> · <kbd>Ctrl+N</kbd> <span>新建</span> · <kbd>Ctrl+K</kbd> <span>命令面板</span></span>
+  </div>
+ </div>
+</section>
+<section id="showcaseView" aria-label="技巧与音效全览" hidden>
+<div class="scBar">
+ <div class="scBarLeft">
+  <div class="scMainTabs" id="scMainTabs">
+   <button type="button" data-sctab="tech" aria-pressed="true">演奏技巧百科 <b>49</b></button>
+   <button type="button" data-sctab="matrix" aria-pressed="false">琴箱敲击矩阵 <b>27</b></button>
+   <button type="button" data-sctab="raw" aria-pressed="false">底层采样直听</button>
+  </div>
+ </div>
+ <div class="scBarRight">
+  <div class="scSeg" id="scVel" title="试听力度"><button type="button" data-v="56">轻</button><button type="button" data-v="86" class="on">中</button><button type="button" data-v="112">重</button></div>
+  <div class="scSeg" id="scRoom" title="木房混响干湿"><button type="button" data-r="0">干 0%</button><button type="button" data-r="37" class="on">木房</button><button type="button" data-r="68">宽敞</button></div>
+  <button type="button" id="scResonate" class="box on" title="切换自然延音与跨弦共振">共振 开</button>
+  <button type="button" id="scPlayAll" class="box">依次连播</button>
+  <button type="button" id="scStop" class="box">停止</button>
+  <button type="button" id="scBack" class="primary">返回编辑</button>
+ </div>
+</div>
+<div class="scStatus"><strong id="scNow">就绪 · 点击任意项目试听</strong><span class="mono" id="scMeta"></span></div>
+<div class="scBody" id="scTechPane">
+ <div class="scSide">
+  <input type="search" id="scSearch" aria-label="搜索技巧" placeholder="搜索技巧、符号、曲目…"/>
+  <div class="scCatList" id="scCatList"></div>
+  <div class="scSideHint">
+   <strong id="scTechCount">显示 49 / 49 项技巧</strong>
+   <small>点击任意卡片单次试听或循环精听，按 Esc 停止或返回。</small>
+  </div>
+ </div>
+ <div class="scGridWrap"><div class="scGrid" id="scGrid"></div></div>
+</div>
+<div class="scBody scSingle" id="scMatrixPane" hidden>
+ <div class="scSubBar">
+  <div><strong>原声吉他 5 位置 × 5 部位琴箱敲击矩阵</strong><small>5 处琴体位置 × 5 种触击部位（25 种组合），另含 PM 底鼓与拍弦</small></div>
+  <label class="scForceBox"><span>敲击力度</span><input type="range" id="scHitForce" min="24" max="127" value="82"/><output class="mono gold" id="scHitForceV">82</output></label>
+ </div>
+ <div id="scMatrixBody"></div>
+</div>
+<div class="scBody scSingle" id="scRawPane" hidden>
+ <div class="scSubBar">
+  <div><strong>底层采样库（12 类素材）</strong><small id="scRawDesc"></small></div>
+  <button type="button" id="scRawRoom" class="box" title="开启后让原始样本经过当前木房混响监听">加木房混响</button>
+ </div>
+ <div class="scRawTabs" id="scRawTabs"></div>
+ <div class="scRawGrid" id="scRawGrid"></div>
+</div>
+</section>
+<main>
+<aside id="gtpPalette" aria-label="指弹技巧与时值面板"></aside>
+<div class="desk">
+<section class="panel score" id="scoreStage">
+<div id="scoreViewport" class="scoreViewport" tabindex="0" aria-label="乐谱编辑区"></div>
+<button type="button" id="reFollowPill" hidden title="重新跟随当前播放位置"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg><span>回到播放位</span></button>
+<div id="sheet" hidden><div id="grid"></div></div>
+</section>
+</div>
+<aside class="panel" id="rightInspector">
+<div class="tabs"><button data-panel="note" aria-pressed="true">音符</button><button data-panel="gesture" aria-pressed="false">奏法</button><button data-panel="track" aria-pressed="false">轨道</button><button data-panel="tone" aria-pressed="false">音色</button></div>
+<div class="inspector" id="notePane">
+<div class="selectedNote"><div><strong id="noteName"></strong><small id="notePos"></small></div><div class="stepper"><button id="lowerNote" title="降低一品" data-i="minus"></button><input id="fretValue" type="number" aria-label="品位" min="0" max="36" placeholder="—"><button id="raiseNote" title="升高一品" data-i="plus"></button></div></div>
+<div class="emptyNoteHint" id="emptyNoteHint" hidden>输入 0–24 品位或填入下方和弦</div>
+<label class="field"><span>音符时值</span><select aria-label="当前弦音符时长" id="length" title="当前弦音符时长"><option value="0">自然延音</option><option value="240">十六分音符</option><option value="480">八分音符</option><option value="960">四分音符</option><option value="1920">二分音符</option><option value="3840">全音符</option><option disabled="" value="-1">原谱时值</option></select></label>
+<div class="cap">演奏方式<small>当前列</small></div>
+<div class="segment" id="modes"><button data-m="pick">指弹</button><button data-m="down">下扫</button><button data-m="up">上扫</button><button data-m="mute" title="轻压琴桥旁的弦，保留品位音高">闷音</button></div>
+<label class="slider"><span class="row">拨弦力度<output class="value" id="velocityV"></output></span><input id="velocity" max="127" min="1" type="range"/></label>
+<div class="noteOnlyBlock" id="noteOnlyBlock">
+<label class="slider"><span class="row"><span id="oneName">单音力度</span><output class="value" id="singleV"></output></span><input id="single" max="127" min="0" title="0 为跟随声部自动演奏，1–127 指定当前弦力度" type="range"/></label><label class="slider" title="当前弦拨弦触点。最左端跟随手法，0 为纯指肚，100 为纯指甲。"><span class="row">指肚 ↔ 指甲<output class="value" id="nailV"></output></span><input aria-label="当前音的指甲参与程度" id="nail" max="100" min="-1" type="range"/></label>
+<div class="cap">连接与修饰</div>
+<label class="field"><span>同弦连接</span><select aria-label="接下一音" id="touch" title="连接到同弦的下一个音符"><option value="">接下一音</option><option value="hammer">H · 击弦</option><option value="pull">P · 勾弦</option><option value="slide">连滑</option><option value="shift">滑到重拨</option><option value="outUp">↗ 高音滑出</option><option value="outDown">↘ 低音滑出</option><option value="clear">无连接</option></select></label>
+<div class="choices"><button id="vibrato" title="按弦后自然揉弦，作用于当前音符">揉弦 ∿</button>
+<button id="deadNote" title="切换所选单根弦的制音，保留品位">× 制音</button>
+<button id="ah" title="选中单音，左手按品，右手在高 12 品处轻触并拨响。再点恢复。">人工泛音</button>
+<button id="th" title="当前列的 5、7、12、19 品转为拍泛音，再点取消">拍泛音</button></div>
+<div hidden="" id="slideEditor"><div class="slideHead"><strong>同弦滑音</strong><span id="slideString"></span></div><div class="stringSlide" id="slide-prev"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div><div class="stringSlide" id="slide-next"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div></div>
+<label class="row fretRow"><span>起音滑入</span><select aria-label="滑入起点" id="entry" title="从低品或高品滑入当前音，落点不再拨弦"><option value="0">不滑入</option><option value="-1">低 1 品 ↗</option><option value="-2">低 2 品 ↗</option><option value="-3">低 3 品 ↗</option><option value="1">高 1 品 ↘</option><option value="2">高 2 品 ↘</option><option value="3">高 3 品 ↘</option></select></label><label class="field"><span>左手动作</span><select aria-label="左手动作" id="handAction" title="当前音结束时左手的动作"><option value="auto">自动判断</option><option value="hold">持续按住</option><option value="lift">到时松指</option><option value="damp">到时制音</option></select></label><label class="row fretRow"><span id="buzzName">单音打品</span><select aria-label="单音打品" id="buzzMode" title="连滑请在起点选择，设置随工程保存"><option value="off">干净</option><option value="auto">随力度</option><option value="light">轻碰</option><option value="grit">突出</option></select></label>
+</div>
+<div class="cap">和弦</div><div class="row"><select aria-label="和弦指法" id="chord"></select>
+<button class="box insert" data-i="plus" id="insert">填入和弦</button></div>
+</div>
+<div class="inspector" id="gesturePane" hidden>
+<div class="cap">右手触弦<small>当前列</small></div>
+<div class="choices"><button id="am" title="指甲近乎同时打响各弦，再点关闭">AM 同击</button>
+<button id="amDown" title="指甲从低音弦向高音弦快速扫响，再点切换为普通下扫">AM 下扫 ↓</button>
+<button id="boardSlap" title="拍击指板末端与面板并止弦。空格位默认使用 4–6 弦。">指板拍</button>
+<button id="thumbAttack" title="Thumb Attack · 拇指侧面打六弦碰品，保留其余弦上的旋律">TA 拇指击弦</button>
+<button id="lightMute" title="把本列改成轻闷扫，空格位默认上扫低音弦。再次点击恢复正常力度。">轻闷扫</button></div>
+<label class="field"><span>轮扫</span><select aria-label="小轮扫" id="roll" title="选择一列和弦。按所选弦组的跨度轮扫。前指擦过，逐弦离指后放响。"><option value="0">普通触弦</option><option value="2">小轮扫 × 2</option><option value="3">小轮扫 × 3</option></select></label><button class="wide" id="testRoll" data-i="sound">试听轮扫</button><button id="plain" title="保持音高与力度，临时去掉本列轮扫并试听">听单扫</button>
+<div class="cap">滑音<small>选中滑音起点</small></div>
+<label class="field"><span>落点</span><select aria-label="滑音落点" id="landing" title="设置所选弦的滑音落点。选中其它弦时，作用于本列所有滑弦。"><option value="legato">落点不拨</option><option value="pick">落点重拨</option><option disabled="" value="exit">滑出收音</option><option disabled="" value="mixed">各弦不同</option></select></label><label class="field"><span>滑动曲线</span><select id="motion" title="作用于本列有滑音的琴弦，选择滑音起点可编辑"><option value="auto">自然加减速</option><option value="steady">手指匀速</option><option value="early">先快后慢</option><option value="late">先慢后快</option></select></label><label class="field"><span>滑动用时</span><select aria-label="滑动用时" id="travelMs" title="滑动用时，最长受两音间隔限制"><option value="0">自动用时</option><option value="55">55 毫秒</option><option value="100">100 毫秒</option><option value="160">160 毫秒</option><option value="240">240 毫秒</option><option value="350">350 毫秒</option><option value="500">500 毫秒</option></select></label><button id="soloSlide" title="只试听本列有滑音的弦及其目标音">只听滑弦</button>
+<div class="cap">敲击<small>当前列</small></div>
+<label class="field"><span>类型</span><select aria-label="敲击类型" id="hit" title="给当前列添加敲击"><option value="">无敲击</option><option value="pm">PM 掌根敲音孔上方</option><option value="body">拍琴箱</option><option value="tap">敲面板</option><option value="slap">拍弦</option></select></label><button class="box" id="configureHit" title="选择琴箱位置、接触部位和力度">敲击设置</button>
+<div class="cap">拍箱轨<small>全曲</small></div><div class="choices"><button aria-pressed="false" id="body" title="开关拍箱轨">拍箱轨</button>
+<button aria-pressed="false" id="pmBass" title="把未指定手法的 body hit 暂按掌根敲音孔上方演奏">底鼓用 PM</button></div>
+<label class="slider"><span class="row">拍箱音量<output class="value" id="hitVolumeV"></output></span><input aria-label="拍箱轨音量" id="hitVolume" title="拍箱轨音量" type="range"/></label>
+</div>
+<div class="inspector" id="trackPane" hidden>
+<div class="cap">当前轨道</div>
+<label class="field"><span>轨道名称</span><input id="trackNameInput" type="text" maxlength="40" placeholder="钢弦吉他" style="width:60%;height:28px;padding:0 8px;border-radius:5px"/></label>
+<label class="field"><span>乐器类型</span><select id="trackKindSelect"><option value="guitar">原声钢弦吉他</option><option value="percussion">吉他琴箱打击轨</option></select></label>
+<div class="cap">调弦与变调夹</div>
+<label class="field"><span>调弦预设</span><select id="trackTuningPreset"></select></label>
+<label class="field"><span>变调夹</span><input id="trackCapoInput" type="number" min="0" max="12" value="0" style="width:64px;height:28px;text-align:center;border-radius:5px"/></label>
+<small id="trackTuningDisplay" class="mono" style="display:block;margin-top:6px"></small>
+<button type="button" id="trackOpenTuningBtn" class="box" style="width:100%;margin-top:8px">逐弦微调与变调夹设置…</button>
+<div class="field" style="margin-top:6px"><span>当前变调夹</span><small id="trackCapoSummary" class="mono">无</small></div>
+<button type="button" id="trackMidCapoBtn" class="box" style="width:100%;margin-top:6px">当前小节中途换夹 / 蜘蛛夹…</button>
+<div class="cap">混音与声像</div>
+<label class="slider"><span class="row">轨道音量<output class="value" id="trackVolV">85%</output></span><input id="trackVolRange" type="range" min="0" max="100" value="85"/></label>
+<label class="slider"><span class="row">立体声像<output class="value" id="trackPanV">居中 C</output></span><input id="trackPanRange" type="range" min="-100" max="100" value="0"/></label>
+</div>
+<div class="inspector" id="tonePane" hidden>
+<div class="cap">风格预设<button class="icon" data-i="reset" id="reset" title="恢复全曲音色默认值"></button></div>
+<div class="choices"><button type="button" data-sound-preset="balanced" class="on">原木均衡</button><button type="button" data-sound-preset="starlight">清透明亮</button><button type="button" data-sound-preset="warm">温暖指弹</button><button type="button" data-sound-preset="dry">干声监听</button></div>
+<div class="cap">常用声学调节</div>
+<button aria-pressed="false" id="resonate" title="按弦位推算延音，加入弦与琴体之间的共振">自然延音与共振</button>
+<label class="slider"><span class="row">木房混响<output class="value" id="roomV"></output></span><input id="room" type="range"/></label><label class="slider"><span class="row">明亮度<output class="value" id="toneV"></output></span><input id="tone" type="range"/></label><label class="slider" title="仅影响已选随力度、轻碰或突出的音符。左端关闭。拍泛音的撞击独立调节。"><span class="row">自然打品<output class="value" id="buzzV"></output></span><input aria-label="自然打品" id="buzz" max="100" min="0" type="range"/></label>
+<details class="advTone" style="margin-top:12px"><summary style="cursor:pointer;font-weight:600;padding:8px 0;border-top:1px solid var(--ui-border)">高级演奏与细节参数</summary>
+<label class="slider" title="分析相邻音高、重复伴奏和跨弦走向。0 保留谱面与原有强弱，手动单音力度优先。"><span class="row">旋律突出<output class="value" id="melodyV"></output></span><input aria-label="旋律突出" id="melody" type="range" min="0" max="100"/></label>
+<small id="voiceHint"></small>
+<label class="slider" title="缠弦滑音与贴弦换把的摩擦，随自然延音与共振启用"><span class="row">滑弦摩擦<output class="value" id="rubV"></output></span><input id="rub" type="range"/></label><label class="slider" title="数值越高，琴桥附近压得越紧，尾音越短。只影响有音高的闷弦。"><span class="row">闷弦压力<output class="value" id="mutePressureV"></output></span><input aria-label="闷弦压力" id="mutePressure" max="100" min="0" type="range"/></label>
+<div class="cap">律动与动态</div>
+<label class="slider"><span class="row">演奏变化<output class="value" id="humanV"></output></span><input id="human" type="range"/></label><label class="slider" title="分解和弦、拇指连拨与旋律的轻重和先后。配合演奏变化使用。"><span class="row">乐句起伏<output class="value" id="phraseV"></output></span><input aria-label="乐句起伏" id="phrase" max="100" min="0" type="range"/></label><label class="slider" title="让相邻的音一起略赶或稍松，随乐句、速度和音符密度变化。0 回到谱面拍点，保留扫弦和拇指等手势。"><span class="row">拍点松紧<output class="value" id="timeFeelV"></output></span><input aria-label="拍点松紧" id="timeFeel" max="100" min="0" type="range"/></label><label class="slider" title="指弹同一列时，低音先起，其他手指紧随。0 关闭额外时间差。和扫弦、拍泛音分开。"><span class="row">拇指先行<output class="value" id="thumbLeadV"></output></span><input aria-label="拇指先行" id="thumbLead" max="100" min="0" type="range"/></label><label class="slider" title="连续四次以上、间距为十六分音符的交替扫弦。0 保留基本演奏变化，关闭连续摆手带来的松紧。"><span class="row">连扫律动<output class="value" id="flowV"></output></span><input aria-label="连扫律动" id="flow" type="range"/></label><label class="slider" title="十六分交替扫弦中，突出每组第一下的弦音，小节开头更重。随连扫律动和演奏变化生效。调到 0 关闭额外重音。"><span class="row">连扫首音<output class="value" id="leadAccentV"></output></span><input aria-label="连扫首音" id="leadAccent" max="100" min="0" type="range"/></label>
+<div class="cap">击打与制音</div>
+<div class="slider" title="掌根敲击音孔上方。0 关闭，33% 为默认值，独立于指板拍、AM 和拍泛音。">
+<span class="row"><label for="pmLevel">PM 底鼓</label><button id="pmReset" type="button" title="只复位 PM 底鼓">复位 33%</button><output class="value" id="pmLevelV"></output></span>
+<div class="pmScale"><input aria-label="PM 底鼓" id="pmLevel" type="range" min="0" max="100" step="1"/></div></div><label class="slider" title="拍后或连续闷扫的回扫力度。默认随音间距变化，越密越轻。"><span class="row">闷扫回程<output class="value" id="backMuteV"></output></span><input aria-label="闷扫回程" id="backMute" type="range"/></label><label class="slider" title="调节拍泛音时手拍中琴体及弦撞击品丝的力度"><span class="row">拍泛音撞击<output class="value" id="tapForceV"></output></span><input id="tapForce" type="range"/></label><label class="slider" title="只调 AM 的落指撞击声，保留拨响的音高和制音动作"><span class="row">AM 撞击声<output class="value" id="amLevelV"></output></span><input id="amLevel" type="range"/></label>
+</details>
+</div>
+</aside>
+</main>
+<section id="bottomDrawer" class="bottomDrawer" hidden aria-label="底部工作抽屉">
+<div class="drawerHeader">
+<div class="drawerTabs" role="tablist" aria-label="底部工作区标签">
+<button type="button" role="tab" class="drawerTabBtn" data-drawer-head-tab="overview" aria-selected="false">全曲概览</button>
+<button type="button" role="tab" class="drawerTabBtn" data-drawer-head-tab="mixer" aria-selected="false"><span>多轨混音</span><span class="drawerTabBadge" id="drawerMixerBadge">1</span></button>
+<button type="button" role="tab" class="drawerTabBtn" data-drawer-head-tab="fretboard" aria-selected="false">虚拟指板</button>
+<button type="button" role="tab" class="drawerTabBtn" data-drawer-head-tab="audiosync" aria-selected="false">对照音轨</button>
+</div>
+<div class="spacer"></div>
+<button type="button" id="bottomDrawerClose" class="icon drawerCloseBtn" title="收起底部抽屉 (Ctrl+J)" aria-label="收起底部抽屉">×</button>
+</div>
+<div class="drawerBody">
+<div class="drawerPane" data-drawer-pane="overview" hidden>
+<div id="arrange">
+<div id="arrangeHead">
+<strong>全曲</strong><input id="goBar" type="number" min="1" aria-label="跳到小节" title="输入小节号定位"><small id="barTotal"></small>
+<span class="line"></span><label for="sectionPicker">乐段</label><select id="sectionPicker" aria-label="切换乐段"></select><button id="playPart" title="从当前乐段开头试听到段尾">试听本段</button>
+<span id="guidePos"></span><div class="spacer"></div>
+<div class="region"><button id="markRange" title="选中当前小节，或清除选区 (Esc)">选区</button>
+<input id="barIn" type="number" min="1" aria-label="选区起始小节" title="起始小节，包含本小节"><span>–</span><input id="barOut" type="number" min="1" aria-label="选区结束小节" title="结束小节，包含本小节">
+<button id="playRange" data-i="play" title="试听所选小节 (Shift+空格)">试听选区</button></div>
+</div>
+<div class="ribbon" title="单击定位，拖动选择小节，Shift + 单击扩展选区"><canvas id="overview" tabindex="0" aria-label="全曲力度概览，左右键定位，按住 Shift 扩展选区"></canvas><i id="playhead"></i></div>
+</div>
+</div>
+<div class="drawerPane" data-drawer-pane="mixer" hidden>
+<section id="mixerDock" aria-label="多轨混音器">
+ <div class="mixerHead">
+  <strong>多轨混音</strong><span id="mixerDockCount" class="trackKindBadge">1 轨</span>
+  <div class="spacer"></div>
+  <button type="button" id="mixerAddGuitar" class="box">+ 钢弦吉他轨</button>
+  <button type="button" id="mixerAddPerc" class="box">+ 吉他拍箱轨</button>
+ </div>
+ <div class="mixerTracks" id="mixerTracks"></div>
+</section>
+</div>
+<div class="drawerPane" data-drawer-pane="fretboard" hidden>
+<section class="board"><div class="boardtop row">
+<button id="foldBoard" title="收起虚拟指板 (F)" aria-expanded="true" data-i="down">钢弦木吉他</button>
+<small id="tuning"></small><div class="spacer"></div><small class="mono optional" id="pitch"></small>
+<button id="frets" title="切换 12 品 / 24 品">12 品</button>
+<button data-i="edit" id="write" title="开启后，点指板会把音符写到当前列">指板录入</button>
+<button data-i="sound" id="audition" title="试听当前列及敲击 (Enter)">试听本列</button>
+</div><div id="neckScroll"><div id="neck"><canvas></canvas></div></div></section>
+</div>
+<div class="drawerPane" data-drawer-pane="audiosync" hidden>
+<div id="audioSyncDock" hidden></div>
+</div>
+</div>
+</section>
+<div id="statusBar" class="statusBar row" role="contentinfo" aria-label="状态栏">
+<div class="statusLeft">
+<span id="status"></span>
+<strong id="location"></strong>
+<span id="detail"></span>
+<button type="button" id="barCheck" class="statusPill"></button>
+<button type="button" id="prevProblem" class="probNavBtn" hidden title="上一个问题小节 (Shift+F8)" aria-label="上一个问题小节">‹</button>
+<button type="button" id="nextProblem" class="probNavBtn" hidden title="下一个问题小节 (F8)" aria-label="下一个问题小节">›</button>
+<span id="annotation" class="muted"></span>
+</div>
+<div class="statusCenter" role="group" aria-label="底部面板快捷切换">
+<button type="button" class="drawerPill" data-drawer-tab="overview" aria-pressed="false" title="切换全曲概览 (G)">全曲概览</button>
+<button type="button" class="drawerPill" data-drawer-tab="mixer" aria-pressed="false" title="切换多轨混音 (M)"><span>多轨混音</span><span id="mixerCount" class="statusBadge">1 轨</span></button>
+<button type="button" class="drawerPill" data-drawer-tab="fretboard" aria-pressed="false" title="切换虚拟指板 (F)">指板</button>
+<button type="button" class="drawerPill" data-drawer-tab="audiosync" aria-pressed="false" title="切换对照音轨">对照音轨</button>
+</div>
+<div class="statusRight">
+<span id="regionHint">拖动全曲概览选择小节</span>
+<button type="button" id="statusCmdBtn" class="statusCmdBtn" title="打开命令面板 (Ctrl+K)"><kbd>Ctrl+K</kbd></button>
+</div>
+</div>
+</div>
+<dialog id="popup"><h2 id="heading"></h2><div id="msg"></div><div class="row"><div class="spacer"></div><button id="cancel">取消</button><button class="primary" id="ok">确定</button></div></dialog>
+<div id="toast" role="status"></div>
+<script>/*ALPHATAB*/</script>
+<script>const bank=/*BANK*/;</script>
+<script>
+/*APP*/
+</script>
+</body></html>

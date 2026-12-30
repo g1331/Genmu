@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "version": "0.2.0",
+  "engine": "wood228",
+  "archiveName": "genmu-banks-v0.2.0.tar.gz",
+  "url": "https://github.com/g1331/Genmu/releases/download/v0.2.0/genmu-banks-v0.2.0.tar.gz",
+  "sha256": "b3401f53c7c708579c7302fe3ac5a3cda9b7541bfdca03711705dd5e28a180c8",
+  "archiveBytes": 21997290,
+  "entryCount": 832,
+  "totalAudioBytes": 24297482,
+  "metaBytes": 76700,
+  "pruned": {
+    "deadBanksRemoved": [
+      "artificial",
+      "contact227",
+      "natural",
+      "treble"
+    ],
+    "steelQuarantinedRemoved": 192,
+    "mutesAirRemoved": 177
+  },
+  "banks": [
+    {
+      "name": "steel",
+      "entries": 183,
+      "audioBytes": 13379926,
+      "formats": [
+        "ogg"
+      ]
+    },
+    {
+      "name": "bass",
+      "entries": 140,
+      "audioBytes": 5373138,
+      "formats": [
+        "ogg"
+      ]
+    },
+    {
+      "name": "body",
+      "entries": 34,
+      "audioBytes": 654680,
+      "formats": [
+        "wav"
+      ]
+    },
+    {
+      "name": "contact",
+      "entries": 24,
+      "audioBytes": 289632,
+      "formats": [
+        "wav"
+      ]
+    },
+    {
+      "name": "hammer",
+      "entries": 18,
+      "audioBytes": 119853,
+      "formats": [
+        "ogg"
+      ]
+    },
+    {
+      "name": "microphone-and-mutes",
+      "entries": 378,
+      "audioBytes": 2251743,
+      "formats": [
+        "ogg"
+      ]
+    },
+    {
+      "name": "wood228-harmonics",
+      "entries": 54,
+      "audioBytes": 2046110,
+      "formats": [
+        "opus"
+      ]
+    },
+    {
+      "name": "wood228-room",
+      "entries": 1,
+      "audioBytes": 182400,
+      "formats": [
+        "pcm"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+// Notated time is independent of string release, pedal-like ringing and tempo.
+function writtenBeat(x,len,rest=false,tie=false){
+ const triplet=[160,320,640,1280].includes(len)
+ const {den,dots}=inferredValue(triplet?len*1.5:len)
+ return {x,len,den,dots,tuplet:triplet?3:0,rest:!!rest,tie:!!tie}
+}
+function writeBeat(b,x,len,rest=false,tie=false){
+ b.rhythm=(b.rhythm||[]).filter(r=>r.x!==x)
+ if(len)b.rhythm.push(writtenBeat(x,len,rest,tie))
+ b.rhythm.sort((a,b)=>a.x-b.x)
+ if(b.stops||rest)b.stops=[...new Set([...(b.stops||[]).filter(t=>t!==x),...(rest?[x]:[])])].sort((a,b)=>a-b)
+}
+function beatAt(b,x){return b.rhythm?.find(r=>r.x===x)}
+function rhythmEvents(b){
+ const beats=new Map()
+ for(const r of b.rhythm||[]){
+  if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(b.cols[r.x])))beats.set(r.x,r)
+ }
+ // Older hand-entered scores have no separate beat list. One column is
+ // one onset, even when several strings have different decay times.
+ for(const [key,c] of Object.entries(b.cols)){
+  const x=Number(key)
+  if(!hasPitch(c)||beats.has(x))continue
+  const lens=Object.values(c.fx||{}).map(f=>f.len).filter(v=>v>0)
+  const next=b.rhythm?.find(r=>r.x>x)
+  const len=lens.length?Math.min(...lens):Math.min(480,(next?.x??b.len)-x)
+  // A GP track can carry another voice under a sustained main beat.
+  // Its onset is shown in TAB, but its ringing time is not another beat.
+  const secondary=!!b.rhythm?.some(r=>r.x<x&&r.x+r.len>x)
+  beats.set(x,{...writtenBeat(x,len),secondary})
+ }
+ for(const [x] of b.hits||[]){
+  if(!beats.has(x)&&!b.rhythm?.length&&!Object.keys(b.cols).length)
+   beats.set(x,writtenBeat(x,Math.min(480,b.len-x)))
+ }
+ return [...beats.values()].sort((a,b)=>a.x-b.x)
+}
+function inspectRhythm(b){
+ const beats=rhythmEvents(b),gaps=[],collisions=[]
+ const hasCols=Object.values(b.cols||{}).some(c=>hasPitch(c))
+ const hasHits=Array.isArray(b.hits)&&b.hits.length>0
+ // Completely empty bar is a valid whole-bar rest (matches GP8/MuseScore), never flagged red.
+ if(!beats.length&&!hasCols&&!hasHits){
+  return {beats,gaps:[],collisions:[],missing:0,over:0,message:'',isEmptyWholeRest:true}
+ }
+ let end=0
+ for(const {x,len,secondary} of beats){
+  if(secondary)continue
+  if(x>end+1)gaps.push([end,x])
+  if(x+1<end)collisions.push([x,Math.min(end,x+len)])
+  end=Math.max(end,x+len)
+ }
+ if(end<b.len-1)gaps.push([end,b.len])
+ const missing=gaps.reduce((n,[a,z])=>n+z-a,0),over=Math.max(0,end-b.len)
+ const en=typeof GenmuI18n!=='undefined'&&GenmuI18n?.getLang?.()==='en'
+ const label=t=>{
+  const n=Math.round((t/(3840/b.d))*100)/100
+  return en?(n+(n===1?' beat':' beats')):(n+' 拍')
+ }
+ const message=[
+  missing>1?(en?'Short '+label(missing):'缺 '+label(missing)):'',
+  over>1?(en?'Over '+label(over):'超 '+label(over)):'',
+  collisions.length?(en?'Duration overlap':'时值重叠'):''
+ ].filter(Boolean).join(' · ')
+ return {beats,gaps,collisions,missing,over,message,isEmptyWholeRest:false}
+}
+function noteTimeChanged(b,x,before){
+ const c=b.cols[x],on=!!hasPitch(c),r=beatAt(b,x)
+ if(before&&!on){
+  writeBeat(b,x,0)
+ }else if(!before&&on){
+  const len=r?.len||step
+  // Record the written slot only. The performance engine may continue
+  // sustaining this note until the player touches the string again.
+  writeBeat(b,x,len)
+ }
+}
+function barSplice(b,x,n,remove){
+ const z=x+n
+ const map=t=>t<x?t:remove?(t<z?null:t-n):t+n
+ applyTimeMap(b,map)
+ if(!x)b.name=''
+}
+function carryColumn(b,x,size){
+ // Keep whole written attacks together, including their percussion and
+ // annotations. Walk back if the proposed split crosses a written beat.
+ const beats=rhythmEvents(b).filter(r=>!r.secondary)
+ let split=b.len-size
+ for(const r of beats.slice().reverse())if(r.x>=x&&r.x<split&&r.x+r.len>split)split=r.x
+ split=Math.max(x,split)
+ const next=bar(b.n,b.d)
+ for(const k of ['cols','hits','stops','rhythm','annotations','capoChanges'])if(b[k])next[k]=clone(b[k])
+ applyTimeMap(next,t=>t>=split?t-split:null)
+ applyTimeMap(b,t=>t>=split?null:t>=x?t+size:t)
+ if(!x)b.name=''
+ return next
+}
+// Move annotations and percussive events on the same axis as the notes.
+// Section and tempo changes stay pinned to the measure.
+function applyTimeMap(b,map){
+ const keyed=src=>Object.fromEntries(Object.entries(src).flatMap(([key,v])=>{
+  const a=map(+key)
+  return a==null?[]:[[a,v]]
+ }))
+ b.cols=keyed(b.cols)
+ if(b.annotations)b.annotations=keyed(b.annotations)
+ if(b.hits)b.hits=b.hits.flatMap(([t,...v])=>{
+  const a=map(t)
+  return a==null?[]:[[a,...v]]
+ })
+ if(b.stops)b.stops=b.stops.map(map).filter(t=>t!=null)
+ if(b.rhythm)b.rhythm=b.rhythm.flatMap(r=>{
+  const at=map(r.x)
+  return at==null?[]:[{...r,x:at}]
+ })
+ if(b.capoChanges){
+  b.capoChanges=b.capoChanges.flatMap(([t,cs])=>{
+   const a=map(t)
+   return a==null?[]:[[a,cs]]
+  })
+  if(!b.capoChanges.length)delete b.capoChanges
+ }
+}

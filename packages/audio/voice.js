@@ -1,0 +1,334 @@
+function voice(ctx,b,e,buf,zero){
+ if(e.fx.physicalString){
+  const source=ctx.createBufferSource(),env=ctx.createGain()
+  source.buffer=buf;source.connect(env);env.connect(b.input)
+  const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
+  if(late>=buf.duration)return ()=>{}
+  source.start(start+late,late)
+  return ()=>{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}
+ }
+ if(e.fx.model)return modelVoice(ctx,b,e,buf,zero)
+ let moving=false
+ let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
+ buf=sustainedTake(ctx,e,buf,dur)
+ v.buffer=buf;v.detune.setValueAtTime(e.path?0:e.detune,start)
+ if(fx.bend){for(let [x,c] of fx.bend)v.detune.linearRampToValueAtTime(e.detune+c,start+dur*x)}
+ else if(e.path)moving=true
+ if(!fx.bend&&(fx.vib||fx.neckVib||e.tailVib||e.neckTail))fingerVibrato(e,v,env,start,dur)
+ let sustainDb=0,sustainAt=0
+ if(fx.voiced){
+  const rate=2**(e.detune/1200)
+  e.gain=pluckGain(e,buf,sourceStart(buf,pluckLead(e),rate),rate)
+  if(b.isWood228&&fx.wood228&&e.s===5&&/^b[of]_/.test(e.id))e.gain*=1.18
+ }
+ if(b.isWood228&&fx.wood228&&fx.link&&!fx.voiced){
+  e.gain*=fx.link==='hammer'?.90:.86
+ }
+ if(fx.palmSample){
+  const rate=2**(e.detune/1200)
+  const power=takeEnergy(buf,0,rate,clamp(dur,.054,.167))
+  e.gain=fx.palmTarget/power
+ }
+ const useWood=!!(b.isWood228&&fx.wood228)
+ let dry=useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env)
+ if(!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
+ if(!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
+ if(fx.pulseBass&&!fx.voiced&&e.s>=3&&!e.path){
+  // Model radiation in absolute Hz separately from the winding. Transposing
+  // a whole recording otherwise moves the strong air/top modes with the note.
+  const hz=440*2**((e.midiOpen+e.f-69)/12)
+  const low=ctx.createBiquadFilter(),second=ctx.createBiquadFilter(),top=ctx.createBiquadFilter()
+  low.type='peaking';low.frequency.value=hz;low.Q.value=1.94
+  low.gain.value=hz<90?6.8:hz<123?2.1:.4
+  const lowOpen=hz<90&&/^5_0_/.test(e.id)
+  second.type='peaking';second.frequency.value=2*hz;second.Q.value=2.8
+  second.gain.value=lowOpen?(e.id.endsWith('_1')?-3.7:-6.7):hz<120?-2.2:0
+  top.type='highshelf';top.frequency.value=520
+  const dark=e.id.endsWith('_3')?-7:e.id.endsWith('_2')?-2.3:.5
+  top.gain.setValueAtTime(dark*.33,start);top.gain.setTargetAtTime(dark,start+.006,.021)
+  low.connect(second);second.connect(top);top.connect(env);dry=low
+ }
+ if(fx.palmSpace&&e.s>=3&&!e.path){
+  let weight=ctx.createGain()
+  weight.gain.setValueAtTime(.64,start)
+  weight.gain.setTargetAtTime(1,start+.014,.034)
+  weight.connect(dry);dry=weight
+ }
+ let onset=fx.rake?.0038:fx.glideIn?.011:fx.link==='pull'?.003:fx.legato?.004:fx.tapH?fx.lift:.001
+ if(fx.natural||fx.octaveNode)onset=.0025
+ if(b.isWood228&&fx.wood228Harm){
+  // On tapped harmonics (`tapH`/`tapAH`), preserve real physical `fx.lift` (9-20 ms rebound bloom AFTER
+  // the percussive finger+string fret-slap impact!). On single NH/AH, clean low-click takes keep crisp
+  // 5.6-6.0 ms gossamer steel-touch onset while clickier L2/L3 takes bloom smoothly over 7.8 ms.
+  const isClicky=(fx.wood228HarmClick??-14)>-12
+  onset=fx.tapH?(fx.lift||.013):fx.wood228Harm==='roll'?.0022:fx.wood228Harm==='ah'?(isClicky?.0072:.0056):(isClicky?.0078:.0060)
+ }
+ if(b.isWood228&&fx.wood228Dead)onset=.0012
+ if(b.isWood228&&fx.wood228TapBody)onset=fx.tapBodyKind==='tapAH'?.0022:.0014
+ if(fx.pulseBass&&!moving&&!fx.bend&&!fx.vib&&!fx.neckVib){
+  const attack=Math.min(6,.9+Math.max(0,e.velocity-48)*.095)
+  v.detune.setValueAtTime(e.detune+attack,start)
+  v.detune.setTargetAtTime(e.detune,start+.005,.035)
+ }
+ let release=fx.pressure!=null?.025:fx.wood228TapBody?.035:e.mute?.046:fx.body||fx.slap?.07:fx.slide?.056:fx.pitch!=null?.30:.17
+ if(fx.glance)onset=.0045
+ if(fx.edge!=null)onset=.00065+.008*(1-fx.edge)**2+(fx.repeat?.0012:0)
+ if(fx.handTap)onset=(b.isWood228&&fx.wood228RightTap)?.0014:.007
+ if(fx.directTake&&!fx.leftVoice)onset=fx.natural?.0013:.0018
+ if(fx.palmSample)onset=.016+.016*fx.flex
+ if(fx.airTake&&!fx.leftVoice)onset=.003+.004*(1-(fx.edge??.47))
+ if(fx.leftVoice)onset=fx.link==="hammer"?.00065:.00125
+ if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004
+ let hard=!!e.damp
+ if(hard){
+  const isSingleWoodHarm=b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')
+  let taper=Math.min(dur*.4,e.live&&e.damp==='lift'?.043:fx.catchTime??(isSingleWoodHarm?(e.damp==='link'?.032:e.damp==='lift'?.052:.044):(b.isWood228&&fx.wood228Harm?(e.damp==='link'?.014:e.damp==='lift'?.040:.026):(e.damp==='link'?.004:e.damp==='lift'?.021:e.damp==='damp'?.013:.008))))
+  dur-=taper;release=taper
+ }
+ if(e.tailStop!=null)release=Math.max(b.isWood228?.006:0,Math.min(release,e.tailStop-e.at-dur))
+ onset=Math.min(dur*.8,onset)
+ env.gain.setValueAtTime(0,start);env.gain.linearRampToValueAtTime(e.gain,start+onset)
+ if(moving)env.gain.setValueAtTime(e.gain,start+dur)
+ if(fx.pm){
+  v.connect(env);env.gain.setValueAtTime(e.gain,start+dur)
+ }else if(fx.graze){
+  const hp=ctx.createBiquadFilter(),lp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=360;hp.Q.value=.48
+  lp.frequency.value=2940;lp.Q.value=.42
+  v.connect(hp);hp.connect(lp);lp.connect(env)
+  env.gain.exponentialRampToValueAtTime(.000001,start+dur)
+ }else if(fx.caught){
+  const band=ctx.createBiquadFilter();band.type='lowpass';band.frequency.value=2890;band.Q.value=.61
+  v.connect(band);band.connect(env)
+  env.gain.setValueAtTime(e.gain,start+.009)
+  env.gain.exponentialRampToValueAtTime(e.gain*.02,start+dur)
+ }else if(fx.blocked){
+  // Damped wire harmonics and top modes are excited by the same initial pulse.
+  const driver=ctx.createGain()
+  driver.gain.setValueAtTime(1,start)
+  driver.gain.exponentialRampToValueAtTime(.001,start+.039)
+  v.connect(driver)
+  const bands=b.isWood228
+   ?(fx.bass?[[185,4.2,.65],[340,4.8,1.05],[740,5.2,.75],[1520,5.5,.55],[2750,5.0,.28]]:[[280,4.2,.75],[680,5.0,.68],[1450,5.5,.52],[2650,5.0,.25]])
+   :(fx.bass?[[208,23,.34],[348,26,2.35],[694,23,.74],[1326,50,2.16],[2470,8,.28]]:[[350,20,.92],[780,18,.76],[1340,36,1.16],[2920,10,.41]])
+  for(let [f,q,level] of bands){
+   const bp=ctx.createBiquadFilter(),amp=ctx.createGain()
+   bp.type='bandpass';bp.Q.value=q;bp.frequency.value=f*(1+.009*Math.sin(e.beat*5.4+f))
+   amp.gain.value=level*(fx.up&&f<300?.78:1)
+   driver.connect(bp);bp.connect(amp);amp.connect(env)
+  }
+  env.gain.setValueAtTime(e.gain,start+dur)
+ }else if(fx.texture){
+  let hp=ctx.createBiquadFilter(),lp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=fx.low;hp.Q.value=.64;lp.frequency.value=fx.high;lp.Q.value=.62
+  v.connect(hp);hp.connect(lp);lp.connect(env)
+  if(b.isWood228&&fx.wood228Snap){
+   // Razor-tight exponential percussive transient (drops -30 dB smoothly over dur, no flat noise plateau).
+   const hold=Math.min(.0035,dur*.15)
+   env.gain.setValueAtTime(e.gain,start+hold)
+   env.gain.exponentialRampToValueAtTime(Math.max(.000001,e.gain*.025),start+dur)
+  }else{
+   env.gain.setValueAtTime(e.gain,start+dur*.49)
+   env.gain.linearRampToValueAtTime(.000001,start+dur)
+  }
+ }else if(fx.fingerPad){
+  let hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=96;hp.Q.value=.5
+  v.connect(hp);hp.connect(env)
+  env.gain.setValueAtTime(e.gain,start+.014);env.gain.exponentialRampToValueAtTime(.00001,start+dur)
+ }else if(fx.wire){
+  let hp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=860;hp.Q.value=.74
+  if(b.isWood228&&fx.wood228WireLp){
+   let lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=fx.wood228WireLp;lp.Q.value=.62
+   v.connect(hp);hp.connect(lp);lp.connect(env)
+  }else{
+   v.connect(hp);hp.connect(env)
+  }
+  env.gain.setValueAtTime(e.gain,start+.012);env.gain.exponentialRampToValueAtTime(.00002,start+dur)
+ }else if(b.isWood228&&fx.wood228TapBody){
+  wood228TapStringVoice(ctx,v,env,e,start,dur)
+ }else if(b.isWood228&&fx.wood228RightTap){
+  wood228RightTapVoice(ctx,v,env,e,start,dur)
+ }else if(b.isWood228&&fx.wood228SlapCrack){
+  const hp=ctx.createBiquadFilter(),pk=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=620;hp.Q.value=.64
+  pk.type='peaking';pk.frequency.value=3200;pk.Q.value=1.0;pk.gain.value=4.4
+  v.connect(hp);hp.connect(pk);pk.connect(env)
+  env.gain.setValueAtTime(e.gain,start+dur*.55)
+  env.gain.exponentialRampToValueAtTime(Math.max(.000001,e.gain*.05),start+dur)
+ }else if(fx.amContact){
+  let hp=ctx.createBiquadFilter(),lp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=465-165*fx.closed;hp.Q.value=.57
+  lp.frequency.value=fx.nearBridge?9400:7200;lp.Q.value=.55
+  v.connect(hp);hp.connect(lp);lp.connect(env)
+  env.gain.setValueAtTime(e.gain,start+.012)
+  env.gain.exponentialRampToValueAtTime(.00001,start+dur)
+ }else if(fx.pressure!=null){
+  if(fx.palmSample)softPalm(ctx,v,env,e,start,dur,onset);else palmPluck(e,ctx,v,env,start,dur,onset)
+ }else if(e.mute){
+  if(b.isWood228&&fx.wood228Dead){
+   wood228DeadVoice(ctx,v,env,e,start,dur)
+  }else{
+   let lp=ctx.createBiquadFilter();lp.frequency.value=fx.dead?1450:1550;lp.Q.value=.25;v.connect(lp);lp.connect(env)
+   if(fx.dead&&!fx.trapped){let hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=2350;hp.Q.value=.3;v.connect(hp);hp.connect(env)}
+   env.gain.exponentialRampToValueAtTime(e.gain*(fx.dead?.006:.055),start+dur)
+  }
+ }
+ else {
+  if(b.isWood228&&fx.wood228Harm){
+   wood228HarmonicChain(ctx,v,env,e,start)
+  }else if(fx.natural||fx.octaveNode){
+   radiateNode(ctx,v,env,e,start)
+  }else if(fx.pitch!=null){
+   let hz=440*2**((fx.pitch-69)/12),lp=ctx.createBiquadFilter(),bp=ctx.createBiquadFilter()
+   lp.frequency.value=fx.node?Math.min(13500,Math.max(4650,hz*10)):hz*3
+   if(fx.node){
+    lp.frequency.setValueAtTime(fx.tapH?11400:6200,start)
+    lp.frequency.setTargetAtTime(hz*(fx.tapH?5.8:4.6),start+.038,.112)
+   }
+   if(fx.fanRelease&&fx.node){
+    lp.frequency.cancelScheduledValues(0)
+    lp.frequency.setValueAtTime(3100,start)
+    lp.frequency.setTargetAtTime(Math.min(1710,Math.max(810,hz*1.48)),start+.017,.028)
+   }
+   lp.Q.value=.52
+   bp.type='peaking';bp.frequency.value=hz;bp.Q.value=4;bp.gain.value=1.3
+   v.connect(lp);lp.connect(bp);bp.connect(env)
+  }
+  else if(fx.rake){
+   let bright=ctx.createBiquadFilter();bright.type='highshelf';bright.frequency.value=fx.nearBridge?1480:2100
+   bright.gain.setValueAtTime(fx.nearBridge?5.2:fx.glance?-6:fx.nailSweep?-3.1:-3,start);bright.gain.setTargetAtTime(fx.nearBridge?-.7:-4.1,start+.012,.046)
+   v.connect(bright);bright.connect(dry)
+  }else if(fx.edge!=null&&!useWood){
+   let hi=ctx.createBiquadFilter(),edge=fx.edge
+   let hand=fx.doubleStop?1.2:e.s>=4&&e.sweep?7:e.sweep&&e.s<3?-1:0
+   hi.type='highshelf';hi.frequency.value=1760
+   hi.gain.setValueAtTime((fx.voiced?-7.3+14*edge:-12+18*edge)+hand,start)
+   hi.gain.setTargetAtTime(-3.6+6.1*edge+.6*hand-(fx.fanRelease?4:0),start+.018,.076)
+   if(fx.doubleStop||e.s>=4&&e.sweep){
+    let wood=ctx.createBiquadFilter();wood.type='peaking'
+    wood.frequency.value=fx.doubleStop?1870:522;wood.Q.value=fx.doubleStop?2.1:1.3
+    wood.gain.value=fx.doubleStop?1.68:3.8;v.connect(wood);wood.connect(hi)
+   }else v.connect(hi)
+   hi.connect(dry)
+  }else if(fx.legato&&e.s>=4){
+   let grit=ctx.createBiquadFilter();grit.type='highshelf';grit.frequency.value=690;grit.gain.value=3.9
+   v.connect(grit);grit.connect(dry)
+  }else if(fx.afterNail&&fx.link){
+   let damp=ctx.createBiquadFilter();damp.type='highshelf';damp.frequency.value=1350;damp.gain.value=-4
+   v.connect(damp);damp.connect(dry)
+  }else v.connect(dry)
+  if(moving){
+   // Contact losses are baked into the rendered string. Never ramp back to the picked level.
+  }else if((fx.natural||fx.octaveNode)&&dur>.092){
+   nodeEnvelope(e,env.gain,start,dur)
+  }else if(b.isWood228&&fx.wood228Harm){
+   // Real Taylor 114 CE harmonics carry natural 2-3.5 s acoustic decay; hold level cleanly without artificial swell.
+   env.gain.setValueAtTime(e.gain,start+dur)
+  }else if(fx.fanRelease&&fx.node&&dur>.075){
+   env.gain.setValueAtTime(e.gain,start+.046)
+   env.gain.exponentialRampToValueAtTime(e.gain*(e.f===5?.76:.85),start+Math.min(dur,.169))
+  }else if(fx.bassPedal&&dur>.19){
+   env.gain.setValueAtTime(e.gain,start+.127)
+   env.gain.exponentialRampToValueAtTime(e.gain*Math.max(.09,Math.exp(-.94*(dur-.127))),start+dur)
+  }else if(fx.tapH&&dur>onset+.024){
+   env.gain.linearRampToValueAtTime(e.gain*1.11,start+onset+.020)
+   env.gain.exponentialRampToValueAtTime(e.gain*(fx.node&&e.f===19?.9:.68),start+dur)
+  }else if(e.ringUntil&&fx.airTake&&dur>.25&&!e.mute&&!fx.short&&fx.hold!=='damp'&&fx.hold!=='lift'){
+   // The microphone take already decays. Applying a second release across
+   // a secondary voice's rest can bury the chord under the moving bass.
+   const rate=2**(e.detune/1200),t=Math.min(.76,dur-.085)
+   const early=takeEnergy(buf,.04*rate,rate,.09)
+   const late=takeEnergy(buf,t*rate,rate,.08)
+   const loss=20*Math.log10(early/Math.max(.0001,late))
+   const support=clamp(.8*(loss-10*t),0,e.sixBody?3:8)
+   sustainDb=support;sustainAt=e.sixBody?Math.min(t,.32):t
+   const sustain=e.gain*10**(support/20)
+   env.gain.setValueAtTime(e.gain,start+.105)
+   env.gain.exponentialRampToValueAtTime(sustain,start+sustainAt)
+   env.gain.setValueAtTime(sustain,start+dur)
+  }else if(e.nominal&&dur>e.nominal+.02&&fx.len){
+   env.gain.setValueAtTime(e.gain,start+e.nominal)
+   env.gain.exponentialRampToValueAtTime(e.gain*(fx.pitch!=null?.81:e.f===0?.62:.45),start+dur)
+  }else env.gain.setValueAtTime(e.gain,start+dur)
+ }
+ if(e.live&&hard&&e.damp==='lift'){
+  env.gain.setTargetAtTime(0,start+dur,release*.22)
+  env.gain.setValueAtTime(0,start+dur+release)
+ }else if(fx.catchTime&&hard){
+  const t=start+dur
+  env.gain.setTargetAtTime(0,t,release*.24)
+  env.gain.setValueAtTime(0,t+release)
+ }else if(b.isWood228&&fx.wood228Harm&&hard){
+  // Smooth exponential decay instead of an abrupt 8 ms linear scissors cutoff on ringing harmonics.
+  env.gain.setTargetAtTime(0,start+dur,release*.28)
+  env.gain.setValueAtTime(0,start+dur+release)
+ }else if(hard)env.gain.linearRampToValueAtTime(0,start+dur+release)
+ else env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+ const basePan=fx.wood228Pan!=null?fx.wood228Pan:e.s>=6?0:(2.5-e.s)*(b.isWood228?.135:.037)
+ pan.pan.value=fx.trackPan?clamp(basePan+fx.trackPan,-1,1):basePan
+ let route=pan
+ if(e.roleDb){
+  route=ctx.createGain();route.gain.value=10**(e.roleDb/20);pan.connect(route)
+ }
+ const woodStr=(useWood&&!(e.s===5&&/^b[of]_/.test(e.id))||(b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah'||fx.wood228Harm==='tapAH'||(fx.wood228TapBody&&!(fx.origS===5&&/^b[of]_/.test(e.id)))||(fx.wood228RightTap&&!(e.s===5&&/^b[of]_/.test(e.id))))))&&b.stringInput
+ route.connect(fx.body||fx.hit?b.hits:woodStr?b.stringInput:b.input)
+ if(b.isWood228&&fx.wood228Harm&&b.roomSend){
+  // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
+  const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
+  route.connect(hSend);hSend.connect(b.roomSend)
+ }
+ let offset=e.path?0:e.delay+(fx.node?0:fx.rake?(fx.nailSweep?.001:.003):fx.edge!=null?.004*(1-fx.edge)**2:fx.glideIn?.074:fx.handTap?.015:fx.link==='pull'?.022:fx.legato?.042:fx.pitch!=null?.008:0)
+ if(fx.voiced||fx.pinch||fx.pressure!=null||fx.pulseBass||(!e.sweep&&fx.edge!=null&&!fx.slide&&!fx.legato&&!fx.link&&!fx.rake&&!e.path&&!fx.fan&&!e.mute)){
+  const lead=fx.pinch?.0038:fx.pressure!=null||fx.pulseBass?.0062:.0051
+  offset=Math.max(0,measuredAttack(buf)-lead*2**(e.detune/1200))
+ }
+ if(fx.leftVoice||e.path||fx.touchSource||fx.palmSample||fx.airTake)offset=0
+ if(b.isWood228&&fx.wood228Dead){
+  offset=Math.max(0,measuredAttack(buf)-.0020*2**(e.detune/1200))
+ }
+ if(b.isWood228&&fx.wood228TapBody){
+  offset=Math.max(0,measuredAttack(buf)-(fx.tapBodyKind==='tapAH'?.0020:.0028)*2**(e.detune/1200))
+ }
+ if(b.isWood228&&fx.wood228RightTap&&!e.path){
+  offset=Math.max(0,measuredAttack(buf)-.0028*2**(e.detune/1200))
+ }
+ if(b.isWood228&&fx.wood228Offset!=null){
+  offset=Math.min(Math.max(0,buf.duration-.035),fx.wood228Offset)
+ }
+ if(b.isWood228&&fx.wood228Harm&&bank[e.id]){
+  // For `tapH`/`tapAH`, skip the plucked attack so the fret-slap + underlying string + rebound (`fx.lift`) leads cleanly;
+  // for single NH/AH, trim initial nail-click spike (deeper skip on high-click L2/L3 takes) so the pure bell blooms!
+  const isTap=fx.wood228Harm==='tapH'||fx.wood228Harm==='tapAH'
+  const clickTrim=(!isTap&&fx.wood228Harm!=='roll'&&(fx.wood228HarmClick??-12)>-5)?-.0018:0
+  const lead=isTap?-.0055:fx.wood228Harm==='roll'?.0035:(.0006+clickTrim)
+  const baseOnset=(WOOD228_HARM_CAL[e.id]&&!isTap&&fx.wood228Harm!=='roll')?WOOD228_HARM_CAL[e.id][0]:bank[e.id][0]
+  offset=Math.max(0,(baseOnset*.001-lead)*2**(e.detune/1200))
+ }
+ if(e.sixBody&&b.roomSend&&e.s<3&&!e.mute&&!e.sweep&&!fx.tapH&&(fx.airTake||fx.natural||fx.octaveNode||(e.live&&(continuous227&8)))){
+  // Send the released string into the same room as the rest of the guitar.
+  // This return survives a same-string stop, while the direct signal ends.
+  const send=ctx.createGain()
+  send.gain.value=e.live?(fx.leftVoice?.35:.16):fx.octaveNode?1.65:fx.natural?1.24:.95
+  route.connect(send);send.connect(b.roomSend)
+ }
+ if(b.air&&(fx.directTake||fx.palmSample||fx.touchSource||fx.tapH||fx.adjacentStrings||fx.wire||fx.thumb))route.connect(b.air)
+ let target=pan
+ // The sustained microphone segment already includes the short-string response.
+ if(e.sixBody&&(!e.live||e.path||fx.leftVoice))target=sixRadiation(ctx,e,pan,start,dur)
+ if(e.live&&(continuous227&4))target=movingResponse(ctx,e,target,start)
+ if(e.sixBody&&dur>.34&&(fx.airTake||fx.natural||fx.octaveNode)&&
+    !moving&&!e.mute&&!fx.leftVoice&&!fx.tapH&&!e.sweep&&!fx.bend&&!fx.vib)
+  target=passiveTail(ctx,target,buf,start,dur,offset,2**(e.detune/1200),sustainDb,sustainAt)
+ if(fx.strokeStress){
+  const push=ctx.createGain(),strength=fx.strokeStress
+  const presence=fx.palmSpace&&e.s<3?.205:.147
+  push.gain.setValueAtTime(10**(presence*strength),start)
+  push.gain.setTargetAtTime(1,start+fx.stressHold,.028)
+  push.connect(target);target=push
+ }
+ if(fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
+ attachFretContact(ctx,env,target,e,buf,start,offset)
+ v.start(start,offset);v.stop(start+dur+release)
+ return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04)}
+}

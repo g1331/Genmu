@@ -1,0 +1,77 @@
+{
+  "name": "genmu",
+  "version": "0.2.0",
+  "description": "Genmu — Open-source acoustic steel-string fingerstyle guitar studio with WYSIWYG TAB/Staff editing, wood228 audio engine, PWA/Desktop apps, and AI MCP/CLI kit.",
+  "author": "Tenko <caleb.1331@outlook.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/g1331/Genmu#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/g1331/Genmu.git"
+  },
+  "bugs": {
+    "url": "https://github.com/g1331/Genmu/issues"
+  },
+  "keywords": [
+    "guitar",
+    "fingerstyle",
+    "tablature",
+    "tab",
+    "music-notation",
+    "guitar-pro",
+    "musicxml",
+    "web-audio",
+    "acoustic-guitar",
+    "mcp",
+    "tauri"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "genmu": "tools/genmu-cli.cjs",
+    "genmu-mcp": "packages/mcp/server.cjs"
+  },
+  "files": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "instrument.json",
+    "apps/web/",
+    "assets/banks/LICENSE",
+    "assets/banks-manifest.json",
+    "packages/",
+    "tools/build.py",
+    "tools/build_app.py",
+    "tools/dev.py",
+    "tools/dev-client.html",
+    "tools/fetch-banks.cjs",
+    "tools/genmu-cli.cjs",
+    "tools/lint.cjs",
+    "tools/pack-banks.py",
+    "tools/run-py.cjs"
+  ],
+  "scripts": {
+    "dev": "node tools/run-py.cjs -u tools/dev.py",
+    "build": "node tools/run-py.cjs tools/build.py",
+    "build:app": "node tools/run-py.cjs tools/build_app.py",
+    "standalone": "node tools/run-py.cjs tools/build.py",
+    "fetch-banks": "node tools/fetch-banks.cjs",
+    "pack-banks": "node tools/run-py.cjs tools/pack-banks.py",
+    "lint": "node tools/lint.cjs",
+    "mcp": "node packages/mcp/server.cjs",
+    "cli": "node tools/genmu-cli.cjs",
+    "test": "npm run test:public",
+    "test:public": "node tests/studio.cjs && node tests/percussion.cjs && node tests/columns.cjs && node tests/tabs.cjs && node tests/slides.cjs && node tests/harmonics.cjs && node tests/repluck.cjs && node tests/velocity.cjs && node tests/studio-v2.cjs && node tests/app-boot.cjs",
+    "test:ai": "node tests/ai-core.cjs && node tests/ai-audio.cjs && node tests/ai-mcp.cjs",
+    "test:ai:unit": "node tests/ai-core.cjs && node tests/ai-mcp.cjs",
+    "test:v2": "node tests/studio-v2.cjs",
+    "test:studio": "node tests/studio.cjs && node tests/percussion.cjs && node tests/columns.cjs && node tests/tabs.cjs"
+  },
+  "dependencies": {
+    "@coderline/alphatab": "1.9.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

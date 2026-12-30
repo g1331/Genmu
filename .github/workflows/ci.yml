@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-ai:
+    name: Lint & AI/MCP Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Syntax, version, WASM & hygiene lint
+        run: npm run lint
+
+      - name: Run pure Node.js AI core & MCP unit tests
+        run: npm run test:ai:unit
+
+  build-and-e2e:
+    name: Build & Browser E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Cache unpacked audio banks
+        uses: actions/cache@v4
+        with:
+          path: assets/banks-bin
+          key: genmu-banks-${{ hashFiles('assets/banks-manifest.json') }}
+
+      - name: Fetch or verify external audio banks
+        id: banks
+        env:
+          GENMU_BANKS_URL: ${{ vars.GENMU_BANKS_URL }}
+        run: |
+          if [ -f assets/banks/steel.json ] || node tools/fetch-banks.cjs --verify-only; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif node tools/fetch-banks.cjs; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Audio banks are not yet reachable from the configured release URL; skipping bundle & browser E2E."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Playwright Chromium & system dependencies
+        if: steps.banks.outputs.ready == 'true'
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Build standalone HTML & split-asset PWA
+        if: steps.banks.outputs.ready == 'true'
+        run: |
+          npm run build
+          npm run build:app
+
+      - name: Run full browser, studio & AI audio E2E suites
+        if: steps.banks.outputs.ready == 'true'
+        env:
+          GENMU_BROWSER: chromium
+        run: |
+          npm run test:public
+          npm run test:ai
+
+  desktop-rust-test:
+    name: Desktop Rust Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri v2 Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            pkg-config
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop/src-tauri/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Prepare minimal frontendDist placeholder for Tauri compile-time check
+        run: mkdir -p dist/app
+
+      - name: Run Desktop Rust unit tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml

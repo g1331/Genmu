@@ -1,0 +1,74 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Genmu",
+  "version": "0.2.0",
+  "identifier": "com.genmu.studio",
+  "build": {
+    "beforeDevCommand": "npm run build:web",
+    "beforeBuildCommand": "npm run build:web",
+    "frontendDist": "../../dist/app"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Genmu · 弦木",
+        "width": 1380,
+        "height": 880,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true,
+        "decorations": false,
+        "shadow": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: ipc: http://ipc.localhost https://ipc.localhost http://tauri.localhost https://tauri.localhost tauri:; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["gp", "gp3", "gp4", "gp5", "gpx", "gp7", "gp8"],
+        "name": "Guitar Pro Tablature",
+        "description": "Guitar Pro Tablature",
+        "mimeType": "application/x-guitar-pro",
+        "role": "Editor"
+      },
+      {
+        "ext": ["musicxml"],
+        "name": "MusicXML Score",
+        "description": "MusicXML Score",
+        "mimeType": "application/vnd.recordare.musicxml+xml",
+        "role": "Editor"
+      },
+      {
+        "ext": ["genmu.json"],
+        "name": "Genmu Studio Project",
+        "description": "Genmu Studio Project",
+        "mimeType": "application/json",
+        "role": "Editor"
+      }
+    ]
+  }
+}

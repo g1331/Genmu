@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.wasm binary
+*.png binary
+*.ico binary
+*.icns binary
+*.ogg binary
+*.opus binary
+*.wav binary
+*.pcm binary
