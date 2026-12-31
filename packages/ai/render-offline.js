@@ -564,9 +564,24 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
       const fromIdx = clamp(opts.fromBar - 1, 0, Math.max(0, barCount - 1));
       const toIdx = clamp((opts.toBar == null ? barCount : opts.toBar) - 1, fromIdx, Math.max(0, barCount - 1));
 
+      // Truncate bars strictly after toIdx before scheduling so future-bar notes/resonance
+      // never bleed into this segment's decay tail, while bars before fromIdx stay intact
+      // for left-hand, capo, and tempo continuity.
+      if (toIdx + 1 < barCount) {
+        p.bars = p.bars.slice(0, toIdx + 1);
+        if (Array.isArray(p.tracks)) {
+          for (let ti = 0; ti < p.tracks.length; ti++) {
+            if (Array.isArray(p.tracks[ti]?.bars)) {
+              p.tracks[ti].bars = p.tracks[ti].bars.slice(0, toIdx + 1);
+            }
+          }
+        }
+      }
+      p._renderTailSec = opts.padTailSec;
+
       const tm = timing(p);
       const startSec = tm.bars[fromIdx].time;
-      const endSec = toIdx + 1 < tm.bars.length ? tm.bars[toIdx + 1].time : tm.time;
+      const endSec = tm.time;
       const segDur = Math.max(0.05, endSec - startSec);
       if (!Number.isFinite(segDur) || segDur > opts.maxRenderDurationSec) {
         throw new Error(
