@@ -1047,7 +1047,7 @@
   // ------------------------------------------------------------------------
   // Rhythm Stems & Beams Below (or Above for Dual-Voice) TAB / Percussion Staff
   // ------------------------------------------------------------------------
-  function drawRhythmStemsAndBeams(parent, bar, items, stemTop, stemBot, pal, dir = 'down', barLeft = null) {
+  function drawRhythmStemsAndBeams(parent, bar, items, stemTop, stemBot, pal, dir = 'down', barLeft = null, drawStemTie = false) {
     const isUp = dir === 'up';
     const isEn = _isEn();
     const written = items.filter(e => !e.emptySlot || e.missing);
@@ -1093,8 +1093,8 @@
         svgPath(parent, `M ${cx} ${rootY} V ${beamY}`, col, 1.25);
       }
 
-      // Tie arc (same-bar OR cross-bar incoming tie!)
-      if (e.tie) {
+      // Stem-level tie arc only when TAB staff does not already engrave per-string ties (e.g. percussion)
+      if (e.tie && drawStemTie) {
         const my = isUp ? stemBot + 2 : stemTop - 2;
         if (pre) {
           const x1 = pre.cx + 3;
@@ -1960,12 +1960,12 @@
                 pal.teal, 1.6, { class: 'scTieArc' }
               );
             } else {
-              const x1 = Math.max(barLeft + 1, barLeft + padLeft - 14);
-              const x2 = Math.max(x1 + 8, cx - endPad);
+              const x2 = cx - endPad;
+              const x1 = Math.max(barLeft + 2, x2 - 18);
               const mx = (x1 + x2) / 2;
               svgPath(
                 parent,
-                `M ${x1.toFixed(1)} ${(y - 10.5).toFixed(1)} Q ${mx.toFixed(1)} ${(y - 13.5).toFixed(1)} ${x2.toFixed(1)} ${(y - 4.5).toFixed(1)}`,
+                `M ${x1.toFixed(1)} ${(y - 8).toFixed(1)} Q ${mx.toFixed(1)} ${(y - 11.5).toFixed(1)} ${x2.toFixed(1)} ${(y - 4.5).toFixed(1)}`,
                 pal.teal, 1.6, { class: 'scTieArc' }
               );
             }
@@ -2321,7 +2321,7 @@
             const mx = (sx1 + sx2) / 2;
             svgPath(
               parent,
-              `M ${sx1.toFixed(1)} ${(y - 4.5).toFixed(1)} Q ${mx.toFixed(1)} ${(y - 13.5).toFixed(1)} ${sx2.toFixed(1)} ${(y - 10.5).toFixed(1)}`,
+              `M ${sx1.toFixed(1)} ${(y - 4.5).toFixed(1)} Q ${mx.toFixed(1)} ${(y - 11.5).toFixed(1)} ${sx2.toFixed(1)} ${(y - 8).toFixed(1)}`,
               pal.teal, 1.6, { class: 'scTieArc' }
             );
           }
@@ -3247,7 +3247,9 @@
           const firstBeatHasLeftGlyph = bd.perTrack.some(pt => {
             if (pt.tr.kind === 'percussion') return false;
             const b0 = pt.items[0];
-            if (!b0 || b0.emptySlot || !b0.c || !_hasPitch(b0.c)) return false;
+            if (!b0 || b0.emptySlot) return false;
+            if (b0.tie && !_hasPitch(b0.c)) return true;
+            if (!b0.c || !_hasPitch(b0.c)) return false;
             const c0 = b0.c;
             if (!isFS && !_boardStroke(c0) && (c0.mode === 'down' || c0.mode === 'up') && c0.f.filter(v => v != null).length >= 2) return true;
             if (view.showStaff) {
