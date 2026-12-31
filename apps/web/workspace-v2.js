@@ -484,18 +484,18 @@
     change(() => {
       const b = project.bars[barIdx];
       if (!b) return;
-      b.hits = b.hits || [];
-      const existingIdx = b.hits.findIndex(h => h[0] === x && (h[2] || 'body') === type);
+      const hits = (b.hits || []).filter(h => h[0] === x);
+      const existingIdx = hits.findIndex(h => (h[2] || 'body') === type);
       if (existingIdx >= 0) {
-        b.hits.splice(existingIdx, 1);
+        hits.splice(existingIdx, 1);
       } else if (!eraseOnly) {
         const defaultHit = type === 'pm' ? [x, 82, 'pm', 2, 0]
           : type === 'slap' ? [x, 78, 'slap', 3, 1]
           : type === 'tap' ? [x, 68, 'tap', 3, 2]
           : [x, 80, 'body', 0, 1];
-        b.hits.push(defaultHit);
-        b.hits.sort((a, c) => a[0] - c[0]);
+        hits.push(defaultHit);
       }
+      replaceHitsAt(b, x, hits, step);
       project.withBody = true;
     }, false);
     if (!eraseOnly) audition(column(), true);

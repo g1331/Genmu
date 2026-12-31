@@ -115,9 +115,13 @@ function removeContents(b,x){
  if(!x)b.name=''
 }
 function toggleRest(){
- const b=current(),x=pos.x,r=beatAt(b,x)
+ const b=current(),x=pos.x,r=editableBeatAt(b,x)
  const remove=r?.rest&&!hasPitch(b.cols[x])
  change(()=>{
+  if(hasHitAt(b,x)&&!hasPitch(b.cols[x])&&!r?.tie){
+   writeBeat(b,x,r?.len||step,!remove)
+   return
+  }
   removeContents(b,x)
   if(!remove)writeBeat(b,x,r?.len||step,true)
  },false)
@@ -126,7 +130,7 @@ function spliceColumn(remove){
  const b=current(),x=pos.x
  const starts=[...Object.keys(b.cols).map(Number),...(b.hits||[]).map(h=>h[0]),...(b.rhythm||[]).map(r=>r.x),...Object.keys(b.annotations||{}).map(Number),...(b.stops||[])]
  const distance=Math.min(b.len,...starts.filter(t=>t>x))-x
- const size=remove?Math.min(distance,beatAt(b,x)?.len||step):step
+ const size=remove?Math.min(distance,editableBeatAt(b,x)?.len||step):step
  if(!remove&&(x+size>b.len||starts.some(t=>t>=b.len-size)||rhythmEvents(b).some(r=>!r.secondary&&r.x>=x&&r.x+r.len+size>b.len))){
   const en=window.GenmuI18n?.getLang?.()==='en'
   if(project.bars.length>=5000||x+size>b.len)return notify(en?'Not enough space in this bar. Use a smaller grid or add a bar.':'剩余位置不足，请换用更小的网格或添加小节。')

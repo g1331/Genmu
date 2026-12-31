@@ -1370,6 +1370,14 @@
         stemMetaMain.push(null);
         continue;
       }
+      if (!e.rest && !_hasPitch(c) && e.hits?.length) {
+        // Unpitched cross on the middle line. No synthetic string in the score.
+        const head = { diat: 34, y: staffTop + 2 * staffGap, dead: true };
+        const sm = drawNoteGroup(cx, [head], e.den, !isDual, []);
+        const stems = isDual ? stemMetaLower : stemMetaMain;
+        stems.push(sm ? { ...sm, e, flags: e.flags || 0 } : null);
+        continue;
+      }
       if (e.rest || !_hasPitch(c)) {
         if (e.rest) drawRestSymbol(parent, cx, staffTop + 2 * staffGap, e.den || 4, pal.accent);
         stemMetaMain.push(null);
@@ -3696,7 +3704,7 @@
               const beatUnit = 3840 / (pt.bar.d || 4);
               const beatNo = Math.floor(it.x / beatUnit) + 1;
               let tip = isEn ? `Bar ${barIdx + 1} · Beat ${beatNo}` : `第 ${barIdx + 1} 小节 · 第 ${beatNo} 拍`;
-              if (tl.isPerc && it.hits?.length) {
+              if (it.hits?.length && (tl.isPerc || (!it.rest && !it.tie && !_hasPitch(it.c)))) {
                 const hk = it.hits[0][2] || 'body';
                 const lane = PERC_LANES.find(l => l.key === hk) || PERC_LANES[2];
                 tip += isEn
