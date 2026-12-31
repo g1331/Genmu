@@ -376,11 +376,16 @@ function refresh(){
  $('buzzV').value=project.buzz?project.buzz+'%':(en?'Off':'关')
  $('oneName').textContent=en?('Str '+(pos.s+1)+' · Note Vel'):((pos.s+1)+' 弦 · 单音力度')
  range('single',effect.force||0);$('singleV').value=effect.force||(en?'Auto':'自动')
- const rest=!!beatAt(b,pos.x)?.rest&&c.f[pos.s]===null&&!hasPitch(c)
- let duration=rest?beatAt(b,pos.x).len:effect.len??(effect.naturalLength?0:beatAt(b,pos.x)?.len||0)
- $('length').previousElementSibling.textContent=rest?(en?'Rest Dur':'休止时值'):(en?'Duration':'音符时值')
- $('length').options[0].disabled=rest
- $('length').value=[0,240,480,960,1920,3840].includes(duration)?duration:-1;$('length').disabled=c.f[pos.s]===null&&!rest
+ const written=editableBeatAt(b,pos.x),rest=!!written?.rest&&!hasPitch(c)
+ const hitOnly=!!hit&&!hasPitch(c)&&!rest&&!written?.tie
+ const duration=rest||hitOnly?written?.len:effect.len??(effect.naturalLength?0:written?.len||0)
+ const lengthControl=$('length')
+ lengthControl.previousElementSibling.textContent=rest?(en?'Rest Dur':'休止时值'):hitOnly?(en?'Hit Duration':'敲击时值'):(en?'Duration':'音符时值')
+ lengthControl.title=hitOnly?(en?'Hit duration':'敲击时值'):(en?'Current string note duration':'当前弦音符时长')
+ lengthControl.setAttribute('aria-label',lengthControl.title)
+ lengthControl.options[0].disabled=rest||hitOnly
+ lengthControl.value=[0,240,480,960,1920,3840].includes(duration)?duration:-1
+ lengthControl.disabled=c.f[pos.s]===null&&!rest&&!hitOnly
  const barCapos=activeBarCapos(pos.i,pos.x)
  const strCapo=barCapos[pos.s]||0
  const isAH=octaveHarmonic(effect,project.tuning[pos.s]+strCapo,c.f[pos.s])
@@ -739,7 +744,10 @@ $('step').onchange=()=>{halt();step=+$('step').value;drawGrid()}
 $('hitVolume').oninput=()=>{project.hitVolume=+$('hitVolume').value;range('hitVolume',project.hitVolume);dirty=true;showSaveState();updateTone()}
 $('hit').onchange=()=>{
  let type=$('hit').value
- change(()=>{let b=current();b.hits=(b.hits||[]).filter(h=>h[0]!==pos.x);if(type){project.withBody=true;b.hits.push([pos.x,68,type]);b.hits.sort((a,b)=>a[0]-b[0])}})
+ change(()=>{
+  replaceHitsAt(current(),pos.x,type?[[pos.x,68,type]]:[],step)
+  if(type)project.withBody=true
+ })
  if(type)audition(column(),true)
 }
 for(let id of ['resonate','pmBass'])$(id).onclick=()=>{let was=running;change(()=>{if(id==='resonate')project.resonate=project.resonate===false;else{project.pmBass=!project.pmBass;project.withBody=true}});if(was)start()}
@@ -923,6 +931,7 @@ $('single').oninput=()=>{let v=+$('single').value;range('single',v);$('singleV')
 $('single').onchange=()=>{let v=+$('single').value;editFX(f=>{if(v)f.force=v;else delete f.force})}
 $('length').onchange=()=>change(()=>{const c=getCol(),len=+$('length').value
  if(!hasPitch(c)&&beatAt(current(),pos.x)?.rest){writeBeat(current(),pos.x,len,true);return}
+ if(!hasPitch(c)&&hasHitAt(current(),pos.x)){if(len)writeBeat(current(),pos.x,len);return}
  c.fx??={};c.fx[pos.s]??={}
  if(len){delete c.fx[pos.s].naturalLength;c.fx[pos.s].len=len;c.fx[pos.s].strict=true;writeBeat(current(),pos.x,len)}
  else{delete c.fx[pos.s].len;delete c.fx[pos.s].strict;c.fx[pos.s].naturalLength=true}})

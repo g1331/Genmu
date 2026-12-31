@@ -1,6 +1,6 @@
 // Notated time is independent of string release, pedal-like ringing and tempo.
 function writtenBeat(x,len,rest=false,tie=false){
- const triplet=[160,320,640,1280].includes(len)
+ const triplet=[80,160,320,640,1280].includes(len)
  const {den,dots}=inferredValue(triplet?len*1.5:len)
  return {x,len,den,dots,tuplet:triplet?3:0,rest:!!rest,tie:!!tie}
 }
@@ -11,10 +11,27 @@ function writeBeat(b,x,len,rest=false,tie=false){
  if(b.stops||rest)b.stops=[...new Set([...(b.stops||[]).filter(t=>t!==x),...(rest?[x]:[])])].sort((a,b)=>a-b)
 }
 function beatAt(b,x){return b.rhythm?.find(r=>r.x===x)}
+function hasHitAt(b,x){return !!b.hits?.some(h=>h[0]===x)}
+function editableBeatAt(b,x){
+ return beatAt(b,x)??(hasHitAt(b,x)&&!hasPitch(b.cols[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
+}
+// Strings and simultaneous hits own one written slot. A hit has no release
+// instruction for the fretting hand, unlike a rest.
+function replaceHitsAt(b,x,hits,len){
+ const hadHit=hasHitAt(b,x)
+ b.hits=(b.hits||[]).filter(h=>h[0]!==x).concat(hits).sort((a,b)=>a[0]-b[0])
+ if(hadHit===!!hits.length)return
+ const r=beatAt(b,x)
+ if(hasPitch(b.cols[x])||r?.rest||r?.tie)return
+ if(hits.length){
+  if(!r)writeBeat(b,x,len)
+ }else if(r)writeBeat(b,x,0)
+}
 function rhythmEvents(b){
  const beats=new Map()
+ const hits=new Set((b.hits||[]).map(h=>h[0]).filter(x=>x<b.len))
  for(const r of b.rhythm||[]){
-  if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(b.cols[r.x])))beats.set(r.x,r)
+  if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(b.cols[r.x])||hits.has(r.x)))beats.set(r.x,r)
  }
  // Older hand-entered scores have no separate beat list. One column is
  // one onset, even when several strings have different decay times.
@@ -29,11 +46,20 @@ function rhythmEvents(b){
   const secondary=!!b.rhythm?.some(r=>r.x<x&&r.x+r.len>x)
   beats.set(x,{...writtenBeat(x,len),secondary})
  }
- for(const [x] of b.hits||[]){
-  if(!beats.has(x)&&!b.rhythm?.length&&!Object.keys(b.cols).length)
-   beats.set(x,writtenBeat(x,Math.min(480,b.len-x)))
+ // Older hits have an onset but no written length. Use at most an eighth,
+ // bounded by the next onset. An overlay inside a written beat adds no time.
+ const starts=[...new Set([...beats.keys(),...hits])].sort((a,b)=>a-b)
+ let covered=0
+ for(const [i,x] of starts.entries()){
+  const r=beats.get(x)
+  if(r){
+   if(!r.secondary)covered=Math.max(covered,x+r.len)
+  }else{
+   const len=Math.min(480,(starts[i+1]??b.len)-x)
+   beats.set(x,{...writtenBeat(x,len),secondary:x<covered})
+  }
  }
- return [...beats.values()].sort((a,b)=>a.x-b.x)
+ return starts.map(x=>beats.get(x))
 }
 function inspectRhythm(b){
  const beats=rhythmEvents(b),gaps=[],collisions=[]
@@ -67,7 +93,7 @@ function inspectRhythm(b){
 function noteTimeChanged(b,x,before){
  const c=b.cols[x],on=!!hasPitch(c),r=beatAt(b,x)
  if(before&&!on){
-  writeBeat(b,x,0)
+  if(!hasHitAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
   const len=r?.len||step
   // Record the written slot only. The performance engine may continue

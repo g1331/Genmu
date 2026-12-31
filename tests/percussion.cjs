@@ -10,6 +10,84 @@ const SHOTS=process.argv.includes('--screenshots')
   p.setDefaultTimeout(4500)
   await p.goto(standaloneUrl())
   const ev=f=>p.evaluate(f),click=s=>p.click(s)
+  const action=id=>click('[data-gtp-act="'+id+'"]')
+  // A free-ringing open string followed by a sixteenth-note kick.
+  await click('#editView')
+  await ev(()=>{
+   const score=blank(),bar1=bar(4,4)
+   score.bars=[bar1];score.bpm=score.base=120;score.resonate=true
+   for(const [x,len] of [[0,1920],[2160,1440],[3600,240]]){
+    const c=bar1.cols[x]=column('pick',76)
+    c.f[0]=0;c.fx={0:{len}}
+    writeBeat(bar1,x,len)
+   }
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   selectCell(0,1920,4);redraw()
+  })
+  const meter=()=>ev(()=>inspectRhythm(current()))
+  assert.equal((await meter()).missing,240)
+  await action('dur:240');await action('pm')
+  assert.equal((await meter()).message,'')
+  assert.equal(await p.inputValue('#length'),'240')
+  assert(await p.isEnabled('#length'))
+  await action('dur:480')
+  assert.deepEqual((await meter()).collisions,[[2160,2400]])
+  await p.selectOption('#length','240')
+  await action('dot')
+  assert.equal(await ev(()=>beatAt(current(),1920).len),360)
+  await action('dot');await action('triplet')
+  assert.equal((await meter()).missing,80)
+  await action('dur:120');await action('triplet')
+  assert.deepEqual(await ev(()=>{
+   const {len,den,dots,tuplet,flags}=scoreBeats(current()).find(r=>r.x===1920)
+   return [len,den,dots,tuplet,flags]
+  }),[80,32,0,3,3])
+  await action('dur:240')
+  await action('letRing');await action('letRing')
+  assert.equal((await meter()).message,'')
+  const saved=await ev(()=>JSON.stringify(project))
+  await p.evaluate(s=>{
+   window.__gtpHost.openProject(validate(JSON.parse(s)));selectCell(0,1920,4);redraw()
+  },saved)
+  assert.equal((await meter()).message,'')
+  assert.deepEqual(await ev(()=>{
+   const b=current(),tm=timing(project),events=arrangeAll(project,tm)
+   const hit=tm.at(1920),prior=events.find(e=>e.s===0&&e.beat===0)
+   return [beatAt(b,1920).len,!!b.cols[1920],!!b.stops?.includes(1920),
+    events.some(e=>e.fx.pm&&e.beat===hit),prior.end>hit+.05]
+  }),[240,false,false,true,true])
+  await action('rest');await action('rest')
+  assert.equal(await ev(()=>current().hits.length),1)
+  assert.equal(await ev(()=>current().stops.includes(1920)),false)
+  await action('pm')
+  assert.equal((await meter()).missing,240)
+  await click('#undo')
+  assert.equal((await meter()).message,'')
+  await ev(()=>{selectCell(0,0,0);redraw()})
+  await action('pm')
+  assert.equal((await meter()).beats.length,4)
+  await ev(()=>put(null))
+  assert.equal(await ev(()=>beatAt(current(),0).len),1920)
+  assert.equal((await meter()).message,'')
+  // Clipping at the end of a bar must shorten the stem flags as well.
+  assert.deepEqual(await ev(()=>{
+   GTPEditor.copySelection(window.__gtpHost)
+   selectCell(0,3600,0);GTPEditor.pasteSelection(window.__gtpHost)
+   const r=scoreBeats(current()).find(r=>r.x===3600)
+   return [r.len,r.den,r.flags,hasHitAt(current(),3600)]
+  }),[240,16,2,true])
+  // Moving an old hit into the cursor position is not a new hit at the grid length.
+  assert.deepEqual(await ev(()=>{
+   const p=blank(),b=bar(4,4);p.bars=[b]
+   b.cols[0]=column();b.cols[0].f[0]=0;writeBeat(b,0,480)
+   b.hits=[[480,78,'pm'],[720,78,'pm']]
+   syncActiveTrack(p);window.__gtpHost.openProject(p);selectCell(0,0,0)
+   window.__gtpHost.setStep(480);spliceColumn(true)
+   const first=editableBeatAt(current(),0)
+   GTPEditor.copySelection(window.__gtpHost)
+   selectCell(0,1920,0);GTPEditor.pasteSelection(window.__gtpHost)
+   return [first.len,!!beatAt(current(),0),beatAt(current(),1920)?.len]
+  }),[240,false,240])
   // Load copyright-free multi-track Duo demo and select its acoustic body percussion track
   await click('#fileMenu summary');await click('#demoDuo')
   await ev(()=>{selectTrack(project,2);selectCell(0,960,0);redraw()})
@@ -27,6 +105,17 @@ const SHOTS=process.argv.includes('--screenshots')
   await p.waitForFunction(()=>meters.some(x=>x.peak>.0001))
   if(SHOTS)await p.locator('#popup').screenshot({path:'test-results/rim.png'})
   await click('#ok')
+  assert(await ev(()=>beatAt(current(),960)?.len===step))
+  assert.deepEqual(await ev(()=>{
+   const host=window.__gtpHost
+   selectCell(0,1440,0);host.setStep(240);host.put(0)
+   selectCell(0,1440,1);host.setStep(480);host.put(0)
+   const a=beatAt(current(),1440)?.len
+   host.put(null);const b=beatAt(current(),1440)?.len
+   selectCell(0,1440,0);host.put(null)
+   selectCell(0,960,0);redraw()
+   return [a,b,!!beatAt(current(),1440)]
+  }),[240,240,false])
   const inspect=()=>ev(()=>current().hits.find(h=>h[0]===pos.x))
   assert.deepEqual((await inspect()).slice(3,5),[4,4])
   await click('#configureHit')

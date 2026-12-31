@@ -35,11 +35,11 @@ function strikeDialog(){
  '<label class="hitBatch"><input type="checkbox" id="applyHits"> '+(en?'Apply to all same-type hits in score (keep individual velocities)':'应用到全曲同类敲击，保留各自力度')+'</label></div></div>',h?(en?'Apply':'应用'):(en?'Insert at Beat':'写入当前列'),()=>{
   change(()=>{
    if($('applyHits').checked)for(let b of project.bars)for(let e of b.hits||[])if((e[2]||'body')===prev){e[3]=spot;e[4]=hand}
-   let b=current();b.hits=(b.hits||[]).filter(e=>e[0]!==pos.x);b.hits.push([pos.x,v,prev,spot,hand]);b.hits.sort((a,b)=>a[0]-b[0]);project.withBody=true
+   replaceHitsAt(current(),pos.x,[[pos.x,v,prev,spot,hand]],step);project.withBody=true
   });audition(column(),true)
  })
  if($('removeHit'))$('removeHit').onclick=()=>{
-  change(()=>{let b=current();b.hits=(b.hits||[]).filter(e=>e[0]!==pos.x)})
+  change(()=>replaceHitsAt(current(),pos.x,[],step))
   $('popup')?.close()
   notify(en?'Removed body hit at current beat':'已移除当前列琴箱敲击')
  }

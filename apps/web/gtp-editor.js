@@ -256,6 +256,7 @@ function colIsOctaveHarmonic(fx, open, f){
 
 function getBeatAt(b, x){
  if(!b) return null;
+ if(typeof editableBeatAt === 'function') return editableBeatAt(b, x);
  if(typeof beatAt === 'function') return beatAt(b, x);
  return b.rhythm?.find(r => r.x === x) || null;
 }
@@ -561,6 +562,11 @@ function doRemoveBeatContents(p, i, x){
  if(x === 0) b.name = '';
 }
 
+function clipBeat(r, available){
+ if(r.len <= available) return r;
+ return { ...r, ...writtenBeat(r.x, available, r.rest, r.tie) };
+}
+
 function trimBarToLen(b, newLen){
  for(const k of Object.keys(b.cols || {})){
   if(+k >= newLen) delete b.cols[k];
@@ -572,7 +578,7 @@ function trimBarToLen(b, newLen){
  if(b.stops) b.stops = b.stops.filter(t => t < newLen);
  if(b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
  if(b.rhythm){
-  b.rhythm = b.rhythm.filter(r => r.x < newLen).map(r => r.x + r.len > newLen ? { ...r, len: newLen - r.x } : r);
+  b.rhythm = b.rhythm.filter(r => r.x < newLen).map(r => clipBeat(r, newLen - r.x));
  }
 }
 
@@ -1411,7 +1417,7 @@ function setDuration(host, newLen){
   host.setStep(clampedLen);
  }
 
- if(isRest || isTie || colHasPitch(c)){
+ if(isRest || isTie || colHasPitch(c) || b.hits?.some(h => h[0] === cur.x)){
   host.change(() => {
    setWrittenBeat(b, cur.x, clampedLen, isRest, isTie);
    if(isTie){
@@ -1652,7 +1658,7 @@ function clearNoteAndBeatFx(host){
    changed = true;
   }
   if(b.hits?.some(h => h[0] === x)){
-   b.hits = b.hits.filter(h => h[0] !== x);
+   replaceHitsAt(b, x, [], host.getStep());
    changed = true;
   }
   if(!c) return;
@@ -1720,7 +1726,7 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    const had = !!b.hits?.some(h => h[0] === x && h[2] !== 'pm');
    if(!had) return true;
-   host.change(() => { b.hits = (b.hits || []).filter(h => !(h[0] === x && h[2] !== 'pm')); }, false);
+   host.change(() => replaceHitsAt(b, x, b.hits.filter(h => h[0] === x && h[2] === 'pm'), host.getStep()), false);
    host.notify('已移除当前列琴箱敲击');
    return true;
   }
@@ -1758,7 +1764,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    const prev = findPrevSoundingBeat(p, cur.i, x);
    const tieStartAbs = barStartTick(p, cur.i) + x;
    host.change(() => {
-    setWrittenBeat(b, x, 0);
+    setWrittenBeat(b, x, b.hits?.some(h => h[0] === x) ? curBeat.len : 0);
     if(prev){
      for(let j = 0; j < 6; j++){
       const fxj = prev.col.fx?.[j];
@@ -1780,7 +1786,9 @@ function applyTechniqueInternal(host, id, opts = {}){
   }
   const barEmpty = !(b.rhythm?.length) && !Object.values(b.cols || {}).some(colHasPitch) && !(b.hits?.length);
   let tieLen;
-  if(barEmpty){
+  if(curBeat && b.hits?.some(h => h[0] === x)){
+   tieLen = curBeat.len;
+  }else if(barEmpty){
    tieLen = Math.max(120, b.len - x);
   }else{
    let nextTick = b.len;
@@ -2182,22 +2190,14 @@ function applyTechniqueInternal(host, id, opts = {}){
 
  // PM Bass Kick (掌根底鼓)
  if(id === 'pm'){
-  let added = false;
-  const hadPm = !!b.hits?.some(h => h[0] === x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
-  if(forceOff && !hadPm) return true;
+  const hits = (b.hits || []).filter(h => h[0] === x);
+  const idx = hits.findIndex(h => h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null));
+  const added = idx < 0;
+  if(forceOff && added) return true;
   host.change(() => {
-   b.hits = b.hits || [];
-   const existing = b.hits.findIndex(h => h[0] === x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
-   if(existing >= 0){
-    b.hits.splice(existing, 1);
-    added = false;
-   }else{
-    b.hits = b.hits.filter(h => h[0] !== x);
-    b.hits.push([x, 78, 'pm']);
-    b.hits.sort((a, z) => a[0] - z[0]);
-    p.withBody = true;
-    added = true;
-   }
+   if(added) p.withBody = true;
+   else hits.splice(idx, 1);
+   replaceHitsAt(b, x, added ? [[x, 78, 'pm']] : hits, host.getStep());
   }, false);
   if(added) host.audition(b.cols[x] || makeColumn(), true);
   host.notify(added ? '已添加 PM 掌根底鼓' : '已移除 PM 底鼓');
@@ -2253,6 +2253,14 @@ function extendSelection(rawHost, dx){
  return nextSel;
 }
 
+function copyRhythmAt(b, x){
+ const explicit = (b.rhythm || []).filter(r => r.x === x).map(uClone);
+ if(explicit.length) return explicit;
+ // Keep a standalone legacy hit's inferred time when its neighbours change.
+ const r = getBeatAt(b, x);
+ return r && !r.secondary ? [writtenBeat(x, r.len)] : [];
+}
+
 function copySelection(rawHost, cut = false){
  const host = normalizeHost(rawHost);
  const p = host.getProject(), cur = host.getPos();
@@ -2283,7 +2291,7 @@ function copySelection(rawHost, cut = false){
    for(const x of [...ticks].sort((a, z) => a - z)){
     if(x < minX || x > maxX) continue;
     const col = b.cols?.[x] ? uClone(b.cols[x]) : null;
-    const rhythm = b.rhythm ? b.rhythm.filter(r => r.x === x).map(uClone) : [];
+    const rhythm = copyRhythmAt(b, x);
     const hits = b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [];
     const annotation = b.annotations?.[x] ?? null;
     const stop = !!(b.stops?.includes(x));
@@ -2346,7 +2354,7 @@ function copySelection(rawHost, cut = false){
  const item = {
   relTick: 0,
   col: b.cols?.[x] ? uClone(b.cols[x]) : null,
-  rhythm: b.rhythm ? b.rhythm.filter(r => r.x === x).map(uClone) : [],
+  rhythm: copyRhythmAt(b, x),
   hits: b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [],
   annotation: b.annotations?.[x] ?? null,
   stop: !!(b.stops?.includes(x)),
@@ -2457,8 +2465,7 @@ function pasteSelection(rawHost){
     for(const r of item.rhythm){
      const nr = uClone(r);
      nr.x = lx;
-     nr.len = Math.min(nr.len, b.len - lx);
-     if(nr.len > 0) b.rhythm.push(nr);
+     if(nr.len > 0) b.rhythm.push(clipBeat(nr, b.len - lx));
     }
     b.rhythm.sort((a, z) => a.x - z.x);
    }
