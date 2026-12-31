@@ -358,7 +358,7 @@
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
         }
-        const sortedTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+        const sortedTicks = [...new Set(Object.keys(b.cols || {}).map(Number))].filter(Number.isFinite).sort((a, z) => a - z);
         for (const x of sortedTicks) {
           const c = b.cols[x];
           if (!c) continue;

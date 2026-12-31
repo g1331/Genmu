@@ -465,7 +465,8 @@ function mkBase(title, opts = {}) {
       const pGsuppSlide = createBlankScore({ title: 'GraceSuppSlide', bars: 1, bpm: 100 });
       pGsuppSlide.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, slide: 2 } } };
       pGsuppSlide.bars[0].cols[960] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 119 } } } };
-      assert(!core.inspectGpExportWarnings(pGsuppSlide).items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Grace suppressed by incoming shift slide must NOT emit GRACE_TIMING_NORMALIZED warning');
+      pGsuppSlide.bars[0].cols['0960'] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 119 } } } };
+      assert(!core.inspectGpExportWarnings(pGsuppSlide).items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Grace suppressed by incoming shift slide (even with duplicate non-canonical key) must NOT emit GRACE_TIMING_NORMALIZED warning');
 
       const pGsuppLocal = createBlankScore({ title: 'GraceSuppLocal', bars: 1, bpm: 100 });
       pGsuppLocal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, 7, 9, null, null, null], fx: {
