@@ -7,7 +7,13 @@ function planTreble(notes,p){
   if(e.s>=6)continue
   const f=e.fx,s=e.s,prev=lanes[s],fret=e.f
   lanes[s]=e
-  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked)continue
+  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked){
+   if(wood&&!f.dead&&f.pitch==null&&!f.handTap&&!(f.pressure!=null&&!f.am&&!f.tapH&&!f.caught&&!f.fan&&!e.path)){
+    const allowWood=!e.mute&&!f.am&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path
+    wood228CleanEvent(e,prev?.id,{setWood228:allowWood})
+   }
+   continue
+  }
   if(s<=2&&(f.voiced||f.link||e.path||f.entry))f.topString=true
   const from=prev?.lastFret??prev?.f
   if((f.link==='hammer'||f.link==='pull')&&prev&&prev.damp==='link'&&
@@ -31,8 +37,23 @@ function planTreble(notes,p){
     e.lastFret=fret;e.f=start;e.vibStart=offset+len
    }
   }
-  if(!e.path&&!f.leftVoice)continue
+  if(!e.path&&!f.leftVoice){
+   if(wood&&!f.voiced)wood228CleanEvent(e,prev?.id,{setWood228:true})
+   continue
+  }
   if(!/^[0-5]_\d+_[123]$/.test(e.id))continue
+  if(wood){
+   if(!wood228CleanEvent(e,prev?.id,{forceReselect:true,clampErr:3,setWood228:!!(f.leftVoice&&!e.path)}))continue
+   if(e.path)f.wood228Slide=true
+   if(e.path&&s<3)e.gain*=f.entry?.815:.86
+   if(f.leftVoice){
+    let a=f.leftVoice
+    const remaining=clamp(a.velocity/Math.max(1,e.velocity),.42,1.4)*Math.exp(-1.85*a.hold)
+    a.carry=clamp(remaining,.04,1)
+    e.gain*=f.link==='hammer'?.94+.13*a.carry:.89+.18*a.carry
+   }
+   continue
+  }
   // Minimize retuning of the body and attack but never replace an open note
   // with a fretted note, or a fretted note with an open note.
   const note=e.midiOpen+e.f,old=bank[e.id]
@@ -40,27 +61,13 @@ function planTreble(notes,p){
   if(s===5&&k===7)k=6
   let layer=Number(e.id.at(-1))
   let id=[s,k,layer].join('_')
-  if(wood&&WOOD228_QUARANTINED.has(id)){
-   let picked=null
-   for(const dk of [0,1,-1,2,-2]){
-    const candK=k+dk
-    if(candK<0||candK>20)continue
-    for(const l of [layer,2,3,1]){
-     const cid=[s,candK,l].join('_')
-     if(bank[cid]&&!WOOD228_QUARANTINED.has(cid)){picked=[candK,cid];break}
-    }
-    if(picked)break
-   }
-   if(picked){k=picked[0];id=picked[1]}
-  }
   const rec=bank[id]
   if(!rec)continue
-  const cents=e.detune+clamp(old[3],-30,30)*.79
+  const cents=e.detune+steelPitchComp(old[3],.79)
   const err=clamp(cents-Math.round(cents/100)*100,-3,3)
   e.gain*=Math.max(.011,old[2]**.85*.049**.15)/Math.max(.011,rec[2]**.85*.049**.15)
   e.id=id;e.delay=Math.max(0,rec[0]/1000-.003)
-  e.detune=(note-std[s]-k)*100-clamp(rec[3],-30,30)*.94+err
-  if(wood&&f.leftVoice&&!e.path)f.wood228=true
+  e.detune=(note-std[s]-k)*100-steelPitchComp(rec[3],.94)+err
   if(e.path&&s<3)e.gain*=f.entry?.815:.86
   if(f.leftVoice){
    let a=f.leftVoice
@@ -85,13 +92,13 @@ function vibPoints(e,dur){
  const r=random((Math.round(e.beat*2887)+74903+(neck?0:19*(e.lastFret??e.f)))>>>0)
  const begin=start+Math.min(avail*.29,(neck?.17:.095)+r()*.065)
  const intensity=clamp((e.velocity||72)/78,.64,1.18)
- const depth=(neck?13.5:f.wideVib?17.5:8.7)*(.76+.33*r())*Math.min(1,avail/.51)*intensity
+ const depth=(neck?13.5:(f.wideVib||e.tailWideVib)?17.5:8.7)*(.76+.33*r())*Math.min(1,avail/.51)*intensity
  // A short fretted length is more sensitive to a given excursion.
  // Only shape explicitly written finger vibrato, never plain notes.
  const finger=e.live&&!neck&&(continuous227&1)
  const shortening=finger?clamp(1-2**(-((e.lastFret??e.f)+e.capo)/12),0,.72):0
  const rate=(neck?3.15:4.35)+.69*r()+1.48*shortening
- const compliance=1+(f.wideVib?.12:.93)*shortening
+ const compliance=1+((f.wideVib||e.tailWideVib)?.12:.93)*shortening
  const points=[[begin,0]]
  let t=begin,cycle=0
  while(t<limit){
@@ -111,9 +118,20 @@ function vibPoints(e,dur){
  }
  points.push([limit,0]);return points
 }
-function fingerVibrato(e,v,env,start,dur){
+function fingerVibrato(e,v,env,start,dur,ctx,additive){
+ const pts=vibPoints(e,dur)
+ if(!pts.length)return null
+ if(additive&&typeof ctx?.createConstantSource==='function'){
+  const lfo=ctx.createConstantSource()
+  lfo.offset.setValueAtTime(0,start)
+  for(const [t,cents] of pts)lfo.offset.linearRampToValueAtTime(cents,start+t)
+  lfo.connect(v.detune)
+  lfo.start(start)
+  return lfo
+ }
  const base=e.path?0:e.detune
- for(const [t,cents] of vibPoints(e,dur))v.detune.linearRampToValueAtTime(base+cents,start+t)
+ for(const [t,cents] of pts)v.detune.linearRampToValueAtTime(base+cents,start+t)
+ return null
 }
 function topResponse(ctx,e,dry,t,dur){
  const f=e.fx,hard=f.link==='hammer',pull=f.link==='pull',slide=!!e.path
@@ -147,7 +165,7 @@ function topResponse(ctx,e,dry,t,dur){
   body.frequency.exponentialRampToValueAtTime(hz1*2.12,t+p.at)
  }
  // Contact pressure also changes upper-partial loss while rocking.
- if((f.vib||e.tailVib)&&!f.bend)for(const [time,c] of vibPoints(e,dur)){
+ if(f.vib||e.tailVib)for(const [time,c] of vibPoints(e,dur)){
   if(time>.085)body.gain.linearRampToValueAtTime(-(1.8+soft*1.45+.085*c)*intensity,t+time)
  }
  colour.connect(presence);presence.connect(body);body.connect(fundamental);fundamental.connect(dry)
