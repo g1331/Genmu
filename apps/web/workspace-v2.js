@@ -740,9 +740,13 @@
       const baseLbl = typeof formatCapoLabel === 'function'
         ? formatCapoLabel(baseCapos, { en, compact: true })
         : (tr.capo ? 'Capo ' + tr.capo : '');
+      const effTuning = typeof effectiveTuningAt === 'function'
+        ? effectiveTuningAt(tr, pos.i, pos.x, { settled: true })
+        : (tr.tuning || std);
+      const pegChanged = !isPerc && effTuning.join(',') !== (tr.tuning || std).join(',');
       $('trackTuningDisplay').textContent = isPerc
         ? (en ? 'Guitar Body Perc (PM / Body / Slap / Tap)' : '吉他琴箱打击乐（PM / 琴箱 / 拍弦 / 面板）')
-        : (tr.tuning || std).map(pitch).reverse().join(' ') + (baseLbl ? '  ·  ' + baseLbl : '');
+        : effTuning.map(pitch).reverse().join(' ') + (pegChanged ? (en ? ' (Peg)' : '（拧弦）') : '') + (baseLbl ? '  ·  ' + baseLbl : '');
     }
     if ($('trackCapoSummary')) {
       if (isPerc) {

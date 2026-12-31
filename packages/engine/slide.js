@@ -35,11 +35,22 @@ function fretMotion(e){
 }
 // Determine the connection from the outgoing gesture. A changed destination,
 // a rest or a stopped string invalidates the original imported target flag.
+function harmonicSlideDelta(e){
+ if(!e||e.fx?.pitch==null)return null
+ if(e.fx.harmonicType===2||(e.fx.tapH&&e.f>0)){
+  const open=e.midiOpen??0
+  return Math.round(e.fx.pitch-(open+e.f))
+ }
+ return null
+}
 function slideJoins(a,e){
- return !!(a&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
-   a.f+a.fx.slide===e.f&&a.fx.pitch==null&&e.fx.pitch==null&&
+ if(!(a&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
+   a.f+a.fx.slide===e.f&&
    !a.fx.short&&!['damp','lift'].includes(a.fx.hold)&&
-   (!a.fx.len||Math.abs(a.notatedEnd-e.beat)<.055))
+   (!a.fx.len||Math.abs(a.notatedEnd-e.beat)<.055)))return false
+ if(a.fx.pitch==null&&e.fx.pitch==null)return true
+ const da=harmonicSlideDelta(a),de=harmonicSlideDelta(e)
+ return da!=null&&da===de
 }
 function connectSlides(notes){
  let last=[]
@@ -66,9 +77,10 @@ function collectSlides(notes){
  for(let n of notes){
   if(n.s>=6){result.push(n);continue}
   let v=roots[n.s]
-  if(!n.continuation||!v?.path){
+  const isHarm=n.fx?.pitch!=null
+  if(!n.continuation||(!v?.path&&!v?.harmSlides)){
    if(!n.motion){result.push(n);roots[n.s]=null;bendEnds[n.s]=0;continue}
-   v=roots[n.s]={...n,path:[]}
+   v=roots[n.s]=isHarm?{...n,harmSlides:[]}:{...n,path:[]}
    if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
     v.bendDur=bendActionDur(n)
     bendEnds[n.s]=bendEndCents(n.fx.bend)
@@ -100,8 +112,20 @@ function collectSlides(notes){
     bendEnds[n.s]=0
    }
   }
-  if(n.motion)v.path.push({begin:n.motion.endAt-n.motion.length-v.at,at:n.motion.endAt-v.at,
-    from:n.f-v.f,step:n.fx.slide,motion:n.motion,open:n.f+n.fx.slide===0})
+  if(n.motion){
+   if(v.harmSlides){
+    v.harmSlides.push({
+     begin:Math.max(0,n.motion.endAt-n.motion.length-v.at),
+     at:Math.max(0,n.motion.endAt-v.at),
+     fromSemis:(n.fx.pitch??0)-(v.fx.pitch??0),
+     step:n.fx.slide,
+     style:n.motion.style
+    })
+   }else{
+    v.path.push({begin:n.motion.endAt-n.motion.length-v.at,at:n.motion.endAt-v.at,
+      from:n.f-v.f,step:n.fx.slide,motion:n.motion,open:n.f+n.fx.slide===0})
+   }
+  }
  }
  return result
 }
@@ -173,6 +197,10 @@ async function slideRecording(e){
    const maxC=Math.max(0,...(tb.points||[]).map(pt=>Number(pt?.[1])||0))
    if(maxC>0)extraBend+=(Math.pow(2,maxC/1200)-1)*Math.max(.002,(e.end-e.at)-Math.max(0,tb.start))
   }
+ }
+ if(Array.isArray(e.pegDetune)&&e.pegDetune.length){
+  const maxC=Math.max(0,...e.pegDetune.map(pt=>Number(pt?.[1])||0))
+  if(maxC>0)extraBend+=(Math.pow(2,maxC/1200)-1)*Math.max(.002,e.end-e.at)
  }
  const end=Math.min(e.end-e.at+extraBend+.20,12)
  const audio=context().createBuffer(1,Math.max(1,Math.ceil(sr*end)),sr)

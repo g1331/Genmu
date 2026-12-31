@@ -5,7 +5,113 @@ function steelPitchComp(cents,scale=.79){
 function steelNominalRms(rms){
  return Math.max(.011,Math.pow(rms,.85)*Math.pow(.049,.15))
 }
+function buildTrackTuningTimeline(p,tm){
+ const base=typeof baseTuningOf==='function'?baseTuningOf(p):[...(p.tuning||std)]
+ const byStr=Array.from({length:6},()=>[])
+ let hasChanges=false
+ const bars=p.bars||[]
+ const cur=[...base]
+ const active=Array(6).fill(null)
+ for(let bi=0;bi<Math.min(bars.length,tm.bars?.length||0);bi++){
+  const b=bars[bi],bt=tm.bars[bi]
+  if(!Array.isArray(b?.tuningChanges)||!b.tuningChanges.length)continue
+  const sorted=b.tuningChanges.slice().sort((a,z)=>(a[0]-z[0])||(a[1]-z[1]))
+  for(const entry of sorted){
+   if(!Array.isArray(entry)||entry.length<3)continue
+   const tx=Math.max(0,Math.round(Number(entry[0])||0))
+   const s=Math.round(Number(entry[1]))
+   const toMidi=clamp(Math.round(Number(entry[2])),15,95)
+   const rampTicks=clamp(Math.round(Number(entry[3])||0),0,15360)
+   if(s<0||s>5)continue
+   const startTick=bt.tick+tx
+   let fromMidi=cur[s]
+   const prev=active[s]
+   if(prev){
+    if(startTick>=prev.endTick)fromMidi=prev.toMidi
+    else if(startTick>prev.startTick&&prev.endTick>prev.startTick){
+     fromMidi=prev.fromMidi+(prev.toMidi-prev.fromMidi)*((startTick-prev.startTick)/(prev.endTick-prev.startTick))
+     // Truncate overlapping prior ramp at startTick
+     prev.endTick=startTick;prev.endSec=tm.at(startTick);prev.toMidi=fromMidi
+    }else{
+     fromMidi=prev.fromMidi
+    }
+   }
+   const endTick=startTick+rampTicks
+   const startSec=tm.at(startTick)
+   const endSec=rampTicks>0?tm.at(endTick):startSec
+   const seg={startTick,endTick,startSec,endSec,fromMidi,toMidi}
+   byStr[s].push(seg)
+   active[s]=seg
+   cur[s]=toMidi
+   hasChanges=true
+  }
+ }
+ function openMidiAtTick(s,absTick){
+  if(!hasChanges||!byStr[s].length)return base[s]
+  let val=base[s]
+  for(const seg of byStr[s]){
+   if(absTick<seg.startTick)break
+   if(seg.endTick<=seg.startTick){
+    val=seg.toMidi
+   }else if(absTick<=seg.startTick){
+    val=seg.fromMidi
+   }else if(absTick>=seg.endTick){
+    val=seg.toMidi
+   }else{
+    val=seg.fromMidi+(seg.toMidi-seg.fromMidi)*((absTick-seg.startTick)/(seg.endTick-seg.startTick))
+   }
+  }
+  return val
+ }
+ function openMidiAtSec(s,sec){
+  if(!hasChanges||!byStr[s].length)return base[s]
+  let val=base[s]
+  for(const seg of byStr[s]){
+   if(sec<seg.startSec)break
+   if(seg.endSec<=seg.startSec){
+    val=seg.toMidi
+   }else if(sec<=seg.startSec){
+    val=seg.fromMidi
+   }else if(sec>=seg.endSec){
+    val=seg.toMidi
+   }else{
+    val=seg.fromMidi+(seg.toMidi-seg.fromMidi)*((sec-seg.startSec)/(seg.endSec-seg.startSec))
+   }
+  }
+  return val
+ }
+ function pegDetuneForEvent(s,startSec,endSec,onsetBaseMidi){
+  if(!hasChanges||!byStr[s].length)return null
+  const hiSec=endSec+.28
+  const times=new Set([startSec])
+  let anyOverlap=false
+  for(const seg of byStr[s]){
+   if(seg.endSec<startSec-.0001)continue
+   if(seg.startSec>hiSec)break
+   anyOverlap=true
+   if(seg.startSec>startSec&&seg.startSec<=hiSec){
+    if(seg.endSec<=seg.startSec+.0005)times.add(Math.max(startSec,seg.startSec-.001))
+    times.add(seg.startSec)
+   }
+   if(seg.endSec>startSec&&seg.endSec<=hiSec)times.add(seg.endSec)
+  }
+  if(!anyOverlap)return null
+  times.add(hiSec)
+  const sorted=[...times].sort((a,z)=>a-z)
+  const pts=[]
+  let maxAbs=0
+  for(const ts of sorted){
+   const m=openMidiAtSec(s,ts)
+   const c=Math.round((m-onsetBaseMidi)*1000)/10
+   if(Math.abs(c)>maxAbs)maxAbs=Math.abs(c)
+   pts.push([Math.max(0,ts-startSec),c])
+  }
+  return maxAbs>=.5?pts:null
+ }
+ return {hasChanges,openMidiAtTick,openMidiAtSec,pegDetuneForEvent}
+}
 function performanceNotes(p,tm,from=0){
+ const tuningTl=buildTrackTuningTimeline(p,tm)
  const voices=melodyPlan(p,tm)
  const subtle=clamp((p.timeFeel??64)/64,0,1.35)
  const panelByBeat=new Map(),handMap=alternatingHand(p,tm),pluckMap=pluckPlan(p,tm)
@@ -62,13 +168,15 @@ function performanceNotes(p,tm,from=0){
    }
   }
   for(let [key,c] of Object.entries(b.cols)){
+   let t=tm.bars[i].tick+(+key),beat=tm.at(t)
    const beatCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i,+key):barCapos
-   const pBeat=beatCapos.every(v=>v===(p.capo||0))?p:{...p,tuning:p.tuning.map((v,idx)=>v+beatCapos[idx]),capo:0}
+   const beatBaseTuning=tuningTl.hasChanges?[0,1,2,3,4,5].map(idx=>tuningTl.openMidiAtTick(idx,t)):p.tuning
+   const pBeat=(!tuningTl.hasChanges&&beatCapos.every(v=>v===(p.capo||0)))?p:{...p,tuning:beatBaseTuning.map((v,idx)=>Math.round(v)+beatCapos[idx]),capo:0}
    let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
    const pitchedCount=order.filter(s=>!(c.mode==='mute'||c.fx?.[s]?.dead)).length
-   const arpDir=pitchedCount>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
-   const strokeDir=arpDir||(!c.arpeggio&&(c.mode==='down'||c.mode==='up')?c.mode:null)
-   let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=!!strokeDir
+   const arpDir=!c.tambora&&pitchedCount>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
+   const strokeDir=c.tambora?null:(arpDir||(!c.arpeggio&&(c.mode==='down'||c.mode==='up')?c.mode:null))
+   let sweep=!!strokeDir
    if(strokeDir!=='up')order.reverse()
    const useSpread=!c.arpeggio||!!arpDir
    let spread=(useSpread?c.spread:null)??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
@@ -90,6 +198,7 @@ function performanceNotes(p,tm,from=0){
    }
    if(sweep&&!c.am&&!c.tapH&&order.length>3&&spread<.035)spread*=1+.09*(order.length-3)
    if(c.roll&&!c.am&&!c.tapH)spread=Math.min(.022,.0044*(order.length-1))
+   if(c.tambora&&!c.am&&!c.tapH)spread=Math.min(.0035,.0008*Math.max(1,order.length-1))
    spread=Math.min(spread,.48*roomToNext)
    const first=events.length
    let shift=human*(rand()-.5)*.010*(c.mode==="pick"||c.mode==="mute"?.49*subtle:1)
@@ -111,7 +220,7 @@ function performanceNotes(p,tm,from=0){
     }
    }
    const plan=makeFan(c,order,beat,Math.max(beat+shift,from),from,nextTime.get(c)??tm.time,human,tm.at(t+960)-beat,priorTime)
-   const pinch=arpDir?null:pinchedChord(pBeat,c,order,t,roomToNext,tm.at(t+960)-beat,pluckMap.get(c))
+   const pinch=(arpDir||c.tambora)?null:pinchedChord(pBeat,c,order,t,roomToNext,tm.at(t+960)-beat,pluckMap.get(c))
    // A muted backswing after a nail stroke already has a return dynamic.
    // Don't also apply the clipped alternating-hand gesture to the same X.
    const nailReturn=priorStroke?.am&&c.mode==='up'&&!c.slap&&isDeadStroke(c)&&
@@ -160,14 +269,25 @@ function performanceNotes(p,tm,from=0){
     if(closed>0)events.push({id:'body'+j,at,beat,end:at+.16,delay:.002,gain:.18*closed*impact*(v/86),s:6,detune:65+16*j,fx:{hand:true}})
     events.push({id:'slap'+j,at,beat,end:at+.072,delay:.001,gain,s:6,detune:-95+human*87*Math.sin(j*2.6+t),fx:{amContact:true,closed,nearBridge:!!c.nearBridge}})
    }
+   if(c.tambora&&!c.am&&!c.tapH&&!board&&order.length&&beat>=from-.00001){
+    const at=Math.max(from,beat+shift),seed=Math.floor(t/120)+order[0]
+    const hitScale=Math.max(0,(p.hitVolume??74)/74)
+    const bridgeHit=hitEvent([0,clamp(Math.round(c.v*.94),28,124),'body',1,0],seed,beat,human,from)
+    bridgeHit.at=at;bridgeHit.end=at+.32;bridgeHit.gain*=.88
+    bridgeHit.fx={body:true,hit:true,tamboraHit:true,hitGain:hitScale}
+    events.push(bridgeHit)
+    contactLayer(events,beat,at,'wood'+(1+(Math.abs(seed)%5)),.24*(c.v/86),-65,.095,95,1850,true)
+    events.at(-1).fx.hitGain=hitScale
+   }
    for(let [j,s] of order.entries()){
-    const strCapo=beatCapos[s]
+    const strCapo=beatCapos[s],strBaseMidi=beatBaseTuning[s]
     let f=c.f[s],fx={...c.fx?.[s],am:!!c.am},mute=c.mode==='mute'||fx.mute||fx.dead
+    if(c.tambora&&!mute&&!fx.am&&!fx.tapH)fx.tambora=true
     if(c.neckVib)fx.neckVib=true
     if(c.clearTop&&s<4&&!fx.writtenRing){fx.short=true;fx.hold??='lift'}
     if(fx.glideIn||last[s]?.fx.slide){
      const a=last[s]
-     fx.glideIn=slideJoins(a,{fx,f,mute,beat})&&a.beat>=from-.00001
+     fx.glideIn=slideJoins(a,{fx,f,mute,beat,midiOpen:strBaseMidi+strCapo})&&a.beat>=from-.00001
     }
     if(!mute&&!c.am&&!fx.tapH&&!fx.legato&&!fx.link&&!fx.glideIn&&!c.slap){
      // Contact duration, release edge and partial mix vary independently of velocity.
@@ -258,7 +378,7 @@ function performanceNotes(p,tm,from=0){
      const gLayer=gVel<60?1:gVel<89?2:3
      let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
      const gId=[s,gBase,gLayer].join('_'),[gDelay,,gRms,gCents]=bank[gId]
-     const gSemis=(p.tuning[s]+strCapo+gf)-std[s]-gBase
+     const gSemis=(strBaseMidi+strCapo+gf)-std[s]-gBase
      const gDetune=gSemis*100-steelPitchComp(gCents,.79)+human*(rand()-.5)*3
      const gGain=.051*Math.pow(gVel/80,1.37)/steelNominalRms(gRms)*(s>=4?1.14:.94)
      const gFx={graceNote:true,edge:fx.edge??.55}
@@ -266,7 +386,7 @@ function performanceNotes(p,tm,from=0){
      if(gSlide){
       gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(gDur*950)
      }
-     const gEv={buzz:p.buzz,capo:strCapo,midiOpen:p.tuning[s]+strCapo,velocity:gVel,
+     const gEv={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,velocity:gVel,
       glide:gSlide?gDur*.95:0,nominal:gDur,at:gAt,sweep:false,
       notatedEnd:gAt+gDur,barEnd:tm.at(tm.bars[i].tick+b.len),
       end:gAt+gDur+(gSlide?.008:.004),id:gId,s,f:gf,detune:gDetune,gain:gGain,
@@ -289,7 +409,7 @@ function performanceNotes(p,tm,from=0){
     if(fx.strokeStress)velocity=clamp(velocity+5.4*fx.strokeStress,1,127)
     let base=clamp(fx.pitch!=null?Math.round(fx.pitch-std[s]):f,0,20);if(s===5&&base===7)base=6
     if(handNote&&fx.pitch==null){
-     let take=pluckTake(s,f,p.tuning[s]+strCapo+f-std[s],layer,last[s],handNote)
+     let take=pluckTake(s,f,strBaseMidi+strCapo+f-std[s],layer,last[s],handNote)
      base=take.base;layer=take.layer
      fx.priorTake=last[s]?.id;fx.olderTake=last[s]?.fx.priorTake
     }
@@ -302,13 +422,16 @@ function performanceNotes(p,tm,from=0){
      fx.pickEdge=fx.nail!=null?fx.nail/100:clamp((s>=4?.34:s===3?.43:.61)+.067*(handNote?.motion??0),0,1)
      const span=(.297+.025*s/5-.176*fx.pressure)*(fx.short?.61:1)
      duration=Math.min(span,Math.max(.045,nominal*.91),Math.max(.066,roomToNext*.89+.026))
+    }else if(fx.tambora){
+     duration=fx.writtenRing?Math.min(duration,1.35):Math.min(duration,.46+.04*s)
     }else duration=fx.dead?.064:mute?.118:fx.short?duration*(fx.glance?.68:.43):duration
-    let semis=(fx.pitch??(p.tuning[s]+strCapo+f))-std[s]-base
+    let semis=(fx.pitch??(strBaseMidi+strCapo+f))-std[s]-base
     let detune=semis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*4
     let gain=.051*Math.pow(velocity/80,1.37)/steelNominalRms(rms)
     gain*=damped?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
+    if(fx.tambora)gain*=.82/Math.sqrt(Math.max(1,order.length*.42))
     if(fx.pulseBass)gain*=(handNote.inside?.79:.94)*(layer===3?.88:1)
-    if(handNote&&s<=2&&!mute&&fx.pitch==null&&!fx.am&&Math.abs(p.tuning[s]-std[s])>1)gain*=.93
+    if(handNote&&s<=2&&!mute&&fx.pitch==null&&!fx.am&&Math.abs(strBaseMidi-std[s])>1)gain*=.93
     if(sweep)gain*=order.length<=2?.88:.70
     if(fx.pitch!=null)gain*=fx.tapH?.62:.62
     if(fx.dead)gain*=fx.thumb?.2:sweep&&order.length===2?.5:sweep?.31:.4
@@ -323,13 +446,14 @@ function performanceNotes(p,tm,from=0){
      if(woodHarm){
       id=woodHarm.id;detune=woodHarm.detune;gain=woodHarm.gain;delay=woodHarm.delay
      }else{
-     const openMidi=p.tuning[s]+strCapo+(fx.capoShift||0)
+     const openMidi=strBaseMidi+strCapo+(fx.capoShift||0)
      const partial=Math.round(2**((fx.pitch-openMidi)/12))
      const natural=!fx.tapH&&!c.roll&&!fx.am&&!mute&&(!fx.harmonicType||fx.harmonicType===1)
-     if(octaveHarmonic(fx,openMidi,f)&&!mute){
-      // The stopped length sets the octave. Read a projection of a real
+     const isStopped=typeof stoppedHarmonic==='function'?stoppedHarmonic(fx,openMidi,f):octaveHarmonic(fx,openMidi,f)
+     if(isStopped&&!mute){
+      // The stopped length sets the harmonic. Read a projection of a real
       // fretted take, retaining the short trace of the underlying note.
-      const rel=openMidi+f-std[s]
+      const rel=fx.pitch-12-std[s]
       const fret=[0,3,6,9,12,15,18,20].reduce((a,b)=>Math.abs(rel-a)<=Math.abs(rel-b)?a:b)
       let l=velocity<53?1:2
       if(last[s]?.id==='ah_'+s+'_'+fret+'_'+l&&human>0)l=3-l
@@ -422,9 +546,13 @@ function performanceNotes(p,tm,from=0){
     if(p.pmLevel!==0&&panelByBeat.get(beat)?.some(h=>h.fx.pm)&&!fx.am&&!mute&&!c.roll&&!fx.force){
      fx.palmSpace=true
     }
-    let event={buzz:p.buzz,capo:strCapo,midiOpen:p.tuning[s]+strCapo,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
+    let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
     if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0
+    if(tuningTl.hasChanges){
+     const pd=tuningTl.pegDetuneForEvent(s,event.at,event.end,strBaseMidi)
+     if(pd)event.pegDetune=pd
+    }
     last[s]=event
     // Keep the sampler's automatic attenuation separate from written
     // dynamics. Only verified left-hand links can recover it later.
@@ -433,7 +561,76 @@ function performanceNotes(p,tm,from=0){
      const restore=Math.min(1.38,((velocity+velocityPad)/velocity)**1.37)
      event.linkRecovery=restore/((fx.legato?.88:1)*.80)
     }
-    if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
+    const tremMarks=(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)?fx.tremolo:0
+    const tremSubTicks=tremMarks===1?480:tremMarks===2?240:tremMarks===3?120:0
+    const tremSpanTicks=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
+    if(tremMarks&&!fx.dead&&!c.roll&&!c.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks>tremSubTicks+15){
+     const strokeCount=clamp(Math.floor((tremSpanTicks+15)/tremSubTicks),2,64)
+     const nextSubAt=tm.at(t+tremSubTicks)
+     event.notatedEnd=nextSubAt
+     event.end=Math.min(tm.time+.34,nextSubAt+.014)
+     event.damp='replace'
+     event.fx.tremoloStroke=0
+     if(tuningTl.hasChanges){
+      const pd0=tuningTl.pegDetuneForEvent(s,event.at,event.end,strBaseMidi)
+      if(pd0)event.pegDetune=pd0;else delete event.pegDetune
+     }
+     if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
+     let prevSubId=event.id
+     const useWood228=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickCleanString==='function'
+     const pattern=tremMarks===3?[1,.86,.91]:[1,.89]
+     const edges=tremMarks===3?[.64,.52,.58]:[.62,.53]
+     for(let k=1;k<strokeCount;k++){
+      const tk=t+k*tremSubTicks
+      const subBeat=tm.at(tk)
+      const subEndTick=k===strokeCount-1?(t+tremSpanTicks):(tk+tremSubTicks)
+      const subNextAt=tm.at(subEndTick)
+      const subAt=Math.max(from,subBeat+human*(rand()-.5)*.0035)
+      const subBaseMidi=tuningTl.hasChanges?tuningTl.openMidiAtTick(s,tk):strBaseMidi
+      const subOpenMidi=subBaseMidi+strCapo
+      const patScale=pattern[k%pattern.length]
+      const subVel=clamp(Math.round(velocity*patScale+human*(rand()-.5)*4),12,127)
+      const subFx={...fx,tremoloStroke:k}
+      delete subFx.link;delete subFx.legato;delete subFx.glideIn;delete subFx.grace;delete subFx.entry;delete subFx.slide;delete subFx.bend
+      if(subFx.edge!=null)subFx.edge=edges[k%edges.length]
+      let subId=id,subDelay=delay,subDetune=detune,subGain=gain*Math.pow(patScale,1.15)
+      if(fx.pitch!=null){
+       const deltaSemis=subBaseMidi-strBaseMidi
+       subDetune=detune+deltaSemis*100+human*(rand()-.5)*2.5
+       if(subFx.pitch!=null)subFx.pitch=fx.pitch+deltaSemis
+      }else if(!damped&&useWood228){
+       const targetNote=subOpenMidi+f
+       const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=89,subVel,prevSubId)
+       if(take&&bank[take.id]){
+        const rec=bank[take.id]
+        subId=take.id;subDelay=rec[0]
+        subDetune=100*(targetNote-take.base)-rec[3]+human*(rand()-.5)*3
+        subGain=.051*Math.pow(subVel/80,1.37)/steelNominalRms(rec[2])*(s>=4?1.14:1)
+       }
+      }else{
+       const subSemis=(subOpenMidi+f)-std[s]-base
+       subDetune=subSemis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*3.5
+      }
+      prevSubId=subId
+      const isLastSub=(k===strokeCount-1)
+      const subEnd=isLastSub
+       ?Math.min(tm.time+.34,subFx.writtenRing?(subAt+duration):(subNextAt+.025))
+       :Math.min(tm.time+.34,subNextAt+.014)
+      const subEv={
+       buzz:p.buzz,capo:strCapo,midiOpen:subOpenMidi,velocity:subVel,glide:0,
+       nominal:Math.max(.02,subNextAt-subBeat),at:subAt,sweep:false,
+       notatedEnd:subNextAt,barEnd,end:Math.max(subAt+.02,subEnd),
+       id:subId,s,f,detune:subDetune,gain:subGain,delay:Math.max(0,subDelay-3)/1000,
+       mute,fx:subFx,beat:subBeat,damp:isLastSub?undefined:'replace',roleDb:event.roleDb
+      }
+      if(tuningTl.hasChanges){
+       const subPd=tuningTl.pegDetuneForEvent(s,subEv.at,subEv.end,subBaseMidi)
+       if(subPd)subEv.pegDetune=subPd
+      }
+      last[s]=subEv
+      if(subBeat>=from-.00001)events.push(subEv)
+     }
+    }else if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
    }
    if(beat>=from-.00001&&order.length){
     if(plan){
@@ -451,7 +648,7 @@ function performanceNotes(p,tm,from=0){
       else if(clipped)clippedStroke(events,group,c,hand,t,beat,pBeat,recovery)
       else quietReturn(events,group,group[0].at,beat,t,c.v,human,recovery)
      }
-    }else if(!plan)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBeat)
+    }else if(!plan&&!c.tambora)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBeat)
    }
   }
  }

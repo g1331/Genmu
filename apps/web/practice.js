@@ -1246,12 +1246,28 @@ function encodeMidiBytes(project, tm){
   // Gather per-string pitched notes in absolute Genmu ticks to resolve non-overlapping note-offs
   const perString = Array.from({ length: 6 }, () => []);
   const capoSource = tr.bars ? tr : { ...tr, bars };
+  const tuningSource = capoSource;
   let barTick = 0;
   let hasHits = false;
+  const pegRamps = [];
+  let maxPegDelta = 0;
 
   for(let barIdx = 0; barIdx < bars.length; barIdx++){
    const b = bars[barIdx];
    if(b.hits?.length) hasHits = true;
+   if(Array.isArray(b.tuningChanges) && b.tuningChanges.length){
+    for(const entry of b.tuningChanges){
+     const [tx, ts, targetMidi, rampTicks = 0] = entry;
+     if(rampTicks > 0){
+      const fromM = typeof effectiveTuningAt === 'function'
+       ? effectiveTuningAt(tuningSource, barIdx, Math.max(0, tx - 1), { settled: tx > 0 })[ts]
+       : (tuning[ts] ?? STD_TUNING[ts]);
+      const d = targetMidi - fromM;
+      if(Math.abs(d) > maxPegDelta) maxPegDelta = Math.abs(d);
+      pegRamps.push({ s: ts, startGenmu: barTick + tx, endGenmu: barTick + tx + rampTicks, delta: d });
+     }
+    }
+   }
    const sortedCols = Object.entries(b.cols || {})
     .map(([k, c]) => [Number(k), c])
     .sort((a, z) => a[0] - z[0]);
@@ -1259,13 +1275,16 @@ function encodeMidiBytes(project, tm){
    for(const [x, c] of sortedCols){
     if(!c || !Array.isArray(c.f)) continue;
     const beatCapos = resolveMidiCapoAt(capoSource, barIdx, x);
+    const beatTuning = typeof effectiveTuningAt === 'function'
+     ? effectiveTuningAt(tuningSource, barIdx, x)
+     : tuning;
     const beatObj = b.rhythm?.find(r => r.x === x);
     for(let s = 0; s < 6; s++){
      const fret = c.f[s];
      if(fret == null) continue;
      const fx = c.fx?.[s] || {};
      if(fx.dead) continue;
-     const openMidi = (tuning[s] ?? STD_TUNING[s]) + (beatCapos[s] || 0);
+     const openMidi = (beatTuning[s] ?? STD_TUNING[s]) + (beatCapos[s] || 0);
      let rawPitch;
      if(fx.pitch != null){
       rawPitch = fx.pitch;
@@ -1280,16 +1299,44 @@ function encodeMidiBytes(project, tm){
      const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
      const vel = uClamp(Math.round(fx.force ?? c.v ?? 76), 1, 127);
      const writtenLen = fx.len || beatObj?.len || 480;
-     perString[s].push({
-      startGenmu: barTick + x,
-      lenGenmu: Math.max(60, writtenLen),
-      midiPitch,
-      vel,
-     });
+     const tremMarks = (fx.tremolo === 1 || fx.tremolo === 2 || fx.tremolo === 3) ? fx.tremolo : 0;
+     const subTicks = tremMarks === 1 ? 480 : tremMarks === 2 ? 240 : tremMarks === 3 ? 120 : 0;
+     if(tremMarks && writtenLen > subTicks + 15){
+      const cnt = uClamp(Math.floor((writtenLen + 15) / subTicks), 2, 64);
+      for(let k = 0; k < cnt; k++){
+       const startG = barTick + x + k * subTicks;
+       const lenG = k === cnt - 1 ? Math.max(60, writtenLen - k * subTicks) : subTicks;
+       const subVel = uClamp(Math.round(vel * (k % 3 === 0 ? 1 : k % 3 === 1 ? 0.87 : 0.92)), 1, 127);
+       perString[s].push({ startGenmu: startG, lenGenmu: lenG, midiPitch, vel: subVel });
+      }
+     }else{
+      perString[s].push({
+       startGenmu: barTick + x,
+       lenGenmu: Math.max(60, writtenLen),
+       midiPitch,
+       vel,
+      });
+     }
     }
    }
    barTick += b.len;
   }
+
+  const pbRangeSemis = maxPegDelta > 2 ? uClamp(Math.ceil(maxPegDelta), 2, 12) : 2;
+  if(pbRangeSemis > 2){
+   events.push(
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 101, 0] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 100, 0] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 6, pbRangeSemis] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 38, 0] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 101, 127] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 100, 127] }
+   );
+  }
+  const emitPB = (tick, semis) => {
+   const v14 = uClamp(Math.round(8192 + (semis / pbRangeSemis) * 8191), 0, 16383);
+   events.push({ tick, prio: 2, order: orderRef.n++, bytes: [0xE0 | ch, v14 & 0x7F, (v14 >> 7) & 0x7F] });
+  };
 
   for(let s = 0; s < 6; s++){
    const notes = perString[s];
@@ -1303,6 +1350,16 @@ function encodeMidiBytes(project, tm){
     const onTick = genmuToMidiTick(cur.startGenmu);
     const offTick = Math.max(onTick + 15, genmuToMidiTick(endGenmu));
     events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | ch, cur.midiPitch, cur.vel] });
+    for(const pr of pegRamps){
+     if(pr.s !== s || pr.endGenmu <= cur.startGenmu || pr.startGenmu >= endGenmu) continue;
+     const steps = 8;
+     for(let k = 0; k <= steps; k++){
+      const gTick = pr.startGenmu + ((pr.endGenmu - pr.startGenmu) * k) / steps;
+      if(gTick < cur.startGenmu || gTick > endGenmu) continue;
+      emitPB(genmuToMidiTick(gTick), (pr.delta * k) / steps);
+     }
+     emitPB(offTick, 0);
+    }
     events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | ch, cur.midiPitch, 0] });
    }
   }

@@ -146,6 +146,10 @@ function _importGuitarTrackData(score,g,staff,opts={}){
  const body=opts.inlineBody?bodyTracks(score):[]
  const companions=opts.inlineCompanions?companionTracks(score):[]
  const capo=staff.capo||0
+ const baseTuning=Array.isArray(staff.stringTuning?.tunings)&&staff.stringTuning.tunings.length===6
+  ?staff.stringTuning.tunings.slice()
+  :[...std]
+ const activeTuning=baseTuning.slice()
  let activeCapo=capo
  let held=Array(6),absolute=0,notes=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
  const bars=[]
@@ -259,7 +263,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     })
     const parsed=typeof parseGpBeatText==='function'
      ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
-     :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([23])/)?.[1]||0),rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
+     :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),tambora:/(?:^|\s)Tamb\.(?:$|\s)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([2345])/)?.[1]||0),tremoloMap:null,tuningChanges:[],rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
+    if(Array.isArray(parsed.tuningChanges)&&parsed.tuningChanges.length){
+     b.tuningChanges??=[]
+     for(const [ts,tMidi,tRamp] of parsed.tuningChanges){
+      b.tuningChanges=b.tuningChanges.filter(e=>!(e[0]===x&&e[1]===ts))
+      b.tuningChanges.push([x,ts,tMidi,tRamp||0])
+      activeTuning[ts]=tMidi
+     }
+     b.tuningChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
+    }
     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
      b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
@@ -311,6 +324,11 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       if(parsed.muteHigh)c.muteHigh=true
      }
      if(parsed.roll)c.roll=parsed.roll
+     else if(bt.rasgueado>0){
+      const r=bt.rasgueado
+      c.roll=r<=2?2:r<=13?3:r<=16?4:5
+     }
+     if(parsed.tambora)c.tambora=true
      if(parsed.catchBrush)c.catchBrush=true
      if(parsed.clearTop)c.clearTop=true
      if(parsed.rightTap)c.rightTap=true
@@ -324,14 +342,22 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(bt.brushType===3||bt.brushType===4)c.arpeggio=bt.brushType===3?'up':'down'
      if(bt.brushDuration>0&&mode!=='pick')c.brushTicks=bt.brushDuration
      else if(bt.brushType>=3)c.spread=.098
+     const tuneDelta=activeTuning[s]-baseTuning[s]
      const keepNodeFret=delta!==0&&(n.harmonicType===1||(n.harmonicType===4&&n.fret===0))
-     const dispFret=keepNodeFret?n.fret:n.fret+delta
+     const dispFret=keepNodeFret?n.fret:(n.fret+delta)
      c.f[s]=clamp(Math.round(dispFret),0,36)
      const fromGraceHp=!!(n.hammerPullOrigin?.beat?.graceType>0)
      const fromGraceSlide=!!(n.slideOrigin?.beat?.graceType>0)
      const realHpOrigin=fromGraceHp?null:n.hammerPullOrigin
      let fx=c.fx[s]={len:n.isLetRing?0:Math.max(1,effDur),dead:!!n.isDead,short:!!n.isStaccato,mute:!!n.isPalmMute,legato:!!realHpOrigin||!!n.isLeftHandTapped||!!(bt.tap&&!n.harmonicType),accent:n.isGhost?-20:n.accentuated===2?24:n.accentuated?12:0,vib:!!n.vibrato}
-     if(pg?.byString?.has(s))fx.grace={...pg.byString.get(s)}
+     if(parsed.tremoloMap){
+      if(parsed.tremoloMap[s]>=1&&!n.isDead)fx.tremolo=clamp(parsed.tremoloMap[s],1,3)
+     }else if(bt.tremoloPicking?.marks>=1&&!n.isDead){
+      fx.tremolo=clamp(bt.tremoloPicking.marks,1,3)
+     }
+     if(pg?.byString?.has(s)){
+      fx.grace={...pg.byString.get(s)}
+     }
      if(keepNodeFret)fx.capoShift=delta
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
      if(c.clearTop&&s===5)fx.travelMs=226
@@ -371,13 +397,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }else if(n.slideTarget&&n.slideTarget.fret!==n.fret){fx.slide=n.slideTarget.fret-n.fret;fx.slideLegato=isLegatoSlide(n)}
      if(fx.slide&&fx.slideLegato&&parsed.pickupSlide)fx.motion='pickup'
      if(n.harmonicType){
-      fx.pitch=n.realValue
+      fx.pitch=n.realValue+tuneDelta
       if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
       if(n.harmonicType===4&&n.fret>0){
        fx.harmonicType=2
        if(n.harmonicValue>0&&n.harmonicValue!==12)fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
       }else{
        fx.harmonicType=n.harmonicType
+       if(n.harmonicType===2&&n.harmonicValue>0&&n.harmonicValue!==12){
+        fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+       }
       }
       // Some GP5 node labels are outside the reader's mapping. Keep the raw
       // fret visible and surface ambiguous metadata rather than guessing AH.

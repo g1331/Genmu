@@ -240,13 +240,13 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
  // immediately following chords with zero "dubbed second guitar" seam.
  if(c.roll&&!fx.tapH)return null
  const openMidi=p.tuning[s]+p.capo+(fx.capoShift||0)
- const isOctave=octaveHarmonic(fx,openMidi,f)
+ const isOctave=typeof stoppedHarmonic==='function'?stoppedHarmonic(fx,openMidi,f):octaveHarmonic(fx,openMidi,f)
  const natural=!fx.tapH&&!c.roll&&!fx.am&&(!fx.harmonicType||fx.harmonicType===1)
  const partial=Math.round(2**((fx.pitch-openMidi)/12))
  const isNaturalPitch=partial>=2&&partial<=8&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.28
  if(!isOctave&&!isNaturalPitch)return null
 
- let srcPartial=2
+ let srcS=s,srcPartial=2
  if(isOctave||fx.tapH){
   // Pick the same-string real harmonic partial (P2, P3, or P4) closest in pitch
   // so transposition stays tiny (<= +-3.5 semitones across the entire neck).
@@ -255,13 +255,26 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
    const err=Math.abs(fx.pitch-(std[s]+12*Math.log2(k)))
    if(err<bestErr){bestErr=err;srcPartial=k}
   }
+  // Multi-node harp harmonics (+5/+9/+7 high up the neck) can exceed std[s]+24 by >3.5 st;
+  // pick the closest-pitch real harmonic take on a nearby string to avoid extreme pitch stretching.
+  if(bestErr>3.5){
+   let bestScore=Infinity
+   for(let cs=0;cs<6;cs++){
+    for(const k of [2,3,4]){
+     if(!bank['rh_'+cs+'_'+k+'_2'])continue
+     const err=Math.abs(fx.pitch-(std[cs]+12*Math.log2(k)))
+     const score=err+Math.abs(cs-s)*.15
+     if(score<bestScore){bestScore=score;srcS=cs;srcPartial=k}
+    }
+   }
+  }
  }else{
   srcPartial=partial<=2?2:partial===3?3:4
  }
 
  const kind=isOctave?(fx.tapH?'tapAH':'ah'):natural?'nh':fx.tapH?'tapH':(c.roll?'roll':'nh')
  const isSingleBell=(kind==='nh'||kind==='ah')
- const prefix='rh_'+s+'_'+srcPartial+'_'
+ const prefix='rh_'+srcS+'_'+srcPartial+'_'
  let l
  if(isSingleBell){
   // Velvety bell-first layer selection for NH/AH: keep soft & lyrical harp harmonics on pure,
@@ -280,7 +293,7 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
  const id=prefix+l,rec=bank[id]
  if(!rec)return null
 
- const srcMidi=std[s]+12*Math.log2(srcPartial)
+ const srcMidi=std[srcS]+12*Math.log2(srcPartial)
  const detune=100*(fx.pitch-srcMidi)-rec[3]+human*1.45*Math.sin(13*t+s)
  const cal=WOOD228_HARM_CAL[id]
  const rms=isSingleBell&&cal?Math.max(.028,cal[1]):Math.max(.030,rec[2])
@@ -443,6 +456,32 @@ function wood228RightTapVoice(ctx,v,env,e,start,dur){
  }
  v.connect(head)
  env.gain.setValueAtTime(e.gain,start+dur)
+}
+
+// Tambora bridge-strike voice: warm, fundamental-heavy, fast-decaying percussive chord resonance
+// struck with the right-hand thumb/palm near the saddle (no bright fingernail attack).
+function wood228TamboraVoice(ctx,v,env,e,start,dur){
+ const s=e.s,vel=clamp((e.velocity||84)/92,.55,1.3)
+ const baseDetune=e.path?0:e.detune
+ v.detune.setValueAtTime(baseDetune+6.0*vel,start)
+ v.detune.setTargetAtTime(baseDetune,start+.002,.022)
+ const f0=440*2**(((e.midiOpen??std[s])+(e.f||0)-69)/12)
+ let head=env
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ const lp=add('lowpass',s>=4?2100:2550,.62,null)
+ lp.frequency.setValueAtTime(s>=4?2100:2550,start)
+ lp.frequency.setTargetAtTime(s>=4?980:1240,start+.006,.042)
+ add('peaking',clamp(f0,82,360),1.15,3.4)
+ add('peaking',165,1.1,2.0)
+ add('highshelf',3200,.7,-5.5)
+ v.connect(head)
+ const hold=Math.min(.014,dur*.15)
+ env.gain.setValueAtTime(e.gain,start+hold)
+ env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.075),start+dur)
 }
 
 // Clean audited native string take selector (same-guitar `bass.json` on S6, non-quarantined
@@ -615,7 +654,7 @@ function wood228PolishStrokes(events,p){
     g.deadStr.push(e)
     if(e.fx.up)g.isUp=true
     if(e.fx.ghostBrush!=null)g.ghost=Math.min(g.ghost,e.fx.ghostBrush)
-   }else if(e.sweep&&!e.mute&&!e.fx.am&&!e.fx.wood228Harm){
+   }else if(e.sweep&&!e.mute&&!e.fx.am&&!e.fx.tambora&&!e.fx.wood228Harm){
     g.normSweep++
     g.normStr.push(e)
     if(e.fx.up)g.isUp=true

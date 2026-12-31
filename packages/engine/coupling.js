@@ -13,6 +13,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  let brush=0,brushLow=0,palm=0,nail=0,buzz=0,knock=0,fretNoise=0,lp=0,air=0,randomUnit=random(844)
  const baseCapo=typeof baseCaposOf==='function'?baseCaposOf(p):(Array.isArray(p.capos)&&p.capos.length===6?[...p.capos]:Array(6).fill(p.capo||0))
  const curCapo=[...baseCapo]
+ const curTuning=typeof baseTuningOf==='function'?baseTuningOf(p):[...(p.tuning||std)]
  const capoSchedule=[]
  if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)&&typeof effectiveCapoAt==='function'){
   let prev=baseCapo
@@ -42,7 +43,43 @@ function resonanceTrack(p,events,from,end,probe,tm){
    }
   }
  }
- const openMidi=Array.from({length:6},(_,s)=>p.tuning[s]+curCapo[s])
+ const tuningSchedule=[]
+ if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)){
+  const trackState=[...curTuning]
+  for(let bi=0;bi<Math.min(p.bars.length,tm.bars.length);bi++){
+   const b=p.bars[bi],bt=tm.bars[bi]
+   if(!Array.isArray(b?.tuningChanges)||!b.tuningChanges.length)continue
+   const sorted=b.tuningChanges.slice().sort((a,z)=>(a[0]-z[0])||(a[1]-z[1]))
+   for(const entry of sorted){
+    if(!Array.isArray(entry)||entry.length<3)continue
+    const tx=Math.max(0,Math.round(Number(entry[0])||0))
+    const s=Math.round(Number(entry[1]))
+    const toMidi=clamp(Math.round(Number(entry[2])),15,95)
+    const rampTicks=clamp(Math.round(Number(entry[3])||0),0,15360)
+    if(s<0||s>5)continue
+    const fromMidi=trackState[s]
+    const startSec=tm.at(bt.tick+tx)
+    const endSec=rampTicks>0?tm.at(bt.tick+tx+rampTicks):startSec
+    trackState[s]=toMidi
+    if(endSec<=from+.00001){
+     curTuning[s]=toMidi
+     continue
+    }
+    if(rampTicks<=0||endSec<=startSec+.002){
+     if(startSec<end)tuningSchedule.push({at:Math.max(0,Math.round((startSec-from)*sr)),peg:{s,midi:toMidi,smooth:false}})
+    }else{
+     const spanSec=endSec-startSec
+     const steps=clamp(Math.ceil(spanSec/.025),2,64)
+     for(let k=1;k<=steps;k++){
+      const u=k/steps,tSec=startSec+spanSec*u
+      if(tSec<from||tSec>=end)continue
+      tuningSchedule.push({at:Math.max(0,Math.round((tSec-from)*sr)),peg:{s,midi:fromMidi+(toMidi-fromMidi)*u,smooth:true}})
+     }
+    }
+   }
+  }
+ }
+ const openMidi=Array.from({length:6},(_,s)=>curTuning[s]+curCapo[s])
  function set(k,hz,d){
   let a=2*Math.PI*Math.min(7350,hz)/sr;cs[k]=Math.cos(a);sn[k]=Math.sin(a);decay[k]=Math.exp(-d/sr)
  }
@@ -75,7 +112,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  // The close microphone already captures the string. Preserve bridge transfer
  // while reducing the second copy of the direct modes and nail attack.
  let micFirst=false
- const timeline=[...capoSchedule],rubbing=[],rubGain=(p.rub??43)/43
+ const timeline=[...capoSchedule,...tuningSchedule],rubbing=[],rubGain=(p.rub??43)/43
  // Approximate travelling fingertip on the winding. Spacing in mm per wrap.
  function scrape(e,to,until,dt,pressure){
   if(!rubGain||dt<=0||e.f===to)return
@@ -108,7 +145,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
    for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:evOpen+e.f+step.offset})
   }
  }
- timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||Number(!!a.e)-Number(!!b.e))
+ timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||(b.peg?1:0)-(a.peg?1:0)||Number(!!a.e)-Number(!!b.e))
  // Wound strings struck across the windings. Resolve the short steel
  // partials separately from the four longer bridge modes. A new touch or
  // position change interrupts the same string's motion.
@@ -152,13 +189,24 @@ function resonanceTrack(p,events,from,end,probe,tm){
     let entry=timeline[index++]
     if(entry.capo){
      for(let s=0;s<6;s++){
-      const nextOpen=p.tuning[s]+entry.capo[s]
+      const nextOpen=curTuning[s]+entry.capo[s]
       if(openMidi[s]!==nextOpen){
        curCapo[s]=entry.capo[s]
        openMidi[s]=nextOpen
        for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.12;q[i]*=.12}
        tune(s,openMidi[s])
       }
+     }
+     continue
+    }
+    if(entry.peg){
+     const {s,midi,smooth}=entry.peg
+     const prevOpen=openMidi[s]
+     curTuning[s]=midi
+     openMidi[s]=curTuning[s]+curCapo[s]
+     if(Math.abs(openMidi[s]-prevOpen)>.0001){
+      if(!smooth)for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.35;q[i]*=.35}
+      tune(s,openMidi[s])
      }
      continue
     }

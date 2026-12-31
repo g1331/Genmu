@@ -305,6 +305,7 @@
     const spiderBars = new Set();
     let hasTrackSpider = false;
     const midCapoBars = new Set();
+    const midTuningBars = new Set();
     const bodyHitBars = new Set();
     let bodyHitCount = 0;
     let hasPercTrack = false;
@@ -354,6 +355,9 @@
             prevC = nextC;
           }
         }
+        if (Array.isArray(b.tuningChanges) && b.tuningChanges.length) {
+          midTuningBars.add(i + 1);
+        }
         if (tr.withBody && Array.isArray(b.hits) && b.hits.length) {
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
@@ -363,6 +367,7 @@
           const c = b.cols[x];
           if (!c) continue;
           if (c.am) { fxBars.add(i + 1); fxKindsZh.add('AM 指甲击弦'); fxKindsEn.add('AM Nail Attack'); }
+          if (c.tambora) { fxBars.add(i + 1); fxKindsZh.add('琴桥击弦 (Tamb.)'); fxKindsEn.add('Tambora'); }
           if (c.thumb) { fxBars.add(i + 1); fxKindsZh.add('TA 拇指击弦'); fxKindsEn.add('Thumb Attack (TA)'); }
           if (c.boardSlap) { fxBars.add(i + 1); fxKindsZh.add('指板拍'); fxKindsEn.add('Fretboard Slap'); }
           if (c.returnStyle === 'light') { fxBars.add(i + 1); fxKindsZh.add('轻闷扫'); fxKindsEn.add('Light Muted Brush'); }
@@ -430,6 +435,19 @@
         titleEn: 'Mid-Song Capo Changes Flattened',
         detailZh: `Guitar Pro 单轨无法在曲中途移动变调夹（${formatBarPreview(barsArr, false)}）。导出时保留换夹文本标记，并将换夹后音符折算为相对轨头变调夹的品位以维持正确音高。`,
         detailEn: `Guitar Pro cannot move a capo mid-track (${formatBarPreview(barsArr, true)}). Text markers are preserved and frets after the change are offset relative to the track-header capo to keep accurate pitch.`
+      });
+    }
+
+    if (midTuningBars.size > 0) {
+      const barsArr = uniqueSortedBars(midTuningBars);
+      items.push({
+        code: 'MID_SONG_TUNING',
+        severity: 'warn',
+        bars: barsArr,
+        titleZh: '曲中动态拧弦以文本标记保留',
+        titleEn: 'Mid-Song Peg Detuning Preserved as Markers',
+        detailZh: `Guitar Pro 单轨不支持曲中动态变调拧弦（${formatBarPreview(barsArr, false)}）。导出时保留实际指板品位与拧弦文本标记，在 Guitar Pro 中按轨头调弦发声，回读至弦木可完整还原动态拧弦。`,
+        detailEn: `Guitar Pro does not natively support mid-track peg detuning (${formatBarPreview(barsArr, true)}). Actual TAB frets and peg-detune markers are preserved; Guitar Pro plays using track-header tuning, while re-importing into Genmu restores dynamic peg detuning losslessly.`
       });
     }
 
@@ -634,7 +652,16 @@
     return expected != null && Math.abs(semiDelta - expected) < 0.6;
   }
 
+  const NODE_OFFSET_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28, 3: 31 };
   function harmonicOffsetForPitch(pitchMidi, baseMidi, touchFret, baseFret) {
+    if (Number.isFinite(touchFret) && Number.isFinite(baseFret) && touchFret > baseFret) {
+      const off = Math.round(touchFret - baseFret);
+      if (NODE_OFFSET_SEMI[off] != null) {
+        if (!Number.isFinite(pitchMidi) || !Number.isFinite(baseMidi) || Math.abs((pitchMidi - baseMidi) - NODE_OFFSET_SEMI[off]) <= 1.0) {
+          return off;
+        }
+      }
+    }
     if (Number.isFinite(pitchMidi) && Number.isFinite(baseMidi)) {
       const semi = Math.round(pitchMidi - baseMidi);
       if (semi === 12) return 12;
@@ -657,6 +684,7 @@
       includeRhythm = true,
       includeHits = false,
       includeCapoChanges = false,
+      includeTuningChanges = false,
       includeAnnotations = false
     } = opts;
     const ticks = new Set([0]);
@@ -672,6 +700,9 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
+    if (includeTuningChanges && Array.isArray(b.tuningChanges)) {
+      for (const [tx] of b.tuningChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
+    }
     if (includeAnnotations) {
       for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
     }
@@ -680,10 +711,17 @@
     for (let j = 0; j < sorted.length; j++) {
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
-      const r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
+        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+        if (enc) {
+          r = { x, len: Math.min(next - x, (enc.x + enc.len) - x), tie: true };
+        }
+      }
       const len = Math.max(15, Math.min(next - x, r?.len || (next - x)));
       const hitsAt = (b.hits || []).filter(h => h[0] === x);
-      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: includeCols ? (b.cols?.[x] || null) : null, hits: hitsAt });
+      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: colAt, hits: hitsAt });
     }
     return out;
   }
@@ -712,7 +750,10 @@
         capoLabel: capoLabel || '',
         col: c || null,
         hasPickupSlide,
-        singleString: !!extra.singleString
+        singleString: !!extra.singleString,
+        tremoloMap: extra.tremoloMap || null,
+        tuningChanges: extra.tuningChanges || null,
+        prevTuning: extra.prevTuning || null
       });
     }
     const labels = [];
@@ -1064,7 +1105,8 @@
           includeCols: true,
           includeRhythm: true,
           includeHits: false,
-          includeCapoChanges: true
+          includeCapoChanges: true,
+          includeTuningChanges: true
         });
         if (!timeline.length) {
           const rest = new m.Beat();
@@ -1109,7 +1151,34 @@
               ? c.f.map((f, s) => (f != null ? s : -1)).filter(s => s >= 0)
               : [];
 
-            const textStr = makeBeatText(b, x, c, capoAnno, { singleString: activeStrings.length === 1 });
+            const curTuning = typeof effectiveTuningAt === 'function'
+              ? effectiveTuningAt(trSrc, i, x, { settled: true })
+              : rawTuning;
+            const prevTuningAtTick = typeof effectiveTuningAt === 'function'
+              ? effectiveTuningAt(trSrc, i, Math.max(0, x - 1), { settled: x > 0 })
+              : rawTuning;
+            const tuningChangesAtBeat = Array.isArray(b.tuningChanges)
+              ? b.tuningChanges.filter(e => Math.round(e[0]) === x)
+              : [];
+
+            const nonDeadStrings = activeStrings.filter(s => !c?.fx?.[s]?.dead);
+            const tremVals = nonDeadStrings.map(s => c?.fx?.[s]?.tremolo || 0);
+            const maxTrem = tremVals.length ? Math.max(...tremVals) : 0;
+            const uniformTrem = maxTrem > 0 && tremVals.every(v => v === maxTrem);
+            let tremoloMap = null;
+            if (maxTrem > 0 && !uniformTrem) {
+              tremoloMap = {};
+              for (const s of nonDeadStrings) {
+                if (c?.fx?.[s]?.tremolo >= 1) tremoloMap[s] = c.fx[s].tremolo;
+              }
+            }
+
+            const textStr = makeBeatText(b, x, c, capoAnno, {
+              singleString: activeStrings.length === 1,
+              tremoloMap,
+              tuningChanges: tuningChangesAtBeat,
+              prevTuning: prevTuningAtTick
+            });
             if (textStr) bt.text = textStr;
 
             if (activeStrings.length) {
@@ -1146,6 +1215,17 @@
               }
 
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
+              if (c.roll >= 2 && c.roll <= 5 && m.Rasgueado) {
+                bt.rasgueado = c.roll === 2 ? m.Rasgueado.Mi
+                  : c.roll === 3 ? m.Rasgueado.AmiTriplet
+                  : c.roll === 4 ? m.Rasgueado.Eami
+                  : m.Rasgueado.Eamii;
+              }
+              if (maxTrem >= 1 && m.TremoloPickingEffect) {
+                const tp = new m.TremoloPickingEffect();
+                tp.marks = uClamp(maxTrem, 1, 3);
+                bt.tremoloPicking = tp;
+              }
               const pitchedStrings = activeStrings.filter(s => !c.fx?.[s]?.dead);
               const arpDir = pitchedStrings.length > 1 && (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
               const brushMode = !c.arpeggio && (c.mode === 'down' || c.mode === 'up') ? c.mode : null;
@@ -1179,13 +1259,13 @@
               for (const s of activeStrings) {
                 const rawFret = c.f[s];
                 const fx = c.fx?.[s] || {};
-                const openMidiAtBeat = rawTuning[s] + curCapos[s];
+                const openMidiAtBeat = curTuning[s] + curCapos[s];
                 const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
                 const isFrettedTapAH = isTapHarm && (
                   fx.harmonicType === 2 ||
                   (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret))
                 );
-                // Offset fret by mid-song capo delta relative to track header capo so pitch stays accurate
+                // Offset fret by mid-song capo delta relative to track header; preserve physical TAB frets across mid-song peg detuning
                 const capoDelta = curCapos[s] - headerCapos[s];
                 const keepNode = capoDelta !== 0 && (fx.harmonicType === 1 || (isTapHarm && !isFrettedTapAH));
                 const exportFret = keepNode ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
@@ -1249,20 +1329,20 @@
 
                 bt.addNote(note);
                 prevNoteByString[s] = note;
-                const noteLen = fx.len != null ? fx.len : len;
+                const fullWrittenLen = fx.len != null ? fx.len : (r?.len || len);
                 const tieInfo = {
                   s,
                   fret: note.fret,
-                  endAbsTick: noteLen > 0 ? absTick + noteLen : Infinity
+                  endAbsTick: fullWrittenLen > 0 ? absTick + fullWrittenLen : Infinity
                 };
                 heldByString[s] = tieInfo;
                 curBeatTies.push(tieInfo);
               }
               lastBeatTies = curBeatTies;
-            } else if (r?.tie) {
-              // Native GP tie continuation (intra-bar or cross-bar)
+            } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {
+              // Native GP tie continuation (intra-bar, cross-bar, or mid-beat peg/capo marker split)
               const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
-              const tieTargets = finiteHeld.length ? finiteHeld : lastBeatTies;
+              const tieTargets = finiteHeld.length ? finiteHeld : (r?.tie ? lastBeatTies : []);
               for (const h of tieTargets) {
                 const note = new m.Note();
                 note.string = 6 - h.s;

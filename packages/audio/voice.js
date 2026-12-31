@@ -20,6 +20,8 @@ function voice(ctx,b,e,buf,zero){
  v.buffer=buf;v.detune.setValueAtTime(baseDetune,start)
  if(e.path)moving=true
  const activeTailBends=Array.isArray(e.tailBends)?e.tailBends.filter(tb=>tb?.points?.length):[]
+ const hasHarmSlides=!!(!e.path&&Array.isArray(e.harmSlides)&&e.harmSlides.length)
+ const hasPegDetune=!!(Array.isArray(e.pegDetune)&&e.pegDetune.length)
  const hasBend=!!(fx.bend?.length||activeTailBends.length)
  if(fx.bend?.length){
   const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
@@ -51,8 +53,41 @@ function voice(ctx,b,e,buf,zero){
    }
   }
  }
+ let harmSlideNode=null
+ if(hasHarmSlides&&typeof ctx?.createConstantSource==='function'){
+  harmSlideNode=ctx.createConstantSource()
+  harmSlideNode.offset.setValueAtTime(0,start)
+  for(const seg of e.harmSlides){
+   const bOff=Math.max(0,Number(seg.begin)||0),eOff=Math.max(bOff+.002,Number(seg.at)||bOff+.01)
+   const fromC=(Number(seg.fromSemis)||0)*100,stepS=Number(seg.step)||0
+   harmSlideNode.offset.setValueAtTime(fromC,start+bOff)
+   const steps=16
+   for(let j=1;j<=steps;j++){
+    const u=j/steps
+    const trv=typeof travel==='function'?travel(u,seg.style||'auto'):u
+    const semis=-12*Math.log2(1+(2**(-stepS/12)-1)*trv)
+    harmSlideNode.offset.linearRampToValueAtTime(fromC+semis*100,start+bOff+(eOff-bOff)*u)
+   }
+  }
+  harmSlideNode.connect(v.detune)
+  harmSlideNode.start(start)
+ }
+ let pegNode=null
+ if(hasPegDetune&&typeof ctx?.createConstantSource==='function'){
+  pegNode=ctx.createConstantSource()
+  const p0=e.pegDetune[0]
+  const p0Off=Math.max(0,Number(p0[0])||0),p0C=Number(p0[1])||0
+  pegNode.offset.setValueAtTime(p0Off>0?0:p0C,start)
+  if(p0Off>0)pegNode.offset.setValueAtTime(p0C,start+p0Off)
+  for(let i=1;i<e.pegDetune.length;i++){
+   const off=Math.max(0,Number(e.pegDetune[i][0])||0),c=Number(e.pegDetune[i][1])||0
+   pegNode.offset.linearRampToValueAtTime(c,start+off)
+  }
+  pegNode.connect(v.detune)
+  pegNode.start(start)
+ }
  let vibNode=null
- if(fx.vib||fx.wideVib||fx.neckVib||e.tailVib||e.tailWideVib||e.neckTail)vibNode=fingerVibrato(e,v,env,start,dur,ctx,hasBend)
+ if(fx.vib||fx.wideVib||fx.neckVib||e.tailVib||e.tailWideVib||e.neckTail)vibNode=fingerVibrato(e,v,env,start,dur,ctx,hasBend||hasHarmSlides||hasPegDetune)
  let sustainDb=0,sustainAt=0
  if(fx.voiced){
   const rate=2**(e.detune/1200)
@@ -115,7 +150,8 @@ function voice(ctx,b,e,buf,zero){
  }
  if(b.isWood228&&fx.wood228Dead)onset=.0012
  if(b.isWood228&&fx.wood228TapBody)onset=fx.tapBodyKind==='tapAH'?.0022:.0014
- if(fx.pulseBass&&!moving&&!fx.bend&&!fx.vib&&!fx.neckVib){
+ if(fx.tambora)onset=.0024
+ if(fx.pulseBass&&!moving&&!fx.bend&&!fx.vib&&!fx.neckVib&&!hasPegDetune){
   const attack=Math.min(6,.9+Math.max(0,e.velocity-48)*.095)
   v.detune.setValueAtTime(e.detune+attack,start)
   v.detune.setTargetAtTime(e.detune,start+.005,.035)
@@ -199,6 +235,8 @@ function voice(ctx,b,e,buf,zero){
   wood228TapStringVoice(ctx,v,env,e,start,dur)
  }else if(b.isWood228&&fx.wood228RightTap){
   wood228RightTapVoice(ctx,v,env,e,start,dur)
+ }else if(fx.tambora&&typeof wood228TamboraVoice==='function'){
+  wood228TamboraVoice(ctx,v,env,e,start,dur)
  }else if(b.isWood228&&fx.wood228SlapCrack){
   const hp=ctx.createBiquadFilter(),pk=ctx.createBiquadFilter()
   hp.type='highpass';hp.frequency.value=620;hp.Q.value=.64
@@ -401,5 +439,7 @@ function voice(ctx,b,e,buf,zero){
  attachFretContact(ctx,env,target,e,buf,start,offset)
  v.start(start,offset);v.stop(start+dur+release)
  if(vibNode)vibNode.stop(start+dur+release)
- return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04);if(vibNode)try{vibNode.stop(now+.04)}catch{}}
+ if(harmSlideNode)harmSlideNode.stop(start+dur+release)
+ if(pegNode)pegNode.stop(start+dur+release)
+ return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04);if(vibNode)try{vibNode.stop(now+.04)}catch{}if(harmSlideNode)try{harmSlideNode.stop(now+.04)}catch{}if(pegNode)try{pegNode.stop(now+.04)}catch{}}
 }

@@ -120,7 +120,116 @@ function formatCapoLabel(capos,opts={}){
  }
  return groups.map(([f,strs])=>`C${f}(${fmtRanges(strs)})`).join(' + ')
 }
-const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][n%12],pad=n=>String(n).padStart(2,'0')
+const HARMONIC_NODE_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
+const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
+function stoppedHarmonic(fx,openMidi,f){
+ if(!fx||f==null||fx.pitch==null)return false
+ if(fx.harmonicType===2)return true
+ if(fx.tapH&&f>0&&fx.harmonicType!==1){
+  const delta=Math.round(fx.pitch-(openMidi+f))
+  return VALID_STOPPED_HARM_DELTAS.has(delta)
+ }
+ return false
+}
+function baseTuningOf(source){
+ if(Array.isArray(source?.tuning)&&source.tuning.length===6){
+  return source.tuning.map((v,i)=>Number.isFinite(+v)?clamp(Math.round(+v),15,95):std[i])
+ }
+ return [...std]
+}
+function _evalTuningStateAt(source,barIdx=0,tick=null,opts={}){
+ const cur=baseTuningOf(source)
+ const bars=source?.bars||[]
+ const end=Math.min(Number.isFinite(barIdx)?Math.max(0,Math.floor(barIdx)):0,Math.max(0,bars.length-1))
+ const settled=!!opts.settled
+ const activeRamps=Array(6).fill(null)
+ let absTick=0
+ let targetBarStart=0
+ for(let k=0;k<=end&&k<bars.length;k++){
+  const b=bars[k]
+  const bLen=b?.len>0?b.len:3840
+  if(k===end)targetBarStart=absTick
+  absTick+=bLen
+ }
+ const queryAbs=targetBarStart+(tick!=null&&Number.isFinite(tick)?tick:0)
+ let barStart=0
+ for(let k=0;k<=end&&k<bars.length;k++){
+  const b=bars[k]
+  const bLen=b?.len>0?b.len:3840
+  if(Array.isArray(b?.tuningChanges)&&b.tuningChanges.length){
+   const sorted=b.tuningChanges.slice().sort((a,z)=>(a[0]-z[0])||(a[1]-z[1]))
+   for(const entry of sorted){
+    if(!Array.isArray(entry)||entry.length<3)continue
+    const tx=Math.round(Number(entry[0])||0)
+    const s=Math.round(Number(entry[1]))
+    const targetMidi=clamp(Math.round(Number(entry[2])),15,95)
+    const rampTicks=clamp(Math.round(Number(entry[3])||0),0,15360)
+    if(s<0||s>5||!Number.isFinite(targetMidi))continue
+    const startAbs=barStart+tx
+    if(startAbs>queryAbs)continue
+    let fromMidi=cur[s]
+    const prevRamp=activeRamps[s]
+    if(prevRamp){
+     if(startAbs>=prevRamp.endAbs)fromMidi=prevRamp.toMidi
+     else if(startAbs>prevRamp.startAbs&&prevRamp.endAbs>prevRamp.startAbs){
+      fromMidi=prevRamp.fromMidi+(prevRamp.toMidi-prevRamp.fromMidi)*((startAbs-prevRamp.startAbs)/(prevRamp.endAbs-prevRamp.startAbs))
+     }else fromMidi=prevRamp.fromMidi
+    }
+    if(rampTicks<=0||settled){
+     cur[s]=targetMidi
+     activeRamps[s]=null
+    }else{
+     const endAbs=startAbs+rampTicks
+     if(queryAbs>=endAbs){
+      cur[s]=targetMidi
+      activeRamps[s]=null
+     }else{
+      cur[s]=fromMidi
+      activeRamps[s]={fromMidi,toMidi:targetMidi,startAbs,endAbs}
+     }
+    }
+   }
+  }
+  barStart+=bLen
+ }
+ const exact=cur.map((v,s)=>{
+  const r=activeRamps[s]
+  if(!r)return v
+  if(queryAbs<=r.startAbs)return r.fromMidi
+  if(queryAbs>=r.endAbs)return r.toMidi
+  return r.fromMidi+(r.toMidi-r.fromMidi)*((queryAbs-r.startAbs)/(r.endAbs-r.startAbs))
+ })
+ return {exact,activeRamps,queryAbs}
+}
+function effectiveTuningAt(source,barIdx=0,tick=null,opts={}){
+ const st=_evalTuningStateAt(source,barIdx,tick,opts)
+ return opts.exact?st.exact:st.exact.map(v=>Math.round(v))
+}
+function formatTuningChangeLabel(entry,prevMidi=null,opts={}){
+ if(!Array.isArray(entry)||entry.length<3)return ''
+ const s=clamp(Math.round(Number(entry[1])||0),0,5)
+ const targetMidi=clamp(Math.round(Number(entry[2])||std[s]),15,95)
+ const rampTicks=Math.max(0,Math.round(Number(entry[3])||0))
+ const strSym=['①','②','③','④','⑤','⑥'][s]
+ const noteName=pitch(((targetMidi%12)+12)%12)+(Math.floor(targetMidi/12)-1)
+ const arrow=rampTicks>0?(prevMidi!=null&&targetMidi>prevMidi?'↗':prevMidi!=null&&targetMidi<prevMidi?'↘':'↝'):'→'
+ return strSym+arrow+noteName
+}
+if(typeof window!=='undefined'){
+ window.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
+ window.stoppedHarmonic=stoppedHarmonic
+ window.baseTuningOf=baseTuningOf
+ window.effectiveTuningAt=effectiveTuningAt
+ window.formatTuningChangeLabel=formatTuningChangeLabel
+}
+if(typeof globalThis!=='undefined'){
+ globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
+ globalThis.stoppedHarmonic=stoppedHarmonic
+ globalThis.baseTuningOf=baseTuningOf
+ globalThis.effectiveTuningAt=effectiveTuningAt
+ globalThis.formatTuningChangeLabel=formatTuningChangeLabel
+}
+const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}
 const shape=name=>[...shapes[name]].reverse().map(v=>v==='x'?null:+v)
 function tuningLabel(t){
@@ -217,6 +326,10 @@ function _syncMasterBarMeta(src,dst){
   if(dst.capoChanges){
    dst.capoChanges=dst.capoChanges.filter(([t])=>t<dst.len)
    if(!dst.capoChanges.length)delete dst.capoChanges
+  }
+  if(dst.tuningChanges){
+   dst.tuningChanges=dst.tuningChanges.filter(([t])=>t<dst.len)
+   if(!dst.tuningChanges.length)delete dst.tuningChanges
   }
  }
  return dst
@@ -418,6 +531,7 @@ function clearTrackBarContent(b){
  delete b.stops
  delete b.annotations
  delete b.capoChanges
+ delete b.tuningChanges
  return b
 }
 function replaceTrackBarContent(dst,src){
@@ -432,6 +546,7 @@ function replaceTrackBarContent(dst,src){
  if(Array.isArray(c.stops)&&c.stops.length)dst.stops=c.stops
  if(c.annotations&&typeof c.annotations==='object'&&Object.keys(c.annotations).length)dst.annotations=c.annotations
  if(Array.isArray(c.capoChanges)&&c.capoChanges.length)dst.capoChanges=c.capoChanges
+ if(Array.isArray(c.tuningChanges)&&c.tuningChanges.length)dst.tuningChanges=c.tuningChanges
  if(dst.len>0){
   for(const x of Object.keys(dst.cols))if(+x>=dst.len)delete dst.cols[x]
   if(dst.annotations){
@@ -453,6 +568,10 @@ function replaceTrackBarContent(dst,src){
   if(dst.capoChanges){
    dst.capoChanges=dst.capoChanges.filter(([t])=>t<dst.len)
    if(!dst.capoChanges.length)delete dst.capoChanges
+  }
+  if(dst.tuningChanges){
+   dst.tuningChanges=dst.tuningChanges.filter(([t])=>t<dst.len)
+   if(!dst.tuningChanges.length)delete dst.tuningChanges
   }
  }
  return dst
@@ -532,7 +651,19 @@ function sliceProject(p,lo,hi){
   const inheritedCapo=effectiveCapoAt(tr,a,0)
   if(isUniformCapo(inheritedCapo)){tr.capo=inheritedCapo[0];delete tr.capos}
   else{tr.capo=0;tr.capos=inheritedCapo}
+  const tuneState=_evalTuningStateAt(tr,a,0,{})
+  tr.tuning=tuneState.exact.map(v=>Math.round(v))
   tr.bars=tr.bars.slice(a,z)
+  for(let s=0;s<6;s++){
+   const r=tuneState.activeRamps[s]
+   if(r&&r.startAbs<tuneState.queryAbs&&r.endAbs>tuneState.queryAbs){
+    const hasOverride=Array.isArray(tr.bars[0].tuningChanges)&&tr.bars[0].tuningChanges.some(e=>e[0]===0&&e[1]===s)
+    if(!hasOverride){
+     tr.bars[0].tuningChanges=[...(tr.bars[0].tuningChanges||[]),[0,s,r.toMidi,Math.max(1,Math.round(r.endAbs-tuneState.queryAbs))]]
+     tr.bars[0].tuningChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
+    }
+   }
+  }
   if(!tr.bars[0].tempo.some(([x])=>x===0))tr.bars[0].tempo.unshift([0,inherited])
  }
  return _mirrorTrackToTop(copy,copy.tracks[copy.activeTrack])

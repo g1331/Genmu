@@ -58,9 +58,10 @@ function unlinkCell(s){
 }
 function refreshTouch(){
  let n=stringNote(pos.i,pos.x,pos.s),ctrl=$('touch'),r=nearby(n,1),kind=linkType(n,r)
- let usable=n&&!n.fx.dead&&n.fx.pitch==null&&n.c.mode!=='mute'
+ const isStoppedH=q=>!!(q&&q.fx.pitch!=null&&(q.fx.harmonicType===2||(q.fx.tapH&&q.f>0)))
+ let usable=n&&!n.fx.dead&&(n.fx.pitch==null||isStoppedH(n))&&n.c.mode!=='mute'
  let gap=r&&r.t-n.t
- let pair=usable&&r&&!r.fx.dead&&r.fx.pitch==null&&r.c.mode!=='mute'&&r.f!==n.f&&gap<=3840*2&&r.fx.link!=='tap'
+ let pair=usable&&r&&!r.fx.dead&&(r.fx.pitch==null||(isStoppedH(n)&&isStoppedH(r)))&&r.c.mode!=='mute'&&r.f!==n.f&&gap<=3840*2&&r.fx.link!=='tap'
  showSlides(n)
  ctrl.disabled=!usable&&!kind
  for(let o of ctrl.options){
@@ -203,7 +204,9 @@ function currentPair(side){
 function slideReason(a,b){
  const en=window.GenmuI18n?.getLang?.()==='en'
  if(!a||!b)return en?'No adjacent note':'没有相邻音'
- if([a,b].some(q=>q.fx.dead||q.fx.mute||q.fx.pitch!=null||q.fx.bend||q.fx.tapH||q.c.slap||q.c.mode==='mute'||q.c.am||q.c.roll||q.fx.link==='tap'))return en?'Technique conflict':'奏法冲突'
+ const isStoppedH=q=>!!(q&&q.fx.pitch!=null&&(q.fx.harmonicType===2||(q.fx.tapH&&q.f>0)))
+ const harmCompat=(a.fx.pitch==null&&b.fx.pitch==null)||(isStoppedH(a)&&isStoppedH(b))
+ if(!harmCompat||[a,b].some(q=>q.fx.dead||q.fx.mute||q.fx.bend||q.c.slap||q.c.mode==='mute'||q.c.am||q.c.roll||q.c.tambora||q.fx.link==='tap'))return en?'Technique conflict':'奏法冲突'
  if(a.f===b.f)return en?'Same fret':'同品无需滑音'
  if(a.fx.entry||b.fx.entry)return en?'Clear slide-in first':'先取消起音滑入'
  if(b.t-a.t>7680)return en?'Notes too far apart':'两音间隔过长'

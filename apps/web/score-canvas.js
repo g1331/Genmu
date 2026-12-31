@@ -114,8 +114,24 @@
   }
 
   function _octaveHarmonic(fx, open, f) {
+    if (typeof stoppedHarmonic === 'function') return stoppedHarmonic(fx, open, f);
     if (typeof octaveHarmonic === 'function') return octaveHarmonic(fx, open, f);
-    return !!(fx && fx.harmonicType === 2 && fx.pitch === open + f + 12);
+    return !!(fx && fx.harmonicType === 2 && fx.pitch != null);
+  }
+
+  function _effectiveTuningAt(source, barIdx = 0, tick = null, opts = {}) {
+    if (typeof effectiveTuningAt === 'function') return effectiveTuningAt(source, barIdx, tick, opts);
+    return Array.isArray(source?.tuning) && source.tuning.length === 6 ? [...source.tuning] : [..._std()];
+  }
+
+  function _formatTuningChangeLabel(entry, prevMidi = null) {
+    if (typeof formatTuningChangeLabel === 'function') return formatTuningChangeLabel(entry, prevMidi);
+    const s = _clamp(Math.round(Number(entry?.[1]) || 0), 0, 5);
+    const tm = _clamp(Math.round(Number(entry?.[2]) || _std()[s]), 15, 95);
+    const ramp = Math.max(0, Math.round(Number(entry?.[3]) || 0));
+    const strSym = ['①', '②', '③', '④', '⑤', '⑥'][s];
+    const arrow = ramp > 0 ? (prevMidi != null && tm > prevMidi ? '↗' : prevMidi != null && tm < prevMidi ? '↘' : '↝') : '→';
+    return strSym + arrow + _pitchOctave(tm);
   }
 
   function _isEn() {
@@ -295,13 +311,14 @@
   }
 
   function computeHarmonicTapInfo(f, fx, open) {
+    const isFretted = !!(fx && (fx.harmonicType === 2 || (fx.tapH && f > 0 && fx.harmonicType !== 1)));
     if (fx?.touch != null) {
       const off = Math.max(0, fx.touch - (f || 0));
-      return { fret: fx.touch, offset: off || fx.touch, fretted: fx.harmonicType === 2 };
+      return { fret: fx.touch, offset: isFretted ? (off || 12) : fx.touch, fretted: isFretted };
     }
-    if (fx?.harmonicType === 2) {
+    if (isFretted) {
       const delta = fx.pitch != null ? Math.round(fx.pitch - (open + f)) : 12;
-      const offset = delta === 19 ? 19 : delta === 24 ? 5 : 12;
+      const offset = delta === 19 ? 7 : delta === 24 ? 5 : delta === 28 ? 9 : delta === 31 ? 3 : 12;
       return { fret: f + offset, offset, fretted: true };
     }
     return { fret: f, offset: f, fretted: false };
@@ -1093,6 +1110,32 @@
         svgPath(parent, `M ${cx} ${rootY} V ${beamY}`, col, 1.25);
       }
 
+      // Tremolo picking slashes (1 = 8th, 2 = 16th, 3 = 32nd) on TAB stem (voice-scoped in dual-voice bars)
+      const tremCol = e.c;
+      if (tremCol && !e.rest && !e.tie) {
+        let tremMarks = 0;
+        const strs = Array.isArray(e.voiceStrings) && e.voiceStrings.length ? e.voiceStrings : [0, 1, 2, 3, 4, 5];
+        for (const s of strs) {
+          if (tremCol.f?.[s] == null || tremCol.fx?.[s]?.dead) continue;
+          const tmVal = tremCol.fx?.[s]?.tremolo || 0;
+          if (tmVal > tremMarks) tremMarks = tmVal;
+        }
+        if (tremMarks >= 1) {
+          const flCount = e.flags || 0;
+          const midY = den === 1
+            ? (stemTop + stemBot) / 2
+            : isUp
+              ? Math.min(stemBot - 5, stemTop + 8 + flCount * 3.5)
+              : Math.max(stemTop + 6, (stemTop + stemBot) / 2 - flCount * 2.2);
+          const stepY = 3.6;
+          const startY = midY - ((tremMarks - 1) * stepY) / 2;
+          for (let ti = 0; ti < tremMarks; ti++) {
+            const sy = startY + ti * stepY;
+            svgPath(parent, `M ${(cx - 4.8).toFixed(1)} ${(sy + 2.2).toFixed(1)} L ${(cx + 4.8).toFixed(1)} ${(sy - 2.2).toFixed(1)}`, col, 1.75, { class: 'scTremoloSlash' });
+          }
+        }
+      }
+
       // Stem-level tie arc only when TAB staff does not already engrave per-string ties (e.g. percussion)
       if (e.tie && drawStemTie) {
         const my = isUp ? stemBot + 2 : stemTop - 2;
@@ -1176,8 +1219,10 @@
   // ------------------------------------------------------------------------
   // 5-Line Treble Clef Standard Staff Engraver (showStaff: true)
   // ------------------------------------------------------------------------
-  function drawStandardStaff(parent, bar, items, tuning, barCapos, staffTop, staffGap, barLeft, barRight, pal, isFS = false, poly = null, bars = null, barIdx = 0) {
+  function drawStandardStaff(parent, bar, items, tuning, barCapos, staffTop, staffGap, barLeft, barRight, pal, isFS = false, poly = null, bars = null, barIdx = 0, track = null) {
     const capos = Array.isArray(barCapos) && barCapos.length === 6 ? barCapos : Array(6).fill(barCapos || 0);
+    const hasMidTuning = !!(track && Array.isArray(track.bars) && track.bars.some((tb, bi) => bi <= barIdx && tb?.tuningChanges?.length));
+    const tuningAtTick = (tx) => hasMidTuning ? _effectiveTuningAt(track, barIdx, tx, { settled: true }) : tuning;
     const staffBot = staffTop + 4 * staffGap;
     // 5 crisp horizontal staff lines
     for (let l = 0; l < 5; l++) {
@@ -1274,12 +1319,33 @@
 
       const lowY = notes[0].y;
       const highY = notes[notes.length - 1].y;
+      const tremMarks = notes.reduce((mx, n) => Math.max(mx, n.fx?.tremolo || 0), 0);
+      if (den === 1 && tremMarks >= 1) {
+        const ty = highY - 11;
+        const stepY = 3.5;
+        for (let ti = 0; ti < tremMarks; ti++) {
+          const sy = ty - ti * stepY;
+          svgPath(parent, `M ${(cx - 4.8).toFixed(1)} ${(sy + 2.1).toFixed(1)} L ${(cx + 4.8).toFixed(1)} ${(sy - 2.1).toFixed(1)}`, pal.ink, 1.7, { class: 'scTremoloSlash' });
+        }
+      }
       if (den >= 2) {
         const stemX = stemUp ? cx + 4.0 : cx - 4.0;
         const tipY = stemUp ? Math.min(highY - 20, staffTop + 10) : Math.max(lowY + 20, staffBot - 10);
-        return { stemX, startY: stemUp ? lowY : highY, tipY, stemUp, lowY, highY };
+        return { stemX, startY: stemUp ? lowY : highY, tipY, stemUp, lowY, highY, tremMarks };
       }
       return null;
+    };
+
+    const drawStemTremolo = (sx, sy, tipY, up, flags, marks) => {
+      if (!(marks >= 1)) return;
+      const clearTip = up ? (tipY + 5 + flags * 4) : (tipY - 5 - flags * 4);
+      const midY = (sy + clearTip) / 2;
+      const stepY = 3.4;
+      const startY = midY - ((marks - 1) * stepY) / 2;
+      for (let ti = 0; ti < marks; ti++) {
+        const y = startY + ti * stepY;
+        svgPath(parent, `M ${(sx - 4.4).toFixed(1)} ${(y + 2.0).toFixed(1)} L ${(sx + 4.4).toFixed(1)} ${(y - 2.0).toFixed(1)}`, pal.ink, 1.65, { class: 'scTremoloSlash' });
+      }
     };
 
     const drawStemList = (list, fixedDir = null) => {
@@ -1308,6 +1374,7 @@
             const sy = groupUp ? item.lowY : item.highY;
             if (groupUp) recordBeatTop(item.e.x, tipY);
             svgPath(parent, `M ${sx} ${sy} V ${tipY}`, pal.ink, 1.12);
+            drawStemTremolo(sx, sy, tipY, groupUp, item.flags || 0, item.tremMarks || 0);
             for (let lvl = 1; lvl <= item.flags; lvl++) {
               const by = tipY + (groupUp ? 1 : -1) * (lvl - 1) * 4.2;
               const next = grp[k + 1];
@@ -1330,6 +1397,7 @@
           const ty = soloUp ? Math.min(m.highY - minClear, staffTop + 10) : Math.max(m.lowY + minClear, staffBot - 10);
           if (soloUp) recordBeatTop(m.e.x, ty);
           svgPath(parent, `M ${sx} ${sy} V ${ty}`, pal.ink, 1.12);
+          drawStemTremolo(sx, sy, ty, soloUp, m.flags || 0, m.tremMarks || 0);
           for (let lvl = 1; lvl <= m.flags; lvl++) {
             const by = ty + (soloUp ? 1 : -1) * (lvl - 1) * 4.6;
             const dir = soloUp ? 1 : -1;
@@ -1410,10 +1478,11 @@
       }
 
       const allNotes = [];
+      const curTuning = tuningAtTick(e.x);
       for (let s = 0; s < 6; s++) {
         if (c.f[s] == null) continue;
         const fx = c.fx?.[s] || {};
-        const sounding = fx.pitch != null ? fx.pitch : (tuning[s] + (capos[s] || 0) + c.f[s]);
+        const sounding = fx.pitch != null ? fx.pitch : (curTuning[s] + (capos[s] || 0) + c.f[s]);
         const { diat, acc } = midiToTreble(sounding);
         const y = staffBot - (diat - 30) * (staffGap / 2);
         allNotes.push({ s, diat, acc, y, dead: !!fx.dead, harmonic: fx.pitch != null, fx, len: fx.len || e.len || 480 });
@@ -1491,7 +1560,7 @@
 
       if (isFS) {
         if (isTapHarm || isAH || fx.harmonicType === 2) {
-          return isTapHarm ? `T.Harm.${tapInfo.offset}` : 'A.H.';
+          return isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
         }
         const nhText = fx.touch != null ? String(useAbs ? fx.touch + strCapo : fx.touch) : String(dispF);
         return `Harm.${nhText}`;
@@ -1500,6 +1569,9 @@
         return `T.H. +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
       }
       const pitchStr = _pitchOctave(fx.pitch);
+      if (!isTapHarm && (isAH || fx.harmonicType === 2) && tapInfo.offset !== 12) {
+        return `A.H. +${tapInfo.offset} (${pitchStr})`;
+      }
       const hKind = isTapHarm ? 'T.H.' : (isAH || fx.harmonicType === 2 ? 'A.H.' : 'N.H.');
       return `${hKind} ${pitchStr}`;
     }
@@ -1513,6 +1585,7 @@
     const pmSpans = [];
     const harmItems = [];
     const neckVibs = [];
+    const pegItems = [];
     const belowRaw = [];
     const barPolys = new Map();
     const barStr0Slur = new Map();
@@ -1683,13 +1756,33 @@
         }
       }
 
+      // 3b. Collect mid-song peg detuning badges (`bar.tuningChanges`) grouped by tick
+      if (Array.isArray(bar?.tuningChanges) && bar.tuningChanges.length) {
+        const byPegTick = new Map();
+        for (const entry of bar.tuningChanges) {
+          const tx = Math.round(Number(entry?.[0]) || 0);
+          if (!byPegTick.has(tx)) byPegTick.set(tx, []);
+          byPegTick.get(tx).push(entry);
+        }
+        for (const [tx, list] of byPegTick.entries()) {
+          const prevT = _effectiveTuningAt(track, barIdx, Math.max(0, tx - 1), { settled: tx > 0 });
+          const lbl = list.map(en => _formatTuningChangeLabel(en, prevT[en[1]])).filter(Boolean).join(' ');
+          if (!lbl) continue;
+          const rawCx = tickToCx.get(tx) ?? (barLeft + padLeft + (tx / Math.max(1, bar.len || 3840)) * Math.max(16, (barRight - barLeft) - padLeft - 8));
+          const tw = estimateTextWidth(lbl, 9.5) + 8;
+          const cx = _clamp(rawCx, clampMinX + tw / 2, clampMaxX - tw / 2);
+          pegItems.push({ kind: 'pegDetune', label: lbl, x: cx, x1: cx - tw / 2, x2: cx + tw / 2, startY: startAboveY });
+        }
+      }
+
       for (let j = 0; j < items.length; j++) {
         const e = items[j];
         if (e.emptySlot) continue;
         const c = e.c;
         const cx = e.cx;
 
-        const badge = (!e.rest && c) ? computeBeatHarmonicBadge(c, tuning, capos, absoluteFrets, isFS) : '';
+        const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true });
+        const badge = (!e.rest && c) ? computeBeatHarmonicBadge(c, beatTuning, capos, absoluteFrets, isFS) : '';
         if (badge) {
           if (harmRun && harmRun.label === badge) {
             harmRun.beats.push(e);
@@ -1745,7 +1838,8 @@
           }
         }
         if (c) {
-          if (c.roll) tags.push({ t: isFS ? 'Ras.' : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
+          if (c.roll) tags.push({ t: isFS ? (c.roll >= 4 ? 'Ras.' + c.roll : 'Ras.') : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
+          else if (c.tambora) tags.push({ t: 'Tamb.', col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
           else if (c.am) {
             const amMods = [];
@@ -1807,6 +1901,7 @@
     placeAboveList(pmSpans, 6.2);
     placeAboveList(harmItems, 6.2);
     placeAboveList(neckVibs, 4.8);
+    placeAboveList(pegItems, 6.6);
     if (hasDualInSys) {
       const anyStr0 = [...barStr0Slur.values()].some(Boolean);
       maxAboveExtent = Math.max(maxAboveExtent, anyStr0 ? 48 : 40);
@@ -1856,6 +1951,14 @@
         svgText(parent, it.x, y, it.label, col, 9.5, 'middle', 700, harmFont);
       } else if (it.kind === 'neckVib') {
         drawVibratoWave(parent, it.x1, it.x2, y - 3.5, isFS ? pal.ink : pal.accent);
+      } else if (it.kind === 'pegDetune') {
+        const col = isFS ? pal.ink : pal.blue;
+        const w = it.x2 - it.x1;
+        svgEl(parent, 'rect', {
+          x: it.x1.toFixed(1), y: (y - 9.5).toFixed(1), width: w.toFixed(1), height: 13.5, rx: 3,
+          fill: pal.badgeBg, stroke: col, 'stroke-width': 0.9, class: 'scPegBadge'
+        });
+        svgText(parent, it.x, y + 0.4, it.label, col, 9.2, 'middle', 700, { class: 'scArcLabel', 'font-family': 'Consolas, monospace' });
       }
     }
 
@@ -2026,7 +2129,8 @@
             playedStrings.push(s);
             const fx = c.fx?.[s] || {};
             const y = tabTop + s * tabGap;
-            const openPitch = tuning[s] + (capos[s] || 0);
+            const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true });
+            const openPitch = beatTuning[s] + (capos[s] || 0);
             const isHarm = fx.pitch != null;
             const isTapHarm = !!(fx.tapH || c.tapH);
             const isAH = _octaveHarmonic(fx, openPitch, c.f[s]);
@@ -2057,22 +2161,22 @@
                 svgText(parent, lhX, y + 4.2, lhText, pal.ink, 11.5, 'middle', 700, { class: 'scFretText' });
                 drawDiamondFret(parent, diaX, y, String(dispTapFret), pal, pal.ink);
                 if (!harmonicBadge) {
-                  harmonicBadge = isTapHarm ? `T.Harm.${tapInfo.offset}` : 'A.H.';
+                  harmonicBadge = isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
                 }
               } else {
                 const nhText = fx.touch != null ? String(useAbs ? fx.touch + strCapo : fx.touch) : String(dispF);
                 drawDiamondFret(parent, cx, y, nhText, pal, pal.ink);
                 if (!harmonicBadge) harmonicBadge = `Harm.${nhText}`;
               }
-            } else if (isHarm && isTapHarm && (fx.harmonicType === 2 || isAH)) {
-              // Standard mode: show both left-hand fret AND right-hand tap diamond cleanly spaced by digit count!
+            } else if (isHarm && ((isTapHarm && (fx.harmonicType === 2 || isAH)) || (!isTapHarm && (fx.harmonicType === 2 || isAH) && tapInfo.offset !== 12))) {
+              // Standard mode: show both left-hand fret AND right-hand touch diamond cleanly spaced by digit count!
               const lhText = String(dispF);
               const twoDigitLH = lhText.length > 1;
               const lhX = twoDigitLH ? cx - 10.8 : cx - 8.2;
               const diaX = twoDigitLH ? cx + 7.2 : cx + 6.6;
               svgText(parent, lhX, y + 4.2, lhText, pal.ink, 11.5, 'middle', 700, { class: 'scFretText' });
               drawDiamondFret(parent, diaX, y, String(dispTapFret), pal, pal.accent);
-              if (!harmonicBadge) harmonicBadge = `T.H. +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
+              if (!harmonicBadge) harmonicBadge = `${isTapHarm ? 'T.H.' : 'A.H.'} +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
             } else {
               // Regular / dead / ghost / standard natural harmonic fret text
               let fretLabel;
@@ -2355,7 +2459,8 @@
         }
 
         if (c) {
-          if (c.roll) tags.push({ t: isFS ? 'Ras.' : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
+          if (c.roll) tags.push({ t: isFS ? (c.roll >= 4 ? 'Ras.' + c.roll : 'Ras.') : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
+          else if (c.tambora) tags.push({ t: 'Tamb.', col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
           else if (c.am) {
             const amMods = [];
@@ -3929,7 +4034,7 @@
 
             // Engrave standard staff (if enabled)
             if (tl.showStd) {
-              drawStandardStaff(sysG, pt.bar, trackItems, tl.tr.tuning, barCapos, tl.staffTop, STAFF_GAP, barLeft, barRight, pal, isFS, poly, tl.tr.bars, barIdx);
+              drawStandardStaff(sysG, pt.bar, trackItems, tl.tr.tuning, barCapos, tl.staffTop, STAFF_GAP, barLeft, barRight, pal, isFS, poly, tl.tr.bars, barIdx, tl.tr);
             }
 
             // Engrave TAB or Percussion staff

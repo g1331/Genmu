@@ -24,13 +24,18 @@ function activeBarCapos(barIdx=pos.i,tick=pos.x){
  if(Array.isArray(project.capos)&&project.capos.length===6)return [...project.capos]
  return Array(6).fill(project.capo||0)
 }
+function activeBarTuning(barIdx=pos.i,tick=pos.x){
+ if(typeof effectiveTuningAt==='function')return effectiveTuningAt(project,barIdx,tick,{settled:true})
+ return Array.isArray(project?.tuning)&&project.tuning.length===6?[...project.tuning]:[...std]
+}
 function isUniformCapoSafe(capos){
  return typeof isUniformCapo==='function'?isUniformCapo(capos):(!Array.isArray(capos)||capos.every(v=>v===capos[0]))
 }
-function formatTuningHeader(barCapos){
+function formatTuningHeader(barCapos,barTuning=activeBarTuning(pos.i,pos.x)){
  const isEn=typeof GenmuI18n!=='undefined'&&GenmuI18n?.getLang?.()==='en'
- const isStd=project.tuning.join()==std.join()
- const base=(isStd?(isEn?'Standard  ':'标准调弦  '):'')+project.tuning.map(pitch).reverse().join(' ')
+ const isStd=barTuning.join()==std.join()
+ const pegChanged=barTuning.join()!==project.tuning.join()
+ const base=(isStd?(isEn?'Standard  ':'标准调弦  '):'')+barTuning.map(pitch).reverse().join(' ')+(pegChanged?(isEn?' (Peg)':'（拧弦）'):'')
  let capoText=''
  if(typeof formatCapoLabel==='function'){
   capoText=formatCapoLabel(barCapos,{en:isEn})
@@ -44,12 +49,13 @@ function formatTuningHeader(barCapos){
 }
 function syncNeckCapo(){
  const barCapos=activeBarCapos(pos.i,pos.x)
+ const barTuning=activeBarTuning(pos.i,pos.x)
  const tuningEl=$('tuning')
  if(tuningEl){
-  const nextText=formatTuningHeader(barCapos)
+  const nextText=formatTuningHeader(barCapos,barTuning)
   if(tuningEl.textContent!==nextText)tuningEl.textContent=nextText
  }
- const capoKey=barCapos.join(',')+'|'+project.tuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')
+ const capoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')
  if(capoKey!==_lastNeckCapoKey)paintNeck()
 }
 function putDisplayFret(displayVal){
@@ -74,8 +80,8 @@ $('frets').onclick=()=>setFrets(!extended)
 function paintNeck(){
  let box=$('neck'),canvas=box.querySelector('canvas'),w=box.clientWidth,h=box.clientHeight-28,scale=devicePixelRatio||1
  if(w<60||h<5)return
- const barCapos=activeBarCapos(pos.i,pos.x),absMode=isAbsoluteFretMode()
- _lastNeckCapoKey=barCapos.join(',')+'|'+project.tuning.join(',')+'|'+(absMode?'abs':'rel')
+ const barCapos=activeBarCapos(pos.i,pos.x),barTuning=activeBarTuning(pos.i,pos.x),absMode=isAbsoluteFretMode()
+ _lastNeckCapoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(absMode?'abs':'rel')
  canvas.width=w*scale;canvas.height=(h+28)*scale
  let ctx=canvas.getContext('2d');ctx.scale(scale,scale)
  box.querySelectorAll('button,span.fnum').forEach(el=>el.remove())
@@ -105,7 +111,7 @@ function paintNeck(){
   const neckEn=window.GenmuI18n?.getLang?.()==='en'
   let num=document.createElement('span');num.className='fnum';num.style.left=mid+'px';num.textContent=f||(neckEn?'Open':'空弦');box.append(num)
   for(let s=0;s<6;s++){
-   const strCapo=barCapos[s]||0,effOpen=project.tuning[s]+strCapo
+   const strCapo=barCapos[s]||0,effOpen=barTuning[s]+strCapo
    const behind=f>0&&strCapo>0&&f<=strCapo
    const relFret=f>0&&!behind?(f-strCapo):0
    let btn=document.createElement('button');btn.style.cssText='left:'+x+'px;width:'+(r-x)+'px;top:'+s*h/6+'px';btn.className=f?(behind?'behindCapo':''):'open';btn.id='f'+s+'_'+f
@@ -115,7 +121,7 @@ function paintNeck(){
    }else if(f===0){
     btn.title=neckEn?('String '+(s+1)+' Open'+(strCapo>0?' (Capo '+strCapo+')':'')+' · '+pitch(effOpen)):((s+1)+' 弦 空弦'+(strCapo>0?'（Capo '+strCapo+'）':'')+' · '+pitch(effOpen))
    }else if(strCapo>0){
-    btn.title=neckEn?('String '+(s+1)+' Rel Fret '+relFret+' (Board '+f+') · '+pitch(project.tuning[s]+f)):((s+1)+' 弦 相对 '+relFret+' 品（指板 '+f+' 品）· '+pitch(project.tuning[s]+f))
+    btn.title=neckEn?('String '+(s+1)+' Rel Fret '+relFret+' (Board '+f+') · '+pitch(barTuning[s]+f)):((s+1)+' 弦 相对 '+relFret+' 品（指板 '+f+' 品）· '+pitch(barTuning[s]+f))
    }else{
     btn.title=neckEn?('String '+(s+1)+' Fret '+f+' · '+pitch(effOpen+f)):((s+1)+' 弦 '+f+' 品 · '+pitch(effOpen+f))
    }

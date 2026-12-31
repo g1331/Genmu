@@ -72,6 +72,9 @@ const DYNAMICS = [
 // Natural harmonic sounding pitch offset above open+capo
 const NH_OFFSETS = { 5: 24, 7: 19, 12: 12, 19: 19, 4: 28, 9: 28, 16: 28, 3: 31 };
 const PRIMARY_NH_FRETS = [5, 7, 12, 19];
+const AH_NODE_CYCLE = [12, 7, 5, 9, 19];
+const TH_NODE_CYCLE = [12, 7, 5, 19];
+const AH_NODE_SEMITONES = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 };
 
 const DIGIT_TIMEOUT_MS = 700;
 
@@ -123,8 +126,8 @@ function getBaseCapos(source){
  return normCapos(source?.capo || 0);
 }
 
-function getEffectiveCapoAt(source, barIdx = 0){
- if(typeof effectiveCapoAt === 'function') return effectiveCapoAt(source, barIdx);
+function getEffectiveCapoAt(source, barIdx = 0, tick = null){
+ if(typeof effectiveCapoAt === 'function') return effectiveCapoAt(source, barIdx, tick);
  let cur = getBaseCapos(source);
  const bars = source?.bars || [];
  const hi = Math.min(barIdx, bars.length - 1);
@@ -132,6 +135,11 @@ function getEffectiveCapoAt(source, barIdx = 0){
   if(bars[k]?.capo != null) cur = normCapos(bars[k].capo, cur);
  }
  return cur;
+}
+
+function getEffectiveTuningAt(source, barIdx = 0, tick = null, opts = {}){
+ if(typeof effectiveTuningAt === 'function') return effectiveTuningAt(source, barIdx, tick, opts);
+ return Array.isArray(source?.tuning) && source.tuning.length === 6 ? [...source.tuning] : [...STD_TUNING];
 }
 
 function getCapoSpec(capos){
@@ -250,8 +258,9 @@ function colIsBoardStroke(c){
 }
 
 function colIsOctaveHarmonic(fx, open, f){
+ if(typeof stoppedHarmonic === 'function') return !!stoppedHarmonic(fx, open, f);
  if(typeof octaveHarmonic === 'function') return !!octaveHarmonic(fx, open, f);
- return !!(fx?.harmonicType === 2 && f != null && fx.pitch === open + f + 12);
+ return !!(fx?.harmonicType === 2 && f != null && fx.pitch != null);
 }
 
 function getBeatAt(b, x){
@@ -666,7 +675,7 @@ function doClearRoll(b, x, c){
  if(!c?.roll) return;
  delete c.roll;
  if(b?.annotations?.[x]){
-  b.annotations[x] = b.annotations[x].replace(/小轮扫[23]/g, '').trim();
+  b.annotations[x] = b.annotations[x].replace(/小轮扫[2345]/g, '').trim();
   if(!b.annotations[x]) delete b.annotations[x];
  }
 }
@@ -697,6 +706,10 @@ function trimBarToLen(b, newLen){
  if(b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
  if(b.stops) b.stops = b.stops.filter(t => t < newLen);
  if(b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
+ if(b.tuningChanges){
+  b.tuningChanges = b.tuningChanges.filter(([t]) => t < newLen);
+  if(!b.tuningChanges.length) delete b.tuningChanges;
+ }
  if(b.rhythm){
   b.rhythm = b.rhythm.filter(r => r.x < newLen).map(r => clipBeat(r, newLen - r.x));
  }
@@ -1149,26 +1162,27 @@ const PALETTE_GROUPS = [
  {
   id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 2, items: [
    { id: 'nh',  sym: 'N.H.', lbl: '自然', tip: '自然泛音 5/7/12/19 品 (N)', enTip: 'Natural Harmonic 5/7/12/19 (N)' },
-   { id: 'ah',  sym: 'A.H.', lbl: '人工', tip: '八度人工泛音 +12 品轻触 (A)', enTip: 'Artificial Harmonic +12 touch (A)' },
-   { id: 'th',  sym: 'T.H.', lbl: '拍泛', tip: '右手拍泛音 (T)', enTip: 'Tapped Harmonic (T)' },
-   { id: 'ras', sym: 'Ras.', lbl: '轮扫', tip: '指弹小轮扫 ×2 / ×3', enTip: 'Fingerstyle Rasgueado Roll ×2 / ×3' },
+   { id: 'ah',  sym: 'A.H.', lbl: '人工', tip: '人工泛音 +12 品（Shift+点击切换 +12/+7/+5/+9/+19 节点）(A)', enTip: 'Artificial Harmonic +12 (Shift+Click cycles +12/+7/+5/+9/+19) (A)' },
+   { id: 'th',  sym: 'T.H.', lbl: '拍泛', tip: '右手拍泛音（支持任意按弦品位，Shift+点击切换 +12/+7/+5/+19）(T)', enTip: 'Tapped Harmonic (open & fretted; Shift+Click cycles +12/+7/+5/+19) (T)' },
+   { id: 'ras', sym: 'Ras.', lbl: '轮扫', tip: '指弹/弗拉门戈轮扫（Shift+点击切换 ×2/×3/×4/×5）', enTip: 'Fingerstyle / Flamenco Rasgueado (Shift+Click cycles ×2/×3/×4/×5)' },
   ],
  },
  {
   id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 2, items: [
-   { id: 'down',      sym: '↓',   lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
-   { id: 'up',        sym: '↑',   lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
-   { id: 'arpeggio',  sym: '〰',  lbl: '琶音', tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
-   { id: 'am',        sym: 'AM',  lbl: '同击', tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
-   { id: 'amDown',    sym: 'AM↓', lbl: '扫击', tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
-   { id: 'amUp',      sym: 'AM↑', lbl: '上击', tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
-   { id: 'amMod',     sym: 'AM⚙', lbl: '修饰', tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
-   { id: 'rht',       sym: 'RHT', lbl: '右点', tip: '右手实音点弦 (R.H.T.)', enTip: 'Right-Hand Tapping (R.H.T.)' },
-   { id: 'ta',        sym: 'TA',  lbl: '拇指', tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
-   { id: 'boardSlap', sym: '☒',   lbl: '板拍', tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
-   { id: 'pm',        sym: 'PM',  lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
-   { id: 'hitDialog', sym: '5×5', lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
-   { id: 'lightMute', sym: '轻×', lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
+   { id: 'down',      sym: '↓',    lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
+   { id: 'up',        sym: '↑',    lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
+   { id: 'arpeggio',  sym: '〰',   lbl: '琶音', tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
+   { id: 'am',        sym: 'AM',   lbl: '同击', tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
+   { id: 'amDown',    sym: 'AM↓',  lbl: '扫击', tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
+   { id: 'amUp',      sym: 'AM↑',  lbl: '上击', tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
+   { id: 'amMod',     sym: 'AM⚙',  lbl: '修饰', tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
+   { id: 'tambora',   sym: 'Tamb', lbl: '敲桥', tip: '琴桥击弦共鸣 Tambora（掌侧/拇指击琴桥上方激发和弦与面板）', enTip: 'Tambora Bridge Strike (percussive bridge thump + warm chord resonance)' },
+   { id: 'rht',       sym: 'RHT',  lbl: '右点', tip: '右手实音点弦 (R.H.T.)', enTip: 'Right-Hand Tapping (R.H.T.)' },
+   { id: 'ta',        sym: 'TA',   lbl: '拇指', tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
+   { id: 'boardSlap', sym: '☒',    lbl: '板拍', tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
+   { id: 'pm',        sym: 'PM',   lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
+   { id: 'hitDialog', sym: '5×5',  lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
+   { id: 'lightMute', sym: '轻×',  lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
   ],
  },
  {
@@ -1176,6 +1190,7 @@ const PALETTE_GROUPS = [
    { id: 'staccato',   sym: '•',   lbl: '跳音', tip: '跳音短促收音 Staccato', enTip: 'Staccato (Short Release)' },
    { id: 'accent',     sym: '>',   lbl: '重音', tip: '重音 >（Shift+点击切换强重音 ^）', enTip: 'Accent > (Shift+Click toggles Heavy ^)' },
    { id: 'ghost',      sym: '()',  lbl: '幽灵', tip: '幽灵音 Ghost Note', enTip: 'Ghost Note (Parenthesized)' },
+   { id: 'tremolo',    sym: '///', lbl: '轮指', tip: '轮指快速拨弦 Tremolo（点击切换 32 分，Shift+点击切换 16/32/8 分）', enTip: 'Tremolo Picking /// (Click 32nd, Shift+Click cycles 16th/32nd/8th)' },
    { id: 'wideVib',    sym: '≈',   lbl: '宽揉', tip: '宽幅揉弦 Wide Vibrato', enTip: 'Wide Vibrato ≈' },
    { id: 'neckVib',    sym: '⤿',   lbl: '琴颈', tip: '琴颈揉弦（空弦与泛音可用）', enTip: 'Neck Vibrato (works on open strings & harmonics)' },
    { id: 'catchBrush', sym: '扫收', lbl: '轻收', tip: '轻扫收弦 Catch Brush', enTip: 'Catch Brush' },
@@ -1184,14 +1199,15 @@ const PALETTE_GROUPS = [
  },
  {
   id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 2, items: [
-   { id: 'bar:add',     sym: '+',  lbl: '小节', tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
-   { id: 'bar:copy',    sym: '⧉',  lbl: '复制', tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
-   { id: 'bar:delete',  sym: '−',  lbl: '删节', tip: '删除当前小节', enTip: 'Delete current bar' },
-   { id: 'bar:timeSig', sym: '4/4',lbl: '拍号', tip: '修改当前或后续小节拍号', enTip: 'Edit time signature' },
-   { id: 'bar:section', sym: '|:|',lbl: '反复', tip: '编辑段落标记、反复记号、反复跳房子与速度', enTip: 'Edit rehearsal sections, repeats, endings & tempo' },
-   { id: 'bar:tuning',  sym: '♯',  lbl: '调弦', tip: '切换特殊调弦、单弦微调、变调夹与轨色', enTip: 'Configure tuning, capo & track color' },
-   { id: 'bar:capo',    sym: 'C⇅', lbl: '换夹', tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
-   { id: 'bar:chord',   sym: '⊞',  lbl: '和弦', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
+   { id: 'bar:add',     sym: '+',    lbl: '小节', tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
+   { id: 'bar:copy',    sym: '⧉',    lbl: '复制', tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
+   { id: 'bar:delete',  sym: '−',    lbl: '删节', tip: '删除当前小节', enTip: 'Delete current bar' },
+   { id: 'bar:timeSig', sym: '4/4',  lbl: '拍号', tip: '修改当前或后续小节拍号', enTip: 'Edit time signature' },
+   { id: 'bar:section', sym: '|:|',  lbl: '反复', tip: '编辑段落标记、反复记号、反复跳房子与速度', enTip: 'Edit rehearsal sections, repeats, endings & tempo' },
+   { id: 'bar:tuning',  sym: '♯',    lbl: '调弦', tip: '切换特殊调弦、单弦微调、变调夹与轨色', enTip: 'Configure tuning, capo & track color' },
+   { id: 'bar:capo',    sym: 'C⇅',   lbl: '换夹', tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
+   { id: 'bar:detune',  sym: 'Peg⇅', lbl: '拧弦', tip: '曲中动态调音弦钮（Keith Banjo Tuners 滑音变调 / 中途改调弦）', enTip: 'Mid-Song Peg Detuning / Keith Tuners (continuous glide or instant retune)' },
+   { id: 'bar:chord',   sym: '⊞',    lbl: '和弦', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
   ],
  },
 ];
@@ -1419,6 +1435,8 @@ function dispatchPaletteAction(host, act, opts){
   openTuningDialog(host);
  }else if(act === 'bar:capo'){
   openBarCapoDialog(host);
+ }else if(act === 'bar:detune'){
+  openPegDetuneDialog(host);
  }else if(act === 'bar:chord'){
   openChordDialog(host);
  }else{
@@ -1438,8 +1456,9 @@ function syncPalette(rawHost){
  const r = getBeatAt(b, cur.x);
  const f = c?.f?.[cur.s] ?? null;
  const fx = c?.fx?.[cur.s] || {};
- const barCapos = getEffectiveCapoAt(p, cur.i);
- const open = (p.tuning?.[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
+ const barCapos = getEffectiveCapoAt(p, cur.i, cur.x);
+ const barTuning = getEffectiveTuningAt(p, cur.i, cur.x, { settled: true });
+ const open = (barTuning[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
  const isRest = !!(r?.rest && !colHasPitch(c));
  const isTie = !!(r?.tie && !colHasPitch(c));
 
@@ -1498,6 +1517,7 @@ function syncPalette(rawHost){
   amDown: !!(c?.am && c.mode === 'down'),
   amUp: !!(c?.am && c.mode === 'up'),
   amMod: !!(c?.am && (c.glance || c.nearBridge || c.muteHigh)),
+  tambora: !!c?.tambora,
   rht: !!c?.rightTap,
   ta: !!c?.thumb,
   boardSlap: colIsBoardStroke(c),
@@ -1507,25 +1527,27 @@ function syncPalette(rawHost){
   staccato: !!fx.short,
   accent: !!(fx.accent > 5),
   ghost: !!(fx.accent < -5),
+  tremolo: !!(fx.tremolo >= 1 || (f == null && c && Object.values(c.fx || {}).some(v => v?.tremolo >= 1))),
   wideVib: !!fx.wideVib,
   neckVib: !!(c?.neckVib || fx.neckVib),
   catchBrush: !!c?.catchBrush,
   clearTop: !!c?.clearTop,
   'bar:capo': b.capo != null,
+  'bar:detune': !!(Array.isArray(b.tuningChanges) && b.tuningChanges.length),
  };
 
  const toggleClearable = new Set([
   'dot', 'triplet', 'rest', 'letRing',
   'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'lht', 'dead', 'palmMute', 'buzz',
-  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'rht', 'ta', 'boardSlap', 'pm', 'lightMute',
-  'staccato', 'accent', 'ghost', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'lightMute',
+  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
  ]);
  const hasAnyFx = [
   'letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz',
-  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'amMod', 'rht', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute',
-  'staccato', 'accent', 'ghost', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'amMod', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute',
+  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
  ].some(k => activeMap[k]);
- const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'wideVib']);
+ const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'tremolo', 'wideVib']);
  const en = isEn();
  const foldedSet = getFoldedGroupSet();
  _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
@@ -1896,7 +1918,7 @@ function clearNoteAndBeatFx(host){
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
    'beforeAH', 'tapH', 'wasNatural', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
-   'short', 'accent', 'grace',
+   'short', 'accent', 'grace', 'tremolo',
   ];
   for(const j of targets){
    const n = getNoteAt(p, cur.i, x, j);
@@ -1918,6 +1940,7 @@ function clearNoteAndBeatFx(host){
   }
   if(c.mode && c.mode !== 'pick'){ c.mode = 'pick'; changed = true; }
   if(c.am){ c.am = false; changed = true; }
+  if(c.tambora){ delete c.tambora; changed = true; }
   if(c.glance){ delete c.glance; changed = true; }
   if(c.nearBridge){ delete c.nearBridge; changed = true; }
   if(c.muteHigh){ delete c.muteHigh; changed = true; }
@@ -2471,7 +2494,9 @@ function applyTechniqueInternal(host, id, opts = {}){
  if(id === 'nh'){
   const c = b.cols?.[x], f = c?.f?.[s];
   if(f == null) return forceOff ? true : host.notify('自然泛音请先在 5 / 7 / 12 / 19 品输入音符');
-  const open = (p.tuning?.[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, cur.i)[s];
+  const barCapos = getEffectiveCapoAt(p, cur.i, x);
+  const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
+  const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
   const isNH = !!(c.fx?.[s]?.pitch != null && !c.fx?.[s]?.tapH && c.fx?.[s]?.harmonicType !== 2);
   if(forceOff && !isNH) return true;
   if(!isNH && NH_OFFSETS[f] == null){
@@ -2494,17 +2519,38 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
- // Artificial Harmonic (A)
+ // Artificial Harmonic (A): 1-click toggles +12; Shift+Click cycles +12 -> +7 -> +5 -> +9 -> +19 -> off
  if(id === 'ah'){
   const c = b.cols?.[x], f = c?.f?.[s];
   if(f == null) return forceOff ? true : host.notify('请先选中一个音符再切换人工泛音 A.H.');
-  const open = (p.tuning?.[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, cur.i)[s];
-  const isAH = !!(c.fx?.[s] && !c.fx[s].tapH && (c.fx[s].harmonicType === 2 || colIsOctaveHarmonic(c.fx[s], open, f)));
+  const barCapos = getEffectiveCapoAt(p, cur.i, x);
+  const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
+  const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
+  const curFx = c.fx?.[s];
+  const isAH = !!(curFx && !curFx.tapH && (curFx.harmonicType === 2 || colIsOctaveHarmonic(curFx, open, f)));
   if(forceOff && !isAH) return true;
-  let sounding = open + f + 12;
+  const availNodes = AH_NODE_CYCLE.filter(off => f + off <= 36);
+  const curOff = isAH
+   ? (curFx.touch != null && curFx.touch > f ? (curFx.touch - f)
+      : (() => { const d = Math.round((curFx.pitch ?? open + f + 12) - (open + f)); return d === 19 ? 7 : d === 24 ? 5 : d === 28 ? 9 : 12; })())
+   : 0;
+  let nextOff = 0;
+  if(forceOff){
+   nextOff = 0;
+  }else if(shiftKey){
+   if(!isAH) nextOff = availNodes[0] || 12;
+   else{
+    const idx = availNodes.indexOf(curOff);
+    nextOff = (idx >= 0 && idx + 1 < availNodes.length) ? availNodes[idx + 1] : 0;
+   }
+  }else{
+   nextOff = isAH ? 0 : (availNodes[0] || 12);
+  }
+  const semi = AH_NODE_SEMITONES[nextOff] || 12;
+  const sounding = open + f + semi;
   host.change(() => {
    c.fx ??= {}; const fx = c.fx[s] ??= {};
-   if(isAH || forceOff){
+   if(!nextOff){
     delete fx.pitch; delete fx.harmonicType; delete fx.tapH; delete fx.touch; delete fx.verifyNode;
     if(fx.beforeAH && typeof fx.beforeAH === 'object'){
      for(const k of ['pitch', 'harmonicType', 'touch', 'verifyNode']){
@@ -2513,58 +2559,113 @@ function applyTechniqueInternal(host, id, opts = {}){
      delete fx.beforeAH;
     }
    }else{
-    if(fx.pitch != null) fx.beforeAH = { pitch: fx.pitch, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
-    delete fx.touch; delete fx.verifyNode; delete fx.dead; delete fx.tapH;
+    if(!isAH && fx.pitch != null) fx.beforeAH = { pitch: fx.pitch, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
+    delete fx.verifyNode; delete fx.dead; delete fx.tapH;
     fx.pitch = sounding; fx.harmonicType = 2;
+    if(nextOff === 12) delete fx.touch;
+    else fx.touch = uClamp(f + nextOff, 0, 36);
    }
   }, false);
   host.previewNote(s, f, c);
-  host.notify((isAH || forceOff) ? '已取消人工泛音' : `人工泛音 A.H. · 按 ${f} 触 ${f + 12}◇ ${uNoteOct(sounding)}`);
+  const en = isEn();
+  host.notify(!nextOff
+   ? (en ? 'Artificial Harmonic removed' : '已取消人工泛音')
+   : (en ? `A.H. +${nextOff} · Fret ${f} ◇${f + nextOff} ${uNoteOct(sounding)}` : `人工泛音 A.H. +${nextOff} · 按 ${f} 触 ${f + nextOff}◇ ${uNoteOct(sounding)}`));
   return true;
  }
 
- // Tapped Harmonic (T)
+ // Tapped Harmonic (T): supports open node frets AND fretted slap/tap harmonics; Shift+Click cycles +12/+7/+5/+19
  if(id === 'th'){
   const c = b.cols?.[x];
-  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('拍泛音请先输入 5 / 7 / 12 / 19 品或人工泛音');
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('拍泛音请先输入音符');
   const isTH = !!(c.tapH || Object.values(c.fx || {}).some(v => v?.tapH));
   if(forceOff && !isTH) return true;
-  const hasCandidate = c.f.some((fv, j) => PRIMARY_NH_FRETS.includes(fv) || c.fx?.[j]?.harmonicType === 2);
-  if(!isTH && !hasCandidate) return host.notify('拍泛音需要当前列包含 5 / 7 / 12 / 19 品');
-  const barCapos = getEffectiveCapoAt(p, cur.i);
+  const barCapos = getEffectiveCapoAt(p, cur.i, x);
+  const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
+
+  // Shift+Click on a single fretted note cycles fretted T.H. nodes (+12 -> +7 -> +5 -> +19 -> off)
+  if(shiftKey && !forceOff && c.f[s] != null && !c.fx?.[s]?.dead){
+   const f = c.f[s];
+   const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
+   const curFx = c.fx?.[s] || {};
+   const avail = TH_NODE_CYCLE.filter(off => f + off <= 36);
+   const isCurFrettedTH = !!(curFx.tapH && curFx.harmonicType === 2);
+   const curOff = isCurFrettedTH
+    ? (curFx.touch != null && curFx.touch > f ? (curFx.touch - f)
+       : (() => { const d = Math.round((curFx.pitch ?? open + f + 12) - (open + f)); return d === 19 ? 7 : d === 24 ? 5 : 12; })())
+    : 0;
+   const idx = avail.indexOf(curOff);
+   const nextOff = !isCurFrettedTH ? (avail[0] || 12) : (idx >= 0 && idx + 1 < avail.length ? avail[idx + 1] : 0);
+   host.change(() => {
+    c.fx ??= {}; const fx = c.fx[s] ??= {};
+    if(!nextOff){
+     delete fx.tapH; delete fx.pitch; delete fx.harmonicType; delete fx.touch; delete fx.wasNatural;
+     if(!Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
+    }else{
+     c.tapH = true; delete c.tambora; doClearRoll(b, x, c);
+     fx.tapH = true; fx.harmonicType = 2;
+     fx.pitch = open + f + (AH_NODE_SEMITONES[nextOff] || 12);
+     if(nextOff === 12) delete fx.touch; else fx.touch = uClamp(f + nextOff, 0, 36);
+    }
+   }, false);
+   host.audition(c, true);
+   const en = isEn();
+   host.notify(!nextOff
+    ? (en ? 'Tapped Harmonic removed' : '已取消拍泛音')
+    : (en ? `Fretted T.H. +${nextOff} · Fret ${f} ◇${f + nextOff}` : `按弦拍泛音 T.H. +${nextOff} · 按 ${f} 拍 ${f + nextOff}◇`));
+   return true;
+  }
+
   const on = !forceOff && !isTH;
+  const hasNaturalOrAH = c.f.some((fv, j) => (PRIMARY_NH_FRETS.includes(fv) || c.fx?.[j]?.harmonicType === 2) && !c.fx?.[j]?.dead);
   host.change(() => {
    c.tapH = on;
    if(!on) delete c.tapH;
-   if(on) doClearRoll(b, x, c);
+   if(on){ doClearRoll(b, x, c); delete c.tambora; }
    c.fx ??= {};
    const stopped = Object.values(c.fx).some(v => v.harmonicType === 2);
    c.f.forEach((fv, j) => {
+    if(fv == null || c.fx[j]?.dead) return;
     if(!on){
      if(c.fx[j]?.tapH){
       delete c.fx[j].tapH;
-      if(c.fx[j].harmonicType !== 2 && !c.fx[j].wasNatural) delete c.fx[j].pitch;
+      if(c.fx[j].wasFrettedTH){
+       delete c.fx[j].harmonicType; delete c.fx[j].pitch; delete c.fx[j].touch; delete c.fx[j].wasFrettedTH;
+      }else if(c.fx[j].harmonicType !== 2 && !c.fx[j].wasNatural){
+       delete c.fx[j].pitch;
+      }
       delete c.fx[j].wasNatural;
      }
      return;
     }
+    const openJ = (barTuning[j] ?? STD_TUNING[j]) + barCapos[j];
     if(c.fx[j]?.harmonicType === 2){
      c.fx[j].tapH = true;
      return;
     }
-    if((stopped && !c.fx[j]?.tapH) || !PRIMARY_NH_FRETS.includes(fv) || c.fx[j]?.dead) return;
-    const fx = c.fx[j] ??= {};
-    fx.wasNatural = fx.pitch != null;
-    fx.tapH = true;
-    fx.pitch = (p.tuning?.[j] ?? STD_TUNING[j]) + barCapos[j] + NH_OFFSETS[fv];
+    if(hasNaturalOrAH){
+     if((stopped && !c.fx[j]?.tapH) || !PRIMARY_NH_FRETS.includes(fv)) return;
+     const fx = c.fx[j] ??= {};
+     fx.wasNatural = fx.pitch != null;
+     fx.tapH = true;
+     fx.pitch = openJ + NH_OFFSETS[fv];
+    }else if(j === s || c.f[s] == null){
+     if(fv + 12 > 36) return;
+     const fx = c.fx[j] ??= {};
+     fx.wasFrettedTH = true;
+     fx.tapH = true;
+     fx.harmonicType = 2;
+     fx.pitch = openJ + fv + 12;
+    }
    });
+   if(on && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
   }, false);
   host.audition(c, true);
   host.notify(on ? '已开启拍泛音 T.H.' : '已取消拍泛音');
   return true;
  }
 
- // Rasgueado (Ras.): 1-click toggle ON/OFF; Shift+Click cycles x2 <-> x3
+ // Rasgueado (Ras.): 1-click toggle ON/OFF; Shift+Click cycles x2 -> x3 -> x4 -> x5 -> off
  if(id === 'ras'){
   const c = b.cols?.[x];
   if(!c) return forceOff ? true : host.notify('轮扫需要当前列至少有 2 根弦音符');
@@ -2575,7 +2676,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    if(!c.roll) return true;
    nextRoll = 0;
   }else if(shiftKey){
-   nextRoll = c.roll === 2 ? 3 : c.roll === 3 ? 0 : 2;
+   nextRoll = c.roll === 2 ? 3 : c.roll === 3 ? 4 : c.roll === 4 ? 5 : c.roll === 5 ? 0 : 2;
   }else{
    nextRoll = c.roll ? 0 : 2;
   }
@@ -2583,19 +2684,78 @@ function applyTechniqueInternal(host, id, opts = {}){
    if(nextRoll){
     c.roll = nextRoll;
     if(c.mode === 'pick'){ c.mode = 'down'; c.rollAutoDown = true; }
-    c.am = false; c.tapH = false; c.slap = false;
+    c.am = false; c.tapH = false; c.slap = false; delete c.tambora;
     delete c.arpeggio; delete c.spread; delete c.brushTicks;
    }else{
     delete c.roll;
     if(c.rollAutoDown){ c.mode = 'pick'; delete c.rollAutoDown; }
    }
    b.annotations ??= {};
-   let tag = (b.annotations[x] || '').replace(/小轮扫[23]/g, '').trim();
+   let tag = (b.annotations[x] || '').replace(/小轮扫[2345]/g, '').trim();
    if(nextRoll) tag = (tag + ' 小轮扫' + nextRoll).trim();
    if(tag) b.annotations[x] = tag; else delete b.annotations[x];
   }, false);
   host.audition(c, true);
-  host.notify(nextRoll ? `已设为小轮扫 ×${nextRoll}` : '已取消轮扫');
+  host.notify(nextRoll ? (isEn() ? `Rasgueado ×${nextRoll}` : `已设为轮扫 ×${nextRoll}`) : (isEn() ? 'Rasgueado removed' : '已取消轮扫'));
+  return true;
+ }
+
+ // Tambora (bridge strike percussive chord resonance)
+ if(id === 'tambora'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write notes first for Tambora' : '琴桥击弦请先在当前列写入音符');
+  const wasOn = !!c.tambora;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   if(on){
+    c.tambora = true;
+    c.mode = 'pick';
+    c.am = false; c.tapH = false; c.slap = false;
+    delete c.boardSlap; delete c.returnStyle; delete c.glance; delete c.nearBridge; delete c.muteHigh;
+    delete c.arpeggio; delete c.spread; delete c.brushTicks;
+    doClearRoll(b, x, c);
+   }else{
+    delete c.tambora;
+   }
+  }, false);
+  host.audition(c, true);
+  host.notify(on ? (isEn() ? 'Tambora enabled' : '已开启琴桥击弦 Tamb.') : (isEn() ? 'Tambora removed' : '已取消琴桥击弦'));
+  return true;
+ }
+
+ // Tremolo Picking (///): 1-click toggles 32nd (3); Shift+Click cycles 16th (2) -> 32nd (3) -> 8th (1) -> off
+ if(id === 'tremolo'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Select a note first for Tremolo' : '请先选中一个音符再设置轮指');
+  const targets = c.f[s] != null ? [s] : c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead) ? j : -1).filter(j => j >= 0);
+  if(!targets.length) return true;
+  const curMarks = c.fx?.[targets[0]]?.tremolo || 0;
+  let nextMarks = 0;
+  if(forceOff){
+   if(!curMarks) return true;
+   nextMarks = 0;
+  }else if(shiftKey){
+   nextMarks = curMarks === 0 ? 2 : curMarks === 2 ? 3 : curMarks === 3 ? 1 : 0;
+  }else{
+   nextMarks = curMarks ? 0 : 3;
+  }
+  host.change(() => {
+   c.fx ??= {};
+   for(const j of targets){
+    c.fx[j] ??= {};
+    if(nextMarks){
+     c.fx[j].tremolo = nextMarks;
+     delete c.fx[j].dead;
+    }else{
+     delete c.fx[j].tremolo;
+    }
+   }
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  const lbl = nextMarks === 1 ? (en ? '8th' : '八分') : nextMarks === 2 ? (en ? '16th' : '十六分') : (en ? '32nd' : '三十二分');
+  host.notify(nextMarks ? (en ? `Tremolo /// (${lbl}) enabled` : `已开启轮指 ///（${lbl}）`) : (en ? 'Tremolo removed' : '已取消轮指'));
   return true;
  }
 
@@ -2632,7 +2792,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.am = on;
    c.mode = on ? mode : 'pick';
    if(on){
-    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
+    c.slap = false; c.thumb = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
     doClearRoll(b, x, c);
     for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
    }else{
@@ -4360,6 +4520,251 @@ function openBarCapoDialog(rawHost){
  renderActiveList();
 }
 
+// ---- 6.4b Mid-Song Peg Detuning / Keith Banjo Tuners Dialog ----
+function openPegDetuneDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const tr = getActiveTrack(p) || p;
+ if(tr.kind === 'percussion'){
+  host.notify(en ? 'Switch to a guitar track to configure peg detuning.' : '当前为琴箱打击轨，请切换到吉他轨再设置动态拧弦');
+  return;
+ }
+ const bars = tr.bars || p.bars || [];
+ const barIdx = uClamp(cur.i || 0, 0, Math.max(0, bars.length - 1));
+ const b = bars[barIdx];
+ if(!b) return;
+ const tick = uClamp(Math.round(cur.x || 0), 0, Math.max(0, (b.len || 3840) - 1));
+ const incoming = getEffectiveTuningAt(tr, barIdx, Math.max(0, tick - 1), { settled: tick > 0 });
+ const existingList = Array.isArray(b.tuningChanges) ? b.tuningChanges.filter(e => e[0] === tick) : [];
+ const initEntry = existingList.find(e => e[1] === cur.s) || existingList[0] || null;
+
+ let selS = initEntry ? initEntry[1] : uClamp(cur.s ?? 5, 0, 5);
+ let targetMidi = initEntry ? initEntry[2] : uClamp(incoming[selS] - 2, 15, 95);
+ let rampTicks = initEntry ? (initEntry[3] || 0) : 960;
+
+ const presets = [
+  { id: 's6_d', zh: '6弦 E2↘D2', en: 'S6 E2↘D2', s: 5, midi: 38, ramp: 960 },
+  { id: 's6_e', zh: '6弦 D2↗E2', en: 'S6 D2↗E2', s: 5, midi: 40, ramp: 960 },
+  { id: 's5_g', zh: '5弦 A2↘G2', en: 'S5 A2↘G2', s: 4, midi: 43, ramp: 960 },
+  { id: 's2_a', zh: '2弦 B3↘A3', en: 'S2 B3↘A3', s: 1, midi: 57, ramp: 480 },
+  { id: 's1_d', zh: '1弦 E4↘D4', en: 'S1 E4↘D4', s: 0, midi: 62, ramp: 480 },
+ ];
+ const speedPresets = [
+  { ticks: 0,    zh: '瞬时 0',     en: 'Instant 0' },
+  { ticks: 240,  zh: '十六分 240', en: '16th (240)' },
+  { ticks: 480,  zh: '八分 480',   en: '8th (480)' },
+  { ticks: 960,  zh: '四分 960',   en: 'Quarter (960)' },
+  { ticks: 1920, zh: '二分 1920',  en: 'Half (1920)' },
+ ];
+
+ const beatNo = (tick / 960 + 1).toFixed(2).replace(/\.00$/, '');
+ const title = en ? `Peg Detuning · Bar ${barIdx + 1} Beat ${beatNo}` : `曲中动态拧弦 · 第 ${barIdx + 1} 小节 第 ${beatNo} 拍`;
+
+ const html = `<div class="gtp-modal gtp-capo-modal" id="gtpPegDetuneModal">
+  <div class="gtp-capo-context" id="gtpPegContext">
+   <span class="gtp-capo-ctx-item"><span>${en ? 'Incoming tuning:' : '当前生效调弦：'}</span><strong class="mono">${incoming.map(uNoteOct).reverse().join(' ')}</strong></span>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Quick Keith-Tuner Presets' : '常用指弹拧弦预设'}</span>
+   <div class="gtp-pills" id="gtpPegPresets">
+    ${presets.map(pr => `<button type="button" class="gtp-pill" data-peg-preset="${pr.id}">${uEsc(en ? pr.en : pr.zh)}</button>`).join('')}
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Target String (6th Low → 1st High)' : '选择拧动琴弦（6 弦低音 → 1 弦高音）'}</span>
+   <div class="gtp-pills" id="gtpPegStrings">
+    ${[5, 4, 3, 2, 1, 0].map(s => `<button type="button" class="gtp-pill${s === selS ? ' on' : ''}" data-peg-s="${s}">${en ? 'S' + (s + 1) : (s + 1) + ' 弦'} ${uNoteOct(incoming[s])}</button>`).join('')}
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Target Open Pitch' : '目标空弦音高'}</span>
+   <div class="gtp-row">
+    <button type="button" class="gtp-pill" id="gtpPegDec">−</button>
+    <strong class="gtp-tune-note mono" id="gtpPegPitchReadout" style="min-width:140px"></strong>
+    <button type="button" class="gtp-pill" id="gtpPegInc">+</button>
+    <button type="button" class="gtp-pill" id="gtpPegAudition">${en ? 'Audition Glide' : '试听拧弦滑音'}</button>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Glide Speed (0 = Instant Retune, > 0 = Continuous Peg Glissando)' : '拧弦滑变时长（0 = 瞬时换调，> 0 = 延音中连续滑变）'}</span>
+   <div class="gtp-pills" id="gtpPegSpeeds">
+    ${speedPresets.map(sp => `<button type="button" class="gtp-pill${sp.ticks === rampTicks ? ' on' : ''}" data-peg-ramp="${sp.ticks}">${uEsc(en ? sp.en : sp.zh)}</button>`).join('')}
+   </div>
+   <div class="gtp-row">
+    <label class="gtp-modal-label" for="gtpPegRampInput">${en ? 'Custom ticks:' : '自定义 ticks：'}</label>
+    <input type="number" id="gtpPegRampInput" class="gtp-input" min="0" max="15360" step="60" value="${rampTicks}" style="width:110px"/>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <label class="gtp-capo-keep"><input type="checkbox" id="gtpPegSyncHarm" checked/> <span>${en ? 'Sync downstream harmonic sounding pitches on this string' : '同步更新该弦后续泛音实音音高'}</span></label>
+  </div>
+  <div class="gtp-modal-sec gtp-capo-list-sec">
+   <div class="gtp-capo-list-head">
+    <span class="gtp-modal-label">${en ? 'Active Mid-Song Peg Changes' : '当前轨道动态拧弦列表'}</span>
+    <span class="gtp-capo-count mono" id="gtpPegCount">0</span>
+   </div>
+   <div class="gtp-capo-list" id="gtpPegList"></div>
+  </div>
+ </div>`;
+
+ host.dialog(title, html, en ? 'Apply Peg Change' : '应用拧弦', () => {
+  const syncHarm = !!document.getElementById('gtpPegSyncHarm')?.checked;
+  const finalRamp = uClamp(Math.round(Number(document.getElementById('gtpPegRampInput')?.value ?? rampTicks) || 0), 0, 15360);
+  const prevSettledAtTick = getEffectiveTuningAt(tr, barIdx, tick, { settled: true })[selS];
+  const delta = targetMidi - prevSettledAtTick;
+
+  host.change(() => {
+   b.tuningChanges = (b.tuningChanges || []).filter(e => !(e[0] === tick && e[1] === selS));
+   b.tuningChanges.push([tick, selS, targetMidi, finalRamp]);
+   b.tuningChanges.sort((a, z) => (a[0] - z[0]) || (a[1] - z[1]));
+
+   if(syncHarm && delta !== 0){
+    for(let bi = barIdx; bi < bars.length; bi++){
+     const barObj = bars[bi];
+     if(!barObj) continue;
+     const nextChangeTick = (barObj.tuningChanges || [])
+      .filter(e => e[1] === selS && (bi > barIdx || e[0] > tick))
+      .map(e => e[0])
+      .sort((a, z) => a - z)[0];
+     for(const [xk, col] of Object.entries(barObj.cols || {})){
+      const cx = Number(xk);
+      if(bi === barIdx && cx <= tick) continue;
+      if(nextChangeTick != null && cx >= nextChangeTick) continue;
+      const fx = col?.fx?.[selS];
+      if(fx && fx.pitch != null) fx.pitch += delta;
+     }
+     if(nextChangeTick != null) break;
+    }
+   }
+   syncProjectTracks(p);
+  }, false);
+  if(typeof paintNeck === 'function') paintNeck();
+  host.redraw();
+  const lbl = typeof formatTuningChangeLabel === 'function'
+   ? formatTuningChangeLabel([tick, selS, targetMidi, finalRamp], incoming[selS])
+   : `${selS + 1}→${uNoteOct(targetMidi)}`;
+  host.notify(en ? `Peg detune set: ${lbl}` : `已设置动态拧弦：${lbl}`);
+ });
+
+ const modal = document.getElementById('gtpPegDetuneModal');
+ if(!modal) return;
+ const readoutEl = document.getElementById('gtpPegPitchReadout');
+ const rampInput = document.getElementById('gtpPegRampInput');
+ const listEl = document.getElementById('gtpPegList');
+ const countEl = document.getElementById('gtpPegCount');
+
+ function syncPegUI(){
+  const fromM = incoming[selS];
+  const d = targetMidi - fromM;
+  const dStr = d === 0 ? '±0' : (d > 0 ? `+${d}` : String(d));
+  if(readoutEl) readoutEl.textContent = `${uNoteOct(fromM)} → ${uNoteOct(targetMidi)} (${dStr})`;
+  if(rampInput && document.activeElement !== rampInput) rampInput.value = String(rampTicks);
+  modal.querySelectorAll('[data-peg-s]').forEach(btn => btn.classList.toggle('on', Number(btn.dataset.pegS) === selS));
+  modal.querySelectorAll('[data-peg-ramp]').forEach(btn => btn.classList.toggle('on', Number(btn.dataset.pegRamp) === rampTicks));
+ }
+
+ function renderPegList(){
+  if(!listEl) return;
+  const rows = [];
+  for(let bi = 0; bi < bars.length; bi++){
+   const list = bars[bi]?.tuningChanges || [];
+   for(let ei = 0; ei < list.length; ei++){
+    rows.push({ bi, ei, entry: list[ei] });
+   }
+  }
+  if(countEl) countEl.textContent = String(rows.length);
+  if(!rows.length){
+   listEl.innerHTML = `<div class="gtp-capo-empty">${en ? 'No mid-song peg detuning events on this track.' : '当前轨道尚无动态拧弦标记'}</div>`;
+   return;
+  }
+  listEl.innerHTML = rows.map(({ bi, entry }) => {
+   const [tx, s, tmVal, rT] = entry;
+   const prevM = getEffectiveTuningAt(tr, bi, Math.max(0, tx - 1), { settled: tx > 0 })[s];
+   const lbl = typeof formatTuningChangeLabel === 'function' ? formatTuningChangeLabel(entry, prevM) : `S${s + 1}→${uNoteOct(tmVal)}`;
+   return `<div class="gtp-capo-item${bi === barIdx && tx === tick ? ' current' : ''}">
+    <span class="gtp-capo-item-bar mono">${en ? `Bar ${bi + 1} @${tx}` : `第 ${bi + 1} 节 @${tx}`}</span>
+    <span class="gtp-capo-item-lbl mono">${uEsc(lbl)}${rT > 0 ? ` (${rT}t)` : ''}</span>
+    <div class="gtp-capo-item-act">
+     <button type="button" class="gtp-pill" data-peg-jump="${bi}:${tx}:${s}">${en ? 'Jump' : '跳转'}</button>
+     <button type="button" class="gtp-pill gtp-capo-del" data-peg-del="${bi}:${tx}:${s}">${en ? 'Remove' : '移除'}</button>
+    </div>
+   </div>`;
+  }).join('');
+ }
+
+ modal.addEventListener('click', ev => {
+  const preBtn = ev.target.closest('[data-peg-preset]');
+  if(preBtn){
+   const pr = presets.find(x => x.id === preBtn.dataset.pegPreset);
+   if(pr){ selS = pr.s; targetMidi = pr.midi; rampTicks = pr.ramp; syncPegUI(); }
+   return;
+  }
+  const sBtn = ev.target.closest('[data-peg-s]');
+  if(sBtn){
+   selS = Number(sBtn.dataset.pegS);
+   const match = (b.tuningChanges || []).find(e => e[0] === tick && e[1] === selS);
+   targetMidi = match ? match[2] : uClamp(incoming[selS] - 2, 15, 95);
+   syncPegUI();
+   return;
+  }
+  const rBtn = ev.target.closest('[data-peg-ramp]');
+  if(rBtn){
+   rampTicks = Number(rBtn.dataset.pegRamp);
+   syncPegUI();
+   return;
+  }
+  if(ev.target.closest('#gtpPegDec')){
+   targetMidi = uClamp(targetMidi - 1, 15, 95); syncPegUI(); return;
+  }
+  if(ev.target.closest('#gtpPegInc')){
+   targetMidi = uClamp(targetMidi + 1, 15, 95); syncPegUI(); return;
+  }
+  if(ev.target.closest('#gtpPegAudition')){
+   const fromM = incoming[selS];
+   const demoCol = makeColumn('pick', 84);
+   demoCol.f[selS] = 0;
+   demoCol.fx = { [selS]: { len: Math.max(960, rampTicks + 480), bend: [[0, 0], [0.7, (targetMidi - fromM) * 100], [1, (targetMidi - fromM) * 100]] } };
+   const savedT = p.tuning;
+   try{
+    p.tuning = [...incoming];
+    host.audition(demoCol, false);
+   }finally{ p.tuning = savedT; }
+   return;
+  }
+  const jBtn = ev.target.closest('[data-peg-jump]');
+  if(jBtn){
+   const [bi, tx, s] = jBtn.dataset.pegJump.split(':').map(Number);
+   document.getElementById('popup')?.close();
+   host.selectCell(bi, tx, s);
+   if(typeof paintNeck === 'function') paintNeck();
+   return;
+  }
+  const dBtn = ev.target.closest('[data-peg-del]');
+  if(dBtn){
+   const [bi, tx, s] = dBtn.dataset.pegDel.split(':').map(Number);
+   if(!bars[bi]?.tuningChanges) return;
+   host.change(() => {
+    bars[bi].tuningChanges = bars[bi].tuningChanges.filter(e => !(e[0] === tx && e[1] === s));
+    if(!bars[bi].tuningChanges.length) delete bars[bi].tuningChanges;
+    syncProjectTracks(p);
+   }, false);
+   if(typeof paintNeck === 'function') paintNeck();
+   renderPegList();
+  }
+ });
+
+ rampInput?.addEventListener('input', () => {
+  rampTicks = uClamp(Math.round(Number(rampInput.value) || 0), 0, 15360);
+  modal.querySelectorAll('[data-peg-ramp]').forEach(btn => btn.classList.toggle('on', Number(btn.dataset.pegRamp) === rampTicks));
+ });
+
+ syncPegUI();
+ renderPegList();
+}
+
 // ---- 6.3 Section, Repeat, Ending & Bar Tempo Dialog ----
 function openSectionDialog(rawHost){
  ensureStyles();
@@ -5008,6 +5413,7 @@ const GTPEditor = {
  openTimeSigDialog,
  openTuningDialog,
  openBarCapoDialog,
+ openPegDetuneDialog,
  openSectionDialog,
  openChordDialog,
  openBendDialog,
