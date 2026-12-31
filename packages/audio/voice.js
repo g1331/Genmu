@@ -18,25 +18,35 @@ function voice(ctx,b,e,buf,zero){
  const baseDetune=e.path?0:e.detune
  v.buffer=buf;v.detune.setValueAtTime(baseDetune,start)
  if(e.path)moving=true
- const hasBend=!!(fx.bend?.length||e.tailBends?.length)
+ const activeTailBends=Array.isArray(e.tailBends)?e.tailBends.filter(tb=>tb?.points?.length):[]
+ const hasBend=!!(fx.bend?.length||activeTailBends.length)
  if(fx.bend?.length){
   const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
-  const bendDur=e.bendDur??Math.max(.002,rawEnd-e.at)
-  for(let [x,c] of fx.bend)v.detune.linearRampToValueAtTime(baseDetune+(Number(c)||0),start+bendDur*clamp(Number(x)||0,0,1))
-  if(e.path&&!e.tailBends?.length){
-   const lastC=Number(fx.bend[fx.bend.length-1][1])||0
-   if(lastC!==0)v.detune.setValueAtTime(baseDetune,start+bendDur)
+  let bendDur=Math.max(0,e.bendDur??Math.max(.002,rawEnd-e.at))
+  if(activeTailBends.length)bendDur=Math.min(bendDur,Math.max(0,Number(activeTailBends[0].start)||0))
+  const firstX=clamp(Number(fx.bend[0][0])||0,0,1),firstC=Number(fx.bend[0][1])||0
+  if(firstX===0&&firstC!==0)v.detune.setValueAtTime(baseDetune+firstC,start)
+  for(let i=0;i<fx.bend.length;i++){
+   const x=clamp(Number(fx.bend[i][0])||0,0,1),c=Number(fx.bend[i][1])||0
+   if(i===0&&x===0)continue
+   v.detune.linearRampToValueAtTime(baseDetune+c,start+bendDur*x)
   }
  }
- if(e.tailBends?.length){
-  for(const tb of e.tailBends){
-   if(!tb.points?.length)continue
-   const tbStart=start+Math.max(0,tb.start),tbDur=Math.max(.002,tb.dur)
-   const firstX=clamp(Number(tb.points[0][0])||0,0,1)
-   const firstC=Number(tb.points[0][1])||0
+ if(activeTailBends.length){
+  for(let k=0;k<activeTailBends.length;k++){
+   const tb=activeTailBends[k]
+   const tbOffset=Math.max(0,Number(tb.start)||0),tbStart=start+tbOffset
+   let tbDur=Math.max(0,Number(tb.dur)||0)
+   if(k+1<activeTailBends.length){
+    const nextOffset=Math.max(0,Number(activeTailBends[k+1].start)||0)
+    tbDur=Math.min(tbDur,Math.max(0,nextOffset-tbOffset))
+   }
+   const firstX=clamp(Number(tb.points[0][0])||0,0,1),firstC=Number(tb.points[0][1])||0
    v.detune.setValueAtTime(baseDetune+(firstX>0?0:firstC),tbStart)
-   for(let [x,c] of tb.points){
-    v.detune.linearRampToValueAtTime(baseDetune+(Number(c)||0),tbStart+tbDur*clamp(Number(x)||0,0,1))
+   for(let i=0;i<tb.points.length;i++){
+    const x=clamp(Number(tb.points[i][0])||0,0,1),c=Number(tb.points[i][1])||0
+    if(i===0&&x===0)continue
+    v.detune.linearRampToValueAtTime(baseDetune+c,tbStart+tbDur*x)
    }
   }
  }

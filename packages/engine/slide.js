@@ -58,30 +58,46 @@ function bendActionDur(e){
  const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
  return Math.max(.002,rawEnd-e.at)
 }
+function bendEndCents(pts){
+ return Array.isArray(pts)&&pts.length?Number(pts[pts.length-1]?.[1])||0:0
+}
 function collectSlides(notes){
- let roots=[],result=[]
+ let roots=[],bendEnds=[],result=[]
  for(let n of notes){
   if(n.s>=6){result.push(n);continue}
   let v=roots[n.s]
   if(!n.continuation||!v?.path){
-   if(!n.motion){result.push(n);roots[n.s]=null;continue}
+   if(!n.motion){result.push(n);roots[n.s]=null;bendEnds[n.s]=0;continue}
    v=roots[n.s]={...n,path:[]}
-   if(Array.isArray(n.fx?.bend)&&n.fx.bend.length)v.bendDur=bendActionDur(n)
+   if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
+    v.bendDur=bendActionDur(n)
+    bendEnds[n.s]=bendEndCents(n.fx.bend)
+   }else{
+    bendEnds[n.s]=0
+   }
    result.push(v)
   }else{
+   const onset=Math.max(0,n.at-v.at)
+   if(v.tailBends?.length){
+    const prev=v.tailBends[v.tailBends.length-1]
+    prev.dur=Math.min(prev.dur,Math.max(0,onset-prev.start))
+   }else if(v.bendDur!=null){
+    v.bendDur=Math.min(v.bendDur,onset)
+   }
    v.end=n.end;v.damp=n.damp;v.tailStop=n.tailStop
-   v.tailVib=n.fx.vib;v.tailWideVib=n.fx.wideVib;v.neckTail=n.fx.neckVib;v.vibStart=n.at-v.at;v.lastFret=n.f
+   v.tailVib=n.fx.vib;v.tailWideVib=n.fx.wideVib;v.neckTail=n.fx.neckVib;v.vibStart=onset;v.lastFret=n.f
    if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
     if(!v.tailBends)v.tailBends=[]
     v.tailBends.push({
-     start:n.at-v.at,
+     start:onset,
      dur:bendActionDur(n),
      points:n.fx.bend.map(([x,c])=>[x,c])
     })
-   }else if(v.tailBends?.length){
-    const prevPts=v.tailBends[v.tailBends.length-1].points
-    const prevEnd=prevPts?.length?Number(prevPts[prevPts.length-1][1])||0:0
-    if(prevEnd!==0)v.tailBends.push({start:n.at-v.at,dur:.002,points:[[0,0]]})
+    bendEnds[n.s]=bendEndCents(n.fx.bend)
+   }else if(bendEnds[n.s]!==0){
+    if(!v.tailBends)v.tailBends=[]
+    v.tailBends.push({start:onset,dur:0,points:[[0,0]]})
+    bendEnds[n.s]=0
    }
   }
   if(n.motion)v.path.push({begin:n.motion.endAt-n.motion.length-v.at,at:n.motion.endAt-v.at,
