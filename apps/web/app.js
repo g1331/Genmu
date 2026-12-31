@@ -444,14 +444,14 @@ function historyMove(a,b){
  if(!a.length)return;halt();region=null;resumeLimit=0;b.push(snapshot());[project,pos]=JSON.parse(a.pop());if(typeof ensureMultiTrack==='function')ensureMultiTrack(project);dirty=JSON.stringify(project)!==savedScore;redraw()
 }
 function change(fn,editBeat=true){
- const count=project.bars.length,barBefore=current(),barIdxBefore=pos.i,x=pos.x,before=!!hasPitch(barBefore.cols[x]),wasTie=!!beatAt(barBefore,x)?.tie
+ const count=project.bars.length,barBefore=current(),barIdxBefore=pos.i,x=pos.x,before=!!hasPitch(barBefore.cols[x]),priorTie=beatAt(barBefore,x)?.tie?beatAt(barBefore,x).len:0
  checkpoint();fn()
  const edited=current()?.cols[pos.x]
  if(edited?.thumb&&(edited.f[5]==null||!edited.fx?.[5]?.dead||edited.am||edited.tapH||edited.roll||edited.slap))delete edited.thumb
  if(project.bars.length!==count)region=null
  else if(editBeat&&current()===barBefore&&pos.x===x){
   noteTimeChanged(barBefore,x,before)
-  if(wasTie&&!beatAt(barBefore,x)?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,barIdxBefore,x)
+  if(priorTie&&!beatAt(barBefore,x)?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,barIdxBefore,x,priorTie)
  }
  const b=current()
  if(b?.stops)b.stops=b.stops.filter(x=>!hasPitch(b.cols[x]))
@@ -927,16 +927,17 @@ function applyContact(board){
   }
   const slot=window.GTPEditor?.resolveSlotForTechnique
    ?window.GTPEditor.resolveSlotForTechnique(b,x,step)
-   :(()=>{const explicit=beatAt(b,x),priorEvent=rhythmEvents(b).find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)}})()
+   :(()=>{const explicit=beatAt(b,x),events=rhythmEvents(b),priorEvent=events.find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step),legacySecondaryCover:(priorEvent?.secondary&&!(b.rhythm?.some(r=>r.x<x&&r.x+r.len>x)))?(events.find(r=>!r.secondary&&r.x<x&&r.x+r.len>x)||null):null}})()
+  if(slot.legacySecondaryCover)writeBeat(b,slot.legacySecondaryCover.x,slot.legacySecondaryCover.len)
   const c=b.cols[x]??=column(board?'pick':'up',board?82:63)
   let generated=false
-  if(c.f.every(n=>n==null)){c.f=[null,null,null,0,0,0];c.autoDeadStroke=true;generated=true}
+  if(c.f.every(n=>n==null)){c.f=[null,null,null,0,0,0];generated=true}
   c.fx??={};clearRoll(c)
   c.f.forEach((v,s)=>{if(v!=null){const fx=c.fx[s]??={len:slot.beatLen};fx.dead=true;fx.mute=false;if(generated)fx.autoDead=true}})
   c.slap=board;c.boardSlap=board;c.mode=board?'pick':c.mode==='down'?'down':'up'
   if(board)delete c.returnStyle;else c.returnStyle='light'
   if(slot.isReplaceable){
-   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x)
+   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x,slot.explicit.len)
    writeBeat(b,x,slot.beatLen)
   }
   added=true
@@ -963,14 +964,15 @@ $('thumbAttack').onclick=()=>{
   }
   const slot=window.GTPEditor?.resolveSlotForTechnique
    ?window.GTPEditor.resolveSlotForTechnique(b,x,step)
-   :(()=>{const explicit=beatAt(b,x),priorEvent=rhythmEvents(b).find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)}})()
+   :(()=>{const explicit=beatAt(b,x),events=rhythmEvents(b),priorEvent=events.find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step),legacySecondaryCover:(priorEvent?.secondary&&!(b.rhythm?.some(r=>r.x<x&&r.x+r.len>x)))?(events.find(r=>!r.secondary&&r.x<x&&r.x+r.len>x)||null):null}})()
+  if(slot.legacySecondaryCover)writeBeat(b,slot.legacySecondaryCover.x,slot.legacySecondaryCover.len)
   const c=b.cols[x]??=column('pick',defaultV)
   if(c.f[5]==null){
    c.f[5]=0;c.fx??={};c.fx[5]={len:slot.beatLen,dead:true,thumbAdded:true}
   }
   c.thumb=true
   if(slot.isReplaceable){
-   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x)
+   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x,slot.explicit.len)
    writeBeat(b,x,slot.beatLen)
   }
  },false)
@@ -990,7 +992,7 @@ $('backMute').onchange=()=>{
 }
 $('entry').onchange=()=>{let x=+$('entry').value;editFX(f=>{delete f.entryMs;if(x)f.entry=x;else delete f.entry})}
 $('vibrato').onclick=()=>editFX(f=>{f.vib=!f.vib})
-$('deadNote').onclick=()=>editFX(f=>{if(!f.dead)unlinkCell(pos.s);f.dead=!f.dead})
+$('deadNote').onclick=()=>editFX(f=>{if(!f.dead)unlinkCell(pos.s);f.dead=!f.dead;if(!f.dead)delete f.autoDead})
 $('handAction').onchange=()=>{let a=$('handAction').value;editFX(f=>{f.hold=a;f.grid=step})}
 function nailValue(v){
  const en=window.GenmuI18n?.getLang?.()==='en'

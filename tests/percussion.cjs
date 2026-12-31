@@ -197,7 +197,8 @@ const SHOTS=process.argv.includes('--screenshots')
    await action(tech);await action(tech)
    assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===0)?.len,!!beatAt(current(),0),inspectRhythm(current()).missing]),[960,false,0])
   }
-  // Regression M2: applying techniques to an imported secondary voice keeps it secondary (zero collisions).
+  // Regression M2: applying techniques to an imported secondary voice or a standalone hit
+  // under a legacy primary column keeps it secondary (zero collisions).
   for(const tech of ['boardSlap','lightMute','ta']){
    await ev(()=>{
     const score=blank(),b=bar(4,4)
@@ -209,6 +210,15 @@ const SHOTS=process.argv.includes('--screenshots')
    })
    await action(tech)
    assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,!!beatAt(current(),480),inspectRhythm(current()).collisions]),[true,false,[]])
+   await ev(()=>{
+    const score=blank(),b=bar(4,4)
+    score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}}
+    b.hits=[[480,70,'body']]
+    syncActiveTrack(score);window.__gtpHost.openProject(score)
+    window.__gtpHost.setStep(480);selectCell(0,480,4);redraw()
+   })
+   await action(tech)
+   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,inspectRhythm(current()).collisions]),[true,[]])
   }
   // Regression M3: Clear FX cleans orphaned b.rhythm so next note takes current step (960, not stale 240).
   for(const tech of ['boardSlap','lightMute','ta']){
@@ -223,7 +233,7 @@ const SHOTS=process.argv.includes('--screenshots')
    await ev(()=>{window.__gtpHost.setStep(960);put(3)})
    assert.equal(await ev(()=>beatAt(current(),0)?.len),960)
   }
-  // Regression M7: toggling off generated Board Slap keeps manually added dead strings.
+  // Regression M7: toggling off generated Board Slap keeps manually added, re-entered, or un-dead-noted strings.
   await ev(()=>{
    const score=blank(),b=bar(4,4);score.bars=[b]
    syncActiveTrack(score);window.__gtpHost.openProject(score)
@@ -233,7 +243,28 @@ const SHOTS=process.argv.includes('--screenshots')
   await ev(()=>{put(3);current().cols[0].fx[0]={len:480,dead:true};syncActiveTrack(project);redraw()})
   await action('boardSlap')
   assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[3,null,null,null,null,null],480])
-  // Regression M10: adding/removing PM preserves simultaneous body/slap hits and pmBass tap hits.
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  for(const s of [3,4,5]){
+   await p.evaluate(s=>{selectCell(0,0,s);put(3);redraw()},s)
+   await action('dead')
+  }
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[null,null,null,3,3,3],480])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  await action('dead')
+  await action('clearFx')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,!!current().cols[0]?.fx?.[3]?.dead,beatAt(current(),0)?.len]),[[null,null,null,0,null,null],false,480])
+  // Regression M10: adding/removing PM preserves simultaneous body/slap/tap hits and keeps palette PM state accurate.
   await ev(()=>{
    const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=false
    b.hits=[[0,70,'body'],[0,80,'slap']]
@@ -250,9 +281,12 @@ const SHOTS=process.argv.includes('--screenshots')
    syncActiveTrack(score);window.__gtpHost.openProject(score)
    window.__gtpHost.setStep(480);selectCell(0,0,4);redraw()
   })
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
   await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'true')
   assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','pm','slap','tap'])
   await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
   assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','slap','tap'])
   // Regression m1 & m5: legacy hit parity between palette & legacy buttons, and TA eligibility guard.
   await ev(()=>{

@@ -288,25 +288,76 @@ function setWrittenBeat(b, x, len, rest = false, tie = false){
  }
 }
 
-function reconcileRemovedTie(p, barIdx, x){
+function hasTieBetween(p, prev, barIdx, x){
+ const bars = p?.bars || [];
+ for(let bi = prev.barIdx; bi <= barIdx && bi < bars.length; bi++){
+  const b = bars[bi];
+  if(!b?.rhythm) continue;
+  const lo = bi === prev.barIdx ? prev.x : -1;
+  const hi = bi === barIdx ? x : b.len;
+  if(b.rhythm.some(r => r.tie && r.x > lo && r.x < hi)) return true;
+ }
+ return false;
+}
+
+function tieChainEndAbs(p, barIdx, x, tieLen){
+ let curEnd = barStartTick(p, barIdx) + x + tieLen;
+ const bars = p?.bars || [];
+ for(let bi = barIdx; bi < bars.length; bi++){
+  const b = bars[bi];
+  const barStart = barStartTick(p, bi);
+  const barEnd = barStart + (b?.len || 3840);
+  if(curEnd < barStart - 1) break;
+  if(curEnd >= barEnd - 1) continue;
+  const rel = curEnd - barStart;
+  const nextTie = (b.rhythm || []).find(r => r.tie && Math.abs(r.x - rel) <= 1 && r.len > 0);
+  if(!nextTie) break;
+  curEnd = barStart + nextTie.x + nextTie.len;
+  bi--; // check same bar again for another consecutive tie
+ }
+ return curEnd;
+}
+
+function reconcileRemovedTie(p, barIdx, x, tieLen = 0){
  const prev = findPrevSoundingBeat(p, barIdx, x);
  if(!prev) return;
  const tieStartAbs = barStartTick(p, barIdx) + x;
+ const chainEndAbs = tieLen > 0 ? tieChainEndAbs(p, barIdx, x, tieLen) : 0;
+ const stillTied = hasTieBetween(p, prev, barIdx, x);
  for(let j = 0; j < 6; j++){
   const fxj = prev.col.fx?.[j];
-  if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-   fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+  if(!fxj) continue;
+  if(fxj.tieOrigLen != null){
+   const baseTarget = Math.max(1, tieStartAbs - prev.absTick);
+   if(fxj.tieOrigLen === 0 && !stillTied){
+    delete fxj.len;
+    delete fxj.tieOrigLen;
+   }else{
+    const target = fxj.tieOrigLen > 0 ? Math.max(fxj.tieOrigLen, baseTarget) : baseTarget;
+    if(fxj.len > target) fxj.len = target;
+    if(!stillTied || (fxj.tieOrigLen > 0 && fxj.len <= fxj.tieOrigLen)) delete fxj.tieOrigLen;
+   }
+  }else if(fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+   // For imported/legacy ties without tieOrigLen, only trim strings whose sustain
+   // ended within this tie chain (do not truncate independent longer voices).
+   if(!chainEndAbs || prev.absTick + fxj.len <= chainEndAbs + 1){
+    fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+   }
   }
  }
 }
 
 function resolveSlotForTechnique(b, x, desired){
  const explicit = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(r => r.x === x)) || null;
- const priorEvent = (typeof rhythmEvents === 'function' ? rhythmEvents(b).find(r => r.x === x) : null) || explicit;
+ const events = typeof rhythmEvents === 'function' ? rhythmEvents(b) : [];
+ const priorEvent = events.find(r => r.x === x) || explicit;
  const isReplaceable = !priorEvent || !!explicit?.rest || !!explicit?.tie;
  const beatLen = priorEvent?.len
   || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, desired) : desired);
- return { explicit, priorEvent, isReplaceable, beatLen };
+ const legacySecondaryCover = (priorEvent?.secondary && !(b.rhythm?.some(r => r.x < x && r.x + r.len > x)))
+  ? (events.find(r => !r.secondary && r.x < x && r.x + r.len > x) || null)
+  : null;
+ return { explicit, priorEvent, isReplaceable, beatLen, legacySecondaryCover };
 }
 
 function clearOrphanWrittenBeat(b, x){
@@ -321,10 +372,16 @@ function removeAutoDeadStrings(b, x, col){
  if(!col) return false;
  const hasMarked = Object.values(col.fx || {}).some(f => f?.autoDead);
  if(hasMarked){
+  let removed = false;
   for(let j = 0; j < 6; j++){
    if(col.fx?.[j]?.autoDead){
-    delete col.fx[j];
-    col.f[j] = null;
+    if(col.fx[j].dead){
+     delete col.fx[j];
+     col.f[j] = null;
+     removed = true;
+    }else{
+     delete col.fx[j].autoDead;
+    }
    }
   }
   delete col.autoDeadStroke;
@@ -332,7 +389,7 @@ function removeAutoDeadStrings(b, x, col){
    delete b.cols[x];
    clearOrphanWrittenBeat(b, x);
   }
-  return true;
+  return removed;
  }
  if(col.autoDeadStroke && colIsDeadStroke(col)){
   delete b.cols[x];
@@ -357,10 +414,13 @@ function findPrevSoundingBeat(p, barIdx, x){
   const b = bars[bi];
   if(!b) continue;
   const limit = bi === barIdx ? x : b.len;
+  const secTicks = typeof rhythmEvents === 'function'
+   ? new Set(rhythmEvents(b).filter(r => r.secondary).map(r => r.x))
+   : null;
   const ticks = new Set();
   for(const k of Object.keys(b.cols || {})){
    const tx = Number(k);
-   if(tx < limit && colHasPitch(b.cols[tx])) ticks.add(tx);
+   if(tx < limit && colHasPitch(b.cols[tx]) && !secTicks?.has(tx)) ticks.add(tx);
   }
   for(const r of b.rhythm || []){
    if(r.x < limit && (r.rest || r.tie)) ticks.add(r.x);
@@ -903,7 +963,7 @@ function normalizeHost(raw){
    const removing = !!(r?.rest && !colHasPitch(b.cols[cur.x]));
    adapter.change(() => {
     const restLen = r?.len || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, cur.x, st) : st);
-    if(r?.tie) reconcileRemovedTie(p, cur.i, cur.x);
+    if(r?.tie) reconcileRemovedTie(p, cur.i, cur.x, r.len);
     doRemoveBeatContents(p, cur.i, cur.x);
     if(!removing) setWrittenBeat(b, cur.x, restLen, true);
    }, false);
@@ -1376,8 +1436,11 @@ function syncPalette(rawHost){
  const prevKind = prev && !prev.fx.exit ? getLinkKind(prev, n) : '';
  const dyn = nearestDynamic(c?.v ?? (typeof defaultV !== 'undefined' ? defaultV : 76));
  const hasColTapH = !!(c?.tapH || Object.values(c?.fx || {}).some(v => v?.tapH));
- const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && h[2] !== 'pm');
- const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
+ const isPmHit = h => typeof _normGpHitKind === 'function'
+  ? _normGpHitKind(h, p.pmBass) === 'pm'
+  : (h[2] === 'pm' || (p.pmBass && (!h[2] || h[2] === 'body') && h[3] == null));
+ const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && isPmHit(h));
+ const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && !isPmHit(h));
 
  const activeMap = {
   autoShift,
@@ -1534,6 +1597,7 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
      c.fx[s] ??= {};
      if(autoShift && updateGrid && c.fx[s].naturalLength) continue;
      delete c.fx[s].naturalLength;
+     delete c.fx[s].tieOrigLen;
      c.fx[s].len = clampedLen;
      c.fx[s].strict = true;
     }
@@ -1562,33 +1626,33 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
 }
 
 function stepDuration(host, direction){
- // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120 -> 60)
- // direction = -1 -> double duration (GP8 '-': 60 -> 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
- const { len } = getEffectiveDuration(host);
- const ladder = [...DURATIONS, 60];
- let base = len;
+ // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120)
+ // direction = -1 -> double duration (GP8 '-': 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
+ const { len, r } = getEffectiveDuration(host);
+ const curLen = r?.len || len;
+ let base = curLen;
  if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
  else if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
- let idx = ladder.findIndex(d => d === base);
+ let idx = DURATIONS.findIndex(d => d === base);
  if(idx < 0){
-  idx = ladder.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(ladder[bestI] - base) ? i : bestI, 3);
+  idx = DURATIONS.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(DURATIONS[bestI] - base) ? i : bestI, 3);
  }
- let nextLen = ladder[uClamp(idx + direction, 0, ladder.length - 1)];
- if(direction > 0 && nextLen >= len){
-  nextLen = ladder.find(d => d < len);
+ let nextLen = DURATIONS[uClamp(idx + direction, 0, DURATIONS.length - 1)];
+ if(direction > 0 && nextLen >= curLen){
+  nextLen = DURATIONS.find(d => d < curLen);
   if(!nextLen){
    host.notify(isEn() ? 'Already at shortest duration' : '已是最短时值');
    return;
   }
- }else if(direction < 0 && nextLen <= len){
-  nextLen = [...ladder].reverse().find(d => d > len);
+ }else if(direction < 0 && nextLen <= curLen){
+  nextLen = [...DURATIONS].reverse().find(d => d > curLen);
   if(!nextLen){
    host.notify(isEn() ? 'Already at longest duration' : '已是最长时值');
    return;
   }
  }
  if(!setDuration(host, nextLen)) return;
- const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符', 60: '六十四分音符' };
+ const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符' };
  host.notify('时值：' + (labels[nextLen] || nextLen));
 }
 
@@ -1768,8 +1832,9 @@ function clearNoteAndBeatFx(host){
  let changed = false;
  host.change(() => {
   if(isTieBeat){
+   const oldTieLen = curBeat?.len || 0;
    setWrittenBeat(b, x, 0);
-   reconcileRemovedTie(p, cur.i, x);
+   reconcileRemovedTie(p, cur.i, x, oldTieLen);
    changed = true;
   }
   if(b.hits?.some(h => h[0] === x)){
@@ -1868,7 +1933,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       delete fx.naturalLength;
       if(fx.hold === 'hold') delete fx.hold;
      }else{
-      delete fx.len; delete fx.strict;
+      delete fx.len; delete fx.strict; delete fx.tieOrigLen;
       fx.naturalLength = true; fx.hold = 'hold';
      }
     }
@@ -1878,9 +1943,10 @@ function applyTechniqueInternal(host, id, opts = {}){
   }
   // Existing Tie beat at cursor -> toggle OFF & restore preceding note's fx.len
   if(curBeat?.tie){
+   const oldTieLen = curBeat.len || 0;
    host.change(() => {
     setWrittenBeat(b, x, b.hits?.some(h => h[0] === x) ? curBeat.len : 0);
-    reconcileRemovedTie(p, cur.i, x);
+    reconcileRemovedTie(p, cur.i, x, oldTieLen);
    }, false);
    host.notify(en ? 'Tie sustain removed' : '已移除连音延音 Tie');
    return true;
@@ -1916,8 +1982,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    for(let j = 0; j < 6; j++){
     if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
     const fxj = prev.col.fx[j] ??= {};
-    if(fxj.len !== 0 && !fxj.naturalLength){
-     fxj.len = Math.max(fxj.len || 0, neededLen);
+    if(fxj.len !== 0 && !fxj.naturalLength && neededLen > (fxj.len || 0)){
+     if(fxj.tieOrigLen == null) fxj.tieOrigLen = fxj.len > 0 ? fxj.len : 0;
+     fxj.len = neededLen;
     }
    }
   }, false);
@@ -1992,6 +2059,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.fx[s].mute;
    }else{
     delete c.fx[s].dead;
+    delete c.fx[s].autoDead;
    }
   }, false);
   host.audition(c, false);
@@ -2254,14 +2322,15 @@ function applyTechniqueInternal(host, id, opts = {}){
     on = false;
     return;
    }
-   const { explicit, isReplaceable, beatLen } = resolveSlotForTechnique(b, x, host.getStep());
+   const { explicit, isReplaceable, beatLen, legacySecondaryCover } = resolveSlotForTechnique(b, x, host.getStep());
+   if(legacySecondaryCover) setWrittenBeat(b, legacySecondaryCover.x, legacySecondaryCover.len);
    const c = b.cols[x] ??= makeColumn('pick', 76);
    if(c.f[5] == null){
     c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: beatLen, dead: true, thumbAdded: true };
    }
    c.thumb = true;
    if(isReplaceable){
-    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x);
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
     setWrittenBeat(b, x, beatLen);
    }
    on = true;
@@ -2290,12 +2359,12 @@ function applyTechniqueInternal(host, id, opts = {}){
     added = false;
     return;
    }
-   const { explicit, isReplaceable, beatLen } = resolveSlotForTechnique(b, x, host.getStep());
+   const { explicit, isReplaceable, beatLen, legacySecondaryCover } = resolveSlotForTechnique(b, x, host.getStep());
+   if(legacySecondaryCover) setWrittenBeat(b, legacySecondaryCover.x, legacySecondaryCover.len);
    const c = b.cols[x] ??= makeColumn(board ? 'pick' : 'up', board ? 82 : 63);
    let generated = false;
    if(!colHasPitch(c)){
     c.f = [null, null, null, 0, 0, 0];
-    c.autoDeadStroke = true;
     generated = true;
    }
    c.fx ??= {}; doClearRoll(b, x, c);
@@ -2310,7 +2379,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.mode = board ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
    if(board) delete c.returnStyle; else c.returnStyle = 'light';
    if(isReplaceable){
-    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x);
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
     setWrittenBeat(b, x, beatLen);
    }
    added = true;
