@@ -87,6 +87,96 @@ const SHOTS=process.argv.includes('--screenshots')
   for(let j=0;j<12;j++){await key('4');if(j<11)await key('ArrowRight')}
   assert.equal((await rhythm()).message,'')
   await ev(()=>validate(clone(project)))
+  // Two sixteenths of space left. Lengthen a kick and a chord in one track.
+  const act=id=>click('[data-gtp-act="'+id+'"]')
+  const shift=p.locator('[data-gtp-act="autoShift"]')
+  assert.equal(await shift.getAttribute('aria-pressed'),'true')
+  // A chord's written value is independent of the selected string's gate.
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar()
+   for(const x of [0,1440]){
+    const c=b.cols[x]=column();c.f[0]=3;c.f[1]=5
+    writeBeat(b,x,480)
+   }
+   writeBeat(b,480,480,false,true);writeBeat(b,960,480,false,true)
+   b.cols[0].fx={0:{len:1440},1:{len:1440}}
+   syncActiveTrack(p);replace(p);selectCell(0,0,0);redraw()
+  })
+  await key('-')
+  assert.deepEqual(await ev(()=>{
+   const b=current(),tm=timing(project),n=performanceNotes(project,tm).find(e=>e.s===0)
+   return [b.rhythm.map(r=>r.x),b.cols[0].fx[1].len,n.end>tm.at(1440)]
+  }),[[0,960,1440,1920],1920,true])
+  await key('ArrowDown');await key('=');await key('ArrowUp');await key('=')
+  assert.deepEqual(await ev(()=>current().rhythm.map(r=>r.x)),[0,240,720,1200])
+  await ev(()=>{selectCell(0,240,0);redraw()})
+  await act('dur:240')
+  assert.equal(await ev(()=>current().cols[0].fx[0].len),960)
+  // Imported secondary voices remain inside the primary beat across round trips.
+  assert.deepEqual(await ev(()=>{
+   const b=bar()
+   for(const x of [0,480,960]){b.cols[x]=column();b.cols[x].f[0]=3}
+   writeBeat(b,0,960);writeBeat(b,960,480)
+   const blocked=durationShift(b,0,480).blocked
+   for(const len of [1920,960]){shiftDurationTail(b,durationShift(b,0,len));writeBeat(b,0,len)}
+   return [blocked,Object.keys(b.cols).map(Number),rhythmEvents(b)[1].secondary]
+  }),[true,[0,480,960],true])
+  // Keep integer column keys and preserve a legacy stop and implicit tail.
+  assert.deepEqual(await ev(()=>{
+   const b=bar();b.cols[0]=column();b.cols[0].f[0]=0
+   b.hits=[[3600,75,'pm']];b.stops=[3600];writeBeat(b,0,480)
+   shiftDurationTail(b,durationShift(b,0,240))
+   writeBeat(b,0,480.3)
+   const blocked=durationShift(b,0,3840).blocked
+   return [b.stops,b.hits[0][0],beatAt(b,3360).len,blocked]
+  }),[[3360],3360,240,true])
+  await ev(()=>{
+   const p=exampleDuo(),b=p.bars[0]=bar()
+   for(const [x,len] of [[0,480],[480,240],[720,240],[960,480],[1440,1920]]){
+    writeBeat(b,x,len,x===960)
+    if(x===480)b.hits=[[480,75,'pm']]
+    else if(x!==960){const c=b.cols[x]=column();c.f[0]=0;c.f[1]=3}
+   }
+   b.annotations={720:'A'};b.capoChanges=[[1440,1]];b.tempo=[[960,100]]
+   syncActiveTrack(p);replace(p);selectCell(0,480,3);redraw()
+  })
+  const snapshot=()=>ev(()=>JSON.stringify(project))
+  const initial=await snapshot()
+  const positions=()=>ev(()=>{
+   const b=current()
+   return [Object.keys(b.cols).map(Number),b.stops,b.hits[0][0],+Object.keys(b.annotations)[0],b.capoChanges[0][0],b.tempo[0][0]]
+  })
+  await act('dur:480')
+  assert.deepEqual(await positions(),[[0,960,1680],[1200],480,960,1680,960])
+  await click('#undo');assert.equal(await snapshot(),initial)
+  await click('#redo')
+  await ev(()=>{selectCell(0,960,0);redraw()})
+  await p.selectOption('#length','480')
+  assert.deepEqual(await positions(),[[0,960,1920],[1440],480,960,1920,960])
+  assert.equal((await rhythm()).message,'')
+  assert.deepEqual(JSON.parse(await snapshot()).tracks[1],JSON.parse(initial).tracks[1])
+  await p.locator('#length').blur()
+  await key('+')
+  assert.deepEqual(await positions(),[[0,960,1680],[1200],480,960,1680,960])
+  await act('dot');assert.equal((await rhythm()).missing,120)
+  await act('dot');await act('triplet');assert.equal((await rhythm()).missing,320)
+  await act('dur:480')
+  const full=await snapshot()
+  await p.selectOption('#length','960')
+  await click('#cancel')
+  assert.equal(await snapshot(),full)
+  assert.equal(await p.inputValue('#length'),'480')
+  await act('dur:960');await click('#ok')
+  assert.deepEqual(await ev(()=>{
+   const p=validate(clone(project))
+   return [p.bars[1].cols[0].f[1],p.bars[1].rhythm[0].len,Object.keys(p.tracks[1].bars[1].cols)]
+  }),[3,1920,[]])
+  await click('#undo');assert.equal(await snapshot(),full)
+  await act('autoShift');assert.equal(await snapshot(),full)
+  await act('dur:960')
+  assert.deepEqual((await rhythm()).collisions,[[1440,1920]])
+  await p.reload();await click('#editView')
+  assert.equal(await shift.getAttribute('aria-pressed'),'false')
   assert.deepEqual(errors,[])
   console.log('Missing / overfull bars, rests, chord, insert, delete, undo, 3/4, 6/8, pickup and tuplets OK')
  }finally{await b.close()}
