@@ -1132,19 +1132,33 @@ async function saveExportFile(blob,name,opts={}){
    method:'desktop'
   }
  }
+ const writeToHandle=async handle=>{
+  const runWrite=async ()=>{
+   const writable=await handle.createWritable()
+   try{
+    await writable.write(blob)
+    await writable.close()
+   }catch(writeErr){
+    if(typeof writable?.abort==='function'){
+     try{ await writable.abort() }catch{}
+    }
+    throw writeErr
+   }
+  }
+  if(typeof window.CommandKit?.serializeHandleWrite==='function'){
+   return window.CommandKit.serializeHandleWrite(handle,runWrite)
+  }
+  return runWrite()
+ }
  if(opts.handle&&typeof opts.handle.createWritable==='function'){
-  const writable=await opts.handle.createWritable()
-  await writable.write(blob)
-  await writable.close()
+  await writeToHandle(opts.handle)
   return {saved:true,cancelled:false,path:'',fileName:opts.handle.name||safeName,method:'fsa'}
  }
  if(!opts.skipPicker&&canUseWebSavePicker()){
   try{
    const mime=opts.mime||inferred.mime||blob?.type||'application/octet-stream'
    const handle=await openWebSavePicker(safeName,filterName,extensions,mime)
-   const writable=await handle.createWritable()
-   await writable.write(blob)
-   await writable.close()
+   await writeToHandle(handle)
    return {saved:true,cancelled:false,path:'',fileName:handle.name||safeName,method:'fsa'}
   }catch(err){
    if(err?.name==='AbortError')return {saved:false,cancelled:true,path:'',fileName:'',method:'fsa'}

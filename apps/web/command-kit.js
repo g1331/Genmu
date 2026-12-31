@@ -1140,20 +1140,6 @@ function enqueueKeyed(map, key, task){
  return next;
 }
 
-function enqueueWeak(weakMap, objKey, task){
- if(!objKey || (typeof objKey !== 'object' && typeof objKey !== 'function')){
-  return Promise.resolve().then(task);
- }
- const prev = weakMap.get(objKey) || Promise.resolve();
- const next = prev.catch(() => {}).then(task);
- const tail = next.then(() => {}, () => {});
- weakMap.set(objKey, tail);
- tail.finally(() => {
-  if(weakMap.get(objKey) === tail) weakMap.delete(objKey);
- });
- return next;
-}
-
 function resolveDraftTabKey(p, opts = {}){
  const explicit = opts?.tabKey ?? opts?.tabId;
  if(typeof explicit === 'string' && explicit.trim()) return explicit.trim();
@@ -1645,14 +1631,77 @@ const autoDraft = {
 // ============================================================================
 const _tabHandles = new Map();
 const _tabSaveQueues = new Map();
-const _handleWriteQueues = new WeakMap();
+const _activeHandleSlots = [];
+let _handleSlotCoord = Promise.resolve();
 
 function serializeTabSave(tabKey, task){
  return enqueueKeyed(_tabSaveQueues, tabKey, task);
 }
 
+function runInHandleCoord(fn){
+ const next = _handleSlotCoord.catch(() => {}).then(fn);
+ _handleSlotCoord = next.then(() => {}, () => {});
+ return next;
+}
+
+async function isSameFileHandle(a, b){
+ if(a === b) return true;
+ if(!a || !b) return false;
+ if(typeof a.isSameEntry === 'function'){
+  try{
+   return Boolean(await a.isSameEntry(b));
+  }catch{}
+ }
+ if(typeof b.isSameEntry === 'function'){
+  try{
+   return Boolean(await b.isSameEntry(a));
+  }catch{}
+ }
+ return false;
+}
+
 function serializeHandleWrite(handle, task){
- return enqueueWeak(_handleWriteQueues, handle, task);
+ if(!handle || (typeof handle !== 'object' && typeof handle !== 'function')){
+  return Promise.resolve().then(task);
+ }
+ return (async () => {
+  let releaseTurn;
+  const myTurnDone = new Promise(r => { releaseTurn = r; });
+
+  const { slot, prevTail } = await runInHandleCoord(async () => {
+   let matched = null;
+   for(const existing of _activeHandleSlots){
+    if(await isSameFileHandle(existing.handle, handle)){
+     matched = existing;
+     break;
+    }
+   }
+   if(matched){
+    const prev = matched.tail;
+    matched.tail = myTurnDone;
+    matched.count += 1;
+    matched.handle = handle;
+    return { slot: matched, prevTail: prev };
+   }
+   const created = { handle, tail: myTurnDone, count: 1 };
+   _activeHandleSlots.push(created);
+   return { slot: created, prevTail: Promise.resolve() };
+  });
+
+  try{
+   await prevTail;
+   return await task();
+  }finally{
+   releaseTurn();
+   runInHandleCoord(() => {
+    slot.count -= 1;
+    if(slot.count <= 0){
+     const idx = _activeHandleSlots.indexOf(slot);
+     if(idx !== -1) _activeHandleSlots.splice(idx, 1);
+    }
+   }).catch(() => {});
+  }
+ })();
 }
 
 function setTabFileHandle(tabKey, handle){
@@ -2496,9 +2545,18 @@ function exportStemsDialog(rawHost, opts = {}){
     for(let i = 0; i < completed.length; i++){
      if(signal.aborted) throw makeAbortError();
      const fh = await targetDirHandle.getFileHandle(completed[i].fileName, { create: true });
-     const wr = await fh.createWritable();
-     await wr.write(completed[i].blob);
-     await wr.close();
+     await serializeHandleWrite(fh, async () => {
+      const wr = await fh.createWritable();
+      try{
+       await wr.write(completed[i].blob);
+       await wr.close();
+      }catch(writeErr){
+       if(typeof wr?.abort === 'function'){
+        try{ await wr.abort(); }catch{}
+       }
+       throw writeErr;
+      }
+     });
     }
     setProgress(1, en ? `Saved ${completed.length} WAV file(s) to folder "${targetDirHandle.name}"` : `已保存 ${completed.length} 个 48 kHz WAV 到目录「${targetDirHandle.name}」`);
     host.notify(en ? `Exported ${completed.length} WAV file(s) to "${targetDirHandle.name}"` : `已导出 ${completed.length} 个 WAV 到「${targetDirHandle.name}」`);

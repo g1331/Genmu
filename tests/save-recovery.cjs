@@ -1193,6 +1193,236 @@ async function enterEditor(page) {
           releaseShared1();
           await Promise.all([p6F_1, p6F_2]);
 
+          // --- 6G: Real Chromium OPFS FileSystemFileHandle cross-tab serialization ---
+          // Distinct FileSystemFileHandle objects (`h !== j`, `await h.isSameEntry(j) === true`)
+          // pointing to the same underlying file must serialize via `isSameEntry`, while distinct
+          // directories sharing the same filename (`dir1/demo.json` vs `dir2/demo.json`) must not
+          // falsely block one another.
+          const opfsRoot = await navigator.storage.getDirectory();
+          const hSame1 = await opfsRoot.getFileHandle('demo.json', { create: true });
+          const hSame2 = await opfsRoot.getFileHandle('demo.json', { create: true });
+          const opfsSameEntry = await hSame1.isSameEntry(hSame2);
+          const opfsStrictEq = hSame1 === hSame2;
+
+          const opfsEvents = [];
+          let opfsDelayA = false;
+          let opfsFailB = false;
+          let opfsWriteAEntered = null;
+          let opfsReleaseA = null;
+          const resetGateA = () => new Promise(r => { opfsWriteAEntered = r; });
+
+          const origCreateSame1 = hSame1.createWritable.bind(hSame1);
+          const origCreateSame2 = hSame2.createWritable.bind(hSame2);
+          hSame1.createWritable = async function (...args) {
+            const w = await origCreateSame1(...args);
+            const origW = w.write.bind(w);
+            const origC = w.close.bind(w);
+            w.write = async function (data) {
+              opfsEvents.push('writeA-start');
+              if (opfsDelayA) {
+                opfsDelayA = false;
+                if (opfsWriteAEntered) opfsWriteAEntered();
+                await new Promise(r => { opfsReleaseA = r; });
+              }
+              const r = await origW(data);
+              opfsEvents.push('writeA-end');
+              return r;
+            };
+            w.close = async function () {
+              const r = await origC();
+              opfsEvents.push('closeA');
+              return r;
+            };
+            return w;
+          };
+          hSame2.createWritable = async function (...args) {
+            const w = await origCreateSame2(...args);
+            const origW = w.write.bind(w);
+            const origC = w.close.bind(w);
+            const origAbort = typeof w.abort === 'function' ? w.abort.bind(w) : null;
+            w.write = async function (data) {
+              opfsEvents.push('writeB-start');
+              if (opfsFailB) {
+                opfsFailB = false;
+                opfsEvents.push('writeB-fail');
+                throw new Error('Simulated OPFS write failure on B');
+              }
+              const r = await origW(data);
+              opfsEvents.push('writeB-end');
+              return r;
+            };
+            w.close = async function () {
+              const r = await origC();
+              opfsEvents.push('closeB');
+              return r;
+            };
+            if (origAbort) {
+              w.abort = async function () {
+                opfsEvents.push('abortB');
+                return origAbort();
+              };
+            }
+            return w;
+          };
+
+          const origPicker6G = window.showSaveFilePicker;
+          const pickerQueue6G = [hSame1, hSame2];
+          window.showSaveFilePicker = async () => pickerQueue6G.shift();
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'OPFS-InitA'; });
+          const tabKey6G_A = window.__gtpHost.getTabId();
+          await CommandKit.saveProjectInPlace(project, window.__gtpHost, { saveAs: true, tabKey: tabKey6G_A });
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'OPFS-InitB'; });
+          const tabKey6G_B = window.__gtpHost.getTabId();
+          await CommandKit.saveProjectInPlace(project, window.__gtpHost, { saveAs: true, tabKey: tabKey6G_B });
+
+          // 6G-1: Tab A slow native write -> switch to Tab B -> edit B -> save B -> release A
+          opfsEvents.length = 0;
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_A}"] [role=tab]`).click();
+          change(() => { project.title = 'OPFS-A'; });
+          opfsDelayA = true;
+          let waitA1 = resetGateA();
+          const p6G_A1 = window.__v2Save();
+          await waitA1;
+
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_B}"] [role=tab]`).click();
+          change(() => { project.title = 'OPFS-B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6G_B });
+          let b1Settled = false;
+          const p6G_B1 = window.__v2Save();
+          p6G_B1.finally(() => { b1Settled = true; });
+          await new Promise(r => setTimeout(r, 80));
+
+          const mid6G1 = {
+            eventsSoFar: [...opfsEvents],
+            bSettledBeforeRelease: b1Settled,
+            dirtyOnB: dirty,
+            draftOnB: (await CommandKit.autoDraft.load(tabKey6G_B))?.title ?? null,
+          };
+
+          opfsReleaseA();
+          const [res6G_A1, res6G_B1] = await Promise.all([p6G_A1, p6G_B1]);
+          const file6G1ViaH = JSON.parse(await (await hSame1.getFile()).text()).title;
+          const file6G1ViaJ = JSON.parse(await (await hSame2.getFile()).text()).title;
+          const case6G1 = {
+            sameEntry: opfsSameEntry,
+            strictEq: opfsStrictEq,
+            events: [...opfsEvents],
+            mid6G1,
+            resA: { saved: res6G_A1.saved, clean: res6G_A1.clean },
+            resB: { saved: res6G_B1.saved, clean: res6G_B1.clean },
+            fileViaH: file6G1ViaH,
+            fileViaJ: file6G1ViaJ,
+            curTitle: project.title,
+            finalDirty: dirty,
+            finalDraftB: await CommandKit.autoDraft.load(tabKey6G_B),
+          };
+
+          // 6G-2: Distinct real OPFS handles where A succeeds and B fails -> B must stay dirty & draft preserved, retry lands B
+          opfsEvents.length = 0;
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_A}"] [role=tab]`).click();
+          change(() => { project.title = 'OPFS-A2'; });
+          opfsDelayA = true;
+          let waitA2 = resetGateA();
+          const p6G_A2 = window.__v2Save();
+          await waitA2;
+
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_B}"] [role=tab]`).click();
+          change(() => { project.title = 'OPFS-B2'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6G_B });
+          opfsFailB = true;
+          const p6G_B2 = window.__v2Save();
+          await new Promise(r => setTimeout(r, 40));
+          opfsReleaseA();
+          const [res6G_A2, res6G_B2] = await Promise.all([p6G_A2, p6G_B2]);
+          const after6G2Fail = {
+            events: [...opfsEvents],
+            resA: { saved: res6G_A2.saved, clean: res6G_A2.clean },
+            resB: { saved: res6G_B2.saved, hasError: !!res6G_B2.error },
+            fileTitle: JSON.parse(await (await hSame2.getFile()).text()).title,
+            dirtyOnB: dirty,
+            draftOnB: (await CommandKit.autoDraft.load(tabKey6G_B))?.title ?? null,
+          };
+          const res6G_B2Retry = await window.__v2Save();
+          const after6G2Retry = {
+            saved: res6G_B2Retry.saved,
+            clean: res6G_B2Retry.clean,
+            fileTitle: JSON.parse(await (await hSame2.getFile()).text()).title,
+            dirtyOnB: dirty,
+            draftOnB: await CommandKit.autoDraft.load(tabKey6G_B),
+          };
+
+          // 6G-3: Same filename 'demo.json' in two distinct OPFS subdirectories (isSameEntry === false) must NOT block each other
+          const dir1 = await opfsRoot.getDirectoryHandle('dir1', { create: true });
+          const dir2 = await opfsRoot.getDirectoryHandle('dir2', { create: true });
+          const hDir1 = await dir1.getFileHandle('demo.json', { create: true });
+          const hDir2 = await dir2.getFileHandle('demo.json', { create: true });
+          const diffDirSameName = hDir1.name === hDir2.name;
+          const diffDirSameEntry = await hDir1.isSameEntry(hDir2);
+
+          let dir1Entered = null;
+          let dir1Release = null;
+          const waitDir1 = new Promise(r => { dir1Entered = r; });
+          let dir1Armed = false;
+          const origCreateDir1 = hDir1.createWritable.bind(hDir1);
+          hDir1.createWritable = async function (...args) {
+            const w = await origCreateDir1(...args);
+            const origW = w.write.bind(w);
+            w.write = async function (data) {
+              if (dir1Armed) {
+                dir1Armed = false;
+                dir1Entered();
+                await new Promise(r => { dir1Release = r; });
+              }
+              return origW(data);
+            };
+            return w;
+          };
+
+          pickerQueue6G.push(hDir1, hDir2);
+          scoreTabs.open(blank());
+          change(() => { project.title = 'Dir1-Init'; });
+          const tabKey6G_D1 = window.__gtpHost.getTabId();
+          await CommandKit.saveProjectInPlace(project, window.__gtpHost, { saveAs: true, tabKey: tabKey6G_D1 });
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'Dir2-Init'; });
+          const tabKey6G_D2 = window.__gtpHost.getTabId();
+          await CommandKit.saveProjectInPlace(project, window.__gtpHost, { saveAs: true, tabKey: tabKey6G_D2 });
+
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_D1}"] [role=tab]`).click();
+          change(() => { project.title = 'Dir1-A'; });
+          dir1Armed = true;
+          const pDir1 = window.__v2Save();
+          await waitDir1;
+
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6G_D2}"] [role=tab]`).click();
+          change(() => { project.title = 'Dir2-B'; });
+          let dir2FinishedWhileDir1Blocked = false;
+          const pDir2 = window.__v2Save().then(r => { dir2FinishedWhileDir1Blocked = true; return r; });
+          const resDir2 = await Promise.race([
+            pDir2,
+            new Promise(r => setTimeout(() => r({ timedOut: true }), 2000)),
+          ]);
+          const finishedConcurrently = dir2FinishedWhileDir1Blocked && !resDir2?.timedOut;
+          dir1Release();
+          const [resDir1] = await Promise.all([pDir1, pDir2]);
+          const case6G3 = {
+            sameName: diffDirSameName,
+            sameEntry: diffDirSameEntry,
+            finishedConcurrently,
+            resDir1: { saved: resDir1.saved, clean: resDir1.clean },
+            resDir2: { saved: resDir2.saved, clean: resDir2.clean },
+            dir1FileTitle: JSON.parse(await (await hDir1.getFile()).text()).title,
+            dir2FileTitle: JSON.parse(await (await hDir2.getFile()).text()).title,
+          };
+
+          if (origPicker6G === undefined) delete window.showSaveFilePicker;
+          else window.showSaveFilePicker = origPicker6G;
+
           return {
             case6A,
             case6B: { after6BFail, after6BRetry },
@@ -1200,6 +1430,7 @@ async function enterEditor(page) {
             case6D,
             case6E: { deskOrder, deskAfterAB, deskAfterCD },
             case6F: { sharedEvents, sharedFinalTitle: sharedFile ? JSON.parse(sharedFile).title : null },
+            case6G: { case6G1, case6G2: { after6G2Fail, after6G2Retry }, case6G3 },
           };
         });
 
@@ -1304,11 +1535,55 @@ async function enterEditor(page) {
           'open#2',
           'write#2(Tab2-Y)',
           'close#2(Tab2-Y)',
-        ], '6F: shared FileSystemFileHandle writes across tabs must serialize via WeakMap');
+        ], '6F: shared FileSystemFileHandle writes across tabs must serialize');
         assert.equal(res.case6F.sharedFinalTitle, 'Tab2-Y');
 
+        // Assertions for 6G (real Chromium OPFS distinct FileSystemFileHandle instances)
+        assert.equal(res.case6G.case6G1.sameEntry, true, '6G-1: OPFS handles h and j must satisfy isSameEntry === true');
+        assert.equal(res.case6G.case6G1.strictEq, false, '6G-1: OPFS handles h and j must be distinct JS objects (h !== j)');
+        assert.deepEqual(res.case6G.case6G1.mid6G1.eventsSoFar, ['writeA-start'], '6G-1: B must wait while A writes same underlying file');
+        assert.equal(res.case6G.case6G1.mid6G1.bSettledBeforeRelease, false, '6G-1: B must NOT resolve as saved before landing on disk');
+        assert.equal(res.case6G.case6G1.mid6G1.dirtyOnB, true, '6G-1: Tab B must remain dirty while waiting to persist');
+        assert.equal(res.case6G.case6G1.mid6G1.draftOnB, 'OPFS-B', '6G-1: Tab B recovery draft must stay intact while waiting');
+        assert.deepEqual(res.case6G.case6G1.events, [
+          'writeA-start',
+          'writeA-end',
+          'closeA',
+          'writeB-start',
+          'writeB-end',
+          'closeB',
+        ], '6G-1: distinct real FileSystemFileHandles to same file must serialize A then B');
+        assert.equal(res.case6G.case6G1.resA.saved, true);
+        assert.equal(res.case6G.case6G1.resB.saved, true);
+        assert.equal(res.case6G.case6G1.resB.clean, true);
+        assert.equal(res.case6G.case6G1.fileViaH, 'OPFS-B', '6G-1: final OPFS file via handle h must be B');
+        assert.equal(res.case6G.case6G1.fileViaJ, 'OPFS-B', '6G-1: final OPFS file via handle j must be B');
+        assert.equal(res.case6G.case6G1.curTitle, 'OPFS-B');
+        assert.equal(res.case6G.case6G1.finalDirty, false);
+        assert.equal(res.case6G.case6G1.finalDraftB, null);
+
+        assert.equal(res.case6G.case6G2.after6G2Fail.resA.saved, true);
+        assert.equal(res.case6G.case6G2.after6G2Fail.resB.saved, false, '6G-2: failed B write must NOT report saved');
+        assert.equal(res.case6G.case6G2.after6G2Fail.resB.hasError, true);
+        assert.equal(res.case6G.case6G2.after6G2Fail.fileTitle, 'OPFS-A2', '6G-2: failed B write must leave A2 intact on disk');
+        assert.equal(res.case6G.case6G2.after6G2Fail.dirtyOnB, true, '6G-2: failed B write must keep Tab B dirty');
+        assert.equal(res.case6G.case6G2.after6G2Fail.draftOnB, 'OPFS-B2', '6G-2: failed B write must keep Tab B draft');
+        assert.equal(res.case6G.case6G2.after6G2Retry.saved, true, '6G-2: retry after failed B write must succeed');
+        assert.equal(res.case6G.case6G2.after6G2Retry.clean, true);
+        assert.equal(res.case6G.case6G2.after6G2Retry.fileTitle, 'OPFS-B2');
+        assert.equal(res.case6G.case6G2.after6G2Retry.dirtyOnB, false);
+        assert.equal(res.case6G.case6G2.after6G2Retry.draftOnB, null);
+
+        assert.equal(res.case6G.case6G3.sameName, true, '6G-3: handles must have identical filename demo.json');
+        assert.equal(res.case6G.case6G3.sameEntry, false, '6G-3: distinct OPFS directories must report isSameEntry === false');
+        assert.equal(res.case6G.case6G3.finishedConcurrently, true, '6G-3: distinct files sharing only a filename must NOT block each other');
+        assert.equal(res.case6G.case6G3.resDir1.saved, true);
+        assert.equal(res.case6G.case6G3.resDir2.saved, true);
+        assert.equal(res.case6G.case6G3.dir1FileTitle, 'Dir1-A');
+        assert.equal(res.case6G.case6G3.dir2FileTitle, 'Dir2-B');
+
         assert.deepEqual(errors, [], 'Test 6 page errors: ' + errors.join('; '));
-        console.log('PASS 6: Concurrent save serialization (FSA, IDB, Desktop, shared handle & error chaining)');
+        console.log('PASS 6: Concurrent save serialization (FSA, IDB, Desktop, shared & distinct OPFS handles, error chaining)');
       } finally {
         await ctx.close();
       }
