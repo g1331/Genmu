@@ -693,6 +693,15 @@ def render_bank_loader_js() -> str:
   return out;
  }
 
+ async function blobToB64(blob){
+  var buf=blob instanceof Uint8Array?blob:new Uint8Array(await blob.arrayBuffer());
+  var chunk=0x8000,parts=[];
+  for(var i=0;i<buf.length;i+=chunk){
+   parts.push(String.fromCharCode.apply(null,buf.subarray(i,i+chunk)));
+  }
+  return btoa(parts.join(''));
+ }
+
  function basenameOf(p){
   var parts=String(p||'').split(/[\\/]/);
   return parts[parts.length-1]||'score';
@@ -1005,6 +1014,53 @@ def render_bank_loader_js() -> str:
     path:'',
     fileName:''
    };
+  },
+  exportFileDialog:async function(blob,defaultName,opts){
+   if(!isTauri)return {saved:false,cancelled:false,unsupported:true,path:'',fileName:''};
+   var dataB64=await blobToB64(blob);
+   var res=await tauriInvoke('export_file_as_dialog',{
+    defaultName:String(defaultName||'export.wav'),
+    dataB64:dataB64,
+    filterName:(opts&&opts.filterName)||null,
+    extensions:Array.isArray(opts&&opts.extensions)?opts.extensions:null
+   });
+   if(res&&res.saved&&res.path){
+    return {
+     saved:true,
+     cancelled:false,
+     path:res.path,
+     fileName:res.fileName||basenameOf(res.path)
+    };
+   }
+   return {
+    saved:false,
+    cancelled:res?Boolean(res.cancelled!==false):true,
+    path:'',
+    fileName:''
+   };
+  },
+  pickExportDir:async function(defaultDir){
+   if(!isTauri)return null;
+   return tauriInvoke('pick_export_dir_dialog',{defaultDir:defaultDir||null});
+  },
+  writeExportFileInDir:async function(dirPath,fileName,blob){
+   if(!isTauri)return {saved:false,unsupported:true,path:'',fileName:''};
+   var dataB64=await blobToB64(blob);
+   var res=await tauriInvoke('write_export_file_in_dir',{
+    dirPath:String(dirPath||''),
+    fileName:String(fileName||'export.wav'),
+    dataB64:dataB64
+   });
+   return {
+    saved:Boolean(res&&res.saved),
+    path:(res&&res.path)||'',
+    fileName:(res&&res.fileName)||basenameOf((res&&res.path)||fileName)
+   };
+  },
+  openExportDir:async function(dirPath){
+   if(!isTauri||!dirPath)return false;
+   await tauriInvoke('open_export_dir',{dirPath:String(dirPath)});
+   return true;
   },
   importToLibrary:async function(proj,opts){
    if(!isTauri)return {saved:false,unsupported:true,path:'',fileName:''};

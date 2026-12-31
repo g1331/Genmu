@@ -955,6 +955,15 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
         await new Promise(r => setTimeout(r, 80));
         const dlg = document.getElementById('genmuUpdateDialog');
         const hasDialog = !!dlg?.open;
+        const dlgRect = dlg ? dlg.getBoundingClientRect() : null;
+        const badgeRect = dlg?.querySelector('.updBadge')?.getBoundingClientRect() || null;
+        const primaryRect = dlg?.querySelector('#updInstallBtn, #updRecheckBtn')?.getBoundingClientRect() || null;
+        const noHorizontalOverflow = !!dlg && dlg.scrollWidth <= dlg.clientWidth + 1;
+        const centeredHoriz = !!dlgRect && Math.abs((dlgRect.left + dlgRect.width / 2) - window.innerWidth / 2) < 16;
+        const centeredVert = !!dlgRect && Math.abs((dlgRect.top + dlgRect.height / 2) - window.innerHeight / 2) < 40;
+        const controlsInside = !!dlgRect && !!badgeRect && !!primaryRect
+          && badgeRect.right <= dlgRect.right + 1
+          && primaryRect.right <= dlgRect.right + 1;
         const verText = dlg?.querySelector('.updVerRow')?.textContent?.trim() || '';
         const hasInstallBtn = !!dlg?.querySelector('#updInstallBtn');
         const pillVisible = !document.getElementById('updateAvailableBtn')?.hidden;
@@ -974,7 +983,7 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
         const pillAfterSkip = !document.getElementById('updateAvailableBtn')?.hidden;
         try { localStorage.removeItem('genmu_skip_update_ver_v1'); } catch (_) {}
 
-        return { hasDialog, verText, hasInstallBtn, pillVisible, pillText, notesEscaped, installCalls, pillAfterSkip };
+        return { hasDialog, noHorizontalOverflow, centeredHoriz, centeredVert, controlsInside, verText, hasInstallBtn, pillVisible, pillText, notesEscaped, installCalls, pillAfterSkip };
       } finally {
         if (origTauri === undefined) delete window.__TAURI__;
         else window.__TAURI__ = origTauri;
@@ -983,12 +992,91 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     });
     console.log('OTA CHECK:', JSON.stringify(otaCheck));
     assert.equal(otaCheck.hasDialog, true, 'OTA Update dialog must open cleanly');
+    assert.equal(otaCheck.noHorizontalOverflow, true, 'OTA Update dialog must not overflow horizontally');
+    assert.equal(otaCheck.centeredHoriz, true, 'OTA Update dialog must be horizontally centered');
+    assert.equal(otaCheck.centeredVert, true, 'OTA Update dialog must be vertically centered');
+    assert.equal(otaCheck.controlsInside, true, 'OTA Update dialog badge and primary button must fit cleanly inside dialog bounds');
     assert.ok(otaCheck.verText.includes('0.2.1') && otaCheck.verText.includes('9.9.9'), 'OTA dialog must display version transition');
     assert.equal(otaCheck.hasInstallBtn, true, 'Installed build must display Download & Install primary button');
     assert.equal(otaCheck.pillVisible, true, 'Status bar update pill must appear when newer version is found');
     assert.equal(otaCheck.notesEscaped, true, 'Release notes must be strictly HTML-escaped (0 XSS)');
     assert.equal(otaCheck.installCalls, 1, 'Clicking Download & Install must invoke Rust download_and_install_update');
     assert.equal(otaCheck.pillAfterSkip, false, 'Clicking Skip This Version must hide the status bar pill');
+
+    // 7c. Export Save-As & Directory Picker (Desktop Bridge + Web File System Access API + Cancel)
+    const exportPickerCheck = await page.evaluate(async () => {
+      const origDesktop = window.GenmuDesktop;
+      const origSavePicker = window.showSaveFilePicker;
+      try {
+        // (a) Desktop Save-As dialog + Cancel
+        const desktopCalls = [];
+        let cancelNext = false;
+        window.GenmuDesktop = {
+          isDesktop: true,
+          async exportFileDialog(blob, defaultName, opts) {
+            desktopCalls.push({ size: blob.size, defaultName, extensions: opts?.extensions || [] });
+            if (cancelNext) return { saved: false, cancelled: true, path: '', fileName: '' };
+            return { saved: true, cancelled: false, path: 'D:\\Exports\\' + defaultName, fileName: defaultName };
+          },
+          async pickExportDir() { return 'D:\\Exports\\Stems'; },
+          async writeExportFileInDir(dirPath, fileName, blob) {
+            desktopCalls.push({ dirPath, fileName, size: blob.size });
+            return { saved: true, path: dirPath + '\\' + fileName, fileName };
+          },
+          async openExportDir() { return true; },
+        };
+        const rOk = await window.saveExportFile(new Blob(['abc'], { type: 'audio/midi' }), 'song.mid');
+        cancelNext = true;
+        const rCancel = await window.saveExportFile(new Blob(['abc'], { type: 'audio/midi' }), 'song.mid');
+
+        // Stems dialog displays Export Folder picker in Desktop mode
+        const stemsCtrl = window.CommandKit.exportStemsDialog(window.__gtpHost, { defaultMode: 'stems' });
+        await new Promise(r => setTimeout(r, 30));
+        const hasDirBar = !!document.getElementById('ckStemsDirBar');
+        document.getElementById('ckStemsPickDir')?.click();
+        await new Promise(r => setTimeout(r, 30));
+        const pickedLabel = document.getElementById('ckStemsDirLabel')?.textContent?.trim() || '';
+        stemsCtrl?.close?.();
+
+        // (b) Web File System Access API fallback (non-desktop)
+        window.GenmuDesktop = undefined;
+        let fsaSuggested = '';
+        let fsaBytes = 0;
+        window.showSaveFilePicker = async (opts) => {
+          fsaSuggested = opts?.suggestedName || '';
+          return {
+            name: fsaSuggested,
+            async createWritable() {
+              return {
+                async write(b) { fsaBytes = b.size; },
+                async close() {},
+              };
+            },
+          };
+        };
+        const rFsa = await window.saveExportFile(new Blob(['hello-gp'], { type: 'application/octet-stream' }), 'demo.gp');
+        window.showSaveFilePicker = async () => { throw new DOMException('cancelled', 'AbortError'); };
+        const rFsaCancel = await window.saveExportFile(new Blob(['hello-gp']), 'demo.gp');
+
+        return { desktopCalls, rOk, rCancel, hasDirBar, pickedLabel, rFsa, fsaSuggested, fsaBytes, rFsaCancel };
+      } finally {
+        if (origDesktop === undefined) delete window.GenmuDesktop;
+        else window.GenmuDesktop = origDesktop;
+        if (origSavePicker === undefined) delete window.showSaveFilePicker;
+        else window.showSaveFilePicker = origSavePicker;
+      }
+    });
+    console.log('EXPORT PICKER CHECK:', JSON.stringify(exportPickerCheck));
+    assert.equal(exportPickerCheck.rOk.saved, true);
+    assert.equal(exportPickerCheck.rOk.path, 'D:\\Exports\\song.mid');
+    assert.equal(exportPickerCheck.rCancel.cancelled, true);
+    assert.equal(exportPickerCheck.rCancel.saved, false);
+    assert.equal(exportPickerCheck.hasDirBar, true, 'Stems dialog must show Export Folder selector');
+    assert.equal(exportPickerCheck.pickedLabel, 'D:\\Exports\\Stems', 'Picking folder must update label');
+    assert.equal(exportPickerCheck.rFsa.method, 'fsa');
+    assert.equal(exportPickerCheck.fsaSuggested, 'demo.gp');
+    assert.equal(exportPickerCheck.fsaBytes, 8);
+    assert.equal(exportPickerCheck.rFsaCancel.cancelled, true);
 
     // 8. Mobile Responsive Zero Overflow (390x844)
     await page.setViewportSize({ width: 390, height: 844 });
