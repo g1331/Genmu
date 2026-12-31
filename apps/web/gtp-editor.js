@@ -999,7 +999,7 @@ const PALETTE_GROUPS = [
    { id: 'triplet',  sym: '3', lbl: '三连音', tip: '切换三连音 (/)', enTip: 'Toggle Triplet (/)' },
    { id: 'rest',     sym: '𝄽', lbl: '休止', tip: '休止符 (R)', enTip: 'Rest (R)' },
    { id: 'letRing',  sym: '⌒', lbl: '延音', tip: '自然延音 / 跨拍跨小节连音 Tie (L)', enTip: 'Let Ring / Cross-Bar Tie (L)' },
-   { id: 'autoShift', sym: '↔', lbl: '自动顺延', tip: '自动顺延 · 改时值时前后移动本轨本小节的后续内容', enTip: 'Auto shift · Move later beats in this bar and track when changing duration' },
+   { id: 'autoShift', sym: '↔', lbl: '自动顺延', tip: '自动顺延 · 改时值或擦除一拍的最后一个音符或敲击时，移动本轨本小节的后续内容', enTip: 'Auto shift · Move later beats in this bar and track when resizing a beat or erasing its last note or hit' },
   ],
  },
  {
@@ -2915,6 +2915,7 @@ function handleKeydown(e, rawHost){
  if(key === 'Delete' || key === 'Backspace'){
   e.preventDefault();
   resetDigitBuffer();
+  if(e.repeat) return true;
   const sel = normSelection(host.getSelection());
   if(sel){
    const p = host.getProject();

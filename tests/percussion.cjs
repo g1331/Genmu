@@ -130,6 +130,33 @@ const SHOTS=process.argv.includes('--screenshots')
   assert(await ev(()=>$('popup').scrollWidth<=$('popup').clientWidth+1))
   await click('.strikePin[data-loc="0"]');await click('#ok')
   assert.equal((await inspect())[3],0)
+  // Erase only the selected lane, then close the slot once its last hit goes.
+  await ev(()=>{
+   const b=project.bars[0]=bar()
+   b.hits=[[0,75,'pm'],[0,65,'tap'],[240,82,'slap'],[480,72,'body']]
+   for(const x of [0,240,480])writeBeat(b,x,240)
+   syncActiveTrack(project);selectCell(0,0,0);redraw();$('scoreViewport').focus()
+  })
+  const lanes=()=>ev(()=>current().hits.map(h=>[h[0],h[2]]))
+  await p.keyboard.press('Delete');await p.keyboard.press('Delete')
+  assert.deepEqual(await lanes(),[[0,'pm'],[240,'slap'],[480,'body']])
+  await ev(()=>{selectCell(0,0,3);redraw()})
+  await p.keyboard.press('Delete')
+  assert.deepEqual(await lanes(),[[0,'slap'],[240,'body']])
+  assert.deepEqual(await ev(()=>current().rhythm.map(r=>r.x)),[0,240])
+  await p.keyboard.press('Control+z')
+  assert.deepEqual(await lanes(),[[0,'pm'],[240,'slap'],[480,'body']])
+  // On older percussion tracks an unspecified body hit is drawn on the PM lane.
+  await ev(()=>{
+   project.pmBass=true
+   current().hits=[[0,80],[0,99,'body',0,1],[240,81,'tap']]
+   selectCell(0,0,2);redraw()
+  })
+  await p.keyboard.press('Delete')
+  assert.deepEqual(await ev(()=>current().hits),[[0,80],[240,81,'tap']])
+  await ev(()=>{selectCell(0,0,3);redraw()})
+  await p.keyboard.press('Delete')
+  assert.deepEqual(await lanes(),[[0,'tap']])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

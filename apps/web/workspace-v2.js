@@ -371,8 +371,8 @@
     },
     put: f => {
       const tr = typeof activeTrackOf === 'function' ? activeTrackOf(project) : null;
-      if (tr && tr.kind === 'percussion') {
-        togglePercussionLane(pos.i, pos.x, pos.s, f === null);
+      if (f != null && tr && tr.kind === 'percussion') {
+        togglePercussionLane(pos.i, pos.x, pos.s);
         return;
       }
       if (f != null && typeof isAbsoluteFretMode === 'function' && isAbsoluteFretMode() && typeof putDisplayFret === 'function') {
@@ -477,18 +477,17 @@
   window.__gtpHost = host;
 
   // ---- Percussion Track Click Editing (4-lane pure acoustic guitar body percussion) ----
-  const PERC_LANE_TYPES = ['tap', 'slap', 'body', 'pm'];
-  function togglePercussionLane(barIdx, x, laneIdx, eraseOnly = false) {
+  function togglePercussionLane(barIdx, x, laneIdx) {
     const lane = clamp(laneIdx, 0, 3);
-    const type = PERC_LANE_TYPES[lane] || 'body';
+    const type = percussionLanes[lane];
     change(() => {
       const b = project.bars[barIdx];
       if (!b) return;
       const hits = (b.hits || []).filter(h => h[0] === x);
-      const existingIdx = hits.findIndex(h => (h[2] || 'body') === type);
+      const existingIdx = hits.indexOf(percussionHitAt(b, x, lane));
       if (existingIdx >= 0) {
         hits.splice(existingIdx, 1);
-      } else if (!eraseOnly) {
+      } else {
         const defaultHit = type === 'pm' ? [x, 82, 'pm', 2, 0]
           : type === 'slap' ? [x, 78, 'slap', 3, 1]
           : type === 'tap' ? [x, 68, 'tap', 3, 2]
@@ -498,7 +497,7 @@
       replaceHitsAt(b, x, hits, step);
       project.withBody = true;
     }, false);
-    if (!eraseOnly) audition(column(), true);
+    audition(column(), true);
   }
 
   // ---- Track Management & Bottom Mixer Dock ----
@@ -1744,7 +1743,7 @@
           selection = null;
           selectCell(barIdx, x, clamp(s, 0, tr?.kind === 'percussion' ? 3 : 5));
           if (tr?.kind === 'percussion') {
-            togglePercussionLane(barIdx, x, s, false);
+            togglePercussionLane(barIdx, x, s);
           } else {
             const c = project.bars[barIdx]?.cols?.[x];
             if (c?.f[s] != null) {
@@ -1762,8 +1761,7 @@
           }
           const tr = typeof activeTrackOf === 'function' ? activeTrackOf(project) : null;
           selectCell(barIdx, x, clamp(s, 0, tr?.kind === 'percussion' ? 3 : 5));
-          if (tr?.kind === 'percussion') togglePercussionLane(barIdx, x, s, true);
-          else put(null);
+          put(null);
         },
         onRangeSelect: sel => {
           selection = sel;

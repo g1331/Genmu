@@ -3705,11 +3705,14 @@
               const beatNo = Math.floor(it.x / beatUnit) + 1;
               let tip = isEn ? `Bar ${barIdx + 1} · Beat ${beatNo}` : `第 ${barIdx + 1} 小节 · 第 ${beatNo} 拍`;
               if (it.hits?.length && (tl.isPerc || (!it.rest && !it.tie && !_hasPitch(it.c)))) {
-                const hk = it.hits[0][2] || 'body';
-                const lane = PERC_LANES.find(l => l.key === hk) || PERC_LANES[2];
-                tip += isEn
-                  ? ` · ${lane.enDesc} (Vel ${it.hits[0][1] || 68})`
-                  : ` · ${lane.desc} (力度 ${it.hits[0][1] || 68})`;
+                for (const hit of it.hits) {
+                  let kind = hit[2] || 'body';
+                  if (kind === 'body' && tl.tr.pmBass && hit[3] == null) kind = 'pm';
+                  const lane = PERC_LANES.find(l => l.key === kind) || PERC_LANES[2];
+                  tip += isEn
+                    ? ` · ${lane.enDesc} (Vel ${hit[1] || 68})`
+                    : ` · ${lane.desc} (力度 ${hit[1] || 68})`;
+                }
               } else if (it.tie && !_hasPitch(it.c)) {
                 tip += isEn ? ' · Tied Sustain (press L to remove)' : ' · 连音延音 Tie（再按 L 移除）';
               } else if (it.rest && !_hasPitch(it.c)) {
