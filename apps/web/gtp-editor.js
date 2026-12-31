@@ -288,6 +288,60 @@ function setWrittenBeat(b, x, len, rest = false, tie = false){
  }
 }
 
+function reconcileRemovedTie(p, barIdx, x){
+ const prev = findPrevSoundingBeat(p, barIdx, x);
+ if(!prev) return;
+ const tieStartAbs = barStartTick(p, barIdx) + x;
+ for(let j = 0; j < 6; j++){
+  const fxj = prev.col.fx?.[j];
+  if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+   fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+  }
+ }
+}
+
+function resolveSlotForTechnique(b, x, desired){
+ const explicit = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(r => r.x === x)) || null;
+ const priorEvent = (typeof rhythmEvents === 'function' ? rhythmEvents(b).find(r => r.x === x) : null) || explicit;
+ const isReplaceable = !priorEvent || !!explicit?.rest || !!explicit?.tie;
+ const beatLen = priorEvent?.len
+  || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, desired) : desired);
+ return { explicit, priorEvent, isReplaceable, beatLen };
+}
+
+function clearOrphanWrittenBeat(b, x){
+ const r = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(e => e.x === x)) || null;
+ if(!r || r.rest || r.tie) return;
+ if(!colHasPitch(b.cols?.[x]) && !b.hits?.some(h => h[0] === x)){
+  setWrittenBeat(b, x, 0);
+ }
+}
+
+function removeAutoDeadStrings(b, x, col){
+ if(!col) return false;
+ const hasMarked = Object.values(col.fx || {}).some(f => f?.autoDead);
+ if(hasMarked){
+  for(let j = 0; j < 6; j++){
+   if(col.fx?.[j]?.autoDead){
+    delete col.fx[j];
+    col.f[j] = null;
+   }
+  }
+  delete col.autoDeadStroke;
+  if(!colHasPitch(col)){
+   delete b.cols[x];
+   clearOrphanWrittenBeat(b, x);
+  }
+  return true;
+ }
+ if(col.autoDeadStroke && colIsDeadStroke(col)){
+  delete b.cols[x];
+  clearOrphanWrittenBeat(b, x);
+  return true;
+ }
+ return false;
+}
+
 function barStartTick(p, barIdx){
  let acc = 0;
  const bars = p?.bars || [];
@@ -849,6 +903,7 @@ function normalizeHost(raw){
    const removing = !!(r?.rest && !colHasPitch(b.cols[cur.x]));
    adapter.change(() => {
     const restLen = r?.len || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, cur.x, st) : st);
+    if(r?.tie) reconcileRemovedTie(p, cur.i, cur.x);
     doRemoveBeatContents(p, cur.i, cur.x);
     if(!removing) setWrittenBeat(b, cur.x, restLen, true);
    }, false);
@@ -1507,20 +1562,33 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
 }
 
 function stepDuration(host, direction){
- // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120)
- // direction = -1 -> double duration (GP8 '-': 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
+ // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120 -> 60)
+ // direction = -1 -> double duration (GP8 '-': 60 -> 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
  const { len } = getEffectiveDuration(host);
+ const ladder = [...DURATIONS, 60];
  let base = len;
  if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
  else if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
- let idx = DURATIONS.findIndex(d => d === base);
+ let idx = ladder.findIndex(d => d === base);
  if(idx < 0){
-  idx = DURATIONS.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(DURATIONS[bestI] - base) ? i : bestI, 3);
+  idx = ladder.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(ladder[bestI] - base) ? i : bestI, 3);
  }
- const nextIdx = uClamp(idx + direction, 0, DURATIONS.length - 1);
- const nextLen = DURATIONS[nextIdx];
+ let nextLen = ladder[uClamp(idx + direction, 0, ladder.length - 1)];
+ if(direction > 0 && nextLen >= len){
+  nextLen = ladder.find(d => d < len);
+  if(!nextLen){
+   host.notify(isEn() ? 'Already at shortest duration' : '已是最短时值');
+   return;
+  }
+ }else if(direction < 0 && nextLen <= len){
+  nextLen = [...ladder].reverse().find(d => d > len);
+  if(!nextLen){
+   host.notify(isEn() ? 'Already at longest duration' : '已是最长时值');
+   return;
+  }
+ }
  if(!setDuration(host, nextLen)) return;
- const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符' };
+ const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符', 60: '六十四分音符' };
  host.notify('时值：' + (labels[nextLen] || nextLen));
 }
 
@@ -1701,16 +1769,7 @@ function clearNoteAndBeatFx(host){
  host.change(() => {
   if(isTieBeat){
    setWrittenBeat(b, x, 0);
-   const prev = findPrevSoundingBeat(p, cur.i, x);
-   if(prev){
-    const tieStartAbs = barStartTick(p, cur.i) + x;
-    for(let j = 0; j < 6; j++){
-     const fxj = prev.col.fx?.[j];
-     if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-      fxj.len = Math.max(1, tieStartAbs - prev.absTick);
-     }
-    }
-   }
+   reconcileRemovedTie(p, cur.i, x);
    changed = true;
   }
   if(b.hits?.some(h => h[0] === x)){
@@ -1718,10 +1777,9 @@ function clearNoteAndBeatFx(host){
    changed = true;
   }
   if(!c) return;
-  if(c.autoDeadStroke && colIsDeadStroke(c)){
-   delete b.cols[x];
+  if(removeAutoDeadStrings(b, x, c)){
    changed = true;
-   return;
+   if(!b.cols[x]) return;
   }
   const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
   const fxKeys = [
@@ -1757,7 +1815,10 @@ function clearNoteAndBeatFx(host){
   if(c.roll){ doClearRoll(b, x, c); changed = true; }
   if(c.rollAutoDown){ delete c.rollAutoDown; }
   if(c.autoDeadStroke){ delete c.autoDeadStroke; }
-  if(!colHasPitch(c)) delete b.cols[x];
+  if(!colHasPitch(c)){
+   delete b.cols[x];
+   clearOrphanWrittenBeat(b, x);
+  }
  }, false);
  host.notify(changed ? '已清除当前音符与本列技巧' : '当前位置没有可清除的技巧');
  return true;
@@ -1817,18 +1878,9 @@ function applyTechniqueInternal(host, id, opts = {}){
   }
   // Existing Tie beat at cursor -> toggle OFF & restore preceding note's fx.len
   if(curBeat?.tie){
-   const prev = findPrevSoundingBeat(p, cur.i, x);
-   const tieStartAbs = barStartTick(p, cur.i) + x;
    host.change(() => {
     setWrittenBeat(b, x, b.hits?.some(h => h[0] === x) ? curBeat.len : 0);
-    if(prev){
-     for(let j = 0; j < 6; j++){
-      const fxj = prev.col.fx?.[j];
-      if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-       fxj.len = Math.max(1, tieStartAbs - prev.absTick);
-      }
-     }
-    }
+    reconcileRemovedTie(p, cur.i, x);
    }, false);
    host.notify(en ? 'Tie sustain removed' : '已移除连音延音 Tie');
    return true;
@@ -1845,7 +1897,7 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(curBeat && b.hits?.some(h => h[0] === x)){
    tieLen = curBeat.len;
   }else if(barEmpty){
-   tieLen = Math.max(120, b.len - x);
+   tieLen = Math.max(1, b.len - x);
   }else{
    tieLen = typeof fitNewBeatLen === 'function'
     ? fitNewBeatLen(b, x, host.getStep())
@@ -1854,6 +1906,11 @@ function applyTechniqueInternal(host, id, opts = {}){
   const tieEndAbs = barStartTick(p, cur.i) + x + tieLen;
   const neededLen = Math.max(1, tieEndAbs - prev.absTick);
   host.change(() => {
+   const prevBar = p.bars[prev.barIdx];
+   if(prevBar && !(typeof beatAt === 'function' ? beatAt(prevBar, prev.x) : prevBar.rhythm?.find(r => r.x === prev.x))){
+    const prevEv = typeof rhythmEvents === 'function' ? rhythmEvents(prevBar).find(r => r.x === prev.x) : null;
+    if(prevEv && !prevEv.secondary && typeof pinBeat === 'function') pinBeat(prevBar, prevEv);
+   }
    setWrittenBeat(b, x, tieLen, false, true);
    prev.col.fx ??= {};
    for(let j = 0; j < 6; j++){
@@ -2175,32 +2232,36 @@ function applyTechniqueInternal(host, id, opts = {}){
 
  // TA (Thumb Attack)
  if(id === 'ta'){
-  if(forceOff && !b.cols?.[x]?.thumb) return true;
+  const old = b.cols?.[x];
+  const isOn = !!old?.thumb;
+  if(forceOff && !isOn) return true;
+  if(!isOn && old && ((old.f[5] != null && !old.fx?.[5]?.dead) || old.am || old.tapH || old.roll || old.slap)){
+   return host.notify(isEn() ? 'Thumb Attack needs string 6 open or dead, without AM/Roll/Slap.' : 'TA 拇指击弦需要 6 弦为空或制音，且不能与 AM/轮扫/拍弦同时使用');
+  }
   let on = false;
   host.change(() => {
-   const old = b.cols[x];
-   if(old?.thumb || forceOff){
-    if(!old) return;
-    delete old.thumb;
-    if(old.fx?.[5]?.thumbAdded){
-     delete old.fx[5]; old.f[5] = null;
-     if(!colHasPitch(old)){
+   const curCol = b.cols[x];
+   if(curCol?.thumb || forceOff){
+    if(!curCol) return;
+    delete curCol.thumb;
+    if(curCol.fx?.[5]?.thumbAdded){
+     delete curCol.fx[5]; curCol.f[5] = null;
+     if(!colHasPitch(curCol)){
       delete b.cols[x];
-      if(!b.hits?.some(h => h[0] === x)) setWrittenBeat(b, x, 0);
+      clearOrphanWrittenBeat(b, x);
      }
     }
     on = false;
     return;
    }
-   const existingBeat = getBeatAt(b, x);
-   const beatLen = existingBeat?.len
-    || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, host.getStep()) : host.getStep());
+   const { explicit, isReplaceable, beatLen } = resolveSlotForTechnique(b, x, host.getStep());
    const c = b.cols[x] ??= makeColumn('pick', 76);
    if(c.f[5] == null){
     c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: beatLen, dead: true, thumbAdded: true };
    }
    c.thumb = true;
-   if(!existingBeat || existingBeat.rest || existingBeat.tie){
+   if(isReplaceable){
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x);
     setWrittenBeat(b, x, beatLen);
    }
    on = true;
@@ -2225,29 +2286,31 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(!old) return;
     if(board){ delete old.boardSlap; old.slap = false; }
     else{ delete old.returnStyle; }
-    if(old.autoDeadStroke && colIsDeadStroke(old)){
-     delete b.cols[x];
-     if(!b.hits?.some(h => h[0] === x)) setWrittenBeat(b, x, 0);
-    }
+    removeAutoDeadStrings(b, x, old);
     added = false;
     return;
    }
-   const existingBeat = getBeatAt(b, x);
-   const beatLen = existingBeat?.len
-    || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, host.getStep()) : host.getStep());
+   const { explicit, isReplaceable, beatLen } = resolveSlotForTechnique(b, x, host.getStep());
    const c = b.cols[x] ??= makeColumn(board ? 'pick' : 'up', board ? 82 : 63);
+   let generated = false;
    if(!colHasPitch(c)){
     c.f = [null, null, null, 0, 0, 0];
     c.autoDeadStroke = true;
+    generated = true;
    }
    c.fx ??= {}; doClearRoll(b, x, c);
    c.f.forEach((fv, j) => {
-    if(fv != null){ const fx = c.fx[j] ??= { len: beatLen }; fx.dead = true; fx.mute = false; }
+    if(fv != null){
+     const fx = c.fx[j] ??= { len: beatLen };
+     fx.dead = true; fx.mute = false;
+     if(generated) fx.autoDead = true;
+    }
    });
    c.slap = board; c.boardSlap = board;
    c.mode = board ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
    if(board) delete c.returnStyle; else c.returnStyle = 'light';
-   if(!existingBeat || existingBeat.rest || existingBeat.tie){
+   if(isReplaceable){
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x);
     setWrittenBeat(b, x, beatLen);
    }
    added = true;
@@ -2260,13 +2323,15 @@ function applyTechniqueInternal(host, id, opts = {}){
  // PM Bass Kick (掌根底鼓)
  if(id === 'pm'){
   const hits = (b.hits || []).filter(h => h[0] === x);
-  const idx = hits.findIndex(h => h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null));
+  const idx = hits.findIndex(h => typeof _normGpHitKind === 'function'
+   ? _normGpHitKind(h, p.pmBass) === 'pm'
+   : (h[2] === 'pm' || (p.pmBass && !h[2] && h[3] == null)));
   const added = idx < 0;
   if(forceOff && added) return true;
   host.change(() => {
    if(added) p.withBody = true;
    else hits.splice(idx, 1);
-   replaceHitsAt(b, x, added ? [[x, 78, 'pm']] : hits, host.getStep());
+   replaceHitsAt(b, x, added ? [...hits, [x, 78, 'pm']] : hits, host.getStep());
   }, false);
   if(added) host.audition(b.cols[x] || makeColumn(), true);
   host.notify(added ? '已添加 PM 掌根底鼓' : '已移除 PM 底鼓');
@@ -4145,6 +4210,10 @@ const GTPEditor = {
  toggleDot,
  toggleTriplet,
  setDynamic,
+ reconcileRemovedTie,
+ resolveSlotForTechnique,
+ clearOrphanWrittenBeat,
+ removeAutoDeadStrings,
  applyTechnique(host, id, opts){ return normalizeHost(host).applyTechnique(id, opts); },
 
  handleKeydown,

@@ -152,9 +152,10 @@ function durationShift(b,x,len){
  // A second voice inside the edited beat stays in place. Don't collapse it
  // onto the following beat or silently turn it into a primary voice.
  if(ticks.some(t=>t>x&&t<from&&t>=x+len))return {blocked:true}
- // A single beat must not protrude past the barline in Auto shift mode,
- // even when no following beats exist in the bar (still allow shortening an already overfull beat).
- if(len>here.len&&x+len>b.len)return {blocked:true,exceedsBar:true}
+ // A single beat must not protrude past the barline in Auto shift mode.
+ // Allow shortening an already-overfull beat (len < here.len) only when it
+ // does not require pushing following beats forward (delta <= 0).
+ if(x+len>b.len&&(len>here.len||delta>0))return {blocked:true,exceedsBar:true}
  if(!ticks.some(t=>t>=from))return null
  const overflow=delta>0&&(ticks.some(t=>t>=from&&t+delta>=b.len)||
   beats.some(r=>r.x>=from&&!r.secondary&&r.x+r.len+delta>b.len))

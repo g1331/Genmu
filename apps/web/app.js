@@ -444,12 +444,15 @@ function historyMove(a,b){
  if(!a.length)return;halt();region=null;resumeLimit=0;b.push(snapshot());[project,pos]=JSON.parse(a.pop());if(typeof ensureMultiTrack==='function')ensureMultiTrack(project);dirty=JSON.stringify(project)!==savedScore;redraw()
 }
 function change(fn,editBeat=true){
- const count=project.bars.length,barBefore=current(),x=pos.x,before=!!hasPitch(barBefore.cols[x])
+ const count=project.bars.length,barBefore=current(),barIdxBefore=pos.i,x=pos.x,before=!!hasPitch(barBefore.cols[x]),wasTie=!!beatAt(barBefore,x)?.tie
  checkpoint();fn()
  const edited=current()?.cols[pos.x]
  if(edited?.thumb&&(edited.f[5]==null||!edited.fx?.[5]?.dead||edited.am||edited.tapH||edited.roll||edited.slap))delete edited.thumb
  if(project.bars.length!==count)region=null
- else if(editBeat&&current()===barBefore&&pos.x===x)noteTimeChanged(barBefore,x,before)
+ else if(editBeat&&current()===barBefore&&pos.x===x){
+  noteTimeChanged(barBefore,x,before)
+  if(wasTie&&!beatAt(barBefore,x)?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,barIdxBefore,x)
+ }
  const b=current()
  if(b?.stops)b.stops=b.stops.filter(x=>!hasPitch(b.cols[x]))
  if(typeof syncActiveTrack==='function')syncActiveTrack(project)
@@ -911,42 +914,66 @@ function applyContact(board){
  }
  let added=false
  change(()=>{
-  const curCol=current().cols[pos.x]
+  const b=current(),x=pos.x,curCol=b.cols[x]
   if(isAlready&&curCol){
    if(board){delete curCol.boardSlap;curCol.slap=false}
    else{delete curCol.returnStyle}
-   if(curCol.autoDeadStroke&&isDeadStroke(curCol))delete current().cols[pos.x]
+   if(window.GTPEditor?.removeAutoDeadStrings)window.GTPEditor.removeAutoDeadStrings(b,x,curCol)
+   else if(curCol.autoDeadStroke&&isDeadStroke(curCol)){
+    delete b.cols[x]
+    if(!hasHitAt(b,x)&&!beatAt(b,x)?.rest&&!beatAt(b,x)?.tie)writeBeat(b,x,0)
+   }
    added=false;return
   }
-  const beatLen=beatAt(current(),pos.x)?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(current(),pos.x,step):step)
-  const c=current().cols[pos.x]??=column(board?'pick':'up',board?82:63)
-  if(c.f.every(n=>n==null)){c.f=[null,null,null,0,0,0];c.autoDeadStroke=true}
+  const slot=window.GTPEditor?.resolveSlotForTechnique
+   ?window.GTPEditor.resolveSlotForTechnique(b,x,step)
+   :(()=>{const explicit=beatAt(b,x),priorEvent=rhythmEvents(b).find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)}})()
+  const c=b.cols[x]??=column(board?'pick':'up',board?82:63)
+  let generated=false
+  if(c.f.every(n=>n==null)){c.f=[null,null,null,0,0,0];c.autoDeadStroke=true;generated=true}
   c.fx??={};clearRoll(c)
-  c.f.forEach((v,s)=>{if(v!=null){const fx=c.fx[s]??={len:beatLen};fx.dead=true;fx.mute=false}})
+  c.f.forEach((v,s)=>{if(v!=null){const fx=c.fx[s]??={len:slot.beatLen};fx.dead=true;fx.mute=false;if(generated)fx.autoDead=true}})
   c.slap=board;c.boardSlap=board;c.mode=board?'pick':c.mode==='down'?'down':'up'
   if(board)delete c.returnStyle;else c.returnStyle='light'
+  if(slot.isReplaceable){
+   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x)
+   writeBeat(b,x,slot.beatLen)
+  }
   added=true
- })
+ },false)
  if(added)audition(getCol(),true)
 }
 $('boardSlap').onclick=()=>applyContact(true)
 $('thumbAttack').onclick=()=>{
+ const old=current().cols[pos.x]
+ if(!old?.thumb&&old&&((old.f[5]!=null&&!old.fx?.[5]?.dead)||old.am||old.tapH||old.roll||old.slap))return
  change(()=>{
-  const c=current().cols[pos.x]??=column('pick',defaultV)
-  if(c.thumb){
-   delete c.thumb
-   if(c.fx?.[5]?.thumbAdded){
-    delete c.fx[5];c.f[5]=null
-    if(c.f.every(f=>f==null))delete current().cols[pos.x]
+  const b=current(),x=pos.x,curCol=b.cols[x]
+  if(curCol?.thumb){
+   delete curCol.thumb
+   if(curCol.fx?.[5]?.thumbAdded){
+    delete curCol.fx[5];curCol.f[5]=null
+    if(curCol.f.every(f=>f==null)){
+     delete b.cols[x]
+     if(window.GTPEditor?.clearOrphanWrittenBeat)window.GTPEditor.clearOrphanWrittenBeat(b,x)
+     else if(!hasHitAt(b,x)&&!beatAt(b,x)?.rest&&!beatAt(b,x)?.tie)writeBeat(b,x,0)
+    }
    }
    return
   }
-  const beatLen=beatAt(current(),pos.x)?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(current(),pos.x,step):step)
+  const slot=window.GTPEditor?.resolveSlotForTechnique
+   ?window.GTPEditor.resolveSlotForTechnique(b,x,step)
+   :(()=>{const explicit=beatAt(b,x),priorEvent=rhythmEvents(b).find(r=>r.x===x)||explicit;return {explicit,isReplaceable:!priorEvent||!!explicit?.rest||!!explicit?.tie,beatLen:priorEvent?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)}})()
+  const c=b.cols[x]??=column('pick',defaultV)
   if(c.f[5]==null){
-   c.f[5]=0;c.fx??={};c.fx[5]={len:beatLen,dead:true,thumbAdded:true}
+   c.f[5]=0;c.fx??={};c.fx[5]={len:slot.beatLen,dead:true,thumbAdded:true}
   }
   c.thumb=true
- })
+  if(slot.isReplaceable){
+   if(slot.explicit?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x)
+   writeBeat(b,x,slot.beatLen)
+  }
+ },false)
  if(getCol().f.some(f=>f!=null))audition(getCol(),true)
 }
 $('lightMute').onclick=()=>applyContact(false)

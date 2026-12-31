@@ -119,6 +119,7 @@ function toggleRest(){
  const remove=r?.rest&&!hasPitch(b.cols[x])
  const len=r?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)
  change(()=>{
+  if(r?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x)
   if(hasHitAt(b,x)&&!hasPitch(b.cols[x])&&!r?.tie){
    writeBeat(b,x,len,!remove)
    return
