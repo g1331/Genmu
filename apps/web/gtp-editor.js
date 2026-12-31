@@ -288,6 +288,123 @@ function setWrittenBeat(b, x, len, rest = false, tie = false){
  }
 }
 
+function hasTieBetween(p, prev, barIdx, x){
+ const bars = p?.bars || [];
+ for(let bi = prev.barIdx; bi <= barIdx && bi < bars.length; bi++){
+  const b = bars[bi];
+  if(!b?.rhythm) continue;
+  const lo = bi === prev.barIdx ? prev.x : -1;
+  const hi = bi === barIdx ? x : b.len;
+  if(b.rhythm.some(r => r.tie && r.x > lo && r.x < hi)) return true;
+ }
+ return false;
+}
+
+function tieChainEndAbs(p, barIdx, x, tieLen){
+ let curEnd = barStartTick(p, barIdx) + x + tieLen;
+ const bars = p?.bars || [];
+ for(let bi = barIdx; bi < bars.length; bi++){
+  const b = bars[bi];
+  const barStart = barStartTick(p, bi);
+  const barEnd = barStart + (b?.len || 3840);
+  if(curEnd < barStart - 1) break;
+  if(curEnd >= barEnd - 1) continue;
+  const rel = curEnd - barStart;
+  const nextTie = (b.rhythm || []).find(r =>
+   r.tie && r.len > 0 && !(bi === barIdx && r.x === x)
+   && Math.abs(r.x - rel) <= 1 && barStart + r.x + r.len > curEnd
+  );
+  if(!nextTie) break;
+  const nextEnd = barStart + nextTie.x + nextTie.len;
+  if(nextEnd <= curEnd) break;
+  curEnd = nextEnd;
+  bi--; // check same bar again for another consecutive tie
+ }
+ return curEnd;
+}
+
+function reconcileRemovedTie(p, barIdx, x, tieLen = 0){
+ const prev = findPrevSoundingBeat(p, barIdx, x);
+ if(!prev) return;
+ const tieStartAbs = barStartTick(p, barIdx) + x;
+ const chainEndAbs = tieLen > 0 ? tieChainEndAbs(p, barIdx, x, tieLen) : 0;
+ const stillTied = hasTieBetween(p, prev, barIdx, x);
+ const hasTrackedTie = Object.values(prev.col.fx || {}).some(f => f?.tieOrigLen != null);
+ for(let j = 0; j < 6; j++){
+  const fxj = prev.col.fx?.[j];
+  if(!fxj) continue;
+  if(fxj.tieOrigLen != null){
+   if(!stillTied){
+    if(fxj.tieOrigLen === 0) delete fxj.len;
+    else fxj.len = fxj.tieOrigLen;
+    delete fxj.tieOrigLen;
+   }else{
+    const baseTarget = Math.max(1, tieStartAbs - prev.absTick);
+    const target = fxj.tieOrigLen > 0 ? Math.max(fxj.tieOrigLen, baseTarget) : baseTarget;
+    if(fxj.len > target) fxj.len = target;
+   }
+  }else if(!hasTrackedTie && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+   // Legacy/imported tie without tieOrigLen tracking: only trim strings whose sustain
+   // ended within this tie chain (do not truncate independent longer voices).
+   if(!chainEndAbs || prev.absTick + fxj.len <= chainEndAbs + 1){
+    fxj.len = Math.max(1, tieStartAbs - prev.absTick);
+   }
+  }
+ }
+}
+
+function resolveSlotForTechnique(b, x, desired){
+ const explicit = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(r => r.x === x)) || null;
+ const events = typeof rhythmEvents === 'function' ? rhythmEvents(b) : [];
+ const priorEvent = events.find(r => r.x === x) || explicit;
+ const isReplaceable = !priorEvent || !!explicit?.rest || !!explicit?.tie;
+ const beatLen = priorEvent?.len
+  || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, desired) : desired);
+ const legacySecondaryCover = (priorEvent?.secondary && !(b.rhythm?.some(r => r.x < x && r.x + r.len > x)))
+  ? (events.find(r => !r.secondary && r.x < x && r.x + r.len > x) || null)
+  : null;
+ return { explicit, priorEvent, isReplaceable, beatLen, legacySecondaryCover };
+}
+
+function clearOrphanWrittenBeat(b, x){
+ const r = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(e => e.x === x)) || null;
+ if(!r || r.rest || r.tie) return;
+ if(!colHasPitch(b.cols?.[x]) && !b.hits?.some(h => h[0] === x)){
+  setWrittenBeat(b, x, 0);
+ }
+}
+
+function removeAutoDeadStrings(b, x, col){
+ if(!col) return false;
+ const hasMarked = Object.values(col.fx || {}).some(f => f?.autoDead);
+ if(hasMarked){
+  let removed = false;
+  for(let j = 0; j < 6; j++){
+   if(col.fx?.[j]?.autoDead){
+    if(col.fx[j].dead){
+     delete col.fx[j];
+     col.f[j] = null;
+     removed = true;
+    }else{
+     delete col.fx[j].autoDead;
+    }
+   }
+  }
+  delete col.autoDeadStroke;
+  if(!colHasPitch(col)){
+   delete b.cols[x];
+   clearOrphanWrittenBeat(b, x);
+  }
+  return removed;
+ }
+ if(col.autoDeadStroke && colIsDeadStroke(col)){
+  delete b.cols[x];
+  clearOrphanWrittenBeat(b, x);
+  return true;
+ }
+ return false;
+}
+
 function barStartTick(p, barIdx){
  let acc = 0;
  const bars = p?.bars || [];
@@ -303,10 +420,13 @@ function findPrevSoundingBeat(p, barIdx, x){
   const b = bars[bi];
   if(!b) continue;
   const limit = bi === barIdx ? x : b.len;
+  const secTicks = typeof rhythmEvents === 'function'
+   ? new Set(rhythmEvents(b).filter(r => r.secondary).map(r => r.x))
+   : null;
   const ticks = new Set();
   for(const k of Object.keys(b.cols || {})){
    const tx = Number(k);
-   if(tx < limit && colHasPitch(b.cols[tx])) ticks.add(tx);
+   if(tx < limit && colHasPitch(b.cols[tx]) && !secTicks?.has(tx)) ticks.add(tx);
   }
   for(const r of b.rhythm || []){
    if(r.x < limit && (r.rest || r.tie)) ticks.add(r.x);
@@ -848,8 +968,10 @@ function normalizeHost(raw){
    const r = getBeatAt(b, cur.x);
    const removing = !!(r?.rest && !colHasPitch(b.cols[cur.x]));
    adapter.change(() => {
+    const restLen = r?.len || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, cur.x, st) : st);
+    if(r?.tie) reconcileRemovedTie(p, cur.i, cur.x, r.len);
     doRemoveBeatContents(p, cur.i, cur.x);
-    if(!removing) setWrittenBeat(b, cur.x, r?.len || st, true);
+    if(!removing) setWrittenBeat(b, cur.x, restLen, true);
    }, false);
   },
   spliceColumn(remove){
@@ -1320,8 +1442,11 @@ function syncPalette(rawHost){
  const prevKind = prev && !prev.fx.exit ? getLinkKind(prev, n) : '';
  const dyn = nearestDynamic(c?.v ?? (typeof defaultV !== 'undefined' ? defaultV : 76));
  const hasColTapH = !!(c?.tapH || Object.values(c?.fx || {}).some(v => v?.tapH));
- const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && h[2] !== 'pm');
- const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
+ const isPmHit = h => typeof _normGpHitKind === 'function'
+  ? _normGpHitKind(h, p.pmBass) === 'pm'
+  : (h[2] === 'pm' || (p.pmBass && (!h[2] || h[2] === 'body') && h[3] == null));
+ const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && isPmHit(h));
+ const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && !isPmHit(h));
 
  const activeMap = {
   autoShift,
@@ -1478,6 +1603,7 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
      c.fx[s] ??= {};
      if(autoShift && updateGrid && c.fx[s].naturalLength) continue;
      delete c.fx[s].naturalLength;
+     delete c.fx[s].tieOrigLen;
      c.fx[s].len = clampedLen;
      c.fx[s].strict = true;
     }
@@ -1490,7 +1616,9 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
   host.redraw();
   const en = isEn();
   if(shift.blocked || p.bars.length >= 5000){
-   host.notify(en ? 'Cannot shift without affecting other events. Choose another duration or turn off Auto shift.' : '顺延会影响其他记号，请换一个时值或关闭自动顺延。');
+   host.notify(shift.exceedsBar
+    ? (en ? 'Not enough room left in this bar for that duration. Move the beat or turn off Auto shift.' : '当前位置到小节末剩余拍数不足，无法超出小节线；请调整位置或关闭自动顺延。')
+    : (en ? 'Cannot shift without affecting other events. Choose another duration or turn off Auto shift.' : '顺延会影响其他记号，请换一个时值或关闭自动顺延。'));
   }else{
    host.dialog(en ? 'This bar is full' : '当前小节放不下',
     en ? '<p>Move overflowing beats to a new bar? Other tracks get an empty bar at the same position. Later bars move together.</p>'
@@ -1506,16 +1634,29 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
 function stepDuration(host, direction){
  // direction = +1 -> halve duration (GP8 '+' / '=': 3840 -> 1920 -> 960 -> 480 -> 240 -> 120)
  // direction = -1 -> double duration (GP8 '-': 120 -> 240 -> 480 -> 960 -> 1920 -> 3840)
- const { len } = getEffectiveDuration(host);
- let base = len;
+ const { len, r } = getEffectiveDuration(host);
+ const curLen = r?.len || len;
+ let base = curLen;
  if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
  else if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
  let idx = DURATIONS.findIndex(d => d === base);
  if(idx < 0){
   idx = DURATIONS.reduce((bestI, d, i) => Math.abs(d - base) < Math.abs(DURATIONS[bestI] - base) ? i : bestI, 3);
  }
- const nextIdx = uClamp(idx + direction, 0, DURATIONS.length - 1);
- const nextLen = DURATIONS[nextIdx];
+ let nextLen = DURATIONS[uClamp(idx + direction, 0, DURATIONS.length - 1)];
+ if(direction > 0 && nextLen >= curLen){
+  nextLen = DURATIONS.find(d => d < curLen);
+  if(!nextLen){
+   host.notify(isEn() ? 'Already at shortest duration' : '已是最短时值');
+   return;
+  }
+ }else if(direction < 0 && nextLen <= curLen){
+  nextLen = [...DURATIONS].reverse().find(d => d > curLen);
+  if(!nextLen){
+   host.notify(isEn() ? 'Already at longest duration' : '已是最长时值');
+   return;
+  }
+ }
  if(!setDuration(host, nextLen)) return;
  const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符' };
  host.notify('时值：' + (labels[nextLen] || nextLen));
@@ -1697,17 +1838,9 @@ function clearNoteAndBeatFx(host){
  let changed = false;
  host.change(() => {
   if(isTieBeat){
+   const oldTieLen = curBeat?.len || 0;
    setWrittenBeat(b, x, 0);
-   const prev = findPrevSoundingBeat(p, cur.i, x);
-   if(prev){
-    const tieStartAbs = barStartTick(p, cur.i) + x;
-    for(let j = 0; j < 6; j++){
-     const fxj = prev.col.fx?.[j];
-     if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-      fxj.len = Math.max(1, tieStartAbs - prev.absTick);
-     }
-    }
-   }
+   reconcileRemovedTie(p, cur.i, x, oldTieLen);
    changed = true;
   }
   if(b.hits?.some(h => h[0] === x)){
@@ -1715,10 +1848,9 @@ function clearNoteAndBeatFx(host){
    changed = true;
   }
   if(!c) return;
-  if(c.autoDeadStroke && colIsDeadStroke(c)){
-   delete b.cols[x];
+  if(removeAutoDeadStrings(b, x, c)){
    changed = true;
-   return;
+   if(!b.cols[x]) return;
   }
   const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
   const fxKeys = [
@@ -1754,7 +1886,10 @@ function clearNoteAndBeatFx(host){
   if(c.roll){ doClearRoll(b, x, c); changed = true; }
   if(c.rollAutoDown){ delete c.rollAutoDown; }
   if(c.autoDeadStroke){ delete c.autoDeadStroke; }
-  if(!colHasPitch(c)) delete b.cols[x];
+  if(!colHasPitch(c)){
+   delete b.cols[x];
+   clearOrphanWrittenBeat(b, x);
+  }
  }, false);
  host.notify(changed ? '已清除当前音符与本列技巧' : '当前位置没有可清除的技巧');
  return true;
@@ -1804,7 +1939,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       delete fx.naturalLength;
       if(fx.hold === 'hold') delete fx.hold;
      }else{
-      delete fx.len; delete fx.strict;
+      delete fx.len; delete fx.strict; delete fx.tieOrigLen;
       fx.naturalLength = true; fx.hold = 'hold';
      }
     }
@@ -1814,18 +1949,10 @@ function applyTechniqueInternal(host, id, opts = {}){
   }
   // Existing Tie beat at cursor -> toggle OFF & restore preceding note's fx.len
   if(curBeat?.tie){
-   const prev = findPrevSoundingBeat(p, cur.i, x);
-   const tieStartAbs = barStartTick(p, cur.i) + x;
+   const oldTieLen = curBeat.len || 0;
    host.change(() => {
     setWrittenBeat(b, x, b.hits?.some(h => h[0] === x) ? curBeat.len : 0);
-    if(prev){
-     for(let j = 0; j < 6; j++){
-      const fxj = prev.col.fx?.[j];
-      if(fxj && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-       fxj.len = Math.max(1, tieStartAbs - prev.absTick);
-      }
-     }
-    }
+    reconcileRemovedTie(p, cur.i, x, oldTieLen);
    }, false);
    host.notify(en ? 'Tie sustain removed' : '已移除连音延音 Tie');
    return true;
@@ -1842,28 +1969,32 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(curBeat && b.hits?.some(h => h[0] === x)){
    tieLen = curBeat.len;
   }else if(barEmpty){
-   tieLen = Math.max(120, b.len - x);
+   tieLen = Math.max(1, b.len - x);
   }else{
-   let nextTick = b.len;
-   for(const k of Object.keys(b.cols || {})){
-    const tx = Number(k);
-    if(tx > x && colHasPitch(b.cols[tx]) && tx < nextTick) nextTick = tx;
-   }
-   for(const r of b.rhythm || []){
-    if(r.x > x && (r.rest || r.tie) && r.x < nextTick) nextTick = r.x;
-   }
-   tieLen = Math.max(60, Math.min(host.getStep(), nextTick - x));
+   tieLen = typeof fitNewBeatLen === 'function'
+    ? fitNewBeatLen(b, x, host.getStep())
+    : Math.max(60, Math.min(host.getStep(), b.len - x));
   }
   const tieEndAbs = barStartTick(p, cur.i) + x + tieLen;
   const neededLen = Math.max(1, tieEndAbs - prev.absTick);
   host.change(() => {
+   const prevBar = p.bars[prev.barIdx];
+   if(prevBar && !(typeof beatAt === 'function' ? beatAt(prevBar, prev.x) : prevBar.rhythm?.find(r => r.x === prev.x))){
+    const prevEv = typeof rhythmEvents === 'function' ? rhythmEvents(prevBar).find(r => r.x === prev.x) : null;
+    if(prevEv && !prevEv.secondary && typeof pinBeat === 'function') pinBeat(prevBar, prevEv);
+   }
    setWrittenBeat(b, x, tieLen, false, true);
    prev.col.fx ??= {};
+   const hasPriorUntrackedTie = hasTieBetween(p, prev, cur.i, x)
+    && !Object.values(prev.col.fx || {}).some(f => f?.tieOrigLen != null);
    for(let j = 0; j < 6; j++){
     if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
     const fxj = prev.col.fx[j] ??= {};
     if(fxj.len !== 0 && !fxj.naturalLength){
-     fxj.len = Math.max(fxj.len || 0, neededLen);
+     if(!hasPriorUntrackedTie && fxj.tieOrigLen == null){
+      fxj.tieOrigLen = fxj.len > 0 ? fxj.len : 0;
+     }
+     if(neededLen > (fxj.len || 0)) fxj.len = neededLen;
     }
    }
   }, false);
@@ -1938,6 +2069,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.fx[s].mute;
    }else{
     delete c.fx[s].dead;
+    delete c.fx[s].autoDead;
    }
   }, false);
   host.audition(c, false);
@@ -2178,23 +2310,40 @@ function applyTechniqueInternal(host, id, opts = {}){
 
  // TA (Thumb Attack)
  if(id === 'ta'){
-  if(forceOff && !b.cols?.[x]?.thumb) return true;
+  const old = b.cols?.[x];
+  const isOn = !!old?.thumb;
+  if(forceOff && !isOn) return true;
+  if(!isOn && old && ((old.f[5] != null && !old.fx?.[5]?.dead) || old.am || old.tapH || old.roll || old.slap)){
+   return host.notify(isEn() ? 'Thumb Attack needs string 6 open or dead, without AM/Roll/Slap.' : 'TA 拇指击弦需要 6 弦为空或制音，且不能与 AM/轮扫/拍弦同时使用');
+  }
   let on = false;
   host.change(() => {
-   const c = b.cols[x] ??= makeColumn('pick', 76);
-   if(c.thumb || forceOff){
-    delete c.thumb;
-    if(c.fx?.[5]?.thumbAdded){
-     delete c.fx[5]; c.f[5] = null;
-     if(!colHasPitch(c)) delete b.cols[x];
+   const curCol = b.cols[x];
+   if(curCol?.thumb || forceOff){
+    if(!curCol) return;
+    delete curCol.thumb;
+    if(curCol.fx?.[5]?.thumbAdded){
+     delete curCol.fx[5]; curCol.f[5] = null;
+     if(!colHasPitch(curCol)){
+      delete b.cols[x];
+      clearOrphanWrittenBeat(b, x);
+     }
     }
     on = false;
     return;
    }
+   const { explicit, isReplaceable, beatLen, legacySecondaryCover } = resolveSlotForTechnique(b, x, host.getStep());
+   if(legacySecondaryCover) setWrittenBeat(b, legacySecondaryCover.x, legacySecondaryCover.len);
+   const c = b.cols[x] ??= makeColumn('pick', 76);
    if(c.f[5] == null){
-    c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: host.getStep(), dead: true, thumbAdded: true };
+    c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: beatLen, dead: true, thumbAdded: true };
    }
-   c.thumb = true; on = true;
+   c.thumb = true;
+   if(isReplaceable){
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
+    setWrittenBeat(b, x, beatLen);
+   }
+   on = true;
   }, false);
   if(colHasPitch(b.cols[x])) host.audition(b.cols[x], true);
   host.notify(on ? '已开启 TA 拇指击弦' : '已取消 TA 拇指击弦');
@@ -2216,24 +2365,33 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(!old) return;
     if(board){ delete old.boardSlap; old.slap = false; }
     else{ delete old.returnStyle; }
-    if(old.autoDeadStroke && colIsDeadStroke(old)){
-     delete b.cols[x];
-    }
+    removeAutoDeadStrings(b, x, old);
     added = false;
     return;
    }
+   const { explicit, isReplaceable, beatLen, legacySecondaryCover } = resolveSlotForTechnique(b, x, host.getStep());
+   if(legacySecondaryCover) setWrittenBeat(b, legacySecondaryCover.x, legacySecondaryCover.len);
    const c = b.cols[x] ??= makeColumn(board ? 'pick' : 'up', board ? 82 : 63);
+   let generated = false;
    if(!colHasPitch(c)){
     c.f = [null, null, null, 0, 0, 0];
-    c.autoDeadStroke = true;
+    generated = true;
    }
    c.fx ??= {}; doClearRoll(b, x, c);
    c.f.forEach((fv, j) => {
-    if(fv != null){ const fx = c.fx[j] ??= { len: host.getStep() }; fx.dead = true; fx.mute = false; }
+    if(fv != null){
+     const fx = c.fx[j] ??= { len: beatLen };
+     fx.dead = true; fx.mute = false;
+     if(generated) fx.autoDead = true;
+    }
    });
    c.slap = board; c.boardSlap = board;
    c.mode = board ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
    if(board) delete c.returnStyle; else c.returnStyle = 'light';
+   if(isReplaceable){
+    if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
+    setWrittenBeat(b, x, beatLen);
+   }
    added = true;
   }, false);
   if(added && b.cols[x]) host.audition(b.cols[x], true);
@@ -2244,13 +2402,15 @@ function applyTechniqueInternal(host, id, opts = {}){
  // PM Bass Kick (掌根底鼓)
  if(id === 'pm'){
   const hits = (b.hits || []).filter(h => h[0] === x);
-  const idx = hits.findIndex(h => h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null));
+  const idx = hits.findIndex(h => typeof _normGpHitKind === 'function'
+   ? _normGpHitKind(h, p.pmBass) === 'pm'
+   : (h[2] === 'pm' || (p.pmBass && !h[2] && h[3] == null)));
   const added = idx < 0;
   if(forceOff && added) return true;
   host.change(() => {
    if(added) p.withBody = true;
    else hits.splice(idx, 1);
-   replaceHitsAt(b, x, added ? [[x, 78, 'pm']] : hits, host.getStep());
+   replaceHitsAt(b, x, added ? [...hits, [x, 78, 'pm']] : hits, host.getStep());
   }, false);
   if(added) host.audition(b.cols[x] || makeColumn(), true);
   host.notify(added ? '已添加 PM 掌根底鼓' : '已移除 PM 底鼓');
@@ -4129,6 +4289,10 @@ const GTPEditor = {
  toggleDot,
  toggleTriplet,
  setDynamic,
+ reconcileRemovedTie,
+ resolveSlotForTechnique,
+ clearOrphanWrittenBeat,
+ removeAutoDeadStrings,
  applyTechnique(host, id, opts){ return normalizeHost(host).applyTechnique(id, opts); },
 
  handleKeydown,

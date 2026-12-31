@@ -117,13 +117,15 @@ function removeContents(b,x){
 function toggleRest(){
  const b=current(),x=pos.x,r=editableBeatAt(b,x)
  const remove=r?.rest&&!hasPitch(b.cols[x])
+ const len=r?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)
  change(()=>{
+  if(r?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x,r.len)
   if(hasHitAt(b,x)&&!hasPitch(b.cols[x])&&!r?.tie){
-   writeBeat(b,x,r?.len||step,!remove)
+   writeBeat(b,x,len,!remove)
    return
   }
   removeContents(b,x)
-  if(!remove)writeBeat(b,x,r?.len||step,true)
+  if(!remove)writeBeat(b,x,len,true)
  },false)
 }
 function spliceColumn(remove){

@@ -56,9 +56,18 @@ const SHOTS=process.argv.includes('--screenshots')
   assert.equal(await ev(()=>getCol().f[1]),7)
   await click('#barCheck')
   assert.equal(await ev(()=>pos.x),1920)
-  await key('3');await p.selectOption('#length','3840')
+  await key('3')
+  // With Auto shift ON, lengthening the last beat past the barline is blocked.
+  await p.selectOption('#length','3840')
+  assert.equal((await rhythm()).over,0)
+  assert.equal(await p.inputValue('#length'),'480')
+  // Turning Auto shift OFF still allows deliberately overfull beats.
+  await click('[data-gtp-act="autoShift"]')
+  await p.selectOption('#length','3840')
   assert.equal((await rhythm()).over,1920)
   assert((await p.innerText('#barCheck')).includes('超'))
+  // Turning Auto shift back ON still permits shortening an already overfull beat.
+  await click('[data-gtp-act="autoShift"]')
   await p.selectOption('#length','1920')
   assert.equal((await rhythm()).message,'')
   const original=await ev(()=>JSON.stringify(project))
@@ -253,6 +262,170 @@ const SHOTS=process.argv.includes('--screenshots')
   await act('autoShift');assert.equal(await snapshot(),full)
   await act('dur:960')
   assert.deepEqual((await rhythm()).collisions,[[1440,1920]])
+  // Regression: new beats & Auto-shift edits must fit remaining room before next onset / barline.
+  await act('autoShift')
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   for(const [x,len] of [[0,480],[480,480],[960,960],[1920,480],[2400,480]]){
+    const c=b.cols[x]=column();c.f[0]=0;writeBeat(b,x,len)
+   }
+   syncActiveTrack(p);replace(p);selectCell(0,3360,2);window.__gtpHost.setStep(960);redraw()
+  })
+  await key('0')
+  assert.deepEqual(await ev(()=>[beatAt(current(),3360)?.len,inspectRhythm(current()).over,inspectRhythm(current()).missing]),[480,0,480])
+  await p.selectOption('#length','960')
+  assert.deepEqual(await ev(()=>[beatAt(current(),3360)?.len,inspectRhythm(current()).over]),[480,0])
+  await act('autoShift')
+  await p.selectOption('#length','960')
+  assert.equal((await rhythm()).over,480)
+  await act('autoShift')
+  await p.locator('#length').blur()
+  await key('+')
+  assert.deepEqual(await ev(()=>[beatAt(current(),3360)?.len,inspectRhythm(current()).over]),[480,0])
+  // Narrow gap and tail clamping (notes, rests, and no spurious triplets in straight bars).
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   for(const [x,len] of [[0,480],[720,240],[960,1680]]){
+    const c=b.cols[x]=column();c.f[0]=0;writeBeat(b,x,len)
+   }
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(480);redraw()
+  })
+  await key('2')
+  assert.deepEqual(await ev(()=>[beatAt(current(),480)?.len,inspectRhythm(current()).collisions]),[240,[]])
+  await act('autoShift')
+  await key('Delete');await key('r')
+  assert.deepEqual(await ev(()=>[beatAt(current(),480)?.len,beatAt(current(),480)?.rest,inspectRhythm(current()).collisions]),[240,true,[]])
+  await ev(()=>{selectCell(0,2640,0);window.__gtpHost.setStep(1920);redraw()})
+  await key('5')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2640)?.len,inspectRhythm(current()).over]),[960,0])
+  assert.deepEqual(await ev(()=>{
+   const b=bar(4,4)
+   writeBeat(b,0,320,true);writeBeat(b,320,320,true);writeBeat(b,960,480,true)
+   const exactTriplet=fitNewBeatLen(b,640,480)
+   const b2=bar(4,4)
+   writeBeat(b2,0,280,true);writeBeat(b2,960,480,true)
+   const noSpuriousTriplet=fitNewBeatLen(b2,280,960)
+   return [exactTriplet,noSpuriousTriplet]
+  }),[320,480])
+  // Regression M4: shortening an overlapping overfull beat must not trigger Shift+Add Bar
+  // when the shortened beat still protrudes past the barline with a positive tail shift.
+  await act('autoShift')
+  assert.equal(await shift.getAttribute('aria-pressed'),'true')
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   b.cols[2880]=column();b.cols[2880].f[0]=0;writeBeat(b,2880,3840)
+   b.cols[3360]=column();b.cols[3360].f[0]=2;writeBeat(b,3360,480)
+   syncActiveTrack(p);replace(p);selectCell(0,2880,0);redraw()
+  })
+  const m4Before=await snapshot(),m4Undo=await ev(()=>undo.length)
+  await p.selectOption('#length','1920')
+  assert.equal(await snapshot(),m4Before)
+  assert.deepEqual(await ev(()=>[undo.length,project.bars.length,$('popup').open]),[m4Undo,1,false])
+  // Regression m2 & m3: empty-bar tie fits remaining ticks (<120) and legacy source pins before extending.
+  await ev(()=>{
+   const p=blank(),b0=bar(4,4),b1=bar(3,4)
+   b0.cols[0]=column();b0.cols[0].f[0]=3;b0.cols[0].fx={0:{len:480}}
+   p.bars=[b0,b1];syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(480);redraw()
+  })
+  await act('letRing')
+  assert.deepEqual(await ev(()=>[beatAt(project.bars[0],0)?.len,beatAt(project.bars[0],480)?.tie,project.bars[0].cols[0].fx[0].len,inspectRhythm(project.bars[0]).collisions]),[480,true,960,[]])
+  await ev(()=>{selectCell(1,2800,0);window.__gtpHost.setStep(80);redraw()})
+  await act('letRing')
+  assert.deepEqual(await ev(()=>[beatAt(project.bars[1],2800)?.len,beatAt(project.bars[1],2800)?.tie,inspectRhythm(project.bars[1]).over]),[80,true,0])
+  // Regression M5: replacing a tie reconciles tied strings, preserves independent longer strings,
+  // and skips intermediate secondary voices when resolving the tie source.
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   b.cols[0]=column();b.cols[0].f[0]=5;b.cols[0].f[1]=3
+   b.cols[0].fx={0:{len:480},1:{len:1920}};writeBeat(b,0,480)
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(480);redraw()
+  })
+  await act('letRing')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len]),[960,1920])
+  await act('ta')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len]),[480,1920])
+  await act('ta')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len,!!current().cols[480],!!beatAt(current(),480)]),[480,1920,false,false])
+  await act('letRing')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len]),[960,1920])
+  await key('2')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len]),[480,1920])
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   b.cols[0]=column();b.cols[0].f[0]=3;b.cols[0].fx={0:{len:1440}};writeBeat(b,0,960)
+   b.cols[480]=column();b.cols[480].f[1]=5;b.cols[480].fx={1:{len:480}}
+   writeBeat(b,960,480,false,true)
+   syncActiveTrack(p);replace(p);selectCell(0,960,0);window.__gtpHost.setStep(480);redraw()
+  })
+  await act('ta')
+  assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[480].fx[1].len]),[960,480])
+  // Regression M5a: independent sustain ending right at tie chain end (960+960=1920) and short original sustain (240<480).
+  for(const repl of ['ta','boardSlap','lightMute','rest','clearFx','letRing']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=5;b.cols[0].f[1]=3;b.cols[0].f[2]=1
+    b.cols[0].fx={0:{len:960},1:{len:1920},2:{len:240}};writeBeat(b,0,960)
+    syncActiveTrack(p);replace(p);selectCell(0,960,0);window.__gtpHost.setStep(960);redraw()
+   })
+   await act('letRing')
+   assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len,current().cols[0].fx[2].len]),[1920,1920,1920])
+   await act(repl)
+   assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len,current().cols[0].fx[2].len]),[960,1920,240])
+  }
+  // Regression: replacing a 1-tick tie must terminate immediately (no tieChainEndAbs infinite loop).
+  for(const repl of ['ta','boardSlap','lightMute','rest']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=3;b.cols[0].fx={0:{len:480}};writeBeat(b,0,480)
+    writeBeat(b,481,480,true)
+    syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(480);redraw()
+   })
+   await act('letRing')
+   assert.equal(await ev(()=>beatAt(current(),480)?.len),1)
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),480)
+  }
+  // Regression: extending an imported/untracked tie chain with a new tie must still trim back to 480 when both ties are removed.
+  for(const repl of ['ta','rest','letRing']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}};writeBeat(b,0,480)
+    writeBeat(b,480,480,false,true)
+    syncActiveTrack(p);replace(p);selectCell(0,960,0);window.__gtpHost.setStep(480);redraw()
+   })
+   await act('letRing')
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),1440)
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),960)
+   await ev(()=>{selectCell(0,480,0);redraw()})
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),480)
+  }
+  // Regression m4: '+' shortening shortcut must never lengthen 60/80/90-tick beats (including tied beat with Auto shift OFF)
+  // and must not desync step on an empty slot at 120.
+  for(const [startLen,expectedLen] of [[60,60],[80,80],[90,90]]){
+   await p.evaluate(len=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=0;writeBeat(b,0,len);writeBeat(b,len,480,true)
+    syncActiveTrack(p);replace(p);selectCell(0,0,0);redraw()
+   },startLen)
+   await key('+')
+   assert.equal(await ev(()=>beatAt(current(),0)?.len),expectedLen)
+  }
+  await act('autoShift')
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar(4,4)
+   b.cols[0]=column();b.cols[0].f[0]=0;b.cols[0].fx={0:{len:300}};writeBeat(b,0,60)
+   writeBeat(b,60,240,false,true)
+   syncActiveTrack(p);replace(p);selectCell(0,0,0);redraw()
+  })
+  await key('+')
+  assert.deepEqual(await ev(()=>[beatAt(current(),0)?.len,inspectRhythm(current()).collisions]),[60,[]])
+  await ev(()=>{
+   const p=blank();replace(p);selectCell(0,0,0);window.__gtpHost.setStep(120);redraw()
+  })
+  await key('+')
+  assert.equal(await ev(()=>step),120)
   await p.reload();await click('#editView')
   assert.equal(await shift.getAttribute('aria-pressed'),'false')
   assert.deepEqual(errors,[])

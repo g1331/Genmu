@@ -157,6 +157,199 @@ const SHOTS=process.argv.includes('--screenshots')
   await ev(()=>{selectCell(0,0,3);redraw()})
   await p.keyboard.press('Delete')
   assert.deepEqual(await lanes(),[[0,'tap']])
+  // Regression: inserting PM, boardSlap, lightMute, or TA into narrow gaps must
+  // clamp beat duration to available room and write/clean explicit b.rhythm entries.
+  await ev(()=>{
+   const score=blank(),b=bar(4,4)
+   score.bars=[b];score.bpm=score.base=120
+   for(const [x,len] of [[0,480],[480,240],[720,240],[960,240],[1200,240],[1440,240],[1680,240],[2160,240],[2400,480],[3120,240],[3360,480]]){
+    const c=b.cols[x]=column('pick',76);c.f[5]=0;c.fx={5:{len}}
+    writeBeat(b,x,len)
+   }
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,1920,4);redraw()
+  })
+  await action('pm')
+  assert.deepEqual(await ev(()=>[beatAt(current(),1920)?.len,inspectRhythm(current()).collisions]),[240,[]])
+  await ev(()=>{selectCell(0,2880,4);redraw()})
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[3]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880),inspectRhythm(current()).missing]),[false,false,240])
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[3]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880)]),[false,false])
+  await ev(()=>{selectCell(0,2880,5);redraw()})
+  await action('ta')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[5]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('ta')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880)]),[false,false])
+  // Regression M1: applying & toggling off palette techniques preserves legacy column duration (960) with step=480.
+  for(const tech of ['boardSlap','lightMute','ta']){
+   await ev(()=>{
+    const score=blank(),b=bar(4,4)
+    score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[3]=0;b.cols[0].fx={3:{len:960,dead:true}}
+    writeBeat(b,960,2880,true)
+    syncActiveTrack(score);window.__gtpHost.openProject(score)
+    window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+   })
+   await action(tech);await action(tech)
+   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===0)?.len,!!beatAt(current(),0),inspectRhythm(current()).missing]),[960,false,0])
+  }
+  // Regression M2: applying techniques to an imported secondary voice or a standalone hit
+  // under a legacy primary column keeps it secondary (zero collisions).
+  for(const tech of ['boardSlap','lightMute','ta']){
+   await ev(()=>{
+    const score=blank(),b=bar(4,4)
+    score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[0]=3;writeBeat(b,0,960)
+    b.cols[480]=column('pick',76);b.cols[480].f[3]=0;b.cols[480].fx={3:{len:240,dead:true}}
+    writeBeat(b,960,2880,true)
+    syncActiveTrack(score);window.__gtpHost.openProject(score)
+    window.__gtpHost.setStep(480);selectCell(0,480,3);redraw()
+   })
+   await action(tech)
+   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,!!beatAt(current(),480),inspectRhythm(current()).collisions]),[true,false,[]])
+   await ev(()=>{
+    const score=blank(),b=bar(4,4)
+    score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}}
+    b.hits=[[480,70,'body']]
+    syncActiveTrack(score);window.__gtpHost.openProject(score)
+    window.__gtpHost.setStep(480);selectCell(0,480,4);redraw()
+   })
+   await action(tech)
+   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,beatAt(current(),0)?.len,inspectRhythm(current()).collisions]),[true,960,[]])
+  }
+  await ev(()=>{
+   const score=blank(),b=bar(4,4)
+   score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}}
+   b.hits=[[480,70,'body']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,480,4);redraw()
+  })
+  await ev(()=>$('boardSlap').click())
+  assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,beatAt(current(),0)?.len,inspectRhythm(current()).collisions]),[true,960,[]])
+  // Regression M3: Clear FX cleans orphaned b.rhythm so next note takes current step (960, not stale 240).
+  for(const tech of ['boardSlap','lightMute','ta']){
+   await ev(()=>{
+    const score=blank(),b=bar(4,4);score.bars=[b]
+    syncActiveTrack(score);window.__gtpHost.openProject(score)
+    window.__gtpHost.setStep(240);selectCell(0,0,4);redraw()
+   })
+   await action(tech)
+   await action('clearFx')
+   assert.deepEqual(await ev(()=>[!!current().cols[0],!!beatAt(current(),0)]),[false,false])
+   await ev(()=>{window.__gtpHost.setStep(960);put(3)})
+   assert.equal(await ev(()=>beatAt(current(),0)?.len),960)
+  }
+  // Regression M7: toggling off generated Board Slap keeps manually added, re-entered, or un-dead-noted strings.
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,0);redraw()
+  })
+  await action('boardSlap')
+  await ev(()=>{put(3);current().cols[0].fx[0]={len:480,dead:true};syncActiveTrack(project);redraw()})
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[3,null,null,null,null,null],480])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  for(const s of [3,4,5]){
+   await p.evaluate(s=>{selectCell(0,0,s);put(3);redraw()},s)
+   await action('dead')
+  }
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[null,null,null,3,3,3],480])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  await action('dead')
+  await action('clearFx')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,!!current().cols[0]?.fx?.[3]?.dead,beatAt(current(),0)?.len]),[[null,null,null,0,null,null],false,480])
+  // Light Mute parity + legacy autoDeadStroke-only fallback cleanup
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('lightMute')
+  for(const s of [3,4,5]){
+   await p.evaluate(s=>{selectCell(0,0,s);put(2);redraw()},s)
+   await action('dead')
+  }
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[null,null,null,2,2,2],480])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   b.cols[0]=column('pick',82);b.cols[0].f=[null,null,null,0,0,0];b.cols[0].slap=true;b.cols[0].boardSlap=true;b.cols[0].autoDeadStroke=true
+   b.cols[0].fx={3:{len:480,dead:true},4:{len:480,dead:true},5:{len:480,dead:true}};writeBeat(b,0,480)
+   syncActiveTrack(score);window.__gtpHost.openProject(score);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[!!current().cols[0],!!beatAt(current(),0)]),[false,false])
+  // Regression M10: adding/removing PM preserves simultaneous body/slap/tap hits and keeps palette PM state accurate (including tap-only).
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=true
+   b.hits=[[0,88,'tap']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,4);redraw()
+  })
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'true')
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2])),['tap'])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=false
+   b.hits=[[0,70,'body'],[0,80,'slap']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,4);redraw()
+  })
+  await action('pm')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','pm','slap'])
+  await action('pm')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','slap'])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=true
+   b.hits=[[0,70,'body',0,1],[0,80,'slap'],[0,88,'tap']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,4);redraw()
+  })
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'true')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','pm','slap','tap'])
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2]).sort()),['body','slap','tap'])
+  // Regression m1 & m5: legacy hit parity between palette & legacy buttons, and TA eligibility guard.
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   b.hits=[[0,75,'body'],[480,75,'body']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(240);selectCell(0,0,4);redraw()
+  })
+  await ev(()=>$('boardSlap').click())
+  assert.deepEqual(await ev(()=>[current().cols[0]?.fx?.[3]?.len,!!beatAt(current(),0)]),[480,false])
+  await ev(()=>$('boardSlap').click())
+  assert.deepEqual(await ev(()=>[!!current().cols[0],rhythmEvents(current()).find(r=>r.x===0)?.len,!!beatAt(current(),0)]),[false,480,false])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   b.cols[0]=column('pick',76);b.cols[0].f[5]=3;b.cols[0].fx={5:{len:960}}
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,5);redraw()
+  })
+  const taBefore=await ev(()=>[JSON.stringify(project),undo.length])
+  await action('ta')
+  assert.deepEqual(await ev(()=>[JSON.stringify(project),undo.length,!!beatAt(current(),0)]),[taBefore[0],taBefore[1],false])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}
