@@ -1,6 +1,6 @@
 [package]
 name = "genmu-desktop"
-version = "0.2.1"
+version = "0.2.2"
 description = "Genmu · 弦木 — Acoustic Fingerstyle Guitar Studio"
 authors = ["Genmu Contributors"]
 license = "MIT"

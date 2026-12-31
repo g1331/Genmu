@@ -1,5 +1,5 @@
-## Summary
-Briefly describe the problem solved and the changes made in this PR.
+## ELI5
+In one or two plain sentences, what was happening before and what changes for the person using Genmu? For internal changes, explain who benefits and how.
 
 Closes #
 
@@ -20,6 +20,17 @@ Check all checks you ran locally (replace with notes if any were skipped):
 - [ ] `npm test` (public browser E2E & `wood228` audio regression suite)
 - [ ] `npm run test:ai` (AI core, MCP server, CLI & audio-diff suite)
 - [ ] `cargo test --manifest-path desktop/src-tauri/Cargo.toml` *(if `desktop/` changed)*
+
+## Before / After audio
+Required only when this PR changes how playback or exported audio sounds. Otherwise, delete this section.
+
+Render the same short, shareable example on the base and PR revisions. Keep the score, tempo, tuning, mix and output level identical except for the change under review. Avoid normalizing the two clips separately.
+
+- **Before** — link to the base revision's audio
+- **After** — link to the PR revision's audio
+- **What to listen for** — name the technique, timestamp and expected difference
+
+You can attach WAV or MP3 files to a PR comment and link it here, or embed one labeled A/B video with timestamps. Use only material you can share publicly.
 
 ## Compliance, Security & Quality Checklist
 - [ ] Zero copyrighted third-party tablatures, commercial VST samples, or private recordings added.

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.2] — Wood228 Pitch & Physics Fidelity, GP/MusicXML/AI Interop, Video Strip, Save Safety & Native Export Pickers
+
+### Added
+- **Native Export Save-As & Folder Pickers**:
+  - Added native Tauri Save-As dialogs (`export_file_as_dialog`), authorized export folder sandbox (`pick_export_dir_dialog`, `write_export_file_in_dir`, `open_export_dir`), and Web File System Access API pickers (`showSaveFilePicker` / `showDirectoryPicker`) across `.wav`, multi-track stems, `.gp`, `.musicxml`, `.mid`, `.genmu.json`, and `.webm` exports.
+- **Complex Guitar Pro Bend Fitting (`fitGpBend`)**:
+  - Automatically fits 5+ point and non-uniform-middle bend curves into alphaTab's ≤4-point GPIF representation while emitting explicit `COMPLEX_BEND_SIMPLIFIED` downgrade warnings when lossy and leaving source projects untouched.
+- **PR Audio Evidence Template**:
+  - Updated `.github/PULL_REQUEST_TEMPLATE.md` with ELI5 summary and Before/After audio evidence guidance.
+
+### Fixed
+- **Wood228 Audio Engine Pitch, Resonance, Strumming & Bend/Vibrato Physics (#24, #29)**:
+  - Enforced `WOOD228_QUARANTINED` sample isolation across all pitched string paths (`L.H.` tap, `AM`, 2-/3-finger `Ras.`, bends, unlinked/linked `H/P`, `R.H.T.+slide`, slide landings, and pitched `fullStop`) with exact `steelPitchComp()` semitone-alias compensation, eliminating ~70–95 cent sharp intonation errors while keeping technique attack/timbre intact.
+  - Kept muted upstrokes audible between short Wood228 `AM` nail sweeps without losing natural accent contrast (`#29`), balancing early sample attack energy across velocity layers.
+  - Wired per-track volume and stereo pan into the sympathetic resonance layer (`coupling.js`, `voice.js`) and synced bar-level, mid-bar (`capoChanges`), and Spider Capo changes into sympathetic resonance tuning.
+  - Isolated `renderSegment()` from future-bar resonance bleed while preserving legitimate decay tails inside the requested range.
+  - Preserved destination `fx.bend` on merged legato slides, properly reset root/intermediate bends across plain middle notes in multi-hop legato slide chains (`5(bend)→7(plain)→9(bend)`), anchored bend action speed to notated duration rather than auto-sustain, and enabled Bend + Vibrato coexistence via additive Web Audio `ConstantSourceNode` modulation.
+  - Isolated percussion bus gains per track (`hitInput(trackIndex, hitGain)`) so switching active-track focus never mutes or alters a soloed percussion track.
+- **Video Strip Recording, Dismissal & Fretboard Preview (#28, closes #7–#11)**:
+  - Tapped score audio before speaker mute so Video Strip records the guitar cleanly even in Ref Only monitoring mode while keeping reference audio out of the recording.
+  - Unified discard confirmation across `Esc`, `×`, and backdrop clicks, ensured Stop & Save waits for the final chunk and downloads once, tracked mid-bar full/partial capo changes and high frets (up to fret 24) accurately in Full view, and injected `GENMU_BUILD_VERSION` into the Video Strip footer.
+- **Guitar Pro, MusicXML & AI Transcription Fidelity (#25)**:
+  - Hardened Guitar Pro `.gp` round-trip (`gp-markers.js`, `import-gp.js`, `export-gp.js`) for `AM↓`/`AM↑`, `TA`, `PM` vs Palm Mute separation, left-hand thumb `Fingers.Thumb = 0`, 3x idempotency, percussion deduplication by both time and normalized hit kind (`PM + slap` / `PM + tap` both survive; `PM + PM` rings once), and tightened Chinese slap-prefix detection so ordinary annotations such as `拍号变化` are never misparsed as slaps.
+  - Fixed MusicXML 4.0 round-trip repeat unfolding stability, non-onset mid-bar tempo changes, paired hammer-on/pull-off `start`/`stop` markers, and independent per-string chord durations.
+  - Fixed AI `optimizeFingering()` crashes on same-string pitch conflicts (`[40,41]`, `[87,88]`), unified `effectiveCapoAt()` for mid-bar / Spider Capo across `readBars()`, harmonics, and validation, and cleaned stale technique metadata on `set_note` / `delete_note`.
+- **Save Safety, Multi-Track Editing, Practice Sync, MIDI & Update Dialog UI (#26)**:
+  - Isolated persistent `scoreId`, per-tab session handles and recovery drafts, honest IndexedDB failure reporting, save-token versioning, and strict per-target write serialization across same-tab saves, IndexedDB, Tauri Desktop, and cross-tab distinct `FileSystemFileHandle` instances pointing to the same underlying file (`isSameEntry()` coordination).
+  - Separated full-track bar structure edits (`spliceMasterBars`) from single-track content edits so `Ctrl+X`/`Ctrl+V` on one track never deletes notes/percussion from other tracks.
+  - Fixed Spider Capo stem export pitch bleed (`buildStemProject`), loop speed trainer wrap/undo pollution, backing-audio scaled-time sync, MIDI mid-bar capo & hybrid percussion export, and centered zero-overflow `dialog.updDialog` update modal layout.
+
+---
+
 ## [0.2.1] — Signed Desktop OTA Auto-Updater & CI Polish
 
 ### Added
