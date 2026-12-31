@@ -101,6 +101,48 @@ function noteTimeChanged(b,x,before){
   writeBeat(b,x,len)
  }
 }
+// Only a duration edit moves the tail. Changing a string's release, a grid
+// setting or the duration of an empty input cell must not move the score.
+function durationShift(b,x,len){
+ const beats=rhythmEvents(b)
+ const here=beats.find(r=>r.x===x)
+ if(!here||here.len===len)return null
+ if(here.secondary)return {blocked:true}
+ const next=beats.find(r=>r.x>x&&!r.secondary)
+ // Preserve intentional gaps. A pre-existing overlap has already consumed
+ // part of the written duration, so don't pull the next beat back twice.
+ const oldSpan=next?Math.min(here.len,next.x-x):here.len
+ // Column and annotation keys must stay integral even for fractional GP lengths.
+ const delta=Math.round(len-oldSpan)
+ if(!delta)return null
+ const from=x+oldSpan
+ const ticks=[...Object.keys(b.cols),...Object.keys(b.annotations||{}),
+  ...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.rhythm||[]).map(r=>r.x),
+  ...(b.hits||[]).map(h=>h[0])].map(Number)
+ // A second voice inside the edited beat stays in place. Don't collapse it
+ // onto the following beat or silently turn it into a primary voice.
+ if(ticks.some(t=>t>x&&t<from&&t>=x+len))return {blocked:true}
+ if(!ticks.some(t=>t>=from))return null
+ if(x+len>b.len)return {blocked:true}
+ const overflow=delta>0&&(ticks.some(t=>t>=from&&t+delta>=b.len)||
+  beats.some(r=>r.x>=from&&!r.secondary&&r.x+r.len+delta>b.len))
+ if(overflow&&(!Number.isInteger(from)||!Number.isInteger(b.len)||beats.some(r=>r.x>=from&&!Number.isInteger(r.x))))return {blocked:true}
+ // An implicit last beat shortened by the bar line must keep that value
+ // when it moves away from the boundary.
+ const tail=beats.findLast(r=>!r.secondary)
+ const pin=tail&&tail.x>=from&&tail.x+tail.len===b.len&&!beatAt(b,tail.x)?tail:null
+ return {delta,from,overflow,pin}
+}
+function shiftDurationTail(b,{delta,from,overflow,pin}){
+ // Preserve independent stop events on older percussion columns.
+ if(pin)b.rhythm=[...(b.rhythm||[]),writtenBeat(pin.x,pin.len)].sort((a,b)=>a.x-b.x)
+ if(overflow){
+  const next=carryColumn(b,from,delta)
+  next.len=b.len
+  return next
+ }
+ applyTimeMap(b,t=>t>=from?t+delta:t)
+}
 function barSplice(b,x,n,remove){
  const z=x+n
  const map=t=>t<x?t:remove?(t<z?null:t-n):t+n

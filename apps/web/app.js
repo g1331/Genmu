@@ -378,7 +378,8 @@ function refresh(){
  range('single',effect.force||0);$('singleV').value=effect.force||(en?'Auto':'自动')
  const written=editableBeatAt(b,pos.x),rest=!!written?.rest&&!hasPitch(c)
  const hitOnly=!!hit&&!hasPitch(c)&&!rest&&!written?.tie
- const duration=rest||hitOnly?written?.len:effect.len??(effect.naturalLength?0:written?.len||0)
+ const noteLength=window.GTPEditor?.autoShift?written?.len??effect.len:effect.len??written?.len
+ const duration=rest||hitOnly?written?.len:effect.naturalLength?0:noteLength||0
  const lengthControl=$('length')
  lengthControl.previousElementSibling.textContent=rest?(en?'Rest Dur':'休止时值'):hitOnly?(en?'Hit Duration':'敲击时值'):(en?'Duration':'音符时值')
  lengthControl.title=hitOnly?(en?'Hit duration':'敲击时值'):(en?'Current string note duration':'当前弦音符时长')
@@ -929,12 +930,21 @@ $('nail').oninput=()=>nailValue(+$('nail').value)
 $('nail').onchange=()=>{let v=+$('nail').value;editFX(f=>{if(v<0)delete f.nail;else f.nail=v})}
 $('single').oninput=()=>{let v=+$('single').value;range('single',v);$('singleV').value=v||(window.GenmuI18n?.getLang?.()==='en'?'Auto':'自动')}
 $('single').onchange=()=>{let v=+$('single').value;editFX(f=>{if(v)f.force=v;else delete f.force})}
-$('length').onchange=()=>change(()=>{const c=getCol(),len=+$('length').value
- if(!hasPitch(c)&&beatAt(current(),pos.x)?.rest){writeBeat(current(),pos.x,len,true);return}
- if(!hasPitch(c)&&hasHitAt(current(),pos.x)){if(len)writeBeat(current(),pos.x,len);return}
- c.fx??={};c.fx[pos.s]??={}
- if(len){delete c.fx[pos.s].naturalLength;c.fx[pos.s].len=len;c.fx[pos.s].strict=true;writeBeat(current(),pos.x,len)}
- else{delete c.fx[pos.s].len;delete c.fx[pos.s].strict;c.fx[pos.s].naturalLength=true}})
+$('length').onchange=()=>{
+ const len=+$('length').value
+ if(len>0&&window.GTPEditor&&window.__gtpHost){
+  GTPEditor.setDuration(window.__gtpHost,len,{updateGrid:false})
+  return
+ }
+ change(()=>{
+  const c=getCol()
+  if(!hasPitch(c)&&beatAt(current(),pos.x)?.rest){writeBeat(current(),pos.x,len,true);return}
+  if(!hasPitch(c)&&hasHitAt(current(),pos.x)){if(len)writeBeat(current(),pos.x,len);return}
+  c.fx??={};c.fx[pos.s]??={}
+  if(len){delete c.fx[pos.s].naturalLength;c.fx[pos.s].len=len;c.fx[pos.s].strict=true;writeBeat(current(),pos.x,len)}
+  else{delete c.fx[pos.s].len;delete c.fx[pos.s].strict;c.fx[pos.s].naturalLength=true}
+ })
+}
 $('erase').onclick=()=>put(null)
 $('prev').onclick=()=>jump(page()-barsInView,0);$('next').onclick=()=>jump(page()+barsInView,0)
 function add(copy){

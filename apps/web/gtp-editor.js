@@ -999,6 +999,7 @@ const PALETTE_GROUPS = [
    { id: 'triplet',  sym: '3', lbl: '三连音', tip: '切换三连音 (/)', enTip: 'Toggle Triplet (/)' },
    { id: 'rest',     sym: '𝄽', lbl: '休止', tip: '休止符 (R)', enTip: 'Rest (R)' },
    { id: 'letRing',  sym: '⌒', lbl: '延音', tip: '自然延音 / 跨拍跨小节连音 Tie (L)', enTip: 'Let Ring / Cross-Bar Tie (L)' },
+   { id: 'autoShift', sym: '↔', lbl: '自动顺延', tip: '自动顺延 · 改时值时前后移动本轨本小节的后续内容', enTip: 'Auto shift · Move later beats in this bar and track when changing duration' },
   ],
  },
  {
@@ -1054,6 +1055,10 @@ const PALETTE_GROUPS = [
   ],
  },
 ];
+
+const AUTO_SHIFT_KEY = 'genmu_auto_shift';
+let autoShift = true;
+try{ autoShift = localStorage.getItem(AUTO_SHIFT_KEY) !== 'off'; }catch{}
 
 const PAL_FOLDED_KEY = 'genmu_pal_folded_v1';
 const DEFAULT_FOLDED_GROUPS = ['bar'];
@@ -1172,6 +1177,7 @@ function mountPalette(el, rawHost){
    btn.type = 'button';
    btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '');
    btn.dataset.gtpAct = item.id;
+   if(item.id === 'autoShift') btn.style.gridColumn = '1 / -1';
    btn.dataset.gtpTip = item.tip;
    btn.dataset.gtpTipEn = item.enTip || item.tip;
    const initTip = en ? (item.enTip || item.tip) : item.tip;
@@ -1249,7 +1255,13 @@ function setPaletteCollapsed(collapsed){
 }
 
 function dispatchPaletteAction(host, act, opts){
- if(act.startsWith('dur:')){
+ if(act === 'autoShift'){
+  autoShift = !opts.forceOff && !autoShift;
+  try{ localStorage.setItem(AUTO_SHIFT_KEY, autoShift ? 'on' : 'off'); }catch{}
+  host.redraw();
+  syncPalette(host);
+  host.notify(isEn() ? (autoShift ? 'Auto shift on' : 'Auto shift off') : (autoShift ? '自动顺延已开启' : '自动顺延已关闭'));
+ }else if(act.startsWith('dur:')){
   setDuration(host, Number(act.slice(4)));
  }else if(act.startsWith('dyn:')){
   setDynamic(host, Number(act.slice(4)));
@@ -1292,7 +1304,7 @@ function syncPalette(rawHost){
  const isTie = !!(r?.tie && !colHasPitch(c));
 
  // Effective duration
- const rawLen = (isRest || isTie) ? r.len : (fx.len ?? (r?.len || host.getStep()));
+ const rawLen = (isRest || isTie || (autoShift && r?.len)) ? r.len : (fx.len ?? (r?.len || host.getStep()));
  const isTriplet = !!(r?.tuplet === 3 || TRIPLET_REV[rawLen]);
  const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(rawLen));
  let baseLen = rawLen;
@@ -1312,6 +1324,7 @@ function syncPalette(rawHost){
  const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && (h[2] === 'pm' || (p.pmBass && h[2] !== 'slap' && h[3] == null)));
 
  const activeMap = {
+  autoShift,
   ['dur:' + activeDur]: true,
   dot: isDot,
   triplet: isTriplet,
@@ -1397,13 +1410,40 @@ function getEffectiveDuration(host){
  const isRest = !!(r?.rest && !colHasPitch(c));
  const isTie = !!(r?.tie && !colHasPitch(c));
  if(isRest || isTie) return { len: r.len || host.getStep(), isRest, isTie, hasNote: false, r };
- if(fx?.len) return { len: fx.len, isRest: false, hasNote: c?.f?.[cur.s] != null, r };
+ if(fx?.len && !(autoShift && r?.len)) return { len: fx.len, isRest: false, hasNote: c?.f?.[cur.s] != null, r };
  if(r?.len) return { len: r.len, isRest: false, hasNote: colHasPitch(c), r };
  return { len: host.getStep(), isRest: false, hasNote: colHasPitch(c), r: null };
 }
 
-function setDuration(host, newLen){
- const p = host.getProject(), cur = host.getPos();
+// A tie has its own written duration, but the whole chain sounds from
+// the preceding chord. Follow the written continuation across bar lines.
+function updateTieLength(p, cur, isTie, len){
+ let end = cur.x + len;
+ let bi = cur.i;
+ let total = len;
+ while(bi < p.bars.length){
+  const b = p.bars[bi];
+  if(end === b.len){ bi++; end = 0; continue; }
+  const r = getBeatAt(b, end);
+  if(!r?.tie || !(end + r.len > end) || colHasPitch(b.cols[end])) break;
+  total += r.len;
+  end += r.len;
+ }
+ if(!isTie && total === len) return;
+ const prev = isTie ? findPrevSoundingBeat(p, cur.i, cur.x) : null;
+ if(isTie && !prev) return;
+ const col = prev ? prev.col : p.bars[cur.i].cols[cur.x];
+ if(prev) total += barStartTick(p, cur.i) + cur.x - prev.absTick;
+ col.fx ??= {};
+ for(let j = 0; j < 6; j++){
+  if(col.f[j] == null || col.fx[j]?.dead) continue;
+  const fx = col.fx[j] ??= {};
+  if(fx.len !== 0 && !fx.naturalLength) fx.len = total;
+ }
+}
+
+function setDuration(host, newLen, {updateGrid = true} = {}){
+ const p = host.getProject(), cur = { ...host.getPos() };
  const b = p?.bars?.[cur.i];
  if(!b) return;
  const c = b.cols?.[cur.x];
@@ -1412,42 +1452,55 @@ function setDuration(host, newLen){
  const isTie = !!(r?.tie && !colHasPitch(c));
  const clampedLen = uClamp(Math.round(newLen), 60, Math.max(3840, b.len));
 
- // Update grid entry step smoothly when setting a canonical or triplet grid value
- if(DURATIONS.includes(clampedLen) || TRIPLET_REV[clampedLen]){
-  host.setStep(clampedLen);
+ const setGrid = () => {
+  if(updateGrid && (DURATIONS.includes(clampedLen) || TRIPLET_REV[clampedLen])) host.setStep(clampedLen);
+ };
+ if(!isRest && !isTie && !colHasPitch(c) && !b.hits?.some(h => h[0] === cur.x)){
+  setGrid();
+  syncPalette(host);
+  return true;
  }
-
- if(isRest || isTie || colHasPitch(c) || b.hits?.some(h => h[0] === cur.x)){
+ const shift = autoShift && typeof durationShift === 'function' ? durationShift(b, cur.x, clampedLen) : null;
+ const commit = () => {
+  if(host.getProject() !== p || p.bars[cur.i] !== b) return;
+  setGrid();
   host.change(() => {
-   setWrittenBeat(b, cur.x, clampedLen, isRest, isTie);
-   if(isTie){
-    const prev = findPrevSoundingBeat(p, cur.i, cur.x);
-    if(prev){
-     const endAbs = barStartTick(p, cur.i) + cur.x + clampedLen;
-     const needed = Math.max(1, endAbs - prev.absTick);
-     prev.col.fx ??= {};
-     for(let j = 0; j < 6; j++){
-      if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
-      const fxj = prev.col.fx[j] ??= {};
-      if(fxj.len !== 0 && !fxj.naturalLength) fxj.len = needed;
-     }
-    }
+   if(shift){
+    const carried = shiftDurationTail(b, shift);
+    if(carried) spliceMasterBarsLocal(p, cur.i + 1, 0, [carried]);
    }
+   setWrittenBeat(b, cur.x, clampedLen, isRest, isTie);
    if(c && colHasPitch(c)){
     c.fx ??= {};
     // Apply duration to current note (or all pitched notes if cursor string is empty)
     const targets = c.f[cur.s] != null ? [cur.s] : c.f.map((v, s) => v != null ? s : -1).filter(s => s >= 0);
     for(const s of targets){
      c.fx[s] ??= {};
+     if(autoShift && updateGrid && c.fx[s].naturalLength) continue;
      delete c.fx[s].naturalLength;
      c.fx[s].len = clampedLen;
      c.fx[s].strict = true;
     }
    }
+   if(isTie || colHasPitch(c)) updateTieLength(p, cur, isTie, clampedLen);
   }, false);
- }else{
-  syncPalette(host);
+ };
+ if(shift?.blocked || shift?.overflow){
+  // Restore the inspector before the dialog so Escape also leaves it unchanged.
+  host.redraw();
+  const en = isEn();
+  if(shift.blocked || p.bars.length >= 5000){
+   host.notify(en ? 'Cannot shift without affecting other events. Choose another duration or turn off Auto shift.' : '顺延会影响其他记号，请换一个时值或关闭自动顺延。');
+  }else{
+   host.dialog(en ? 'This bar is full' : '当前小节放不下',
+    en ? '<p>Move overflowing beats to a new bar? Other tracks get an empty bar at the same position. Later bars move together.</p>'
+       : '<p>将放不下的拍子移到新增小节？其他轨道会在同一位置插入空小节，后续小节一起后移。</p>',
+    en ? 'Shift and add bar' : '顺延并新增小节', commit);
+  }
+  return false;
  }
+ commit();
+ return true;
 }
 
 function stepDuration(host, direction){
@@ -1463,7 +1516,7 @@ function stepDuration(host, direction){
  }
  const nextIdx = uClamp(idx + direction, 0, DURATIONS.length - 1);
  const nextLen = DURATIONS[nextIdx];
- setDuration(host, nextLen);
+ if(!setDuration(host, nextLen)) return;
  const labels = { 3840: '全音符', 1920: '二分音符', 960: '四分音符', 480: '八分音符', 240: '十六分音符', 120: '三十二分音符' };
  host.notify('时值：' + (labels[nextLen] || nextLen));
 }
@@ -1472,7 +1525,7 @@ function toggleDot(host){
  const { len, r } = getEffectiveDuration(host);
  const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(len));
  const nextLen = isDot ? Math.round(len * 2 / 3) : Math.round(len * 1.5);
- setDuration(host, nextLen);
+ if(!setDuration(host, nextLen)) return;
  host.notify(isDot ? '已取消附点' : '已设为附点时值');
 }
 
@@ -1483,11 +1536,11 @@ function toggleTriplet(host){
  let nextLen;
  if(r?.tuplet === 3 || TRIPLET_REV[base]){
   nextLen = TRIPLET_REV[base] || Math.round(base * 1.5);
-  setDuration(host, nextLen);
+  if(!setDuration(host, nextLen)) return;
   host.notify('已取消三连音');
  }else{
   nextLen = TRIPLET_MAP[base] || 320;
-  setDuration(host, nextLen);
+  if(!setDuration(host, nextLen)) return;
   host.notify('已设为三连音');
  }
 }
@@ -4044,6 +4097,7 @@ function openChordDialog(rawHost){
 // Public API (`window.GTPEditor`)
 // ============================================================================
 const GTPEditor = {
+ get autoShift(){ return autoShift; },
  DURATIONS,
  DYNAMICS,
  PALETTE_GROUPS,
