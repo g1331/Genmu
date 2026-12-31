@@ -77,7 +77,8 @@ function planPlucks(events,p,from){
   let take=candidates.sort((x,y)=>x.cost-y.cost)[0]
   prev.push(take.id);if(prev.length>18)prev.shift()
   const id=take.id,rec=bank[id]
-  let playCents=e.detune-Math.round(e.detune/100)*100+clamp(original[3],-30,30)*.79
+  const rawCents=e.detune+steelPitchComp(original[3],.79)
+  let playCents=rawCents-Math.round(rawCents/100)*100
   if(Math.abs(playCents)>10)playCents=0
   e.id=id;e.detune=100*(note-take.base)-rec[3]+playCents
   e.delay=Math.max(0,rec[0]*.001-.003)

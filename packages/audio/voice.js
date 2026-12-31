@@ -1,7 +1,11 @@
 function voice(ctx,b,e,buf,zero){
  if(e.fx.physicalString){
   const source=ctx.createBufferSource(),env=ctx.createGain()
-  source.buffer=buf;source.connect(env);env.connect(b.input)
+  source.buffer=buf;source.connect(env)
+  if(e.fx.trackPan){
+   const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
+   env.connect(pan);pan.connect(b.input)
+  }else env.connect(b.input)
   const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
   if(late>=buf.duration)return ()=>{}
   source.start(start+late,late)
@@ -11,10 +15,33 @@ function voice(ctx,b,e,buf,zero){
  let moving=false
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
  buf=sustainedTake(ctx,e,buf,dur)
- v.buffer=buf;v.detune.setValueAtTime(e.path?0:e.detune,start)
- if(fx.bend){for(let [x,c] of fx.bend)v.detune.linearRampToValueAtTime(e.detune+c,start+dur*x)}
- else if(e.path)moving=true
- if(!fx.bend&&(fx.vib||fx.neckVib||e.tailVib||e.neckTail))fingerVibrato(e,v,env,start,dur)
+ const baseDetune=e.path?0:e.detune
+ v.buffer=buf;v.detune.setValueAtTime(baseDetune,start)
+ if(e.path)moving=true
+ const hasBend=!!(fx.bend?.length||e.tailBends?.length)
+ if(fx.bend?.length){
+  const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
+  const bendDur=e.bendDur??Math.max(.002,rawEnd-e.at)
+  for(let [x,c] of fx.bend)v.detune.linearRampToValueAtTime(baseDetune+(Number(c)||0),start+bendDur*clamp(Number(x)||0,0,1))
+  if(e.path&&!e.tailBends?.length){
+   const lastC=Number(fx.bend[fx.bend.length-1][1])||0
+   if(lastC!==0)v.detune.setValueAtTime(baseDetune,start+bendDur)
+  }
+ }
+ if(e.tailBends?.length){
+  for(const tb of e.tailBends){
+   if(!tb.points?.length)continue
+   const tbStart=start+Math.max(0,tb.start),tbDur=Math.max(.002,tb.dur)
+   const firstX=clamp(Number(tb.points[0][0])||0,0,1)
+   const firstC=Number(tb.points[0][1])||0
+   v.detune.setValueAtTime(baseDetune+(firstX>0?0:firstC),tbStart)
+   for(let [x,c] of tb.points){
+    v.detune.linearRampToValueAtTime(baseDetune+(Number(c)||0),tbStart+tbDur*clamp(Number(x)||0,0,1))
+   }
+  }
+ }
+ let vibNode=null
+ if(fx.vib||fx.neckVib||e.tailVib||e.neckTail)vibNode=fingerVibrato(e,v,env,start,dur,ctx,hasBend)
  let sustainDb=0,sustainAt=0
  if(fx.voiced){
   const rate=2**(e.detune/1200)
@@ -266,13 +293,27 @@ function voice(ctx,b,e,buf,zero){
  }else if(hard)env.gain.linearRampToValueAtTime(0,start+dur+release)
  else env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
  const basePan=fx.wood228Pan!=null?fx.wood228Pan:e.s>=6?0:(2.5-e.s)*(b.isWood228?.135:.037)
- pan.pan.value=fx.trackPan?clamp(basePan+fx.trackPan,-1,1):basePan
+ pan.pan.value=fx.trackPan?clamp(fx.trackPan+basePan*(1-Math.abs(fx.trackPan)),-1,1):basePan
  let route=pan
  if(e.roleDb){
   route=ctx.createGain();route.gain.value=10**(e.roleDb/20);pan.connect(route)
  }
  const woodStr=(useWood&&!(e.s===5&&/^b[of]_/.test(e.id))||(b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah'||fx.wood228Harm==='tapAH'||(fx.wood228TapBody&&!(fx.origS===5&&/^b[of]_/.test(e.id)))||(fx.wood228RightTap&&!(e.s===5&&/^b[of]_/.test(e.id))))))&&b.stringInput
- route.connect(fx.body||fx.hit?b.hits:woodStr?b.stringInput:b.input)
+ let dest
+ if(fx.body||fx.hit){
+  if(b.hits===b.input){
+   dest=b.hits
+  }else if(e.trackIndex!=null&&typeof b.hitInput==='function'){
+   dest=b.hitInput(e.trackIndex,fx.hitGain)
+  }else if(fx.hitGain!=null&&fx.hitGain!==1){
+   const hg=ctx.createGain();hg.gain.value=Math.max(0,fx.hitGain);hg.connect(b.hits);dest=hg
+  }else{
+   dest=b.hits
+  }
+ }else{
+  dest=woodStr?b.stringInput:b.input
+ }
+ route.connect(dest)
  if(b.isWood228&&fx.wood228Harm&&b.roomSend){
   // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
   const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
@@ -282,6 +323,11 @@ function voice(ctx,b,e,buf,zero){
  if(fx.voiced||fx.pinch||fx.pressure!=null||fx.pulseBass||(!e.sweep&&fx.edge!=null&&!fx.slide&&!fx.legato&&!fx.link&&!fx.rake&&!e.path&&!fx.fan&&!e.mute)){
   const lead=fx.pinch?.0038:fx.pressure!=null||fx.pulseBass?.0062:.0051
   offset=Math.max(0,measuredAttack(buf)-lead*2**(e.detune/1200))
+ }
+ if(b.isWood228&&fx.wood228&&!fx.leftVoice&&!e.path&&!fx.voiced&&!fx.rake&&!fx.handTap&&!e.mute&&fx.pitch==null&&(fx.legato||fx.link||fx.glideIn)){
+  const rate=2**(e.detune/1200)
+  const skip=fx.glideIn?.074:fx.link==='pull'?.022:.042
+  offset=Math.min(Math.max(0,buf.duration-.05),measuredAttack(buf)+skip*rate)
  }
  if(fx.leftVoice||e.path||fx.touchSource||fx.palmSample||fx.airTake)offset=0
  if(b.isWood228&&fx.wood228Dead){
@@ -330,5 +376,6 @@ function voice(ctx,b,e,buf,zero){
  if(fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
  attachFretContact(ctx,env,target,e,buf,start,offset)
  v.start(start,offset);v.stop(start+dur+release)
- return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04)}
+ if(vibNode)vibNode.stop(start+dur+release)
+ return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04);if(vibNode)try{vibNode.stop(now+.04)}catch{}}
 }

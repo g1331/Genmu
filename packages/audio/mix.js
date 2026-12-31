@@ -42,7 +42,42 @@ function bus(ctx,p,master=true){
   phrasing.connect(ceiling);ceiling.connect(out)
  }else phrasing.connect(out)
  out.connect(ctx.destination)
- let hits=ctx.createGain();hits.gain.value=(p.hitVolume??74)/74;hits.connect(input);return {input,out,roomSend:roomLow,wet,tone,conv,hits,phrasing,air:airPath(ctx,input,p.room??37),isWood228:false,updateTone(proj,t){hits.gain.setTargetAtTime((proj.hitVolume??74)/74,t,.015);tone.gain.setTargetAtTime((proj.tone-50)*.21,t,.015);wet.gain.setTargetAtTime(proj.room*.0082,t,.015)}}
+ let hits=ctx.createGain();hits.gain.value=1;hits.connect(input)
+ const trackHits=new Map()
+ function hitInput(ti,initialGain=1){
+  const key=ti??0
+  let node=trackHits.get(key)
+  if(!node){
+   node=ctx.createGain()
+   node.gain.value=Math.max(0,initialGain??1)
+   node.connect(hits)
+   trackHits.set(key,node)
+  }
+  return node
+ }
+ return {
+  input,out,roomSend:roomLow,wet,tone,conv,hits,hitInput,phrasing,air:airPath(ctx,input,p.room??37),
+  isWood228:false,
+  updateTone(proj,t){
+   hits.gain.setTargetAtTime(1,t,.015)
+   if(Array.isArray(proj?.tracks)&&proj.tracks.length){
+    const activeIdx=Number.isInteger(proj.activeTrack)?clamp(proj.activeTrack,0,proj.tracks.length-1):0
+    const activeTr=proj.tracks[activeIdx]
+    if(activeTr&&proj.hitVolume!=null&&proj.bars===activeTr.bars)activeTr.hitVolume=proj.hitVolume
+    for(let ti=0;ti<proj.tracks.length;ti++){
+     const g=Math.max(0,(proj.tracks[ti].hitVolume??74)/74)
+     const existing=trackHits.get(ti)
+     if(existing)existing.gain.setTargetAtTime(g,t,.015)
+     else hitInput(ti,g)
+    }
+   }else{
+    const g=Math.max(0,(proj?.hitVolume??74)/74)
+    for(const node of trackHits.values())node.gain.setTargetAtTime(g,t,.015)
+   }
+   tone.gain.setTargetAtTime((proj.tone-50)*.21,t,.015)
+   wet.gain.setTargetAtTime(proj.room*.0082,t,.015)
+  }
+ }
 }
 // Preserve written changes in phrase dynamics after the shared compressor.
 // Use the typical stroke per bar. A lone accent does not pump the whole mix.
@@ -50,11 +85,27 @@ function phraseGain(p,tm,b,zero,from){
  const vol=b.phrasing.gain
  vol.cancelScheduledValues(0)
  if(b.isWood228){vol.setValueAtTime(1,zero+from);return}
- const medians=p.bars.map(bar=>{
-  let strokes=Object.values(bar.cols).filter(c=>c.f.some(f=>f!==null)).map(c=>c.v).sort((a,b)=>a-b)
-  return strokes.length?strokes[Math.floor(strokes.length/2)]:0
- })
- const base=Math.min(86,Math.max(...medians))
+ let medians
+ if(Array.isArray(p.tracks)&&p.tracks.length>1){
+  const hasSolo=p.tracks.some(tr=>tr.solo)
+  const audible=p.tracks.filter(tr=>(hasSolo?!!tr.solo:!tr.mute)&&(tr.volume??85)>0)
+  medians=Array.from({length:tm.bars.length},(_,i)=>{
+   let strokes=[]
+   for(const tr of audible){
+    const bar=tr.bars?.[i]
+    if(!bar?.cols)continue
+    for(const c of Object.values(bar.cols))if(c.f.some(f=>f!==null))strokes.push(c.v)
+   }
+   strokes.sort((a,b)=>a-b)
+   return strokes.length?strokes[Math.floor(strokes.length/2)]:0
+  })
+ }else{
+  medians=p.bars.map(bar=>{
+   let strokes=Object.values(bar.cols).filter(c=>c.f.some(f=>f!==null)).map(c=>c.v).sort((a,b)=>a-b)
+   return strokes.length?strokes[Math.floor(strokes.length/2)]:0
+  })
+ }
+ const base=Math.min(86,Math.max(0,...medians))
  let previous=1,begin=zero+from,started=false
  for(let [i,v] of medians.entries()){
   const t=zero+tm.bars[i].time

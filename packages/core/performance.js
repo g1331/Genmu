@@ -1,3 +1,7 @@
+function steelPitchComp(cents,scale=.79){
+ const shift=Math.round(cents/100)*100
+ return shift+clamp(cents-shift,-30,30)*scale
+}
 function performanceNotes(p,tm,from=0){
  const voices=melodyPlan(p,tm)
  const subtle=clamp((p.timeFeel??64)/64,0,1.35)
@@ -49,6 +53,8 @@ function performanceNotes(p,tm,from=0){
      contactLayer(events,beat,body.at,'slap'+[4,3,1,2][j%4],body.gain*.105,45*Math.sin(j),.037,1170,7500,true)
     }
     if(pm)contactLayer(events,beat,body.at,'wood'+(j%5+1),body.gain*.18,145+29*Math.sin(j),.124,78,1180,true)
+    const hitScale=Math.max(0,(p.hitVolume??74)/74)
+    for(let k=hitStart;k<events.length;k++)events[k].fx.hitGain=hitScale
     panelByBeat.set(beat,events.slice(hitStart))
    }
   }
@@ -251,7 +257,7 @@ function performanceNotes(p,tm,from=0){
      duration=Math.min(span,Math.max(.045,nominal*.91),Math.max(.066,roomToNext*.89+.026))
     }else duration=fx.dead?.064:mute?.118:fx.short?duration*(fx.glance?.68:.43):duration
     let semis=(fx.pitch??(p.tuning[s]+strCapo+f))-std[s]-base
-    let detune=semis*100-clamp(cents,-30,30)*.79+human*(rand()-.5)*4
+    let detune=semis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*4
     let gain=.051*Math.pow(velocity/80,1.37)/Math.max(.011,Math.pow(rms,.85)*Math.pow(.049,.15))
     gain*=damped?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
     if(fx.pulseBass)gain*=(handNote.inside?.79:.94)*(layer===3?.88:1)
@@ -266,7 +272,7 @@ function performanceNotes(p,tm,from=0){
     
     if(fx.pitch!=null){
      const woodHarm=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickHarmonic==='function'
-      ?wood228PickHarmonic(s,f,fx,c,pBar,last,t,human,velocity,layer,order,mute,handNote):null
+      ?wood228PickHarmonic(s,f,fx,c,pBeat,last,t,human,velocity,layer,order,mute,handNote):null
      if(woodHarm){
       id=woodHarm.id;detune=woodHarm.detune;gain=woodHarm.gain;delay=woodHarm.delay
      }else{
@@ -296,7 +302,7 @@ function performanceNotes(p,tm,from=0){
      }else if([2,3,4,5,6].includes(partial)&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.23){
       let l=fx.tapH?3:layer
       id=['node',s,partial,l].join(':')
-      detune=100*(fx.pitch-std[s]-12*Math.log2(partial))-bank[s+'_0_'+l][3]*.93+human*1.9*Math.sin(13*t+s)
+      detune=100*(fx.pitch-std[s]-12*Math.log2(partial))-steelPitchComp(bank[s+'_0_'+l][3],.93)+human*1.9*Math.sin(13*t+s)
       gain=(fx.tapH?.365:.405)*Math.pow(velocity/88,1.2)*(s>=4?1.15:.89)
       if(fx.tapH&&partial===3)gain*=1.85
       if(fx.tapH&&partial===2)gain*=[.94,1.36,1.12,2.6,1.26,1.29][s]
@@ -394,10 +400,10 @@ function performanceNotes(p,tm,from=0){
      const group=events.slice(first).filter(n=>n.s<6)
      if(group.length){
       if(board)jointStrike(events,group,group[0].at,beat,t,c.v,human)
-      else if(clipped)clippedStroke(events,group,c,hand,t,beat,pBar,recovery)
+      else if(clipped)clippedStroke(events,group,c,hand,t,beat,pBeat,recovery)
       else quietReturn(events,group,group[0].at,beat,t,c.v,human,recovery)
      }
-    }else if(!plan)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBar)
+    }else if(!plan)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBeat)
    }
   }
  }
@@ -428,7 +434,10 @@ function performanceNotes(p,tm,from=0){
   e.modal=p.firstString==='six'&&modalPluck(e)
  }
  if(p.resonate!==false||p.firstString==='six'){
-  if(events.length&&typeof window!=='undefined')events.push(...resonanceTrack(p,events,from,tm.time+.42))
+  if(events.length&&typeof window!=='undefined'){
+   const resEnd=tm.time+Math.max(.42,Number(p._renderTailSec)||0)
+   events.push(...resonanceTrack(p,events,from,resEnd,null,tm))
+  }
  }
  const played=melodyTakes(planTreble(collectSlides(events.sort((a,b)=>a.at-b.at)),p),p)
  if(typeof wood228PolishStrokes==='function'&&typeof isWood228==='function'&&isWood228(p))wood228PolishStrokes(played,p)
@@ -475,24 +484,30 @@ function shapeFastLinks(events){
  }
 }
 
-function _trackViewForPlayback(p,tr,ti,activeIdx,barCount){
- let bars=ti===activeIdx?p.bars:tr.bars
+function _trackViewForPlayback(p,tr,ti,barCount){
+ let bars=Array.isArray(tr.bars)?tr.bars:p.bars
  if(bars.length>barCount)bars=bars.slice(0,barCount)
  const isPerc=tr.kind==='percussion'
- const capos=ti===activeIdx?(p.capos||tr.capos):tr.capos
- return {
+ let capo=tr.capo??0,capos
+ if(Array.isArray(tr.capos)&&tr.capos.length===6){
+  const arr=typeof normalizeCapos==='function'?normalizeCapos(tr.capos,0):[...tr.capos]
+  if(typeof isUniformCapo==='function'&&isUniformCapo(arr))capo=arr[0]
+  else{capo=0;capos=arr}
+ }
+ const tv={
   ...p,
   tracks:undefined,
   bars,
-  tuning:ti===activeIdx&&Array.isArray(p.tuning)&&p.tuning.length===6?p.tuning:tr.tuning,
-  capo:ti===activeIdx&&p.capo!=null?p.capo:(tr.capo??0),
-  capos:Array.isArray(capos)?[...capos]:undefined,
-  firstString:ti===activeIdx?(p.firstString??tr.firstString??'wood228'):(tr.firstString??p.firstString??'wood228'),
-  withBody:isPerc?true:(ti===activeIdx&&p.withBody!=null?p.withBody:!!tr.withBody),
-  pmBass:ti===activeIdx&&p.pmBass!=null?p.pmBass:!!tr.pmBass,
-  hitVolume:ti===activeIdx&&p.hitVolume!=null?p.hitVolume:(tr.hitVolume??p.hitVolume??74),
+  tuning:Array.isArray(tr.tuning)&&tr.tuning.length===6?tr.tuning:[...std],
+  capo,
+  firstString:tr.firstString??'wood228',
+  withBody:isPerc?true:!!tr.withBody,
+  pmBass:!!tr.pmBass,
+  hitVolume:tr.hitVolume??74,
   resonate:isPerc?false:p.resonate
  }
+ if(capos)tv.capos=capos;else delete tv.capos
+ return tv
 }
 function _applyTrackMix(events,tr,ti){
  const gScale=clamp((tr.volume??85)/85,0,1.5)
@@ -517,10 +532,16 @@ function _collectTrackEvents(p,tm,from=0,useArrange=false){
   const tr=p.tracks[0]
   const vol=tr.volume??85,pan=tr.pan??0
   if((tr.mute&&!tr.solo)||vol<=0)return []
-  if(vol===85&&pan===0)return arrange(p,performanceNotes(p,tm,from))
-  const raw=performanceNotes(p,tm,from)
+  const tv=tr.kind==='percussion'?{...p,tracks:undefined,resonate:false}:p
+  const raw=performanceNotes(tv,tm,from)
+  if(vol===85&&pan===0){
+   for(const e of raw)e.trackIndex=0
+   const evs=arrange(tv,raw)
+   if(evs!==raw)for(const e of evs)if(e.trackIndex==null)e.trackIndex=0
+   return evs
+  }
   _applyTrackMix(raw,tr,0)
-  const evs=arrange(p,raw)
+  const evs=arrange(tv,raw)
   const tPan=clamp(pan/100,-1,1)
   if(evs!==raw)for(const e of evs){if(e.trackIndex==null)e.trackIndex=0;if(tPan!==0&&e.fx&&e.fx.trackPan==null)e.fx.trackPan=tPan}
   return evs
@@ -532,7 +553,7 @@ function _collectTrackEvents(p,tm,from=0,useArrange=false){
   const tr=p.tracks[ti]
   const audible=hasSolo?!!tr.solo:!tr.mute
   if(!audible||(tr.volume??85)<=0)continue
-  const tv=_trackViewForPlayback(p,tr,ti,activeIdx,barCount)
+  const tv=_trackViewForPlayback(p,tr,ti,barCount)
   if(!tv.bars.length)continue
   const raw=performanceNotes(tv,tm,from)
   _applyTrackMix(raw,tr,ti)

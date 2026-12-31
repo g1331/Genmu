@@ -29,7 +29,14 @@ const WOOD228_QUARANTINED=new Set([
 ])
 
 function isWood228(p){
- return !p||!p.firstString||p.firstString==='wood228'
+ if(!p)return true
+ if(Array.isArray(p.tracks)&&p.tracks.length>1){
+  const hasSolo=p.tracks.some(tr=>tr.solo)
+  const audible=p.tracks.filter(tr=>(hasSolo?!!tr.solo:!tr.mute)&&(tr.volume??85)>0)
+  const pool=audible.length?audible:p.tracks
+  return pool.some(tr=>!tr.firstString||tr.firstString==='wood228')
+ }
+ return !p.firstString||p.firstString==='wood228'
 }
 
 const wood228IrCache=new WeakMap()
@@ -107,14 +114,40 @@ function wood228Bus(ctx,p,master=true){
  out.connect(ctx.destination)
 
  const hits=ctx.createGain()
- hits.gain.value=(p.hitVolume??74)/74
+ hits.gain.value=1
  hits.connect(sum)
+ const trackHits=new Map()
+ function hitInput(ti,initialGain=1){
+  const key=ti??0
+  let node=trackHits.get(key)
+  if(!node){
+   node=ctx.createGain()
+   node.gain.value=Math.max(0,initialGain??1)
+   node.connect(hits)
+   trackHits.set(key,node)
+  }
+  return node
+ }
 
  return {
-  input,stringInput,out,roomSend:ir?conv:null,wet,tone,conv,hits,phrasing,air:null,
+  input,stringInput,out,roomSend:ir?conv:null,wet,tone,conv,hits,hitInput,phrasing,air:null,
   isWood228:true,
   updateTone(proj,t){
-   hits.gain.setTargetAtTime((proj.hitVolume??74)/74,t,.015)
+   hits.gain.setTargetAtTime(1,t,.015)
+   if(Array.isArray(proj?.tracks)&&proj.tracks.length){
+    const activeIdx=Number.isInteger(proj.activeTrack)?clamp(proj.activeTrack,0,proj.tracks.length-1):0
+    const activeTr=proj.tracks[activeIdx]
+    if(activeTr&&proj.hitVolume!=null&&proj.bars===activeTr.bars)activeTr.hitVolume=proj.hitVolume
+    for(let ti=0;ti<proj.tracks.length;ti++){
+     const g=Math.max(0,(proj.tracks[ti].hitVolume??74)/74)
+     const existing=trackHits.get(ti)
+     if(existing)existing.gain.setTargetAtTime(g,t,.015)
+     else hitInput(ti,g)
+    }
+   }else{
+    const g=Math.max(0,(proj?.hitVolume??74)/74)
+    for(const node of trackHits.values())node.gain.setTargetAtTime(g,t,.015)
+   }
    tone.gain.setTargetAtTime(wood228ToneDb(proj.tone),t,.015)
    wet.gain.setTargetAtTime(wood228WetGain(proj.room),t,.015)
   }
@@ -136,7 +169,7 @@ function wood228VoiceChain(ctx,e,output,start){
   add('peaking',520,1.2,1.0)
   add('peaking',1150,1.2,-1.8)
   add('peaking',2450,.9,2.4)
-  if(!f.link){
+  if(!f.link&&!f.legato&&!f.glideIn){
    const atk=add('peaking',2200,1.1,2.2)
    atk.gain.setValueAtTime(2.2,start)
    atk.gain.setTargetAtTime(0,start+.002,.007)
@@ -145,7 +178,7 @@ function wood228VoiceChain(ctx,e,output,start){
  }
  // Strings 1-5 (and high-fret String 6 fallback) enter `b.stringInput` which already carries
  // the shared spruce anti-nasal voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-3.2).
- if(e.sweep&&!f.am&&!f.link){
+ if(e.sweep&&!f.am&&!f.link&&!f.legato&&!f.glideIn){
   // Preserve clear staggered right-hand sweep definition across chord strings (wood228 skips legacy `fx.edge`).
   const sw=add('peaking',2600,1.2,2.0)
   sw.gain.setValueAtTime(2.0,start)
@@ -153,7 +186,7 @@ function wood228VoiceChain(ctx,e,output,start){
  }
  if(s<=2){
   add('highshelf',5800,.7,-1.0)
-  if(!f.link){
+  if(!f.link&&!f.legato&&!f.glideIn){
    const sp=add('peaking',3800,1.4,1.8)
    sp.gain.setValueAtTime(1.8,start)
    sp.gain.setTargetAtTime(0,start+.002,.006)
@@ -411,41 +444,97 @@ function wood228RightTapVoice(ctx,v,env,e,start,dur){
 }
 
 // Clean audited native string take selector (same-guitar `bass.json` on S6, non-quarantined
-// `steel.json` on S1-S5). Used for tapped-harmonic underlying string bleed (`wood228TapBody`),
-// vertical slap-struck notes (`rightTap`), and cleaning any quarantined `handTap` companion string.
-function wood228PickCleanString(s,note,open,seed,preferFirm=false){
+// `steel.json` on S1-S5). Used across all wood228 non-plain string techniques (L.H. tap, H/P,
+// slides, bends, AM, rasgueado, rightTap, tapH companions) so ZERO quarantined takes are used.
+function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null){
  if(s===5&&note>=(open?36:37)&&note<=(open?40:51)){
-  const layers=(preferFirm?[4,5,3,6]:[2,3,4,5]).filter(v=>bank[(open?'bo_':'bf_')+note+'_'+v])
+  let order
+  if(velocity!=null){
+   order=(preferFirm||velocity>=89)?[4,5,3,6]:velocity<60?[0,2,1,3]:[2,3,1,5]
+  }else{
+   order=preferFirm?[4,5,3,6]:[2,3,4,5]
+  }
+  const prefix=(open?'bo_':'bf_')+note+'_'
+  const layers=order.filter(v=>bank[prefix+v])
   if(layers.length){
-   const v=layers[Math.abs(seed)%layers.length]
-   return {id:(open?'bo_':'bf_')+note+'_'+v,base:note}
+   const nonRepeat=prevId?layers.filter(v=>prefix+v!==prevId):layers
+   const pool=nonRepeat.length?nonRepeat:layers
+   const v=pool[Math.abs(seed)%pool.length]
+   return {id:prefix+v,base:note}
   }
  }
  const rel=note-std[s],base=open?0:clamp(Math.round(rel),1,20)
  const offsets=open?[0,1,2]:[base,base+1,base-1,base+2,base-2]
+ const velLayer=velocity!=null?(preferFirm||velocity>=89?3:velocity<60?1:2):(preferFirm?3:2)
+ const layerOrder=velLayer===3?[3,2,1]:velLayer===1?[1,2,3]:[2,3,1]
  const cands=[]
  for(const k of offsets){
-  if(k<0||k>20)continue
-  for(const l of preferFirm?[3,2,1]:[2,3,1]){
+  if(k<(open?0:1)||k>20)continue
+  for(const l of layerOrder){
    const id=[s,k,l].join('_')
    if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
-   const lCost=preferFirm?(l===3?0:l===2?.25:1.2):(l===2?0:l===3?.3:1.1)
-   cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2+lCost})
+   const lCost=l===velLayer?0:Math.abs(l-velLayer)===1?.3:1.1
+   const rCost=prevId&&id===prevId?.45:0
+   cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2+lCost+rCost})
   }
  }
  if(!cands.length){
-  for(const k of open?[0]:[base,base+1,base-1]){
-   if(k<0||k>20)continue
-   for(const l of [3,2,1]){
-    const id=[s,k,l].join('_')
-    if(bank[id])cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2})
+  for(let d=0;d<=20&&!cands.length;d++){
+   const ks=d?[base+d,base-d]:[base]
+   for(const k of ks){
+    if(k<0||k>20)continue
+    for(const l of layerOrder){
+     const id=[s,k,l].join('_')
+     if(bank[id]&&!WOOD228_QUARANTINED.has(id))cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2})
+    }
    }
   }
  }
  if(!cands.length)return null
  cands.sort((a,b)=>a.cost-b.cost)
  const top=cands.slice(0,Math.min(2,cands.length))
- return top[Math.abs(seed)%top.length]
+ if(prevId&&top.length>1&&top[0].id===prevId&&top[1].cost-top[0].cost<1)return top[1]
+ return velocity!=null?top[0]:top[Math.abs(seed)%top.length]
+}
+
+const wood228Cleaned=new WeakSet()
+function wood228CleanEvent(e,prevId=null,opts=null){
+ if(!e||!(e.s<6)||wood228Cleaned.has(e))return false
+ const f=e.fx
+ if(f.model||f.dead||f.pitch!=null||f.wood228Harm||f.palmSample||f.directTake||f.airTake||f.voiced)return false
+ if(typeof e.id!=='string'||!/^[0-5]_\d+_[123]$/.test(e.id))return false
+ const old=bank[e.id]
+ if(!old)return false
+ const s=e.s,note=e.midiOpen+e.f,open=e.f===0
+ const inBassRange=s===5&&note>=(open?36:37)&&note<=(open?40:51)
+ const isQuarantined=WOOD228_QUARANTINED.has(e.id)
+ const compScale=opts?.prevCompScale??.79
+ const rawCents=e.detune+steelPitchComp(old[3],compScale)
+ let playCents=rawCents-Math.round(rawCents/100)*100
+ if(Math.abs(playCents)>10)playCents=0
+ if(opts?.clampErr!=null)playCents=clamp(playCents,-opts.clampErr,opts.clampErr)
+ const wantBass=inBassRange&&!opts?.noBass
+ if(!wantBass&&!isQuarantined&&!opts?.forceReselect){
+  const baseMidi=std[s]+Number(e.id.split('_')[1])
+  e.detune=100*(note-baseMidi)-old[3]+playCents
+  if(opts?.setWood228)f.wood228=true
+  if(e.path)f.wood228Slide=true
+  wood228Cleaned.add(e)
+  return true
+ }
+ const seed=(Math.floor(e.beat*17341)^Math.imul(s+3,8353)^Math.imul(e.f+7,2657))>>>0
+ const take=wood228PickCleanString(s,note,open,seed,!!opts?.preferFirm,e.velocity??80,prevId)
+ if(!take||!bank[take.id])return false
+ const rec=bank[take.id]
+ const nominal=v=>Math.max(.011,Math.pow(v,.85)*Math.pow(.049,.15))
+ e.gain*=nominal(old[2])/nominal(rec[2])
+ e.id=take.id
+ e.delay=Math.max(0,rec[0]*.001-.003)
+ e.detune=100*(note-take.base)-rec[3]+playCents
+ if(opts?.setWood228||(e.path&&!f.wood228RightTap&&!f.am&&!f.rake&&!e.mute&&!f.fan&&!f.fullStop&&s===5&&/^b[of]_/.test(take.id)))f.wood228=true
+ if(e.path)f.wood228Slide=true
+ wood228Cleaned.add(e)
+ return true
 }
 
 // Physical underlying steel-string resonance coupled into every tapped harmonic (`tapH`/`tapAH`).
@@ -623,6 +712,7 @@ function wood228PolishStrokes(events,p){
      e.id=take.id;e.delay=0
      e.detune=100*(baseMidi-take.base)-rec[3]
      if(old)e.gain*=old[2]/Math.max(.015,rec[2])
+     wood228Cleaned.add(e)
     }
     if(!isTapAH){
      // On chordal power `tapH`, give the slapped bass strings true vertical-slap rebound!
@@ -695,6 +785,7 @@ function wood228PolishStrokes(events,p){
       e.detune=100*(baseMidi-take.base)-rec[3]
       const target=.092*Math.pow(clamp(e.velocity||86,32,127)/88,1.15)*(e.s>=4?1.08:1.0)/Math.sqrt(Math.max(1,nTap*.65))
       e.gain=target/Math.max(.015,rec[2])
+      wood228Cleaned.add(e)
      }
     }
     e.fx.wood228RightTap=true
@@ -874,15 +965,30 @@ function wood228PolishStrokes(events,p){
   }
  }
 
- // 3. Replace 104 ms synthetic `node:*` (`fx.caught`) and de-ring `fx.blocked`
+ // 3. Replace 104 ms synthetic `node:*` (`fx.caught`), de-ring `fx.blocked`, and guarantee
+ //    ZERO pitched non-dead string events remain on quarantined `s_k_l` takes (safety net for
+ //    edge cases like handTap+slide, handTap+mute, or palmTake fallback).
+ const baseCapos=typeof baseCaposOf==='function'?baseCaposOf(p):Array(6).fill(p.capo||0)
+ const lastClean=[]
  for(const e of events){
+  if(e.s<6&&!e.fx.model){
+   const prev=lastClean[e.s]
+   if(!e.fx.dead&&e.fx.pitch==null){
+    wood228CleanEvent(e,prev?.id,{setWood228:false})
+    if(e.fx.leftVoice&&prev&&WOOD228_QUARANTINED.has(e.fx.leftVoice.old)&&!WOOD228_QUARANTINED.has(prev.id)){
+     e.fx.leftVoice.old=prev.id
+     e.fx.leftVoice.rate=2**(prev.detune/1200)
+    }
+   }
+   lastClean[e.s]=e
+  }
   if(e.fx.caught&&typeof e.id==='string'&&e.id.startsWith('node:')&&bank.rh_0_3_2){
    const parts=e.id.split(':').map(Number)
    const s=clamp(parts[1]||0,0,5),l=clamp(parts[3]||2,1,3)
    const rid='rh_'+s+'_3_'+l,rec=bank[rid]
    if(rec){
     e.id=rid;e.delay=0
-    e.detune=(p.tuning[s]+p.capo-std[s])*100-rec[3]
+    e.detune=(p.tuning[s]+baseCapos[s]-std[s])*100-rec[3]
     e.gain=(.013/Math.max(.03,rec[2]))*clamp(e.gain/.35,.4,1.3)
     e.end=Math.min(e.end,e.at+.048)
    }
