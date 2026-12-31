@@ -1,7 +1,7 @@
 // A small modal companion to the sampled strings, shared across the entire phrase.
 // Each mode carries displacement and velocity. An orthogonal rotation exchanges
 // energy between the collective bridge velocity and the plate, in both directions.
-function resonanceTrack(p,events,from,end,probe){
+function resonanceTrack(p,events,from,end,probe,tm){
  const wood=typeof isWood228==='function'&&isWood228(p)
  const six=typeof sixEnabled==="function"&&sixEnabled(p),H=six?12:4
  const port=six?sixPort():null,amp=new Float64Array(6),begin=new Float64Array(6)
@@ -11,13 +11,45 @@ function resonanceTrack(p,events,from,end,probe){
  const rebound=new Int32Array(6)
  const recirc=Array.from({length:6},()=>new Float32Array(250)),period=new Int32Array(6),impulse=new Float64Array(6),sounding=new Float64Array(6)
  let brush=0,brushLow=0,palm=0,nail=0,buzz=0,knock=0,fretNoise=0,lp=0,air=0,randomUnit=random(844)
+ const baseCapo=typeof baseCaposOf==='function'?baseCaposOf(p):(Array.isArray(p.capos)&&p.capos.length===6?[...p.capos]:Array(6).fill(p.capo||0))
+ const curCapo=[...baseCapo]
+ const capoSchedule=[]
+ if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)&&typeof effectiveCapoAt==='function'){
+  let prev=baseCapo
+  for(let bi=0;bi<Math.min(p.bars.length,tm.bars.length);bi++){
+   const b=p.bars[bi],bt=tm.bars[bi]
+   const ticks=[0]
+   if(Array.isArray(b?.capoChanges)&&b.capoChanges.length){
+    for(const entry of b.capoChanges){
+     const tx=Math.round(Number(entry?.[0]))
+     if(Number.isFinite(tx)&&tx>0&&tx<(b.len||3840))ticks.push(tx)
+    }
+   }
+   ticks.sort((a,b)=>a-b)
+   for(let ti=0;ti<ticks.length;ti++){
+    if(ti>0&&ticks[ti]===ticks[ti-1])continue
+    const tx=ticks[ti]
+    const next=effectiveCapoAt(p,bi,tx)
+    const changed=next.some((val,s)=>val!==prev[s])
+    if(!changed&&!(bi===0&&tx===0))continue
+    const tSec=tx===0?bt.time:tm.at(bt.tick+tx)
+    if(tSec<=from+.00001){
+     for(let s=0;s<6;s++)curCapo[s]=next[s]
+    }else if(tSec<end){
+     capoSchedule.push({at:Math.max(0,Math.round((tSec-from)*sr)),capo:[...next]})
+    }
+    prev=next
+   }
+  }
+ }
+ const openMidi=Array.from({length:6},(_,s)=>p.tuning[s]+curCapo[s])
  function set(k,hz,d){
   let a=2*Math.PI*Math.min(7350,hz)/sr;cs[k]=Math.cos(a);sn[k]=Math.sin(a);decay[k]=Math.exp(-d/sr)
  }
  function tune(s,m){
   let f=440*2**((m-69)/12)
   if(six){
-   const profile=sixProfiles[s],stiffness=profile[3]*Math.max(.6,2**((m-p.tuning[s]-p.capo)/7))
+   const profile=sixProfiles[s],stiffness=profile[3]*Math.max(.6,2**((m-openMidi[s])/7))
    let norm=0
    for(let h=1;h<=H;h++){
     const i=s*H+h-1,hz=f*h*Math.sqrt(1+stiffness*(h*h-1))
@@ -35,20 +67,21 @@ function resonanceTrack(p,events,from,end,probe){
    weights[i]=(k%2?-1:1)*[.8,.48,.30,.20][k]/Math.sqrt(6*.999)
   }
  }
- for(let s=0;s<6;s++)tune(s,p.tuning[s]+p.capo)
+ for(let s=0;s<6;s++)tune(s,openMidi[s])
  if(six)sixBoard.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss);weights[B+i]=w/port.norm})
  else for(let i=0;i<5;i++){set(B+i,[96,182,211,352,531][i],[15,18,23,37,48][i]);weights[B+i]=[.62,.54,-.43,.32,-.19][i]/Math.sqrt(.9994)}
  const continuous=p.firstString==='live227'
- let lastPitch=p.tuning[0]+p.capo
+ let lastPitch=openMidi[0]
  // The close microphone already captures the string. Preserve bridge transfer
  // while reducing the second copy of the direct modes and nail attack.
  let micFirst=false
- const timeline=[],rubbing=[],rubGain=(p.rub??43)/43
+ const timeline=[...capoSchedule],rubbing=[],rubGain=(p.rub??43)/43
  // Approximate travelling fingertip on the winding. Spacing in mm per wrap.
  function scrape(e,to,until,dt,pressure){
   if(!rubGain||dt<=0||e.f===to)return
   const s=e.s,spacing=[0,0,.151,.193,.253,.308][s]
-  let distance=648*Math.abs(2**(-(e.f+p.capo)/12)-2**(-(to+p.capo)/12))
+  const strCapo=e.capo??curCapo[s]
+  let distance=648*Math.abs(2**(-(e.f+strCapo)/12)-2**(-(to+strCapo)/12))
   let span=Math.max(1,Math.round(sr*dt)),at=Math.max(0,Math.round((until-dt-from)*sr))
   let speed=distance*(e.shift?.fraction??1)/dt
   // A short grip change can unload the winding. Preserve explicit slides.
@@ -71,10 +104,11 @@ function resonanceTrack(p,events,from,end,probe){
   if(e.s<6&&e.fx.slide){
    let dt=e.motion.length
    scrape(e,e.f+e.fx.slide,e.motion.endAt,dt,1)
-   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:p.tuning[e.s]+p.capo+e.f+step.offset})
+   const evOpen=e.midiOpen??openMidi[e.s]
+   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:evOpen+e.f+step.offset})
   }
  }
- timeline.sort((a,b)=>a.at-b.at||Number(!!a.e)-Number(!!b.e))
+ timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||Number(!!a.e)-Number(!!b.e))
  // Wound strings struck across the windings. Resolve the short steel
  // partials separately from the four longer bridge modes. A new touch or
  // position change interrupts the same string's motion.
@@ -91,7 +125,7 @@ function resonanceTrack(p,events,from,end,probe){
   if(fx.thumb&&!bounce)return
   const reboundWire=bounce||(fx.handTap&&!e.mute&&!fx.dead&&fx.pitch==null)
   if(!reboundWire&&(!e.sweep||e.mute||fx.am||fx.legato||fx.glideIn||fx.pitch!=null||fx.slide))return
-  const f=440*2**((p.tuning[s]+p.capo+e.f-69)/12)
+  const f=440*2**(((e.midiOpen??openMidi[s])+e.f-69)/12)
   const contact=(fx.up?.157:.184)+.013*Math.sin(e.beat*15.1+s)
   const strength=(e.velocity/88)**1.16*(e.f?.52:1)*(fx.fan===1?.74:1)
   // A rebounding thumb leaves steel partials above the low string model.
@@ -115,7 +149,20 @@ function resonanceTrack(p,events,from,end,probe){
   const guarded=p.guard
   for(let k=0;k<length;k++,cursor++){
    while(index<timeline.length&&timeline[index].at<=cursor){
-    let entry=timeline[index++];if(entry.rub){rubbing.push(entry.rub);continue}if(entry.friction){fretNoise+=(entry.s<2?.0017:.0042)*rubGain*entry.speed
+    let entry=timeline[index++]
+    if(entry.capo){
+     for(let s=0;s<6;s++){
+      const nextOpen=p.tuning[s]+entry.capo[s]
+      if(openMidi[s]!==nextOpen){
+       curCapo[s]=entry.capo[s]
+       openMidi[s]=nextOpen
+       for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.12;q[i]*=.12}
+       tune(s,openMidi[s])
+      }
+     }
+     continue
+    }
+    if(entry.rub){rubbing.push(entry.rub);continue}if(entry.friction){fretNoise+=(entry.s<2?.0017:.0042)*rubGain*entry.speed
      // A finger passing a fret gives a short, partly muted bridge impulse.
      let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
      v[B+1]+=tap;v[B+3]-=.84*tap
@@ -127,7 +174,7 @@ function resonanceTrack(p,events,from,end,probe){
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      tune(n.s,p.tuning[n.s]+p.capo);stop[n.s]=Infinity;target[n.s]=0
+      tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -144,7 +191,7 @@ function resonanceTrack(p,events,from,end,probe){
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){tune(n.s,p.tuning[n.s]+p.capo);stop[n.s]=Infinity;target[n.s]=0}
+      if(n.damp==='lift'){tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
      }
      continue
     }
@@ -171,7 +218,7 @@ function resonanceTrack(p,events,from,end,probe){
     }
     excite(e,cursor);let contact=fx.contact??1
     let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
-    const frequencyKey=fx.pitch??(p.tuning[s]+p.capo+e.f)
+    const frequencyKey=fx.pitch??((e.midiOpen??openMidi[s])+e.f)
     const moving=continuous&&movingFinger(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal
@@ -262,7 +309,7 @@ function resonanceTrack(p,events,from,end,probe){
      if(fx.tapH)strength*=fx.strike*1.08/Math.sqrt(fx.count)
      if(wood&&fx.dead&&!fx.thumb&&!fx.am)strength*=.42
      impulse[s]=strength*(rebound[s]?.52:1);sounding[s]=cursor+(fx.am?820:780)
-     period[s]=Math.min(249,Math.max(5,Math.round(sr/(440*2**(((fx.pitch??(p.tuning[s]+p.capo+e.f))-69)/12)))))
+     period[s]=Math.min(249,Math.max(5,Math.round(sr/(440*2**(((fx.pitch??((e.midiOpen??openMidi[s])+e.f))-69)/12)))))
      // Keep 100% of `tapH` fret-collision transient, `am`, and `thumb` intact!
      nail+=strength*(wood&&!fx.am&&!fx.thumb&&!fx.tapH?.38:.55);buzz+=strength*(wood&&fx.dead&&!fx.thumb&&!fx.am?.36:.46)
     }
@@ -433,12 +480,19 @@ function resonanceTrack(p,events,from,end,probe){
    if(cursor!==i)throw Error('琴体振动块调度顺序错误')
    return rendered=chunk(n)
   }}
-  blocks.push({id,s:7,at:offset,beat:offset,end:offset+n/sr,fx:{model:true}})
+  blocks.push({id,s:7,at:offset,beat:offset,end:offset+n/sr,gain:1,fx:{model:true}})
  }
  return blocks
 }
 function modelVoice(ctx,b,e,buf,zero){
- let src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=buf;src.connect(gain);gain.connect(b.input)
+ let src=ctx.createBufferSource(),gain=ctx.createGain()
+ src.buffer=buf
+ gain.gain.value=e.gain??1
+ src.connect(gain)
+ if(e.fx?.trackPan){
+  const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
+  gain.connect(pan);pan.connect(b.input)
+ }else gain.connect(b.input)
  const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
  if(late>=buf.duration)return ()=>{}
  src.start(start+late,late)

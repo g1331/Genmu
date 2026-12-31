@@ -1,0 +1,307 @@
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
+const { createBlankScore } = require('../packages/ai/runtime.js');
+const { createRenderer } = require('../packages/ai/render-offline.js');
+
+function rms(arr, i0 = 0, i1 = arr.length) {
+  let s = 0;
+  const n = Math.max(1, i1 - i0);
+  for (let i = i0; i < i1; i++) s += arr[i] * arr[i];
+  return Math.sqrt(s / n);
+}
+
+function estimateHz(mono, sr, t0, t1, minHz, maxHz) {
+  const i0 = Math.max(0, Math.floor(t0 * sr));
+  const i1 = Math.min(mono.length, Math.floor(t1 * sr));
+  const n = i1 - i0;
+  if (n < 64) return 0;
+  const minLag = Math.max(2, Math.floor(sr / maxHz));
+  const maxLag = Math.min(n - 2, Math.ceil(sr / minHz));
+  let bestLag = minLag;
+  let bestCorr = -Infinity;
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let num = 0, da = 0, db = 0;
+    for (let i = 0; i < n - lag; i += 2) {
+      const a = mono[i0 + i];
+      const b = mono[i0 + i + lag];
+      num += a * b;
+      da += a * a;
+      db += b * b;
+    }
+    const c = num / Math.sqrt(da * db + 1e-16);
+    if (c > bestCorr) {
+      bestCorr = c;
+      bestLag = lag;
+    }
+  }
+  return sr / bestLag;
+}
+
+function dftMagAt(mono, sr, t0, t1, targetHz) {
+  const i0 = Math.max(0, Math.floor(t0 * sr));
+  const i1 = Math.min(mono.length, Math.floor(t1 * sr));
+  const n = Math.max(1, i1 - i0);
+  const w = (2 * Math.PI * targetHz) / sr;
+  let re = 0, im = 0;
+  for (let i = 0; i < n; i++) {
+    const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / Math.max(1, n - 1));
+    const x = mono[i0 + i] * win;
+    re += x * Math.cos(w * i);
+    im -= x * Math.sin(w * i);
+  }
+  return Math.sqrt(re * re + im * im) / n;
+}
+
+function mkBase(title, opts = {}) {
+  const p = createBlankScore({ title, ...opts });
+  p.room = 0;
+  p.buzz = 0;
+  p.human = 0;
+  p.resonate = true;
+  p.withBody = !!opts.withBody;
+  p.tracks[0].withBody = !!opts.withBody;
+  return p;
+}
+
+(async () => {
+  const browser = await launchBrowser();
+  const pageErrors = [];
+  try {
+    const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 720 } });
+    page.on('pageerror', e => pageErrors.push(e.message));
+    await page.goto(standaloneUrl(), { waitUntil: 'load' });
+
+    async function renderRaw(proj, tailSec = 0.5, resonanceOnly = false) {
+      const res = await page.evaluate(async ({ rawProj, tail, resOnly }) => {
+        const p = validate(clone(rawProj));
+        const clock = timing(p);
+        let evs = arrangeAll(p, clock, 0);
+        if (resOnly) evs = evs.filter(e => e.fx && e.fx.model);
+        const sr = 48000;
+        const frames = Math.ceil((clock.time + tail) * sr);
+        const octx = new OfflineAudioContext(2, frames, sr);
+        const b = bus(octx, p);
+        if (typeof phraseGain === 'function') phraseGain(p, clock, b, 0.02, 0);
+        const bufs = await Promise.all(evs.map(eventAudio));
+        for (let i = 0; i < evs.length; i++) voice(octx, b, evs[i], bufs[i], 0.02);
+        const rendered = await octx.startRendering();
+        const L = rendered.getChannelData(0);
+        const R = rendered.getChannelData(1);
+        const out = new Float32Array(frames * 2);
+        for (let i = 0; i < frames; i++) {
+          out[i * 2] = L[i];
+          out[i * 2 + 1] = R[i];
+        }
+        const bytes = new Uint8Array(out.buffer);
+        const chunk = 0x8000;
+        const parts = [];
+        for (let i = 0; i < bytes.length; i += chunk) {
+          parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+        }
+        return { f32B64: btoa(parts.join('')), frames, sr, evCount: evs.filter(e => e.s < 6).length };
+      }, { rawProj: proj, tail: tailSec, resOnly: resonanceOnly });
+
+      const buf = Buffer.from(res.f32B64, 'base64');
+      const f32 = new Float32Array(buf.buffer, buf.byteOffset, res.frames * 2);
+      const L = new Float32Array(res.frames);
+      const R = new Float32Array(res.frames);
+      const M = new Float32Array(res.frames);
+      for (let i = 0; i < res.frames; i++) {
+        L[i] = f32[i * 2];
+        R[i] = f32[i * 2 + 1];
+        M[i] = 0.5 * (L[i] + R[i]);
+      }
+      return { L, R, M, sr: res.sr, frames: res.frames, evCount: res.evCount };
+    }
+
+    // -----------------------------------------------------------------------
+    // [1] Resonance track volume & stereo pan isolation
+    // -----------------------------------------------------------------------
+    console.log('[1/5] Resonance track volume & stereo pan isolation');
+    const pVol85 = mkBase('Vol85', { bars: 1, bpm: 120 });
+    pVol85.bars[0].cols[0] = { mode: 'down', v: 90, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:1920}, 1:{len:1920}, 2:{len:1920}, 3:{len:1920}, 4:{len:1920}, 5:{len:1920} } };
+    const pVol1 = JSON.parse(JSON.stringify(pVol85));
+    pVol1.tracks[0].volume = 1;
+    pVol1.bars = pVol1.tracks[0].bars;
+
+    const r85Res = await renderRaw(pVol85, 0.4, true);
+    const r1Res = await renderRaw(pVol1, 0.4, true);
+    const ratio = rms(r1Res.M) / Math.max(1e-9, rms(r85Res.M));
+    const expectedRatio = 1 / 85;
+    console.log(`  Resonance vol 85->1 RMS: ${rms(r85Res.M).toFixed(6)} -> ${rms(r1Res.M).toFixed(6)} (ratio=${ratio.toFixed(5)}, exp=${expectedRatio.toFixed(5)})`);
+    assert(Math.abs(ratio - expectedRatio) < 0.002, `Resonance must scale by 1/85 (got ratio ${ratio})`);
+
+    const pPanR = JSON.parse(JSON.stringify(pVol85));
+    pPanR.tracks[0].pan = 100;
+    pPanR.bars = pPanR.tracks[0].bars;
+    const rPanRFull = await renderRaw(pPanR, 0.4, false);
+    const rPanRRes = await renderRaw(pPanR, 0.4, true);
+    console.log(`  Hard-right pan (+100): full L=${rms(rPanRFull.L).toFixed(7)} R=${rms(rPanRFull.R).toFixed(5)} | res L=${rms(rPanRRes.L).toFixed(7)} R=${rms(rPanRRes.R).toFixed(5)}`);
+    assert(rms(rPanRFull.L) < 1e-6, 'Hard-right pan must have zero left-channel bleed');
+    assert(rms(rPanRRes.L) < 1e-6, 'Hard-right resonance layer must have zero left-channel bleed');
+    assert(rms(rPanRRes.R) > 0.005, 'Hard-right resonance layer must remain audible in right channel');
+
+    const pPanL = JSON.parse(JSON.stringify(pVol85));
+    pPanL.tracks[0].pan = -100;
+    pPanL.bars = pPanL.tracks[0].bars;
+    const rPanLFull = await renderRaw(pPanL, 0.4, false);
+    assert(rms(rPanLFull.R) < 1e-6, 'Hard-left pan must have zero right-channel bleed');
+    assert(rms(rPanLFull.L) > 0.05, 'Hard-left audio must remain audible in left channel');
+
+    // -----------------------------------------------------------------------
+    // [2] Dynamic capo sync in resonance layer (bar capo, mid-bar capo, Spider Capo)
+    // -----------------------------------------------------------------------
+    console.log('[2/5] Dynamic capo sync in resonanceTrack (bar capo, mid-bar capo, Spider Capo)');
+    const pBarCapo = mkBase('BarCapo5', { bars: 2, bpm: 100, withBody: true });
+    pBarCapo.bars[0].cols[0] = { mode: 'pick', v: 86, f: [0, null, null, null, null, 0], fx: { 0:{len:960}, 5:{len:960} } };
+    pBarCapo.bars[0].hits = [[1920, 86, 'pm', 2, 0]];
+    pBarCapo.bars[1].capo = 5;
+    pBarCapo.bars[1].cols[0] = { mode: 'down', v: 90, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:480,hold:'lift'}, 1:{len:480,hold:'lift'}, 2:{len:480,hold:'lift'}, 3:{len:480,hold:'lift'}, 4:{len:480,hold:'lift'}, 5:{len:480,hold:'lift'} } };
+    pBarCapo.bars[1].hits = [[960, 92, 'pm', 2, 0]];
+
+    const rCapoRes = await renderRaw(pBarCapo, 0.6, true);
+    const e2Old = dftMagAt(rCapoRes.M, 48000, 3.08, 4.10, 82.41);
+    const b3Old = dftMagAt(rCapoRes.M, 48000, 3.08, 4.10, 246.94);
+    const a2New = dftMagAt(rCapoRes.M, 48000, 3.08, 4.10, 110.0);
+    const c4New = dftMagAt(rCapoRes.M, 48000, 3.08, 4.10, 261.63);
+    const a4New = dftMagAt(rCapoRes.M, 48000, 3.08, 4.10, 440.0);
+    console.log(`  Bar 2 Capo 5 res: old E2=${e2Old.toFixed(6)} B3=${b3Old.toFixed(6)} | new A2=${a2New.toFixed(6)} C4=${c4New.toFixed(6)} A4=${a4New.toFixed(6)}`);
+    assert(a2New > 10 * e2Old && a2New > 0.0001, 'Bar 2 Capo 5 resonance must shift E2 -> A2');
+    assert(c4New > 10 * b3Old && c4New > 0.00005, 'Bar 2 Capo 5 resonance must shift B3 -> C4');
+    assert(a4New > 0.00003, 'Bar 2 Capo 5 resonance must excite open A4 (440 Hz)');
+
+    // Mid-bar Spider Capo change: tick 1920 clamps string 0 to fret 5 while string 5 stays open (0)
+    const pMidSpider = mkBase('MidSpider', { bars: 1, bpm: 60, withBody: true });
+    pMidSpider.bars[0].capoChanges = [[1920, [5, 0, 0, 0, 0, 0]]];
+    pMidSpider.bars[0].cols[0] = { mode: 'pick', v: 86, f: [0, null, null, null, null, 0], fx: { 0:{len:480,hold:'lift'}, 5:{len:480,hold:'lift'} } };
+    pMidSpider.bars[0].hits = [[480, 92, 'pm', 2, 0], [2400, 92, 'pm', 2, 0]];
+    const rSpiderRes = await renderRaw(pMidSpider, 0.5, true);
+    const firstE4 = dftMagAt(rSpiderRes.M, 48000, 0.58, 1.80, 329.63);
+    const firstA4 = dftMagAt(rSpiderRes.M, 48000, 0.58, 1.80, 440.0);
+    const secondE4 = dftMagAt(rSpiderRes.M, 48000, 2.58, 3.80, 329.63);
+    const secondA4 = dftMagAt(rSpiderRes.M, 48000, 2.58, 3.80, 440.0);
+    const secondE2 = dftMagAt(rSpiderRes.M, 48000, 2.58, 3.80, 82.41);
+    console.log(`  Mid-bar Spider [5,0,0,0,0,0]: 1st half E4=${firstE4.toFixed(6)} A4=${firstA4.toFixed(6)} | 2nd half E4=${secondE4.toFixed(6)} A4=${secondA4.toFixed(6)} E2=${secondE2.toFixed(6)}`);
+    assert(firstE4 > firstA4 * 3, 'Before mid-bar Spider Capo, string 0 resonance must be E4');
+    assert(secondA4 > secondE4 * 3 && secondA4 > 0.00003, 'After mid-bar Spider Capo, string 0 resonance must shift to A4');
+    assert(secondE2 > 0.0001, 'Uncapoed string 5 must still resonate at E2');
+
+    // -----------------------------------------------------------------------
+    // [3] CLI renderSegment bleed elimination + legitimate tail preservation
+    // -----------------------------------------------------------------------
+    console.log('[3/5] CLI renderSegment bleed elimination & legitimate tail preservation');
+    const renderer = createRenderer({ htmlPath: path.resolve(__dirname, '..', 'dist', 'genmu-standalone.html') });
+    try {
+      // 3a. Bar 1 = pure rest, Bar 2 = fortissimo chord + PM -> Bar 1 segment must be pure silence
+      const pRestBar1 = mkBase('SegBleed', { bars: 2, bpm: 120, withBody: true });
+      pRestBar1.bars[1].cols[0] = { mode: 'down', v: 100, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:1920}, 1:{len:1920}, 2:{len:1920}, 3:{len:1920}, 4:{len:1920}, 5:{len:1920} } };
+      pRestBar1.bars[1].hits = [[0, 100, 'pm', 2, 0]];
+      const seg1 = await renderer.renderSegment(pRestBar1, { fromBar: 1, toBar: 1, padTailSec: 0.55 });
+      console.log(`  Empty Bar 1 renderSegment: events=${seg1.eventCount} totalRms=${rms(seg1.mono).toFixed(7)}`);
+      assert.equal(seg1.eventCount, 0);
+      assert(rms(seg1.mono) < 1e-6, 'Empty Bar 1 must not bleed Bar 2 resonance');
+
+      // 3b. Bar 1 has beat-4 chord, Bar 2 has loud chord + PM -> Bar 1 keeps legitimate tail AND matches standalone 1-bar render!
+      const pTail2 = mkBase('SegTail2', { bars: 2, bpm: 120, withBody: true });
+      pTail2.bars[0].cols[2880] = { mode: 'down', v: 88, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:960}, 1:{len:960}, 2:{len:960}, 3:{len:960}, 4:{len:960}, 5:{len:960} } };
+      pTail2.bars[1].cols[0] = { mode: 'down', v: 100, f: [5, 5, 5, 7, 7, 5], fx: { 0:{len:1920}, 1:{len:1920}, 2:{len:1920}, 3:{len:1920}, 4:{len:1920}, 5:{len:1920} } };
+      pTail2.bars[1].hits = [[0, 100, 'pm', 2, 0]];
+
+      const pTail1Only = JSON.parse(JSON.stringify(pTail2));
+      pTail1Only.bars = pTail1Only.bars.slice(0, 1);
+      pTail1Only.tracks[0].bars = pTail1Only.bars;
+
+      const segWithBar2 = await renderer.renderSegment(pTail2, { fromBar: 1, toBar: 1, padTailSec: 0.55 });
+      const segRef1Bar = await renderer.renderSegment(pTail1Only, { fromBar: 1, toBar: 1, padTailSec: 0.55 });
+      const tailStart = Math.floor((2.0 + segWithBar2.leadInSec) * segWithBar2.sampleRate);
+      const tailRms = rms(segWithBar2.mono, tailStart, segWithBar2.mono.length);
+      let diffSq = 0;
+      const cmpN = Math.min(segWithBar2.mono.length, segRef1Bar.mono.length);
+      for (let i = 0; i < cmpN; i++) {
+        const d = segWithBar2.mono[i] - segRef1Bar.mono[i];
+        diffSq += d * d;
+      }
+      const diffRms = Math.sqrt(diffSq / cmpN);
+      console.log(`  Bar 1 beat-4 tail preservation: tailRms=${tailRms.toFixed(5)} | diffVs1BarRef=${diffRms.toFixed(7)}`);
+      assert(tailRms > 0.01, 'Bar 1 legitimate decay tail must be preserved');
+      assert(diffRms < 1e-4, `Bar 1 render must be unaffected by Bar 2 (diffRms=${diffRms})`);
+    } finally {
+      await renderer.close();
+    }
+
+    // -----------------------------------------------------------------------
+    // [4] Bend action speed follows original notated duration (not auto-sustain)
+    // -----------------------------------------------------------------------
+    console.log('[4/5] Bend action timing follows notated duration (not extended auto-sustain)');
+    const pBendAuto = mkBase('BendAuto', { bars: 1, bpm: 120 });
+    pBendAuto.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 960, bend: [[0, 0], [0.5, 200], [1, 200]] } } };
+    const rBendAuto = await renderRaw(pBendAuto, 0.4);
+    const hzAuto030 = estimateHz(rBendAuto.M, 48000, 0.28, 0.38, 380, 560);
+    const hzAuto085 = estimateHz(rBendAuto.M, 48000, 0.80, 0.95, 380, 560);
+    console.log(`  Quarter-note bend (resonate=true): t=0.30s -> ${hzAuto030.toFixed(1)} Hz, t=0.85s -> ${hzAuto085.toFixed(1)} Hz (exp ~494 Hz)`);
+    assert(Math.abs(hzAuto030 - 493.9) < 12, `Bend must finish by 0.25s (got ${hzAuto030.toFixed(1)} Hz at 0.30s)`);
+    assert(Math.abs(hzAuto085 - 493.9) < 12, `Bend must hold ~494 Hz through auto-sustain tail (got ${hzAuto085.toFixed(1)} Hz)`);
+
+    // Let Ring (writtenRing=true, len=0) must ALSO bend at grid timing (~0.25s), NOT stretched to 1.17s!
+    const pBendRing = mkBase('BendRing', { bars: 1, bpm: 120 });
+    pBendRing.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 0, writtenRing: true, grid: 960, bend: [[0, 0], [0.5, 200], [1, 200]] } } };
+    const rBendRing = await renderRaw(pBendRing, 0.4);
+    const hzRing030 = estimateHz(rBendRing.M, 48000, 0.28, 0.38, 380, 560);
+    console.log(`  Let-Ring quarter bend: t=0.30s -> ${hzRing030.toFixed(1)} Hz (exp ~494 Hz)`);
+    assert(Math.abs(hzRing030 - 493.9) < 12, `Let-Ring bend must finish by 0.25s (got ${hzRing030.toFixed(1)} Hz)`);
+
+    // -----------------------------------------------------------------------
+    // [5] Bend + Vibrato coexistence (standalone, bend-release, slide+bend+vib)
+    // -----------------------------------------------------------------------
+    console.log('[5/5] Bend + Vibrato coexistence (hold, release, slide+bend)');
+    function measureVibSpread(mono, sr, tStart, tEnd, minHz, maxHz) {
+      const trace = [];
+      for (let t = tStart; t <= tEnd; t += 0.025) {
+        trace.push(estimateHz(mono, sr, t, t + 0.055, minHz, maxHz));
+      }
+      const lo = Math.min(...trace), hi = Math.max(...trace);
+      const mean = trace.reduce((a, b) => a + b, 0) / trace.length;
+      return { mean, lo, hi, p2pCents: 1200 * Math.log2(hi / Math.max(1, lo)) };
+    }
+
+    // 5a. Legato slide 5->7 + Bend +200c + Wide Vibrato (vs same without vibrato)
+    const pSlideBendVib = mkBase('SlideBendVib', { bars: 1, bpm: 100 });
+    pSlideBendVib.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 960, slide: 2, slideLegato: true } } };
+    pSlideBendVib.bars[0].cols[960] = { mode: 'pick', v: 88, f: [7, null, null, null, null, null], fx: { 0: { len: 2880, glideIn: true, bend: [[0, 0], [0.2, 200], [1, 200]], vib: true, wideVib: true } } };
+    const pSlideBendNoVib = JSON.parse(JSON.stringify(pSlideBendVib));
+    delete pSlideBendNoVib.bars[0].cols[960].fx[0].vib;
+    delete pSlideBendNoVib.bars[0].cols[960].fx[0].wideVib;
+    pSlideBendNoVib.tracks[0].bars = pSlideBendNoVib.bars;
+
+    const rSBV = await renderRaw(pSlideBendVib, 0.5);
+    const rSBNV = await renderRaw(pSlideBendNoVib, 0.5);
+    const vibSlide = measureVibSpread(rSBV.M, 48000, 1.15, 2.15, 480, 620);
+    const noVibSlide = measureVibSpread(rSBNV.M, 48000, 1.15, 2.15, 480, 620);
+    console.log(`  Slide+Bend+Vib: events=${rSBV.evCount} mean=${vibSlide.mean.toFixed(1)}Hz p2p=${vibSlide.p2pCents.toFixed(1)}c | NoVib p2p=${noVibSlide.p2pCents.toFixed(1)}c`);
+    assert.equal(rSBV.evCount, 1, 'Slide+Bend+Vib must remain single attack');
+    assert(Math.abs(vibSlide.mean - 554.4) < 15, `Slide+Bend+Vib mean pitch must stay near C#5 (~554 Hz, got ${vibSlide.mean.toFixed(1)})`);
+    assert(vibSlide.p2pCents >= 14, `Slide+Bend+Vib must produce audible vibrato modulation (got ${vibSlide.p2pCents.toFixed(1)}c)`);
+    assert(noVibSlide.p2pCents < 8, `Slide+Bend without vib should stay steady (got ${noVibSlide.p2pCents.toFixed(1)}c)`);
+
+    // 5b. Standalone Bend-and-Release + Wide Vibrato
+    const pBendRelVib = mkBase('BendRelVib', { bars: 1, bpm: 80 });
+    pBendRelVib.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 1920, bend: [[0, 0], [0.25, 200], [0.55, 200], [0.85, 0], [1, 0]], vib: true, wideVib: true } } };
+    const rBRV = await renderRaw(pBendRelVib, 0.5);
+    const hzPeak = estimateHz(rBRV.M, 48000, 0.55, 0.72, 380, 560);
+    const vibTail = measureVibSpread(rBRV.M, 48000, 1.55, 2.25, 380, 510);
+    console.log(`  Bend+Release+Vib: peak=${hzPeak.toFixed(1)}Hz (exp ~494), tail mean=${vibTail.mean.toFixed(1)}Hz (exp ~440), tail p2p=${vibTail.p2pCents.toFixed(1)}c`);
+    assert(Math.abs(hzPeak - 493.9) < 18, `Bend-Release+Vib peak must hit ~494 Hz (got ${hzPeak.toFixed(1)})`);
+    assert(Math.abs(vibTail.mean - 440.0) < 15, `Bend-Release+Vib must return to ~440 Hz (got ${vibTail.mean.toFixed(1)})`);
+    assert(vibTail.p2pCents >= 14, `Bend-Release+Vib must retain vibrato after release (got ${vibTail.p2pCents.toFixed(1)}c)`);
+
+    assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
+    console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');
+  } finally {
+    await browser.close();
+  }
+})().catch(err => {
+  console.error(err);
+  process.exitCode = 1;
+});

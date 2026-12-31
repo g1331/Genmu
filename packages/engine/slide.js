@@ -54,17 +54,51 @@ function connectSlides(notes){
 }
 // Coupling still sees every fret and damping change. The recorded string,
 // by contrast, has just one phase, one amplitude envelope and one attack.
+function bendActionDur(e){
+ const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
+ return Math.max(.002,rawEnd-e.at)
+}
+function bendEndCents(pts){
+ return Array.isArray(pts)&&pts.length?Number(pts[pts.length-1]?.[1])||0:0
+}
 function collectSlides(notes){
- let roots=[],result=[]
+ let roots=[],bendEnds=[],result=[]
  for(let n of notes){
   if(n.s>=6){result.push(n);continue}
   let v=roots[n.s]
   if(!n.continuation||!v?.path){
-   if(!n.motion){result.push(n);roots[n.s]=null;continue}
-   v=roots[n.s]={...n,path:[]};result.push(v)
+   if(!n.motion){result.push(n);roots[n.s]=null;bendEnds[n.s]=0;continue}
+   v=roots[n.s]={...n,path:[]}
+   if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
+    v.bendDur=bendActionDur(n)
+    bendEnds[n.s]=bendEndCents(n.fx.bend)
+   }else{
+    bendEnds[n.s]=0
+   }
+   result.push(v)
   }else{
+   const onset=Math.max(0,n.at-v.at)
+   if(v.tailBends?.length){
+    const prev=v.tailBends[v.tailBends.length-1]
+    prev.dur=Math.min(prev.dur,Math.max(0,onset-prev.start))
+   }else if(v.bendDur!=null){
+    v.bendDur=Math.min(v.bendDur,onset)
+   }
    v.end=n.end;v.damp=n.damp;v.tailStop=n.tailStop
-   v.tailVib=n.fx.vib;v.neckTail=n.fx.neckVib;v.vibStart=n.at-v.at;v.lastFret=n.f
+   v.tailVib=n.fx.vib;v.tailWideVib=n.fx.wideVib;v.neckTail=n.fx.neckVib;v.vibStart=onset;v.lastFret=n.f
+   if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
+    if(!v.tailBends)v.tailBends=[]
+    v.tailBends.push({
+     start:onset,
+     dur:bendActionDur(n),
+     points:n.fx.bend.map(([x,c])=>[x,c])
+    })
+    bendEnds[n.s]=bendEndCents(n.fx.bend)
+   }else if(bendEnds[n.s]!==0){
+    if(!v.tailBends)v.tailBends=[]
+    v.tailBends.push({start:onset,dur:0,points:[[0,0]]})
+    bendEnds[n.s]=0
+   }
   }
   if(n.motion)v.path.push({begin:n.motion.endAt-n.motion.length-v.at,at:n.motion.endAt-v.at,
     from:n.f-v.f,step:n.fx.slide,motion:n.motion,open:n.f+n.fx.slide===0})
@@ -85,8 +119,14 @@ function rmsWindow(a,at,len){
 async function slideRecording(e){
  const s=e.s
  const direct=!!e.fx.directTake
- const [,base,layer]=e.id.split('_').slice(direct?1:0).map(Number)
- const tuning=direct?e.midiOpen-std[s]:(e.detune+clamp(bank[e.id][3],-30,30)*.79)/100+base-e.f
+ const bassTake=/^b[of]_/.test(e.id)
+ const woodSlide=!!e.fx.wood228Slide
+ const parts=e.id.split('_')
+ const base=bassTake?(Number(parts[1])-std[s]):Number(parts[direct?2:1])
+ const rawLayer=Number(parts[direct?3:2])
+ const layer=bassTake?(rawLayer>=5?3:rawLayer>=2?2:1):rawLayer
+ const recCents=woodSlide?bank[e.id][3]:steelPitchComp(bank[e.id][3],.79)
+ const tuning=direct?e.midiOpen-std[s]:(e.detune+recCents)/100+base-e.f
  const toMidi=f=>std[s]+tuning+f
  const stages=[]
  for(let [i,p] of e.path.entries()){
@@ -95,10 +135,18 @@ async function slideRecording(e){
   // string gauge and travel direction shift the release a little.
   for(const [ix,k] of p.motion.steps.entries()){
    let fret=e.f+p.from+k.offset
-   let rawBase=clamp(s<3&&fret>0?Math.max(1,Math.round(fret+tuning)):fret,0,20)
-   if(rawBase===7&&s===5)rawBase=6
-   if(direct)rawBase=clamp(fret+(fret>0?e.capo:0),0,20)
-   const target=direct?['mp',s,rawBase,3].join('_'):[s,rawBase,Math.min(layer,2)].join('_')
+   let target,targetMidi=null
+   if(woodSlide&&!direct&&typeof wood228PickCleanString==='function'){
+    const midi=Math.round(toMidi(fret))
+    const take=wood228PickCleanString(s,midi,fret===0,(Math.round(e.beat*37)+s*11+fret*5+ix)>>>0,layer>=3,e.velocity??80)
+    if(take&&bank[take.id]){target=take.id;targetMidi=take.base}
+   }
+   if(!target){
+    let rawBase=clamp(s<3&&fret>0?Math.max(1,Math.round(fret+tuning)):fret,0,20)
+    if(rawBase===7&&s===5)rawBase=6
+    if(direct)rawBase=clamp(fret+(fret>0?e.capo:0),0,20)
+    target=direct?['mp',s,rawBase,3].join('_'):[s,rawBase,Math.min(layer,2)].join('_')
+   }
    const last=ix===Math.abs(p.step)-1
    const softness=Math.max(.04,1/Math.max(1,Math.abs(p.step)))
    let u=clamp(k.u+(last?.19:0)*softness+Math.sin((ix+7)*32.79+e.beat*4+s)*.022*softness,.012,.993)
@@ -107,7 +155,7 @@ async function slideRecording(e){
     u=last?clamp(u+.055,.01,.983):.25*u+.75*free
    }
    const at=p.begin+u*dur
-   stages.push({fret,target,at,last,direction,step:Math.abs(p.step),speed:k.speed,exit:i===e.path.length-1&&e.fx.exit})
+   stages.push({fret,target,targetMidi,at,last,direction,step:Math.abs(p.step),speed:k.speed,exit:i===e.path.length-1&&e.fx.exit})
   }
  }
  const ids=[...new Set([e.id,...stages.filter(k=>k.last&&!k.exit).map(k=>k.target)])]
@@ -115,7 +163,18 @@ async function slideRecording(e){
  if(e.fx.leftVoice)all[0]=await leftRecording(e)
  let raw=new Map(all.map((b,i)=>[ids[i],b.getChannelData(0)]))
  const sr=all[0].sampleRate,fade=Math.ceil(sr*.008)
- const end=Math.min(e.end-e.at+.20,12)
+ let extraBend=0
+ if(Array.isArray(e.fx?.bend)&&e.fx.bend.length){
+  const maxC=Math.max(0,...e.fx.bend.map(pt=>Number(pt?.[1])||0))
+  if(maxC>0)extraBend+=(Math.pow(2,maxC/1200)-1)*Math.max(.002,e.bendDur??(e.end-e.at))
+ }
+ if(e.tailBends?.length){
+  for(const tb of e.tailBends){
+   const maxC=Math.max(0,...(tb.points||[]).map(pt=>Number(pt?.[1])||0))
+   if(maxC>0)extraBend+=(Math.pow(2,maxC/1200)-1)*Math.max(.002,(e.end-e.at)-Math.max(0,tb.start))
+  }
+ }
+ const end=Math.min(e.end-e.at+extraBend+.20,12)
  const audio=context().createBuffer(1,Math.max(1,Math.ceil(sr*end)),sr)
  const y=audio.getChannelData(0)
  let ptr=(e.delay+(e.fx.handTap?.015:e.fx.edge!=null?.004*(1-e.fx.edge)**2:0))*sr
@@ -176,7 +235,9 @@ async function slideRecording(e){
   let stop=Math.min(y.length,Math.floor((stages[k+1]?.at??end)*sr))
   let span=stop-from
   if(span<sr*.024)continue
-  const targetRate=2**((st.fret+tuning-Number(st.target.split('_')[direct?2:1])-str[3]/100)/12)
+  const targetRate=st.targetMidi!=null
+   ?2**((toMidi(st.fret)-st.targetMidi-str[3]/100)/12)
+   :2**((st.fret+tuning-Number(st.target.split('_')[direct?2:1])-str[3]/100)/12)
   const phase=Math.round(sr/(440*2**((toMidi(st.fret)-69)/12)))
   let sampleStart=Math.round((direct?clamp(st.at*.70+.057,.074,.28):((s<3?.070:.093)+.023*noise()+str[0]/1000))*sr)
   let window=Math.min(span,Math.round(.024*sr),Math.max(phase*2,430))
