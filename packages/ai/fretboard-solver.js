@@ -3,6 +3,7 @@
 const {
   loadGenmuCore,
   resolveTuning,
+  resolveCapoSpec,
   midiToNoteName,
 } = require('./runtime.js');
 
@@ -127,7 +128,6 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
   for (let bNum = clampedFrom; bNum <= clampedTo; bNum++) {
     const bIdx = bNum - 1;
     const b = bars[bIdx];
-    const effCapos = core.effectiveCapoAt(tr, bIdx);
 
     // 1. Bar meter validation via rhythm.js
     const summary = core.barSummary(b);
@@ -156,6 +156,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const c = b.cols[tick];
       if (!c || !Array.isArray(c.f)) continue;
 
+      const beatCapos = core.effectiveCapoAt(tr, bIdx, tick);
       const beatMeta = core.beatAt(b, tick);
       const fretted = [];
 
@@ -163,7 +164,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         const f = c.f[s];
         if (f == null) continue;
         const fx = c.fx?.[s] || {};
-        const phys = f + effCapos[s];
+        const phys = f + beatCapos[s];
 
         stringNotes[s].push({
           bar: bNum,
@@ -179,8 +180,8 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
         // 2. Fret out-of-range check
         if (!Number.isInteger(f) || f < 0 || f > MAX_PLAYABLE_FRET) {
-          const midi = tuning[s] + effCapos[s] + (Number.isFinite(f) ? f : 0);
-          const alts = findAlternativePositions(midi, tuning, effCapos, s);
+          const midi = tuning[s] + beatCapos[s] + (Number.isFinite(f) ? f : 0);
+          const alts = findAlternativePositions(midi, tuning, beatCapos, s);
           const altHint = alts.length
             ? `Try ${formatPositionHint(alts[0].s, alts[0].f)} for the same pitch (${midiToNoteName(midi)}).`
             : 'Adjust fret into 0..24 or use a different tuning/capo.';
@@ -236,11 +237,11 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         // Collect left-hand fretted notes (ignore open strings f === 0 and natural harmonics harmonicType === 1)
         const isNaturalHarmonic = fx.harmonicType === 1;
         if (Number.isInteger(f) && f > 0 && f <= MAX_PLAYABLE_FRET && !isNaturalHarmonic) {
-          fretted.push({ s, f, phys, midi: tuning[s] + effCapos[s] + f });
+          fretted.push({ s, f, phys, midi: tuning[s] + beatCapos[s] + f });
         }
       }
 
-      // 4. Physical left-hand fret span check (accounts for uniform & spider capo!)
+      // 4. Physical left-hand fret span check (accounts for uniform & spider capo, including mid-bar capoChanges!)
       if (fretted.length >= 2) {
         let minNote = fretted[0];
         let maxNote = fretted[0];
@@ -255,9 +256,9 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
           // Build concrete re-fingering suggestion
           let suggestion = 'Re-voice one of the extreme notes onto an adjacent string to keep physical span <= 4 frets.';
-          const highAlts = findAlternativePositions(maxNote.midi, tuning, effCapos, maxNote.s)
+          const highAlts = findAlternativePositions(maxNote.midi, tuning, beatCapos, maxNote.s)
             .filter(a => a.f === 0 || Math.abs(a.physicalFret - minNote.phys) <= 4);
-          const lowAlts = findAlternativePositions(minNote.midi, tuning, effCapos, minNote.s)
+          const lowAlts = findAlternativePositions(minNote.midi, tuning, beatCapos, minNote.s)
             .filter(a => a.f === 0 || Math.abs(maxNote.phys - a.physicalFret) <= 4);
           if (highAlts.length) {
             suggestion = `Move ${midiToNoteName(maxNote.midi)} from ${formatPositionHint(maxNote.s, maxNote.f)} to ${formatPositionHint(highAlts[0].s, highAlts[0].f)} (physical fret ${highAlts[0].physicalFret}).`;
@@ -278,7 +279,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
       // 5. Finger count check (> 4 fretted strings without valid index barre)
       if (fretted.length > 4) {
-        const fingersNeeded = checkBarreFingersNeeded(fretted, c, effCapos);
+        const fingersNeeded = checkBarreFingersNeeded(fretted, c, beatCapos);
         if (fingersNeeded > 4) {
           issues.push({
             severity: 'error',
@@ -380,11 +381,11 @@ function extractPitchEventsFromProject(project, core) {
 
   for (let i = 0; i < bars.length; i++) {
     const b = bars[i];
-    const effCapos = core.effectiveCapoAt(tr, i);
     const barTick = tm.bars[i]?.tick || 0;
     for (const [xStr, c] of Object.entries(b.cols || {})) {
       if (!c || !Array.isArray(c.f)) continue;
       const tick = Number(xStr);
+      const beatCapos = core.effectiveCapoAt(tr, i, tick);
       const timeSec = tm.at(barTick + tick);
       const beatLen = core.beatAt(b, tick)?.len || 480;
       for (let s = 0; s < 6; s++) {
@@ -392,7 +393,7 @@ function extractPitchEventsFromProject(project, core) {
         if (f == null) continue;
         const fx = c.fx?.[s] || {};
         if (fx.dead) continue;
-        const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + effCapos[s] + f);
+        const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + beatCapos[s] + f);
         const lenTicks = fx.len > 0 ? fx.len : beatLen;
         const durationSec = Math.max(0.05, tm.at(barTick + tick + lenTicks) - timeSec);
         events.push({
@@ -639,7 +640,7 @@ function generateBeatVoicings(notes, noteCandidates, tuning, capos, maxSpan, pre
   const minMidiInBeat = Math.min(...notes.map(n => n.midi));
   const maxMidiInBeat = Math.max(...notes.map(n => n.midi));
 
-  function searchWithSpan(spanLimit) {
+  function searchWithSpan(spanLimit, strictBarre) {
     const results = [];
     const chosen = new Array(k);
 
@@ -682,7 +683,7 @@ function generateBeatVoicings(notes, noteCandidates, tuning, capos, maxSpan, pre
           const pseudoCol = { f: Array(6).fill(null) };
           for (let i = 0; i < k; i++) pseudoCol.f[chosen[i].s] = chosen[i].f;
           const fingers = checkBarreFingersNeeded(fretted, pseudoCol, capos);
-          if (fingers > 4 && spanLimit <= maxSpan) return;
+          if (fingers > 4 && strictBarre) return;
           if (fingers > 4) cost += 25 * (fingers - 4);
           else cost += 1.5; // barre slight cost
         }
@@ -742,26 +743,198 @@ function generateBeatVoicings(notes, noteCandidates, tuning, capos, maxSpan, pre
     return results.slice(0, topLimit);
   }
 
-  let voicings = searchWithSpan(maxSpan);
-  if (!voicings.length) voicings = searchWithSpan(maxSpan + 2);
-  if (!voicings.length) voicings = searchWithSpan(24);
+  let voicings = searchWithSpan(maxSpan, true);
+  if (!voicings.length) voicings = searchWithSpan(maxSpan + 2, false);
+  if (!voicings.length) voicings = searchWithSpan(24, false);
   return voicings;
 }
 
-function optimizeFingering(beats, {
-  tuning = [64, 59, 55, 50, 45, 40],
-  capos,
-  capo = 0,
-  maxSpan = 5,
-  preferOpenStrings = true,
-} = {}) {
+/**
+ * Exact maximum-cardinality bipartite matching between beat notes and the 6 guitar strings.
+ * Used when simultaneous notes cannot all be placed on distinct strings (e.g. [40, 41],
+ * [87, 88], or > 6 simultaneous notes). Returns the largest assignable subset plus exact
+ * Hall-certificate conflict diagnostics for every unassignable note.
+ */
+function selectMaxAssignableSubset(notes, noteCandidates, tick) {
+  const n = notes.length;
+  // Prioritize explicit bass/melody voices, then original order
+  const priorityOrder = notes
+    .map((_, idx) => idx)
+    .sort((a, b) => {
+      const pa = (notes[a].voice === 'bass' || notes[a].voice === 'melody') ? 0 : 1;
+      const pb = (notes[b].voice === 'bass' || notes[b].voice === 'melody') ? 0 : 1;
+      return pa - pb || a - b;
+    });
+
+  const stringOwner = new Array(6).fill(-1);
+  const matchedSet = new Set();
+  const unmatchedInfo = [];
+
+  for (const noteIdx of priorityOrder) {
+    const visitedStrings = new Set();
+    const augment = (ni) => {
+      for (const cand of noteCandidates[ni]) {
+        if (visitedStrings.has(cand.s)) continue;
+        visitedStrings.add(cand.s);
+        if (stringOwner[cand.s] === -1 || augment(stringOwner[cand.s])) {
+          stringOwner[cand.s] = ni;
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (augment(noteIdx)) {
+      matchedSet.add(noteIdx);
+    } else {
+      // Hall certificate: visitedStrings are all strings reachable from noteIdx,
+      // and every one of them is occupied by notes that also cannot vacate them.
+      const strings = [...visitedStrings].sort((a, b) => a - b);
+      const conflictNoteIdxs = new Set([noteIdx]);
+      for (const s of strings) {
+        if (stringOwner[s] !== -1) conflictNoteIdxs.add(stringOwner[s]);
+      }
+      const conflictingMidis = [...conflictNoteIdxs]
+        .sort((a, b) => a - b)
+        .map(idx => notes[idx].midi);
+      const code = strings.length >= 6 ? 'MAX_STRINGS_EXCEEDED' : 'STRING_CONFLICT';
+      const noteName = midiToNoteName(notes[noteIdx].midi);
+      const stringLabels = strings.map(s => `string ${s + 1}`).join(', ');
+      const midiLabels = conflictingMidis.map(m => `${midiToNoteName(m)}(${m})`).join(', ');
+      const message = code === 'MAX_STRINGS_EXCEEDED'
+        ? `Cannot assign ${noteName} (MIDI ${notes[noteIdx].midi}): more than 6 simultaneous playable notes compete for 6 strings.`
+        : `Cannot simultaneously assign ${midiLabels}: ${conflictingMidis.length} notes compete for ${strings.length} available ${strings.length === 1 ? 'string' : 'strings'} (${stringLabels}).`;
+
+      unmatchedInfo.push({
+        noteIdx,
+        code,
+        strings,
+        conflictingMidis,
+        message,
+      });
+    }
+  }
+
+  const matched = [];
+  const matchedCandidates = [];
+  const unplayable = [];
+  const conflicts = [];
+
+  for (let i = 0; i < n; i++) {
+    if (matchedSet.has(i)) {
+      matched.push(notes[i]);
+      matchedCandidates.push(noteCandidates[i]);
+    }
+  }
+
+  for (const info of unmatchedInfo) {
+    const rn = notes[info.noteIdx];
+    const cands = noteCandidates[info.noteIdx];
+    unplayable.push({
+      midi: rn.midi,
+      note: midiToNoteName(rn.midi),
+      s: null,
+      f: null,
+      physicalFret: null,
+      ...(rn.len !== undefined ? { len: rn.len } : {}),
+      ...(rn.voice !== undefined ? { voice: rn.voice } : {}),
+      unplayable: true,
+      conflictReason: info.code,
+      reason: info.message,
+      altPositions: cands.map(({ s, f }) => ({ s, f })),
+    });
+    conflicts.push({
+      code: info.code,
+      tick,
+      midi: rn.midi,
+      note: midiToNoteName(rn.midi),
+      conflictingMidis: info.conflictingMidis,
+      strings: info.strings,
+      message: info.message,
+    });
+  }
+
+  return { matched, matchedCandidates, unplayable, conflicts };
+}
+
+function normalizeCapoChangesInput(capoChanges, core) {
+  if (!Array.isArray(capoChanges) || !capoChanges.length) return null;
+  const parsed = [];
+  for (const entry of capoChanges) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    if (typeof entry[0] !== 'number' || !Number.isFinite(entry[0])) continue;
+    const tx = entry[0];
+    const spec = resolveCapoSpec(entry[1], undefined, core);
+    const arr = core.normalizeCapos(spec.capos !== undefined ? spec.capos : spec.capo, 0);
+    parsed.push([Math.round(tx), arr]);
+  }
+  parsed.sort((a, b) => a[0] - b[0]);
+  return parsed.length ? parsed : null;
+}
+
+function resolveBeatCapos(baseCapos, sortedCapoChanges, beat, tick, opts, core) {
+  let cur = baseCapos;
+  if (opts && opts.track) {
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveCapoAt(opts.track, barIdx, tick);
+  } else if (opts && opts.project) {
+    const hasTracks = Array.isArray(opts.project.tracks) && opts.project.tracks.length > 0;
+    const trIdx = opts.trackIndex != null
+      ? core.clamp(Math.round(Number(opts.trackIndex)), 0, Math.max(0, (opts.project.tracks?.length || 1) - 1))
+      : (hasTracks && Number.isInteger(opts.project.activeTrack)
+        ? core.clamp(opts.project.activeTrack, 0, opts.project.tracks.length - 1)
+        : 0);
+    const tr = hasTracks ? opts.project.tracks[trIdx] : opts.project;
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveCapoAt(tr, barIdx, tick);
+  }
+  if (sortedCapoChanges) {
+    for (const [tx, arr] of sortedCapoChanges) {
+      if (tx <= tick) cur = arr;
+    }
+  }
+  if (beat && (beat.capos !== undefined || beat.capo !== undefined)) {
+    const spec = resolveCapoSpec(beat.capo, beat.capos, core);
+    cur = core.normalizeCapos(spec.capos !== undefined ? spec.capos : spec.capo, cur);
+  }
+  if (opts && typeof opts.capoAt === 'function') {
+    const res = opts.capoAt(tick, beat);
+    if (res != null) {
+      const spec = resolveCapoSpec(res, undefined, core);
+      cur = core.normalizeCapos(spec.capos !== undefined ? spec.capos : spec.capo, cur);
+    }
+  }
+  return [...cur];
+}
+
+function optimizeFingering(beats, opts = {}) {
+  const {
+    tuning = [64, 59, 55, 50, 45, 40],
+    capos,
+    capo = 0,
+    capoChanges,
+    maxSpan = 5,
+    preferOpenStrings = true,
+  } = opts || {};
+
   if (!Array.isArray(beats)) {
     throw new Error('optimizeFingering requires a beats array.');
   }
   const core = loadGenmuCore();
   const resolvedTuning = resolveTuning(tuning, core);
   const resolvedCapos = core.normalizeCapos(capos !== undefined ? capos : capo, 0);
-  const effOpen = resolvedTuning.map((m, s) => m + resolvedCapos[s]);
+  const sortedCapoChanges = normalizeCapoChangesInput(capoChanges, core);
+  const hasPerTickCapo = Boolean(
+    sortedCapoChanges ||
+    opts?.track ||
+    opts?.project ||
+    typeof opts?.capoAt === 'function' ||
+    beats.some(b => b && (b.capo !== undefined || b.capos !== undefined))
+  );
 
   // Preprocess each beat: separate playable vs unplayable notes and build candidate voicings
   const prepared = beats.map((beat, bi) => {
@@ -769,11 +942,15 @@ function optimizeFingering(beats, {
       ? beat.tick
       : (beat.beat != null ? Math.round((Number(beat.beat) - 1) * 960) : bi * 480);
     const rawNotes = Array.isArray(beat.notes) ? beat.notes : [];
+    const beatCapos = hasPerTickCapo
+      ? resolveBeatCapos(resolvedCapos, sortedCapoChanges, beat, tick, opts, core)
+      : resolvedCapos;
+    const effOpen = resolvedTuning.map((m, s) => m + beatCapos[s]);
 
-    // Deduplicate identical MIDI within the same beat while preserving metadata
-    const playable = [];
+    const individuallyPlayable = [];
+    const allNoteCandidates = [];
     const unplayable = [];
-    const noteCandidates = [];
+    const conflicts = [];
 
     for (const rn of rawNotes) {
       if (!rn || !Number.isFinite(rn.midi)) continue;
@@ -781,61 +958,98 @@ function optimizeFingering(beats, {
       const cands = [];
       for (let s = 0; s < 6; s++) {
         const f = midi - effOpen[s];
-        const phys = f + resolvedCapos[s];
+        const phys = f + beatCapos[s];
         if (f >= 0 && f <= MAX_PLAYABLE_FRET && phys <= MAX_PLAYABLE_FRET) {
           cands.push({ s, f, phys, midi });
         }
       }
       if (!cands.length) {
+        const noteName = midiToNoteName(midi);
+        const msg = `${noteName} (MIDI ${midi}) is outside playable fretboard range (frets 0..${MAX_PLAYABLE_FRET}) for this tuning/capo.`;
         unplayable.push({
           midi,
-          note: midiToNoteName(midi),
+          note: noteName,
           s: null,
           f: null,
           physicalFret: null,
-          len: rn.len,
-          voice: rn.voice,
+          ...(rn.len !== undefined ? { len: rn.len } : {}),
+          ...(rn.voice !== undefined ? { voice: rn.voice } : {}),
           unplayable: true,
+          conflictReason: 'OUT_OF_RANGE',
+          reason: msg,
           altPositions: [],
         });
-      } else if (playable.length < 6) {
-        playable.push({ midi, len: rn.len, voice: rn.voice });
-        noteCandidates.push(cands);
-      } else {
-        unplayable.push({
+        conflicts.push({
+          code: 'OUT_OF_RANGE',
+          tick,
           midi,
-          note: midiToNoteName(midi),
-          s: null,
-          f: null,
-          physicalFret: null,
-          len: rn.len,
-          voice: rn.voice,
-          unplayable: true,
-          altPositions: cands.map(({ s, f }) => ({ s, f })),
+          note: noteName,
+          message: msg,
         });
+      } else {
+        individuallyPlayable.push({ midi, len: rn.len, voice: rn.voice });
+        allNoteCandidates.push(cands);
       }
     }
 
-    const voicings = generateBeatVoicings(
-      playable,
-      noteCandidates,
-      resolvedTuning,
-      resolvedCapos,
-      maxSpan,
-      preferOpenStrings
-    );
+    let playable = individuallyPlayable;
+    let noteCandidates = allNoteCandidates;
+    let voicings = [];
 
-    return { tick, playable, unplayable, noteCandidates, voicings };
+    if (playable.length <= 6) {
+      voicings = generateBeatVoicings(
+        playable,
+        noteCandidates,
+        resolvedTuning,
+        beatCapos,
+        maxSpan,
+        preferOpenStrings
+      );
+    }
+
+    // If simultaneous notes cannot all map to distinct strings (or > 6 notes),
+    // solve maximum assignable subset and emit explicit conflict diagnostics without crashing.
+    if (!voicings.length && individuallyPlayable.length > 0) {
+      const sub = selectMaxAssignableSubset(individuallyPlayable, allNoteCandidates, tick);
+      playable = sub.matched;
+      noteCandidates = sub.matchedCandidates;
+      for (const u of sub.unplayable) unplayable.push(u);
+      for (const cf of sub.conflicts) conflicts.push(cf);
+      voicings = generateBeatVoicings(
+        playable,
+        noteCandidates,
+        resolvedTuning,
+        beatCapos,
+        maxSpan,
+        preferOpenStrings
+      );
+    }
+
+    // Ultimate defensive guarantee: every DP layer must have >= 1 state
+    if (!voicings.length) {
+      voicings = [{
+        assignments: [],
+        minPhys: null,
+        maxPhys: null,
+        anchorFret: null,
+        span: 0,
+        emissionCost: 0,
+      }];
+    }
+
+    return { tick, capos: beatCapos, playable, unplayable, conflicts, noteCandidates, voicings };
   });
 
   if (prepared.length === 0) {
     return {
+      playable: true,
       tuning: resolvedTuning,
       capos: resolvedCapos,
       totalCost: 0,
       avgSpan: 0,
       maxSpanObserved: 0,
       positionShifts: 0,
+      conflicts: [],
       beats: [],
     };
   }
@@ -940,8 +1154,8 @@ function optimizeFingering(beats, {
       nextStates.push({
         voicing: v,
         carriedAnchor: bestAnchor,
-        cost: bestCost,
-        prevIdx: bestPrev,
+        cost: Number.isFinite(bestCost) ? bestCost : v.emissionCost,
+        prevIdx: prevLayer.length > 0 ? bestPrev : -1,
       });
     }
 
@@ -954,13 +1168,14 @@ function optimizeFingering(beats, {
   for (let i = 1; i < lastLayer.length; i++) {
     if (lastLayer[i].cost < lastLayer[bestIdx].cost) bestIdx = i;
   }
-  const totalCost = Math.round(lastLayer[bestIdx].cost * 100) / 100;
+  const totalCost = lastLayer[bestIdx] ? Math.round(lastLayer[bestIdx].cost * 100) / 100 : 0;
 
   const chosenPath = new Array(prepared.length);
   let curIdx = bestIdx;
   for (let t = prepared.length - 1; t >= 0; t--) {
-    chosenPath[t] = layers[t][curIdx];
-    curIdx = layers[t][curIdx].prevIdx;
+    const state = layers[t][curIdx] || layers[t][0];
+    chosenPath[t] = state;
+    curIdx = state && state.prevIdx >= 0 ? state.prevIdx : 0;
   }
 
   let spanSum = 0;
@@ -968,6 +1183,7 @@ function optimizeFingering(beats, {
   let maxSpanObserved = 0;
   let positionShifts = 0;
   let lastAnchor = null;
+  const allConflicts = [];
 
   const outBeats = prepared.map((prep, t) => {
     const state = chosenPath[t];
@@ -1002,22 +1218,28 @@ function optimizeFingering(beats, {
     });
 
     for (const u of prep.unplayable) outNotes.push(u);
+    for (const cf of prep.conflicts) allConflicts.push(cf);
 
     return {
       tick: prep.tick,
+      playable: prep.conflicts.length === 0,
+      ...(hasPerTickCapo ? { capos: [...prep.capos] } : {}),
       anchorFret: v.anchorFret != null ? Math.round(v.anchorFret * 100) / 100 : null,
       span: v.span,
       notes: outNotes,
+      conflicts: prep.conflicts,
     };
   });
 
   return {
+    playable: allConflicts.length === 0,
     tuning: resolvedTuning,
     capos: resolvedCapos,
     totalCost,
     avgSpan: spanCount > 0 ? Math.round((spanSum / spanCount) * 100) / 100 : 0,
     maxSpanObserved,
     positionShifts,
+    conflicts: allConflicts,
     beats: outBeats,
   };
 }

@@ -214,13 +214,15 @@ function getScoreOverview(project) {
         for (let s = 0; s < 6; s++) if (c.f[s] != null) noteCount++;
       }
     }
-    const effCapos = core.effectiveCapoAt(active, i);
+    const effCapos = core.effectiveCapoAt(active, i, 0);
+    const hasMidCapo = Array.isArray(b.capoChanges) && b.capoChanges.length > 0;
     barsSummary.push({
       bar: i + 1,
       timeSig: [b.n, b.d],
       tempo: barTempos[i],
       section: b.section || null,
       capo: core.capoSpecFromArray(effCapos),
+      ...(hasMidCapo ? { capoChanges: b.capoChanges.map(([tx, cs]) => [tx, Array.isArray(cs) ? [...cs] : cs]) } : {}),
       noteCount,
       hitCount: (b.hits || []).length,
       chordName: b.name || null,
@@ -279,7 +281,8 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
   for (let bNum = clampedFrom; bNum <= clampedTo; bNum++) {
     const i = bNum - 1;
     const b = bars[i];
-    const effCapos = core.effectiveCapoAt(tr, i);
+    const effCapos = core.effectiveCapoAt(tr, i, 0);
+    const hasMidCapo = Array.isArray(b.capoChanges) && b.capoChanges.length > 0;
     const summary = core.barSummary(b);
 
     const tickSet = new Set();
@@ -301,6 +304,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const r = core.beatAt(b, tick);
       const hasNotes = core.hasPitch(c);
       const isRest = !hasNotes && !!(r?.rest || b.stops?.includes(tick));
+      const beatCapos = core.effectiveCapoAt(tr, i, tick);
 
       let len = r?.len;
       if (!len) {
@@ -320,7 +324,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.thumb && s === 5) fx.thumb = true;
           if (c.boardSlap) fx.boardSlap = true;
           if (c.returnStyle === 'light') fx.lightMute = true;
-          const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + effCapos[s] + f);
+          const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + beatCapos[s] + f);
           notes.push({
             s,
             f,
@@ -347,6 +351,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
         rest: isRest,
         mode: c?.mode || 'pick',
         velocity: c?.v ?? 76,
+        ...(hasMidCapo ? { capo: core.capoSpecFromArray(beatCapos) } : {}),
         notes,
         hits,
         annotation: b.annotations?.[tick] || null,
@@ -360,6 +365,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
       tempo: barTempos[i],
       section: b.section || null,
       capo: core.capoSpecFromArray(effCapos),
+      ...(hasMidCapo ? { capoChanges: b.capoChanges.map(([tx, cs]) => [tx, Array.isArray(cs) ? [...cs] : cs]) } : {}),
       repeatStart: !!b.repeatStart,
       repeatEnd: b.repeatEnd || 0,
       ending: b.ending || null,
@@ -419,6 +425,8 @@ function dropLinkBetween(n, r) {
     for (const k of ['slide', 'slideLegato', 'motion', 'travelMs', 'exit']) {
       if (n.c.fx?.[n.s]) delete n.c.fx[n.s][k];
     }
+  } else if (r && r.fx.glideIn && r.c.fx?.[r.s]) {
+    delete r.c.fx[r.s].glideIn;
   }
   if (r && (r.fx.link === 'hammer' || r.fx.link === 'pull')) {
     if (r.c.fx?.[r.s]) {
@@ -436,6 +444,27 @@ function unlinkStringNote(bars, barIdx, tick, s) {
   dropLinkBetween(n, findNearbyNote(bars, n, 1));
 }
 
+function breakSplitNeighborLink(bars, barIdx, tick, s) {
+  const cur = getNoteNode(bars, barIdx, tick, s);
+  if (!cur) return;
+  const prev = findNearbyNote(bars, cur, -1);
+  const next = findNearbyNote(bars, cur, 1);
+  if (!prev || !next || prev.fx.exit) return;
+  const hadSlide = !!prev.fx.slide && (!!next.fx.glideIn || prev.f + prev.fx.slide === next.f);
+  const hadHp = next.fx.link === 'hammer' || next.fx.link === 'pull';
+  if (hadSlide || hadHp) dropLinkBetween(prev, next);
+}
+
+function clearHarmonicFx(fx) {
+  if (!fx) return;
+  delete fx.pitch;
+  delete fx.harmonicType;
+  delete fx.touch;
+  delete fx.verifyNode;
+  delete fx.tapH;
+  delete fx.wasNatural;
+}
+
 function trimBarEvents(b, newLen) {
   for (const k of Object.keys(b.cols || {})) {
     if (+k >= newLen) delete b.cols[k];
@@ -448,6 +477,10 @@ function trimBarEvents(b, newLen) {
   if (b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
   if (b.stops) b.stops = b.stops.filter(t => t <= newLen);
   if (b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
+  if (b.capoChanges) {
+    b.capoChanges = b.capoChanges.filter(([t]) => t < newLen);
+    if (!b.capoChanges.length) delete b.capoChanges;
+  }
   if (b.rhythm) {
     b.rhythm = b.rhythm
       .filter(r => r.x < newLen)
@@ -569,6 +602,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
 
         const b = br.barObj;
         const tick = tk.tick;
+        const existedCol = b.cols[tick];
+        const hadNote = !!(existedCol && existedCol.f?.[s] != null);
+        const prevFret = hadNote ? existedCol.f[s] : null;
+        const fretChanged = hadNote && prevFret !== f;
+
         const c = (b.cols[tick] ??= core.column(op.mode || 'pick', op.velocity != null ? Math.round(op.velocity) : 76));
         if (op.mode !== undefined) c.mode = op.mode;
         if (op.velocity !== undefined) c.v = Math.round(op.velocity);
@@ -576,20 +614,221 @@ function patchBars(project, ops, { trackIndex } = {}) {
         c.fx ??= {};
         c.fx[s] ??= {};
 
-        if (op.fx && typeof op.fx === 'object') {
-          Object.assign(c.fx[s], sanitizeFxObject(op.fx));
+        const curFx = c.fx[s];
+        const prevHarmonicType = curFx.harmonicType;
+        const prevHadPitch = curFx.pitch != null;
+        const prevPitch = curFx.pitch;
+        const prevTapH = !!curFx.tapH;
+
+        const incomingFx = op.fx && typeof op.fx === 'object' ? sanitizeFxObject(op.fx) : null;
+        const hasOwn = (obj, k) => !!(obj && Object.prototype.hasOwnProperty.call(obj, k));
+        const hasExplicitHarmonic = !!(incomingFx && (
+          hasOwn(incomingFx, 'harmonicType') ||
+          hasOwn(incomingFx, 'pitch') ||
+          hasOwn(incomingFx, 'tapH')
+        ));
+        const hasExplicitSlide = !!(incomingFx && (
+          hasOwn(incomingFx, 'slide') ||
+          hasOwn(incomingFx, 'exit')
+        ));
+        const hasExplicitLink = hasOwn(incomingFx, 'link');
+        const hasExplicitEntry = hasOwn(incomingFx, 'entry');
+
+        if (incomingFx) {
+          Object.assign(curFx, incomingFx);
         }
         if (op.ai && typeof op.ai === 'object' && !Array.isArray(op.ai)) {
-          c.fx[s].ai = stripForbiddenKeys(op.ai);
+          curFx.ai = stripForbiddenKeys(op.ai);
         }
+
+        const effCapos = core.effectiveCapoAt(tr, br.barIdx, tick);
+        const tuning = tr.tuning || next.tuning;
+        const openMidi = tuning[s] + effCapos[s];
+
+        // 1. Reconcile fret-dependent harmonic metadata
+        if (hasExplicitHarmonic) {
+          if (incomingFx.pitch == null) {
+            if (incomingFx.harmonicType === 2) {
+              curFx.pitch = openMidi + f + 12;
+              delete curFx.touch;
+              delete curFx.verifyNode;
+              delete curFx.tapH;
+              delete curFx.wasNatural;
+              delete curFx.dead;
+            } else if (incomingFx.harmonicType === 1) {
+              const off = NH_OFFSETS[f];
+              if (off != null) {
+                curFx.pitch = openMidi + off;
+                curFx.touch = f;
+                delete curFx.tapH;
+                delete curFx.wasNatural;
+                delete curFx.dead;
+              } else {
+                clearHarmonicFx(curFx);
+              }
+            } else if (incomingFx.harmonicType == null && incomingFx.tapH === false) {
+              clearHarmonicFx(curFx);
+            }
+          }
+        } else if (fretChanged) {
+          if (prevHarmonicType === 2 && !prevTapH) {
+            // Keep artificial harmonic on new fret with recomputed pitch
+            const prevOffset = prevHadPitch && Number.isFinite(prevPitch)
+              ? Math.round(prevPitch - (openMidi + prevFret))
+              : 12;
+            const ahOffset = prevOffset > 0 && prevOffset <= 36 ? prevOffset : 12;
+            curFx.pitch = openMidi + f + ahOffset;
+            curFx.harmonicType = 2;
+            delete curFx.touch;
+            delete curFx.verifyNode;
+            delete curFx.wasNatural;
+          } else if (
+            prevHadPitch ||
+            prevHarmonicType != null ||
+            curFx.touch != null ||
+            prevTapH ||
+            curFx.verifyNode != null ||
+            curFx.wasNatural != null
+          ) {
+            clearHarmonicFx(curFx);
+          }
+        } else if (incomingFx?.dead && !hasExplicitHarmonic) {
+          clearHarmonicFx(curFx);
+        }
+
+        if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) {
+          delete c.tapH;
+        }
+
+        // 2. Reconcile neighbor-dependent slides, H/P links, and entry/exit bounds
+        if (incomingFx?.dead) {
+          unlinkStringNote(bars, br.barIdx, tick, s);
+          if (!hasExplicitEntry) {
+            delete curFx.entry;
+            delete curFx.entryMs;
+          }
+        } else if (!hadNote) {
+          breakSplitNeighborLink(bars, br.barIdx, tick, s);
+        } else if (fretChanged) {
+          const curNode = getNoteNode(bars, br.barIdx, tick, s);
+          const prevNode = findNearbyNote(bars, curNode, -1);
+          const nextNode = findNearbyNote(bars, curNode, 1);
+
+          // 2a. Incoming slide from prevNode -> curNode
+          if (prevNode && prevNode.fx.slide && !prevNode.fx.exit) {
+            const inDelta = f - prevNode.f;
+            if (inDelta === 0) {
+              dropLinkBetween(prevNode, curNode);
+            } else {
+              prevNode.c.fx ??= {};
+              prevNode.c.fx[s] ??= {};
+              prevNode.c.fx[s].slide = inDelta;
+            }
+          }
+
+          // 2b. Outgoing slide from curNode -> nextNode (or exit slide bounds)
+          if (!hasExplicitSlide && curFx.slide) {
+            if (curFx.exit) {
+              if (curFx.slide < 0) {
+                if (f <= 0) {
+                  for (const k of ['slide', 'exit', 'slideLegato', 'motion', 'travelMs']) delete curFx[k];
+                  if (curFx.hold === 'lift') delete curFx.hold;
+                } else {
+                  curFx.slide = Math.max(-f, curFx.slide);
+                }
+              } else if (curFx.slide > 0) {
+                if (f >= 24) {
+                  for (const k of ['slide', 'exit', 'slideLegato', 'motion', 'travelMs']) delete curFx[k];
+                  if (curFx.hold === 'lift') delete curFx.hold;
+                } else {
+                  curFx.slide = Math.min(24 - f, curFx.slide);
+                }
+              }
+            } else if (nextNode) {
+              const outDelta = nextNode.f - f;
+              if (outDelta === 0) {
+                if (nextNode.c.fx?.[s]) delete nextNode.c.fx[s].glideIn;
+                for (const k of ['slide', 'slideLegato', 'motion', 'travelMs', 'exit']) delete curFx[k];
+              } else {
+                curFx.slide = outDelta;
+              }
+            } else {
+              const clamped = curFx.slide < 0 ? Math.max(-f, curFx.slide) : Math.min(36 - f, curFx.slide);
+              if (clamped === 0) {
+                for (const k of ['slide', 'slideLegato', 'motion', 'travelMs', 'exit']) delete curFx[k];
+              } else {
+                curFx.slide = clamped;
+              }
+            }
+          }
+
+          // 2c. Incoming hammer/pull on curNode (prevNode -> curNode)
+          if (!hasExplicitLink && (curFx.link === 'hammer' || curFx.link === 'pull') && prevNode) {
+            if (f > prevNode.f) {
+              curFx.link = 'hammer';
+              curFx.legato = true;
+            } else if (f < prevNode.f) {
+              curFx.link = 'pull';
+              curFx.legato = true;
+            } else {
+              delete curFx.link;
+              delete curFx.legato;
+            }
+          }
+
+          // 2d. Outgoing hammer/pull on nextNode (curNode -> nextNode)
+          if (nextNode && (nextNode.fx.link === 'hammer' || nextNode.fx.link === 'pull')) {
+            nextNode.c.fx ??= {};
+            nextNode.c.fx[s] ??= {};
+            if (nextNode.f > f) {
+              nextNode.c.fx[s].link = 'hammer';
+              nextNode.c.fx[s].legato = true;
+            } else if (nextNode.f < f) {
+              nextNode.c.fx[s].link = 'pull';
+              nextNode.c.fx[s].legato = true;
+            } else {
+              delete nextNode.c.fx[s].link;
+              delete nextNode.c.fx[s].legato;
+            }
+          }
+
+          // 2e. Entry slide bounds (fx.entry)
+          if (!hasExplicitEntry && curFx.entry != null) {
+            if (curFx.entry < 0) {
+              if (f <= 0) {
+                delete curFx.entry;
+                delete curFx.entryMs;
+              } else {
+                curFx.entry = Math.max(-f, curFx.entry);
+              }
+            } else if (curFx.entry > 0) {
+              if (f >= 24) {
+                delete curFx.entry;
+                delete curFx.entryMs;
+              } else {
+                curFx.entry = Math.min(24 - f, curFx.entry);
+              }
+            } else {
+              delete curFx.entry;
+              delete curFx.entryMs;
+            }
+          }
+
+          // 2f. Open string (fret 0) cannot carry finger vibrato
+          if (f === 0) {
+            if (!hasOwn(incomingFx, 'vib')) delete curFx.vib;
+            if (!hasOwn(incomingFx, 'wideVib')) delete curFx.wideVib;
+          }
+        }
+
         if (op.len !== undefined) {
           const roundedLen = Math.round(op.len);
-          c.fx[s].len = roundedLen;
+          curFx.len = roundedLen;
           core.writeBeat(b, tick, roundedLen, false);
         } else {
           const existingBeat = core.beatAt(b, tick);
           if (!existingBeat || existingBeat.rest) {
-            const fallbackLen = c.fx[s].len > 0 ? c.fx[s].len : Math.min(480, b.len - tick);
+            const fallbackLen = curFx.len > 0 ? curFx.len : Math.min(480, b.len - tick);
             core.writeBeat(b, tick, fallbackLen, false);
           }
         }
@@ -614,6 +853,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
           unlinkStringNote(bars, br.barIdx, tick, s);
           c.f[s] = null;
           if (c.fx) delete c.fx[s];
+          if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
+          if (c.thumb && s === 5) delete c.thumb;
+          if (c.roll && c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length < 2) {
+            delete c.roll;
+            if (b.annotations?.[tick]) {
+              b.annotations[tick] = b.annotations[tick].replace(/小轮扫[23]/g, '').trim();
+              if (!b.annotations[tick]) delete b.annotations[tick];
+            }
+          }
           if (!core.hasPitch(c)) {
             delete b.cols[tick];
             const existingBeat = core.beatAt(b, tick);
@@ -699,6 +947,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
               c.fx[ns] = fx;
             }
             b.cols[tick] = c;
+            for (const n of op.notes) {
+              const ns = n.s !== undefined ? n.s : n.string;
+              breakSplitNeighborLink(bars, br.barIdx, tick, ns);
+            }
             const beatLen = Math.round(op.len ?? core.beatAt(b, tick)?.len ?? Math.min(480, b.len - tick));
             core.writeBeat(b, tick, beatLen, false);
           } else {
@@ -806,7 +1058,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
         const enabled = op.enabled !== undefined ? Boolean(op.enabled) : true;
         const b = br.barObj;
         const tick = tk.tick;
-        const effCapos = core.effectiveCapoAt(tr, br.barIdx);
+        const effCapos = core.effectiveCapoAt(tr, br.barIdx, tick);
         const tuning = tr.tuning || next.tuning;
 
         let s = op.string !== undefined ? op.string : op.s;
@@ -844,6 +1096,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
               if (!src || !dst) {
                 techErr = 'Technique "hp" requires an adjacent note on the same string with a different fret.';
               } else {
+                dropLinkBetween(src, dst);
                 const kind = dst.f > src.f ? 'hammer' : 'pull';
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
@@ -860,6 +1113,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 src = prevN; dst = node;
               }
               if (src && dst) {
+                dropLinkBetween(src, dst);
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
@@ -911,6 +1165,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 src.c.fx[ts].slideLegato = isLegato;
                 delete src.c.fx[ts].exit;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                delete dst.c.fx[ts].entry;
+                delete dst.c.fx[ts].entryMs;
                 if (isLegato) dst.c.fx[ts].glideIn = true;
                 else delete dst.c.fx[ts].glideIn;
               }
@@ -989,9 +1245,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
               unlinkStringNote(bars, br.barIdx, tick, ts);
               c.fx[ts].dead = true;
               delete c.fx[ts].mute;
-              delete c.fx[ts].pitch;
-              delete c.fx[ts].harmonicType;
-              delete c.fx[ts].touch;
+              delete c.fx[ts].entry;
+              delete c.fx[ts].entryMs;
+              clearHarmonicFx(c.fx[ts]);
+              if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
             }
           }
         } else if (tech === 'palmMute') {
@@ -1038,10 +1295,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
           } else {
             c.fx ??= {}; c.fx[ts] ??= {};
             if (!enabled) {
-              delete c.fx[ts].pitch;
-              delete c.fx[ts].harmonicType;
-              delete c.fx[ts].touch;
-              delete c.fx[ts].verifyNode;
+              clearHarmonicFx(c.fx[ts]);
+              if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
             } else {
               const f = c.f[ts];
               const off = NH_OFFSETS[f];
@@ -1053,6 +1308,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 c.fx[ts].harmonicType = 1;
                 c.fx[ts].touch = f;
                 delete c.fx[ts].tapH;
+                delete c.fx[ts].wasNatural;
                 delete c.fx[ts].dead;
               }
             }
@@ -1065,16 +1321,18 @@ function patchBars(project, ops, { trackIndex } = {}) {
           } else {
             c.fx ??= {}; c.fx[ts] ??= {};
             if (!enabled) {
-              delete c.fx[ts].pitch;
-              delete c.fx[ts].harmonicType;
-              delete c.fx[ts].touch;
+              clearHarmonicFx(c.fx[ts]);
+              if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
             } else {
               const f = c.f[ts];
               const offset = typeof op.value === 'number' && op.value > 0 ? Math.round(op.value) : 12;
               const open = tuning[ts] + effCapos[ts];
               c.fx[ts].pitch = open + f + offset;
               c.fx[ts].harmonicType = 2;
+              delete c.fx[ts].touch;
+              delete c.fx[ts].verifyNode;
               delete c.fx[ts].tapH;
+              delete c.fx[ts].wasNatural;
               delete c.fx[ts].dead;
             }
           }
@@ -1381,6 +1639,40 @@ function patchBars(project, ops, { trackIndex } = {}) {
           }
         }
 
+        if (op.capoChanges !== undefined) {
+          if (op.capoChanges === null || (Array.isArray(op.capoChanges) && op.capoChanges.length === 0)) {
+            delete b.capoChanges;
+          } else if (!Array.isArray(op.capoChanges) || op.capoChanges.length > 32) {
+            fail(idx, 'Invalid capoChanges: expected array of [tick, capoSpec] pairs (max 32).');
+            break;
+          } else {
+            let ccErr = null;
+            const nextChanges = [];
+            for (const entry of op.capoChanges) {
+              if (
+                !Array.isArray(entry) ||
+                entry.length !== 2 ||
+                !Number.isFinite(entry[0]) ||
+                entry[0] < 0 ||
+                entry[0] >= b.len
+              ) {
+                ccErr = `Invalid capoChanges entry: ${JSON.stringify(entry)}. Expected [tick (0..${b.len - 1}), capoSpec].`;
+                break;
+              }
+              try {
+                const spec = resolveCapoSpec(entry[1], undefined, core);
+                nextChanges.push([Math.round(entry[0]), spec.capos ? spec.capos : spec.capo]);
+              } catch (err) {
+                ccErr = err.message;
+                break;
+              }
+            }
+            if (ccErr) { fail(idx, ccErr); break; }
+            nextChanges.sort((a, z) => a[0] - z[0]);
+            b.capoChanges = nextChanges;
+          }
+        }
+
         if (op.repeatStart !== undefined) {
           if (typeof op.repeatStart !== 'boolean') {
             fail(idx, 'repeatStart must be a boolean.');
@@ -1489,6 +1781,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
         if (bars.length <= 1) {
           fail(idx, 'Cannot delete the only remaining bar in the score.');
           break;
+        }
+        for (const track of next.tracks) {
+          const delBar = track.bars?.[br.barIdx];
+          if (!delBar || !delBar.cols) continue;
+          for (const tkKey of Object.keys(delBar.cols)) {
+            const tx = Number(tkKey);
+            for (let s = 0; s < 6; s++) unlinkStringNote(track.bars, br.barIdx, tx, s);
+          }
         }
         core.deleteMasterBar(next, br.barIdx);
         applied++;

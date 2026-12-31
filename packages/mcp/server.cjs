@@ -687,6 +687,16 @@ const TOOL_DEFINITIONS = Object.freeze([
           maxItems: 6,
           description: 'Per-string capo offsets [str1..str6] (default [0,0,0,0,0,0]).',
         },
+        capoChanges: {
+          type: 'array',
+          maxItems: 64,
+          description: 'Optional mid-passage per-tick capo changes [[tick, capoOrCapos], ...] applied at beat.tick >= tick.',
+          items: {
+            type: 'array',
+            minItems: 2,
+            maxItems: 2,
+          },
+        },
         maxSpan: { type: 'integer', minimum: 1, maximum: 12, description: 'Maximum left-hand fret span (default 5).' },
         preferOpenStrings: { type: 'boolean', description: 'Reward open strings when scoring fingerings (default true).' },
       },
@@ -1349,6 +1359,7 @@ function createMcpServer(opts = {}) {
         const solverOpts = {};
         if (tuning) solverOpts.tuning = tuning;
         if (capos) solverOpts.capos = capos;
+        if (Array.isArray(args.capoChanges)) solverOpts.capoChanges = args.capoChanges;
         if (args.maxSpan !== undefined) solverOpts.maxSpan = args.maxSpan;
         if (args.preferOpenStrings !== undefined) solverOpts.preferOpenStrings = Boolean(args.preferOpenStrings);
 
