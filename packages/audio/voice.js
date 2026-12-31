@@ -52,7 +52,7 @@ function voice(ctx,b,e,buf,zero){
   }
  }
  let vibNode=null
- if(fx.vib||fx.neckVib||e.tailVib||e.neckTail)vibNode=fingerVibrato(e,v,env,start,dur,ctx,hasBend)
+ if(fx.vib||fx.wideVib||fx.neckVib||e.tailVib||e.neckTail)vibNode=fingerVibrato(e,v,env,start,dur,ctx,hasBend)
  let sustainDb=0,sustainAt=0
  if(fx.voiced){
   const rate=2**(e.detune/1200)

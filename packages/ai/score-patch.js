@@ -23,13 +23,16 @@ const VALID_MODES = new Set(['pick', 'down', 'up', 'mute']);
 const VALID_HIT_KINDS = new Set(['pm', 'body', 'tap', 'slap', 'none']);
 const VALID_TECHNIQUES = new Set([
   'hp', 'hammer', 'pull', 'slide', 'shift', 'slideIn', 'slideOut',
-  'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
-  'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'lightMute',
+  'vibrato', 'wideVib', 'neckVib', 'bend', 'grace', 'rht', 'lht',
+  'staccato', 'accent', 'heavyAccent', 'ghost',
+  'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
+  'ras', 'down', 'up', 'arpeggioDown', 'arpeggioUp',
+  'am', 'amDown', 'amUp', 'ta', 'boardSlap', 'lightMute', 'catchBrush', 'clearTop',
 ]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FX_KEYS = new Set([
   'accent', 'ai', 'bend', 'buzzMode', 'capoShift', 'dead',
-  'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn',
+  'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn', 'grace',
   'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
   'mute', 'nail', 'naturalLength', 'neckVib', 'pitch', 'short',
   'slide', 'slideLegato', 'strict', 'tapH', 'thumbAdded', 'touch',
@@ -111,12 +114,18 @@ function collectBarTechniques(b, core) {
   }
   for (const c of Object.values(b.cols || {})) {
     if (!c) continue;
-    if (c.am) tags.add(c.mode === 'down' ? 'amDown' : 'am');
+    if (c.am) tags.add(c.mode === 'down' ? 'amDown' : c.mode === 'up' ? 'amUp' : 'am');
+    else if (c.arpeggio === 'down') tags.add('arpeggioDown');
+    else if (c.arpeggio === 'up') tags.add('arpeggioUp');
     else if (c.mode === 'down') tags.add('down');
     else if (c.mode === 'up') tags.add('up');
     else if (c.mode === 'mute') tags.add('palmMute');
     if (c.roll) tags.add('ras');
     if (c.thumb) tags.add('ta');
+    if (c.rightTap) tags.add('rht');
+    if (c.neckVib) tags.add('neckVib');
+    if (c.catchBrush) tags.add('catchBrush');
+    if (c.clearTop) tags.add('clearTop');
     if (core.boardStroke(c)) tags.add('boardSlap');
     if (c.returnStyle === 'light' && core.isDeadStroke(c)) tags.add('lightMute');
     if (c.tapH) tags.add('th');
@@ -127,13 +136,21 @@ function collectBarTechniques(b, core) {
       if (!fx) continue;
       if (fx.link === 'hammer') tags.add('hammer');
       if (fx.link === 'pull') tags.add('pull');
-      if (fx.link === 'tap') tags.add('tap');
+      if (fx.link === 'tap') tags.add('lht');
       if (fx.slide) {
         if (fx.exit) tags.add('slideOut');
         else tags.add(fx.slideLegato ? 'slide' : 'shift');
       }
       if (fx.entry) tags.add('slideIn');
+      if (fx.wideVib) tags.add('wideVib');
+      if (fx.neckVib) tags.add('neckVib');
       if (fx.vib || fx.neckVib || fx.wideVib) tags.add('vibrato');
+      if (Array.isArray(fx.bend) && fx.bend.length >= 2) tags.add('bend');
+      if (fx.grace && Number.isInteger(fx.grace.fret)) tags.add('grace');
+      if (fx.short) tags.add('staccato');
+      if (fx.accent >= 20) tags.add('heavyAccent');
+      else if (fx.accent > 5) tags.add('accent');
+      else if (fx.accent < -5) tags.add('ghost');
       if (fx.dead) tags.add('dead');
       if (fx.mute) tags.add('palmMute');
       if (fx.buzzMode && fx.buzzMode !== 'off') tags.add('buzz');
@@ -319,6 +336,14 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (f == null) continue;
           const fx = compactFx(c.fx?.[s]);
           if (c.am) fx.am = true;
+          if (c.am && c.glance) fx.glance = true;
+          if (c.am && c.nearBridge) fx.nearBridge = true;
+          if (c.am && c.muteHigh) fx.muteHigh = true;
+          if (c.arpeggio) fx.arpeggio = c.arpeggio;
+          if (c.rightTap) fx.rightTap = true;
+          if (c.neckVib) fx.neckVib = true;
+          if (c.catchBrush) fx.catchBrush = true;
+          if (c.clearTop) fx.clearTop = true;
           if (c.roll) fx.roll = c.roll;
           if (c.tapH && fx.tapH == null) fx.tapH = true;
           if (c.thumb && s === 5) fx.thumb = true;
@@ -1444,27 +1469,166 @@ function patchBars(project, ops, { trackIndex } = {}) {
             delete col.boardSlap;
             delete col.returnStyle;
           }
-        } else if (tech === 'am' || tech === 'amDown') {
+        } else if (tech === 'am' || tech === 'amDown' || tech === 'amUp') {
           const c = b.cols[tick];
           if (!enabled) {
             if (c) {
               c.am = false;
-              if (tech === 'amDown' && c.mode === 'down') c.mode = 'pick';
+              if ((tech === 'amDown' && c.mode === 'down') || (tech === 'amUp' && c.mode === 'up')) c.mode = 'pick';
+              delete c.glance; delete c.nearBridge; delete c.muteHigh;
             }
           } else if (!c || !core.hasPitch(c)) {
             techErr = `Technique "${tech}" requires at least one note at bar ${op.bar} tick ${tick}.`;
           } else {
             c.am = true;
-            c.mode = tech === 'amDown' ? 'down' : 'pick';
+            c.mode = tech === 'amDown' ? 'down' : tech === 'amUp' ? 'up' : 'pick';
             c.slap = false;
             c.thumb = false;
             delete c.boardSlap;
             delete c.returnStyle;
             delete c.roll;
+            if (op.value && typeof op.value === 'object') {
+              if (op.value.glance != null) c.glance = !!op.value.glance;
+              if (op.value.nearBridge != null) c.nearBridge = !!op.value.nearBridge;
+              if (op.value.muteHigh != null) c.muteHigh = !!op.value.muteHigh;
+            }
             for (const fx of Object.values(c.fx || {})) {
               delete fx.dead;
               delete fx.mute;
             }
+          }
+        } else if (tech === 'bend') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "bend" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].bend;
+            } else {
+              let pts = null;
+              if (Array.isArray(op.value) && op.value.length >= 2) {
+                pts = op.value.filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                  .map(pt => [core.clamp(Number(pt[0]), 0, 1), core.clamp(Number(pt[1]), 0, 600)]);
+              } else {
+                const semis = typeof op.value === 'number' && Number.isFinite(op.value) ? core.clamp(op.value, 0.25, 3) : 2;
+                pts = [[0, 0], [0.45, Math.round(semis * 100)], [1, Math.round(semis * 100)]];
+              }
+              if (!pts || pts.length < 2) techErr = 'Technique "bend" requires valid [x, cents] curve points.';
+              else c.fx[ts].bend = pts;
+            }
+          }
+        } else if (tech === 'grace') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "grace" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts].grace;
+            } else {
+              const v = op.value;
+              const rawFret = typeof v === 'number' ? v : (v && typeof v === 'object' ? v.fret : Math.max(0, c.f[ts] - 2));
+              if (!Number.isInteger(rawFret) || rawFret < 0 || rawFret > 36) {
+                techErr = `Technique "grace" requires integer fret 0..36, got ${rawFret}.`;
+              } else {
+                const kind = (v && typeof v === 'object' && ['hp', 'slide', 'pluck'].includes(v.kind)) ? v.kind : 'hp';
+                const durTicks = (v && typeof v === 'object' && Number.isFinite(Number(v.durTicks)))
+                  ? core.clamp(Math.round(Number(v.durTicks)), 30, 480)
+                  : 120;
+                c.fx[ts].grace = { fret: rawFret, kind, durTicks };
+              }
+            }
+          }
+        } else if (tech === 'lht') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "lht" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              if (c.fx[ts].link === 'tap') { delete c.fx[ts].link; delete c.fx[ts].legato; }
+            } else {
+              c.fx[ts].link = 'tap';
+              c.fx[ts].legato = true;
+              delete c.fx[ts].dead;
+            }
+          }
+        } else if (tech === 'rht') {
+          const c = b.cols[tick];
+          if (!enabled) {
+            if (c) delete c.rightTap;
+          } else if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "rht" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.rightTap = true;
+          }
+        } else if (tech === 'wideVib' || tech === 'neckVib') {
+          const c = b.cols[tick];
+          const ts = pickTargetString(c);
+          if (ts == null || c?.f?.[ts] == null) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.fx ??= {}; c.fx[ts] ??= {};
+            if (!enabled) {
+              delete c.fx[ts][tech];
+              if (tech === 'neckVib') delete c.neckVib;
+            } else if (tech === 'wideVib') {
+              c.fx[ts].wideVib = true;
+              c.fx[ts].vib = true;
+            } else {
+              c.neckVib = true;
+              c.fx[ts].neckVib = true;
+            }
+          }
+        } else if (tech === 'staccato' || tech === 'accent' || tech === 'heavyAccent' || tech === 'ghost') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null ? [s] : c.f.map((v, j) => (v != null ? j : -1)).filter(j => j >= 0);
+            if (s != null && c.f[s] == null) {
+              techErr = `No note on string ${s} at bar ${op.bar} tick ${tick}.`;
+            } else {
+              c.fx ??= {};
+              for (const j of targets) {
+                c.fx[j] ??= {};
+                if (tech === 'staccato') {
+                  if (enabled) c.fx[j].short = true; else delete c.fx[j].short;
+                } else if (!enabled) {
+                  delete c.fx[j].accent;
+                } else if (tech === 'heavyAccent') {
+                  c.fx[j].accent = 24;
+                } else if (tech === 'accent') {
+                  c.fx[j].accent = 14;
+                } else {
+                  c.fx[j].accent = -14;
+                }
+              }
+            }
+          }
+        } else if (tech === 'catchBrush' || tech === 'clearTop') {
+          const c = b.cols[tick];
+          if (!enabled) {
+            if (c) delete c[tech];
+          } else if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c[tech] = true;
+          }
+        } else if (tech === 'arpeggioDown' || tech === 'arpeggioUp') {
+          const c = b.cols[tick];
+          const dir = tech === 'arpeggioUp' ? 'up' : 'down';
+          if (!enabled) {
+            if (c && c.arpeggio === dir) delete c.arpeggio;
+          } else if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            c.arpeggio = dir;
+            delete c.roll;
           }
         } else if (tech === 'ta') {
           if (!enabled) {

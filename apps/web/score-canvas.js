@@ -1747,8 +1747,13 @@
           if (c.roll) tags.push({ t: isFS ? 'Ras.' : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
           else if (c.am) {
-            if (isFS) tags.push({ t: hasPMHit ? '+ N.A.' : 'N.A.', col: pal.ink, serif: false });
-            else tags.push({ t: c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM', col: pal.accent });
+            const amMods = [];
+            if (c.glance) amMods.push(_isEn() ? 'Gl' : '轻');
+            if (c.nearBridge) amMods.push(_isEn() ? 'Br' : '桥');
+            if (c.muteHigh) amMods.push(_isEn() ? 'MH' : '闷高');
+            const modSuf = amMods.length ? ('·' + amMods.join('/')) : '';
+            if (isFS) tags.push({ t: (hasPMHit ? '+ N.A.' : 'N.A.') + modSuf, col: pal.ink, serif: false });
+            else tags.push({ t: (c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM') + modSuf, col: pal.accent });
           }
           else if (c.rightTap) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
           else if (_boardStroke(c)) {
@@ -1759,6 +1764,15 @@
           else if (hasStandaloneLH || Object.values(c.fx || {}).some(f => f.link === 'tap')) tags.push({ t: 'L.H.', col: isFS ? pal.ink : pal.teal });
           else if ((c.mode === 'down' || c.mode === 'up') && c.f.filter(v => v != null).length < 2) {
             tags.push({ t: c.mode === 'down' ? '↓' : '↑', col: pal.muted });
+          }
+          if (c.catchBrush) tags.push({ t: _isEn() ? 'Catch' : '扫收', col: isFS ? pal.ink : pal.muted, size: 8.5 });
+          if (c.clearTop) tags.push({ t: _isEn() ? 'BassRing' : '留低', col: isFS ? pal.ink : pal.muted, size: 8.5 });
+          const colFxVals = Object.values(c.fx || {});
+          const maxAcc = colFxVals.reduce((m, f) => Math.max(m, f?.accent || 0), 0);
+          if (maxAcc >= 20) tags.push({ t: '^', col: isFS ? pal.ink : pal.accent, size: 11 });
+          else if (maxAcc >= 10) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
+          if (!c.glance && !c.clearTop && colFxVals.some(f => f?.short)) {
+            tags.push({ t: '•', col: isFS ? pal.ink : pal.accent, size: 11 });
           }
         }
         if (track.withBody && e.hits && e.hits.length) {
@@ -2059,7 +2073,7 @@
               drawDiamondFret(parent, diaX, y, String(dispTapFret), pal, pal.accent);
               if (!harmonicBadge) harmonicBadge = `T.H. +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
             } else {
-              // Regular / dead / standard natural harmonic fret text
+              // Regular / dead / ghost / standard natural harmonic fret text
               let fretLabel;
               if (fx.dead) {
                 fretLabel = '×';
@@ -2067,6 +2081,9 @@
                 fretLabel = String(useAbs ? fx.touch + strCapo : fx.touch);
               } else {
                 fretLabel = String(dispF);
+              }
+              if (!isHarm && fx.accent < -5) {
+                fretLabel = `(${fretLabel})`;
               }
 
               // Japanese Fingerstyle circled half & whole notes in TAB (⓪, ②) — crisp unbroken ring!
@@ -2112,15 +2129,48 @@
               svgPath(parent, `M ${cx - 14} ${y + dir * 4.5} L ${cx - 7} ${y - dir * 3.5}`, isFS ? pal.ink : pal.blue, 1.35);
             }
 
-            // Vibrato wave above note
-            if (fx.vib && !hasNeckVib) {
-              drawVibratoWave(parent, cx - 8, cx + 8, y - 8, isFS ? pal.ink : pal.accent);
+            // Grace note (small slashed fret to the left of main fret)
+            if (fx.grace && Number.isInteger(fx.grace.fret)) {
+              const gDisp = useAbs && fx.grace.fret > 0 ? fx.grace.fret + strCapo : fx.grace.fret;
+              const gx = cx - (String(dispF).length > 1 ? 14.5 : 12.5);
+              svgText(parent, gx, y + 2.8, String(gDisp), isFS ? pal.ink : pal.blue, 8.2, 'middle', 700, { class: 'scFretText' });
+              svgPath(parent, `M ${gx - 3.5} ${y + 3.8} L ${gx + 3.5} ${y - 4.2}`, isFS ? pal.ink : pal.blue, 0.9);
+              if (fx.grace.kind === 'slide') {
+                svgPath(parent, `M ${gx + 3.5} ${y + 1.5} L ${cx - 5.5} ${y - 1.5}`, isFS ? pal.ink : pal.blue, 1.0);
+              } else {
+                svgPath(parent, `M ${gx + 1} ${y - 5.2} Q ${(gx + cx) / 2} ${y - 8.5} ${cx - 3.5} ${y - 4.5}`, isFS ? pal.ink : pal.teal, 0.95);
+              }
             }
 
-            // Bend cue
-            if (fx.bend) {
-              svgPath(parent, `M ${cx + 7} ${y + 1} Q ${cx + 12} ${y} ${cx + 12} ${y - 8}`, isFS ? pal.ink : pal.accent, 1.3);
-              svgPath(parent, `M ${cx + 9.5} ${y - 5.5} L ${cx + 12} ${y - 9} L ${cx + 14.5} ${y - 5.5}`, isFS ? pal.ink : pal.accent, 1.2);
+            // Vibrato wave above note (standard or wide)
+            if ((fx.vib || fx.wideVib) && !hasNeckVib) {
+              if (fx.wideVib) {
+                drawVibratoWave(parent, cx - 9, cx + 9, y - 9.2, isFS ? pal.ink : pal.accent);
+                drawVibratoWave(parent, cx - 9, cx + 9, y - 6.8, isFS ? pal.ink : pal.accent);
+              } else {
+                drawVibratoWave(parent, cx - 8, cx + 8, y - 8, isFS ? pal.ink : pal.accent);
+              }
+            }
+
+            // Bend cue with pitch-amount label
+            if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
+              const bCol = isFS ? pal.ink : pal.accent;
+              const v0 = Number(fx.bend[0]?.[1]) || 0;
+              const vEnd = Number(fx.bend[fx.bend.length - 1]?.[1]) || 0;
+              const vPeak = Math.max(...fx.bend.map(pt => Number(pt?.[1]) || 0));
+              const isPre = (Number(fx.bend[0]?.[0]) || 0) === 0 && v0 > 0;
+              const isRel = vPeak > vEnd + 15;
+              svgPath(parent, `M ${cx + 7} ${y + 1} Q ${cx + 12} ${y} ${cx + 12} ${y - 8}`, bCol, 1.3);
+              svgPath(parent, `M ${cx + 9.5} ${y - 5.5} L ${cx + 12} ${y - 9} L ${cx + 14.5} ${y - 5.5}`, bCol, 1.2);
+              if (isRel) {
+                svgPath(parent, `M ${cx + 13} ${y - 8} Q ${cx + 16.5} ${y - 7} ${cx + 16.5} ${y + 1}`, bCol, 1.1);
+                svgPath(parent, `M ${cx + 14.5} ${y - 1.5} L ${cx + 16.5} ${y + 1.5} L ${cx + 18.5} ${y - 1.5}`, bCol, 1.05);
+              }
+              const steps = Math.round(vPeak / 50) / 4;
+              const amtLbl = isPre ? 'pre' : steps === 0.25 ? '¼' : steps === 0.5 ? '½' : steps === 1 ? 'full' : steps === 1.5 ? '1½' : steps >= 2 ? String(steps) : '';
+              if (amtLbl) {
+                svgText(parent, cx + 13, y - 10.5, amtLbl, bCol, 7.6, 'middle', 700, { class: 'scArcLabel' });
+              }
             }
 
             // Cross-bar incoming H/P or legato slide slur (only needed across a real system line-break; same-system cross-bar slurs are drawn unbroken from the previous bar!)
@@ -2236,9 +2286,34 @@
           }
         }
 
-        // Strum arrows: vertical GP8 arrow in standard mode (FS compact arrows rendered via system plan)
-        if (!isBoard && (c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
-          if (isFS) {
+        // Strum / Arpeggio arrows: vertical wavy line for Arpeggio (both modes!), straight arrow for Brush
+        const arpDir = (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
+        if (!isBoard && (arpDir || c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
+          if (arpDir) {
+            const topY = tabTop + playedStrings[0] * tabGap - 3;
+            const botY = tabTop + playedStrings[playedStrings.length - 1] * tabGap + 3;
+            const has2DigHere = playedStrings.some(ps => c.f[ps] >= 10);
+            const prevIt = j > 0 ? items[j - 1] : null;
+            const prev2Dig = !!(prevIt?.c?.f?.some(v => v != null && v >= 10));
+            const minLeft = prevIt ? (prevIt.cx + (prev2Dig ? 10.5 : 7.5)) : (barLeft + 5.5);
+            const ax = Math.min(cx - 7.5, Math.max(minLeft, cx - (has2DigHere ? 12.6 : 10.6)));
+            const col = isFS ? pal.ink : pal.accent;
+            let d = `M ${ax} ${topY}`;
+            const segs = Math.max(3, Math.round((botY - topY) / 5.5));
+            const dy = (botY - topY) / segs;
+            for (let wi = 0; wi < segs; wi++) {
+              const y1 = topY + wi * dy + dy * 0.5;
+              const y2 = topY + (wi + 1) * dy;
+              const dx = wi % 2 === 0 ? -2.2 : 2.2;
+              d += ` Q ${ax + dx} ${y1} ${ax} ${y2}`;
+            }
+            svgPath(parent, d, col, 1.15);
+            if (arpDir === 'down') {
+              svgPath(parent, `M ${ax - 3} ${botY - 3.5} L ${ax} ${botY + 1.5} L ${ax + 3} ${botY - 3.5}`, col, 1.2);
+            } else {
+              svgPath(parent, `M ${ax - 3} ${topY + 3.5} L ${ax} ${topY - 1.5} L ${ax + 3} ${topY + 3.5}`, col, 1.2);
+            }
+          } else if (isFS) {
             if (!hasSysPlan && !c.roll) {
               const ay = isDual ? tabTop - 38 : tabTop - 19;
               drawMiniStrumArrow(parent, cx, ay, c.mode, pal.ink);
@@ -2279,8 +2354,13 @@
           if (c.roll) tags.push({ t: isFS ? 'Ras.' : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
           else if (c.am) {
-            if (isFS) tags.push({ t: hasPMHit ? '+ N.A.' : 'N.A.', col: pal.ink, serif: false });
-            else tags.push({ t: c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM', col: pal.accent });
+            const amMods = [];
+            if (c.glance) amMods.push(_isEn() ? 'Gl' : '轻');
+            if (c.nearBridge) amMods.push(_isEn() ? 'Br' : '桥');
+            if (c.muteHigh) amMods.push(_isEn() ? 'MH' : '闷高');
+            const modSuf = amMods.length ? ('·' + amMods.join('/')) : '';
+            if (isFS) tags.push({ t: (hasPMHit ? '+ N.A.' : 'N.A.') + modSuf, col: pal.ink, serif: false });
+            else tags.push({ t: (c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM') + modSuf, col: pal.accent });
           }
           else if (c.rightTap) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
           else if (_boardStroke(c)) {
@@ -2291,6 +2371,15 @@
           else if (hasStandaloneLH || Object.values(c.fx || {}).some(f => f.link === 'tap')) tags.push({ t: 'L.H.', col: isFS ? pal.ink : pal.teal });
           else if ((c.mode === 'down' || c.mode === 'up') && c.f.filter(v => v != null).length < 2) {
             tags.push({ t: c.mode === 'down' ? '↓' : '↑', col: pal.muted });
+          }
+          if (c.catchBrush) tags.push({ t: _isEn() ? 'Catch' : '扫收', col: isFS ? pal.ink : pal.muted, size: 8.5 });
+          if (c.clearTop) tags.push({ t: _isEn() ? 'BassRing' : '留低', col: isFS ? pal.ink : pal.muted, size: 8.5 });
+          const colFxVals = Object.values(c.fx || {});
+          const maxAcc = colFxVals.reduce((m, f) => Math.max(m, f?.accent || 0), 0);
+          if (maxAcc >= 20) tags.push({ t: '^', col: isFS ? pal.ink : pal.accent, size: 11 });
+          else if (maxAcc >= 10) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
+          if (!c.glance && !c.clearTop && colFxVals.some(f => f?.short)) {
+            tags.push({ t: '•', col: isFS ? pal.ink : pal.accent, size: 11 });
           }
         }
         if (track.withBody && e.hits && e.hits.length) {

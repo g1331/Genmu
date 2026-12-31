@@ -102,6 +102,14 @@ function validate(p){
    if(c.returnStyle!=null)check(['light','normal'].includes(c.returnStyle))
    if(c.roll!=null)check(c.roll===2||c.roll===3)
    if(c.catchBrush!=null)check(typeof c.catchBrush==='boolean')
+   if(c.clearTop!=null)check(typeof c.clearTop==='boolean')
+   if(c.rightTap!=null)check(typeof c.rightTap==='boolean')
+   if(c.neckVib!=null)check(typeof c.neckVib==='boolean')
+   if(c.graceSlide!=null)check(typeof c.graceSlide==='boolean')
+   if(c.glance!=null)check(typeof c.glance==='boolean')
+   if(c.nearBridge!=null)check(typeof c.nearBridge==='boolean')
+   if(c.muteHigh!=null)check(typeof c.muteHigh==='boolean')
+   if(c.arpeggio!=null)check(c.arpeggio==='down'||c.arpeggio==='up')
    if(c.brushTicks!=null)check(num(c.brushTicks,0,4800))
    check(Number.isInteger(+x)&&num(+x,0,b.len-1)&&['pick','down','up','mute'].includes(c.mode)&&num(c.v,1,127)&&Array.isArray(c.f)&&c.f.length===6&&c.f.every(f=>f===null||Number.isInteger(f)&&num(f,0,36)))
    check(c.spread==null||num(c.spread,0,.5))
@@ -121,6 +129,15 @@ function validate(p){
      if(fx.buzzMode!=null)check(['auto','off','light','grit'].includes(fx.buzzMode))
      if(fx.nail!=null)check(num(fx.nail,0,100))
      if(fx.force!=null)check(num(fx.force,1,127))
+     if(fx.short!=null)check(typeof fx.short==='boolean')
+     if(fx.wideVib!=null)check(typeof fx.wideVib==='boolean')
+     if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')
+     if(fx.grace!=null){
+      check(typeof fx.grace==='object'&&!Array.isArray(fx.grace))
+      check(Number.isInteger(fx.grace.fret)&&num(fx.grace.fret,0,36))
+      check(fx.grace.kind==null||['hp','slide','pluck'].includes(fx.grace.kind))
+      check(fx.grace.durTicks==null||num(fx.grace.durTicks,30,480))
+     }
      if(fx.bend)check(Array.isArray(fx.bend)&&fx.bend.length<=200&&fx.bend.every(([t,v])=>num(t,0,1)&&num(v,-4800,4800)))
     }
    }

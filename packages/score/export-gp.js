@@ -1086,9 +1086,42 @@
             if (textStr) bt.text = textStr;
 
             if (activeStrings.length) {
+              // Emit a native GP7 BeforeBeat grace beat when any note in this beat carries fx.grace
+              const graceStrings = activeStrings.filter(s => {
+                const gr = c.fx?.[s]?.grace;
+                return gr && Number.isInteger(gr.fret) && !c.fx?.[s]?.dead;
+              });
+              if (graceStrings.length && m.GraceType) {
+                const gbt = new m.Beat();
+                const minTicks = Math.min(...graceStrings.map(s => Number(c.fx[s].grace.durTicks) || 120));
+                gbt.duration = minTicks <= 90 ? m.Duration.ThirtySecond : minTicks <= 150 ? m.Duration.Sixteenth : m.Duration.Eighth;
+                gbt.graceType = m.GraceType.BeforeBeat;
+                gbt.isEmpty = false;
+                gbt.dynamics = velToDynamic(Math.round((c.v || 76) * 0.85), m.DynamicValue);
+                for (const s of graceStrings) {
+                  const gr = c.fx[s].grace;
+                  const capoDelta = curCapos[s] - headerCapos[s];
+                  const gn = new m.Note();
+                  gn.string = 6 - s;
+                  gn.fret = uClamp(Math.round(gr.fret + capoDelta), 0, 36);
+                  if (gr.kind === 'slide') gn.slideOutType = m.SlideOutType.Legato;
+                  else if (gr.kind === 'hp' || !gr.kind) gn.isHammerPullOrigin = true;
+                  gbt.addNote(gn);
+                }
+                voice.addBeat(gbt);
+              }
+
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
-              if (activeStrings.length > 1 && (c.mode === 'down' || c.mode === 'up')) {
-                if (c.brushTicks > 0) {
+              const arpDir = (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
+              if (activeStrings.length > 1 && (arpDir || c.mode === 'down' || c.mode === 'up')) {
+                if (arpDir) {
+                  bt.brushType = arpDir === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
+                  if (c.brushTicks > 0) {
+                    bt.brushDuration = Math.round(c.brushTicks);
+                  } else if (c.spread > 0 && Math.abs(c.spread - 0.098) > 0.015) {
+                    bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
+                  }
+                } else if (c.brushTicks > 0) {
                   bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
                   bt.brushDuration = Math.round(c.brushTicks);
                 } else if (c.spread > 0) {
@@ -1131,6 +1164,7 @@
                 if (fx.wideVib) note.vibrato = m.VibratoType.Wide;
                 else if (fx.vib || fx.neckVib || colHasNeckVib) note.vibrato = m.VibratoType.Slight;
                 if (fx.accent < -5) note.isGhost = true;
+                else if (fx.accent >= 20) note.accentuated = m.AccentuationType.Heavy;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 

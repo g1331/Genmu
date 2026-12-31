@@ -1136,7 +1136,10 @@ const PALETTE_GROUPS = [
    { id: 'slideShift',  sym: 'S·',  lbl: '滑拨', tip: '滑拨 · 落点重拨 (Shift+S)', enTip: 'Shift Slide · re-pick target (Shift+S)' },
    { id: 'slideIn',     sym: '↗',   lbl: '滑入', tip: '起音滑入', enTip: 'Slide In (Shift+Click toggles below/above)' },
    { id: 'slideOut',    sym: '↘',   lbl: '滑出', tip: '滑出收音', enTip: 'Slide Out (Shift+Click toggles down/up)' },
-   { id: 'vibrato',     sym: '∿',   lbl: '揉弦', tip: '左手揉弦 (V)', enTip: 'Left-Hand Vibrato (V)' },
+   { id: 'vibrato',     sym: '∿',   lbl: '揉弦', tip: '左手揉弦 (V) · Shift+点击/Shift+V 切换宽揉/琴颈揉', enTip: 'Vibrato (V) · Shift+Click/Shift+V cycles wide/neck' },
+   { id: 'bend',        sym: '⌒↑',  lbl: '推弦', tip: '交互式推弦编辑弹窗 (Shift+B) · 右键移除', enTip: 'Bend Curve Editor (Shift+B) · Right-click to remove' },
+   { id: 'grace',       sym: '♪̸',   lbl: '倚音', tip: '倚音编辑弹窗 (Shift+G) · 右键移除', enTip: 'Grace Note Editor (Shift+G) · Right-click to remove' },
+   { id: 'lht',         sym: 'L.H.',lbl: '左点', tip: '左手实音点弦 (L.H.)', enTip: 'Left-Hand Tapping (L.H.)' },
    { id: 'dead',        sym: '×',   lbl: '制音', tip: '单弦制音 × (X)', enTip: 'Dead Note × (X)' },
    { id: 'palmMute',    sym: 'P.M.',lbl: '闷音', tip: '掌侧有音高闷音 (P)', enTip: 'Palm Mute (P)' },
    { id: 'buzz',        sym: 'B',   lbl: '打品', tip: '单音打品（点击开关，Shift+点击切换档位）', enTip: 'Per-Note Fret Buzz (Click toggle, Shift+Click cycle)' },
@@ -1155,13 +1158,28 @@ const PALETTE_GROUPS = [
   id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 2, items: [
    { id: 'down',      sym: '↓',   lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
    { id: 'up',        sym: '↑',   lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
+   { id: 'arpeggio',  sym: '〰',  lbl: '琶音', tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
    { id: 'am',        sym: 'AM',  lbl: '同击', tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
    { id: 'amDown',    sym: 'AM↓', lbl: '扫击', tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
+   { id: 'amUp',      sym: 'AM↑', lbl: '上击', tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
+   { id: 'amMod',     sym: 'AM⚙', lbl: '修饰', tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
+   { id: 'rht',       sym: 'RHT', lbl: '右点', tip: '右手实音点弦 (R.H.T.)', enTip: 'Right-Hand Tapping (R.H.T.)' },
    { id: 'ta',        sym: 'TA',  lbl: '拇指', tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
    { id: 'boardSlap', sym: '☒',   lbl: '板拍', tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
    { id: 'pm',        sym: 'PM',  lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
    { id: 'hitDialog', sym: '5×5', lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
    { id: 'lightMute', sym: '轻×', lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
+  ],
+ },
+ {
+  id: 'articulation', title: '表情与奏法', enTitle: 'Articulation', cols: 2, items: [
+   { id: 'staccato',   sym: '•',   lbl: '跳音', tip: '跳音短促收音 Staccato', enTip: 'Staccato (Short Release)' },
+   { id: 'accent',     sym: '>',   lbl: '重音', tip: '重音 >（Shift+点击切换强重音 ^）', enTip: 'Accent > (Shift+Click toggles Heavy ^)' },
+   { id: 'ghost',      sym: '()',  lbl: '幽灵', tip: '幽灵音 Ghost Note', enTip: 'Ghost Note (Parenthesized)' },
+   { id: 'wideVib',    sym: '≈',   lbl: '宽揉', tip: '宽幅揉弦 Wide Vibrato', enTip: 'Wide Vibrato ≈' },
+   { id: 'neckVib',    sym: '⤿',   lbl: '琴颈', tip: '琴颈揉弦（空弦与泛音可用）', enTip: 'Neck Vibrato (works on open strings & harmonics)' },
+   { id: 'catchBrush', sym: '扫收', lbl: '轻收', tip: '轻扫收弦 Catch Brush', enTip: 'Catch Brush' },
+   { id: 'clearTop',   sym: '留低', lbl: '短扫', tip: '短扫留低音 Clear Top', enTip: 'Clear Top (Bass Ring)' },
   ],
  },
  {
@@ -1183,7 +1201,7 @@ let autoShift = true;
 try{ autoShift = localStorage.getItem(AUTO_SHIFT_KEY) !== 'off'; }catch{}
 
 const PAL_FOLDED_KEY = 'genmu_pal_folded_v1';
-const DEFAULT_FOLDED_GROUPS = ['bar'];
+const DEFAULT_FOLDED_GROUPS = ['bar', 'articulation'];
 const PALETTE_GROUP_IDS = new Set(PALETTE_GROUPS.map(g => g.id));
 let _foldedGroups = null;
 
@@ -1461,7 +1479,10 @@ function syncPalette(rawHost){
   slideShift: lKind === 'shift' || prevKind === 'shift',
   slideIn: !!fx.entry,
   slideOut: !!fx.exit,
-  vibrato: !!(fx.vib || fx.neckVib),
+  vibrato: !!(fx.vib || fx.wideVib || fx.neckVib || c?.neckVib),
+  bend: !!(Array.isArray(fx.bend) && fx.bend.length >= 2),
+  grace: !!(fx.grace && Number.isInteger(fx.grace.fret)),
+  lht: fx.link === 'tap',
   dead: !!fx.dead,
   palmMute: !!(c && f != null && !fx.dead && (fx.mute || c.mode === 'mute')),
   buzz: !!(fx.buzzMode && fx.buzzMode !== 'off'),
@@ -1469,25 +1490,41 @@ function syncPalette(rawHost){
   ah: !!(f != null && !fx.tapH && (fx.harmonicType === 2 || colIsOctaveHarmonic(fx, open, f))),
   th: hasColTapH,
   ras: !!c?.roll,
-  down: !!(c && !c.am && c.mode === 'down'),
-  up: !!(c && !c.am && c.mode === 'up'),
+  down: !!(c && !c.am && !c.arpeggio && c.mode === 'down'),
+  up: !!(c && !c.am && !c.arpeggio && c.mode === 'up'),
+  arpeggio: !!(c && (c.arpeggio === 'down' || c.arpeggio === 'up')),
   am: !!(c?.am && c.mode === 'pick'),
   amDown: !!(c?.am && c.mode === 'down'),
+  amUp: !!(c?.am && c.mode === 'up'),
+  amMod: !!(c?.am && (c.glance || c.nearBridge || c.muteHigh)),
+  rht: !!c?.rightTap,
   ta: !!c?.thumb,
   boardSlap: colIsBoardStroke(c),
   pm: hasPmHit,
   hitDialog: hasBodyHit,
   lightMute: !!(c && c.returnStyle === 'light' && colIsDeadStroke(c)),
+  staccato: !!fx.short,
+  accent: !!(fx.accent > 5),
+  ghost: !!(fx.accent < -5),
+  wideVib: !!fx.wideVib,
+  neckVib: !!(c?.neckVib || fx.neckVib),
+  catchBrush: !!c?.catchBrush,
+  clearTop: !!c?.clearTop,
   'bar:capo': b.capo != null,
  };
 
  const toggleClearable = new Set([
   'dot', 'triplet', 'rest', 'letRing',
-  'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz',
-  'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'pm', 'lightMute',
+  'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'lht', 'dead', 'palmMute', 'buzz',
+  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'rht', 'ta', 'boardSlap', 'pm', 'lightMute',
+  'staccato', 'accent', 'ghost', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
  ]);
- const hasAnyFx = ['letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'amDown', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute'].some(k => activeMap[k]);
- const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah']);
+ const hasAnyFx = [
+  'letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz',
+  'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'amMod', 'rht', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute',
+  'staccato', 'accent', 'ghost', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+ ].some(k => activeMap[k]);
+ const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'wideVib']);
  const en = isEn();
  const foldedSet = getFoldedGroupSet();
  _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
@@ -1855,8 +1892,9 @@ function clearNoteAndBeatFx(host){
   const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
   const fxKeys = [
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
-   'vib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
+   'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
    'beforeAH', 'tapH', 'wasNatural', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
+   'short', 'accent', 'grace',
   ];
   for(const j of targets){
    const n = getNoteAt(p, cur.i, x, j);
@@ -1878,6 +1916,15 @@ function clearNoteAndBeatFx(host){
   }
   if(c.mode && c.mode !== 'pick'){ c.mode = 'pick'; changed = true; }
   if(c.am){ c.am = false; changed = true; }
+  if(c.glance){ delete c.glance; changed = true; }
+  if(c.nearBridge){ delete c.nearBridge; changed = true; }
+  if(c.muteHigh){ delete c.muteHigh; changed = true; }
+  if(c.arpeggio){ delete c.arpeggio; changed = true; }
+  if(c.rightTap){ delete c.rightTap; changed = true; }
+  if(c.neckVib){ delete c.neckVib; changed = true; }
+  if(c.catchBrush){ delete c.catchBrush; changed = true; }
+  if(c.clearTop){ delete c.clearTop; changed = true; }
+  if(c.graceSlide){ delete c.graceSlide; changed = true; }
   if(c.slap){ c.slap = false; changed = true; }
   if(c.boardSlap){ delete c.boardSlap; changed = true; }
   if(c.returnStyle){ delete c.returnStyle; changed = true; }
@@ -2037,20 +2084,277 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
- // Vibrato (V)
+ // Vibrato (V): 1-click toggles standard; Shift+Click / Shift+V cycles vib -> wideVib -> neckVib -> off
  if(id === 'vibrato'){
   const c = b.cols?.[x], f = c?.f?.[s];
-  if(!(f > 0)) return forceOff ? true : host.notify('揉弦需要选中 1 品以上的按弦音符');
-  const wasOn = !!(c.fx?.[s]?.vib || c.fx?.[s]?.neckVib);
+  if(f == null) return forceOff ? true : host.notify(isEn() ? 'Select a note first' : '请先选中一个音符再设置揉弦');
+  const fx = c.fx?.[s] || {};
+  const curKind = (c.neckVib || fx.neckVib) ? 'neck' : fx.wideVib ? 'wide' : fx.vib ? 'std' : 'off';
+  if(forceOff){
+   if(curKind === 'off') return true;
+   host.change(() => {
+    if(c.fx?.[s]){ delete c.fx[s].vib; delete c.fx[s].wideVib; delete c.fx[s].neckVib; }
+    delete c.neckVib;
+   }, false);
+   host.notify(isEn() ? 'Vibrato removed' : '已取消揉弦');
+   return true;
+  }
+  let nextKind;
+  if(shiftKey){
+   nextKind = curKind === 'off' ? (f > 0 ? 'std' : 'neck')
+    : curKind === 'std' ? 'wide'
+    : curKind === 'wide' ? 'neck'
+    : 'off';
+  }else{
+   if(curKind !== 'off') nextKind = 'off';
+   else if(f === 0) nextKind = 'neck';
+   else nextKind = 'std';
+  }
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   delete c.fx[s].vib; delete c.fx[s].wideVib; delete c.fx[s].neckVib;
+   if(nextKind !== 'neck') delete c.neckVib;
+   if(nextKind === 'std'){ c.fx[s].vib = true; }
+   else if(nextKind === 'wide'){ c.fx[s].vib = true; c.fx[s].wideVib = true; }
+   else if(nextKind === 'neck'){ c.neckVib = true; c.fx[s].neckVib = true; }
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  host.notify(
+   nextKind === 'std' ? (en ? 'Vibrato ∿ enabled' : '已添加揉弦 ∿')
+   : nextKind === 'wide' ? (en ? 'Wide Vibrato ≈ enabled' : '已切换为宽幅揉弦 ≈')
+   : nextKind === 'neck' ? (en ? 'Neck Vibrato ⤿ enabled' : '已切换为琴颈揉弦 ⤿')
+   : (en ? 'Vibrato removed' : '已取消揉弦')
+  );
+  return true;
+ }
+
+ // Bend editor modal (Shift+B)
+ if(id === 'bend'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(forceOff){
+   if(!c?.fx?.[s]?.bend) return true;
+   host.change(() => { delete c.fx[s].bend; }, false);
+   host.notify(isEn() ? 'Bend removed' : '已移除推弦');
+   return true;
+  }
+  if(f == null) return host.notify(isEn() ? 'Select a note first to edit bend' : '请先选中一个音符再编辑推弦');
+  openBendDialog(host);
+  return true;
+ }
+
+ // Grace note editor modal (Shift+G)
+ if(id === 'grace'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(forceOff){
+   if(!c?.fx?.[s]?.grace) return true;
+   host.change(() => { delete c.fx[s].grace; }, false);
+   host.notify(isEn() ? 'Grace note removed' : '已移除倚音');
+   return true;
+  }
+  if(f == null) return host.notify(isEn() ? 'Select a note first to edit grace note' : '请先选中一个音符再设置倚音');
+  openGraceDialog(host);
+  return true;
+ }
+
+ // Left-hand tapping (L.H.)
+ if(id === 'lht'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null) return forceOff ? true : host.notify(isEn() ? 'Select a note first for L.H. tap' : '请先选中一个音符再设置左手点弦');
+  const wasOn = c.fx?.[s]?.link === 'tap';
   if(forceOff && !wasOn) return true;
   const on = !forceOff && !wasOn;
   host.change(() => {
    c.fx ??= {}; c.fx[s] ??= {};
-   if(on){ c.fx[s].vib = true; }
-   else{ delete c.fx[s].vib; delete c.fx[s].neckVib; }
+   if(on){
+    c.fx[s].link = 'tap'; c.fx[s].legato = true;
+    delete c.fx[s].dead;
+   }else{
+    if(c.fx[s].link === 'tap'){ delete c.fx[s].link; delete c.fx[s].legato; }
+   }
   }, false);
   host.audition(c, false);
-  host.notify(on ? '已添加揉弦 ∿' : '已取消揉弦');
+  host.notify(on ? (isEn() ? 'Left-Hand Tap (L.H.) enabled' : '已开启左手点弦 L.H.') : (isEn() ? 'Left-Hand Tap removed' : '已取消左手点弦'));
+  return true;
+ }
+
+ // Right-hand tapping (R.H.T.)
+ if(id === 'rht'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write a note first for R.H.T.' : '请先在当前列写入音符再设置右手点弦');
+  const wasOn = !!c.rightTap;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   if(on) c.rightTap = true;
+   else delete c.rightTap;
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Right-Hand Tap (R.H.T.) enabled' : '已开启右手点弦 R.H.T.') : (isEn() ? 'Right-Hand Tap removed' : '已取消右手点弦'));
+  return true;
+ }
+
+ // Wide Vibrato (≈) & Neck Vibrato (⤿)
+ if(id === 'wideVib'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(!(f > 0)) return forceOff ? true : host.notify(isEn() ? 'Wide vibrato requires a fretted note (> 0)' : '宽幅揉弦需要选中 1 品以上的按弦音符');
+  const wasOn = !!c.fx?.[s]?.wideVib;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(on){ c.fx[s].wideVib = true; c.fx[s].vib = true; delete c.fx[s].neckVib; delete c.neckVib; }
+   else{ delete c.fx[s].wideVib; delete c.fx[s].vib; }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Wide Vibrato ≈ enabled' : '已开启宽幅揉弦 ≈') : (isEn() ? 'Wide Vibrato removed' : '已取消宽幅揉弦'));
+  return true;
+ }
+ if(id === 'neckVib'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write a note first for neck vibrato' : '请先在当前列写入音符再设置琴颈揉弦');
+  const wasOn = !!(c.neckVib || c.fx?.[s]?.neckVib);
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   if(on){
+    c.neckVib = true;
+    c.fx ??= {};
+    if(c.f[s] != null){ c.fx[s] ??= {}; c.fx[s].neckVib = true; }
+   }else{
+    delete c.neckVib;
+    for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Neck Vibrato ⤿ enabled' : '已开启琴颈揉弦 ⤿') : (isEn() ? 'Neck Vibrato removed' : '已取消琴颈揉弦'));
+  return true;
+ }
+
+ // Staccato (•), Accent (> / ^), Ghost Note (())
+ if(id === 'staccato'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Select a note first' : '请先选中一个音符');
+  const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
+  const wasOn = targets.every(j => !!c.fx?.[j]?.short);
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {};
+   for(const j of targets){
+    c.fx[j] ??= {};
+    if(on) c.fx[j].short = true;
+    else delete c.fx[j].short;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Staccato • enabled' : '已开启跳音 •') : (isEn() ? 'Staccato removed' : '已取消跳音'));
+  return true;
+ }
+ if(id === 'accent'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Select a note first' : '请先选中一个音符');
+  const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
+  const curAcc = c.fx?.[targets[0]]?.accent || 0;
+  let nextAcc;
+  if(forceOff){
+   if(curAcc <= 5) return true;
+   nextAcc = 0;
+  }else if(shiftKey){
+   nextAcc = curAcc < 10 ? 14 : curAcc < 20 ? 24 : 0;
+  }else{
+   nextAcc = curAcc > 5 ? 0 : 14;
+  }
+  host.change(() => {
+   c.fx ??= {};
+   for(const j of targets){
+    c.fx[j] ??= {};
+    if(nextAcc) c.fx[j].accent = nextAcc;
+    else delete c.fx[j].accent;
+   }
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  host.notify(nextAcc >= 20 ? (en ? 'Heavy Accent ^ enabled' : '已设为强重音 ^') : nextAcc > 5 ? (en ? 'Accent > enabled' : '已设为重音 >') : (en ? 'Accent removed' : '已取消重音'));
+  return true;
+ }
+ if(id === 'ghost'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Select a note first' : '请先选中一个音符');
+  const targets = c.f[s] != null ? [s] : c.f.map((v, j) => v != null ? j : -1).filter(j => j >= 0);
+  const wasOn = targets.every(j => (c.fx?.[j]?.accent || 0) < -5);
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {};
+   for(const j of targets){
+    c.fx[j] ??= {};
+    if(on) c.fx[j].accent = -14;
+    else if((c.fx[j].accent || 0) < -5) delete c.fx[j].accent;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Ghost Note () enabled' : '已设为幽灵音 ()') : (isEn() ? 'Ghost Note removed' : '已取消幽灵音'));
+  return true;
+ }
+
+ // Arpeggio Wave (〰): 1-click toggles down <-> off; Shift+Click cycles down -> up -> off
+ if(id === 'arpeggio'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write a chord first for arpeggio' : '请先在当前列写入和弦音符再设置琶音');
+  const curDir = c.arpeggio || '';
+  let nextDir = '';
+  if(forceOff){
+   if(!curDir) return true;
+   nextDir = '';
+  }else if(shiftKey){
+   nextDir = curDir === '' ? 'down' : curDir === 'down' ? 'up' : '';
+  }else{
+   nextDir = curDir ? '' : 'down';
+  }
+  host.change(() => {
+   if(nextDir){
+    c.arpeggio = nextDir;
+    doClearRoll(b, x, c);
+   }else{
+    delete c.arpeggio;
+   }
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  host.notify(nextDir === 'down' ? (en ? 'Arpeggio ↓ enabled' : '已开启下扫波浪琶音 ↓') : nextDir === 'up' ? (en ? 'Arpeggio ↑ enabled' : '已切换为上扫波浪琶音 ↑') : (en ? 'Arpeggio removed' : '已取消琶音'));
+  return true;
+ }
+
+ // Catch Brush & Clear Top
+ if(id === 'catchBrush' || id === 'clearTop'){
+  const c = b.cols?.[x];
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write notes first' : '请先在当前列写入音符');
+  const wasOn = !!c[id];
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   if(on) c[id] = true;
+   else delete c[id];
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  if(id === 'catchBrush') host.notify(on ? (en ? 'Catch Brush enabled' : '已开启轻扫收弦') : (en ? 'Catch Brush removed' : '已取消轻扫收弦'));
+  else host.notify(on ? (en ? 'Clear Top (Bass Ring) enabled' : '已开启短扫留低音') : (en ? 'Clear Top removed' : '已取消短扫留低音'));
+  return true;
+ }
+
+ // AM Acoustic Modifiers modal
+ if(id === 'amMod'){
+  const c = b.cols?.[x];
+  if(forceOff){
+   if(!c) return true;
+   host.change(() => { delete c.glance; delete c.nearBridge; delete c.muteHigh; }, false);
+   host.notify(isEn() ? 'AM modifiers cleared' : '已清除 AM 修饰');
+   return true;
+  }
+  if(!c || !colHasPitch(c)) return host.notify(isEn() ? 'Write notes first for AM modifiers' : '请先在当前列写入音符再设置 AM 修饰');
+  openAmModDialog(host);
   return true;
  }
 
@@ -2268,12 +2572,12 @@ function applyTechniqueInternal(host, id, opts = {}){
  // Down / Up strum (D / U)
  if(id === 'down' || id === 'up'){
   const curCol = b.cols?.[x];
-  const isAlready = !!(curCol && !curCol.am && curCol.mode === id);
+  const isAlready = !!(curCol && !curCol.am && !curCol.arpeggio && curCol.mode === id);
   if(forceOff && !isAlready) return true;
   const nextMode = (forceOff || isAlready) ? 'pick' : id;
   host.change(() => {
    const c = b.cols[x] ??= makeColumn(id, 76);
-   c.am = false; c.slap = false; delete c.boardSlap; delete c.returnStyle; delete c.rollAutoDown;
+   c.am = false; c.slap = false; delete c.boardSlap; delete c.returnStyle; delete c.rollAutoDown; delete c.arpeggio;
    c.mode = nextMode;
    if(nextMode === 'pick') doClearRoll(b, x, c);
    delete c.spread; delete c.brushTicks;
@@ -2286,11 +2590,11 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
- // AM / AM↓
- if(id === 'am' || id === 'amDown'){
+ // AM / AM↓ / AM↑
+ if(id === 'am' || id === 'amDown' || id === 'amUp'){
   const c = b.cols?.[x];
   if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('AM 技巧请先在当前列写入音符');
-  const mode = id === 'amDown' ? 'down' : 'pick';
+  const mode = id === 'amDown' ? 'down' : id === 'amUp' ? 'up' : 'pick';
   const wasOn = !!(c.am && c.mode === mode);
   if(forceOff && !wasOn) return true;
   const on = !forceOff && !wasOn;
@@ -2298,13 +2602,15 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.am = on;
    c.mode = on ? mode : 'pick';
    if(on){
-    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle;
+    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio;
     doClearRoll(b, x, c);
     for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
+   }else{
+    delete c.glance; delete c.nearBridge; delete c.muteHigh;
    }
   }, false);
   host.audition(c, true);
-  host.notify(on ? (mode === 'down' ? 'AM 下扫 ↓' : 'AM 同击') : '已取消 AM');
+  host.notify(on ? (mode === 'down' ? 'AM 下扫 ↓' : mode === 'up' ? 'AM 上扫 ↑' : 'AM 同击') : '已取消 AM');
   return true;
  }
 
@@ -2973,6 +3279,24 @@ function handleKeydown(e, rawHost){
   if(lower === 's'){
    e.preventDefault();
    if(!e.repeat) host.applyTechnique('slideShift');
+   resetDigitBuffer();
+   return true;
+  }
+  if(lower === 'b'){
+   e.preventDefault();
+   if(!e.repeat) host.applyTechnique('bend');
+   resetDigitBuffer();
+   return true;
+  }
+  if(lower === 'g'){
+   e.preventDefault();
+   if(!e.repeat) host.applyTechnique('grace');
+   resetDigitBuffer();
+   return true;
+  }
+  if(lower === 'v'){
+   e.preventDefault();
+   if(!e.repeat) host.applyTechnique('vibrato', { shiftKey: true });
    resetDigitBuffer();
    return true;
   }
@@ -4254,6 +4578,312 @@ function openChordDialog(rawHost){
  renderGrid();
 }
 
+// ---- 6.5 Interactive Bend Curve Editor Modal ----
+const BEND_PRESETS = [
+ { id: 'quarter', zh: '¼ 音', en: '¼ Step', pts: [[0, 0], [0.35, 50], [1, 50]] },
+ { id: 'half',    zh: '½ 音', en: '½ Step', pts: [[0, 0], [0.4, 100], [1, 100]] },
+ { id: 'full',    zh: '全音 Full', en: 'Full (1)', pts: [[0, 0], [0.45, 200], [1, 200]] },
+ { id: 'step15',  zh: '1½ 音', en: '1½ Step', pts: [[0, 0], [0.5, 300], [1, 300]] },
+ { id: 'bendRel', zh: '推+回落', en: 'Bend+Rel', pts: [[0, 0], [0.35, 200], [0.55, 200], [0.88, 0], [1, 0]] },
+ { id: 'prebend', zh: '预推 Pre', en: 'Pre-Bend', pts: [[0, 200], [1, 200]] },
+ { id: 'preRel',  zh: '预推回落', en: 'Pre+Rel', pts: [[0, 200], [0.2, 200], [0.7, 0], [1, 0]] },
+];
+
+function renderBendCurveSVG(pts){
+ const w = 280, h = 92, padL = 28, padR = 12, padT = 10, padB = 18;
+ const iw = w - padL - padR, ih = h - padT - padB;
+ const maxCents = Math.max(200, ...pts.map(p => p[1] || 0));
+ const yMax = Math.ceil(maxCents / 100) * 100;
+ const px = x => (padL + uClamp(x, 0, 1) * iw).toFixed(1);
+ const py = c => (padT + (1 - uClamp(c, 0, yMax) / Math.max(100, yMax)) * ih).toFixed(1);
+ let svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="width:100%;max-width:${w}px;height:auto;display:block;border-radius:6px;background:var(--ui-bg,#14171a);border:1px solid var(--ui-border,#323840)">`;
+ for(let c = 0; c <= yMax; c += 100){
+  const yy = py(c);
+  svg += `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" stroke="currentColor" stroke-opacity="${c === 0 ? '.38' : '.16'}" stroke-dasharray="${c === 0 ? '' : '3 3'}"/>`;
+  const lbl = c === 0 ? '0' : c === 100 ? '½' : c === 200 ? '1' : c === 300 ? '1½' : (c / 200) + '';
+  svg += `<text x="${padL - 5}" y="${+yy + 3}" text-anchor="end" font-size="9" font-family="Consolas,monospace" fill="currentColor" opacity=".65">${lbl}</text>`;
+ }
+ const sorted = [...pts].sort((a, b) => a[0] - b[0]);
+ if(sorted.length >= 2){
+  const d = sorted.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${px(pt[0])} ${py(pt[1])}`).join(' ');
+  svg += `<path d="${d}" fill="none" stroke="var(--ui-accent,#ffbe6d)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  for(const pt of sorted){
+   svg += `<circle cx="${px(pt[0])}" cy="${py(pt[1])}" r="3.4" fill="var(--ui-accent,#ffbe6d)"/>`;
+  }
+ }
+ svg += '</svg>';
+ return svg;
+}
+
+function openBendDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const b = p.bars[cur.i];
+ const c = b?.cols?.[cur.x];
+ if(!c || !colHasPitch(c)) return host.notify(isEn() ? 'Select a note first to edit bend' : '请先选中一个音符再编辑推弦');
+ const targetS = c.f[cur.s] != null ? cur.s : c.f.findIndex(v => v != null);
+ if(targetS < 0) return;
+ const en = isEn();
+ const existing = Array.isArray(c.fx?.[targetS]?.bend) && c.fx[targetS].bend.length >= 2
+  ? c.fx[targetS].bend.map(pt => [Number(pt[0]), Number(pt[1])])
+  : BEND_PRESETS[2].pts.map(pt => [...pt]);
+ let draftPts = existing;
+
+ const html = `<div class="gtp-modal" id="gtpBendModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? `Presets (String ${targetS + 1}, Fret ${c.f[targetS]})` : `常用推弦预设（${targetS + 1} 弦 ${c.f[targetS]} 品）`}</span>
+   <div class="gtp-pills" id="gtpBendPresets">
+    ${BEND_PRESETS.map(pr => `<button type="button" class="gtp-pill" data-bend-preset="${pr.id}">${uEsc(en ? pr.en : pr.zh)}</button>`).join('')}
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Pitch Curve Preview (Whole Steps)' : '推弦音高曲线预览（全音刻度）'}</span>
+   <div id="gtpBendSvgWrap">${renderBendCurveSVG(draftPts)}</div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Control Points (Time % · Semitones)' : '控制点（时间位置 % · 推弦半音数）'}</span>
+   <div id="gtpBendPoints" style="display:flex;flex-direction:column;gap:5px;max-height:140px;overflow-y:auto"></div>
+   <div class="gtp-row" style="justify-content:space-between;margin-top:4px">
+    <button type="button" class="gtp-pill" id="gtpBendAddPt">${en ? '+ Add Point' : '+ 添加控制点'}</button>
+    <div class="gtp-row">
+     <button type="button" class="gtp-pill" id="gtpBendTry">${en ? 'Audition' : '试听推弦'}</button>
+     <button type="button" class="gtp-pill" id="gtpBendRemove">${en ? 'Remove Bend' : '移除推弦'}</button>
+    </div>
+   </div>
+  </div>
+ </div>`;
+
+ host.dialog(en ? 'Bend Curve Editor' : '推弦编辑', html, en ? 'Apply Bend' : '应用推弦', () => {
+  const clean = [...draftPts]
+   .map(pt => [uClamp(Number(pt[0]) || 0, 0, 1), uClamp(Math.round((Number(pt[1]) || 0) / 25) * 25, 0, 600)])
+   .sort((a, z) => a[0] - z[0]);
+  if(clean.length < 2) return;
+  host.change(() => {
+   c.fx ??= {}; c.fx[targetS] ??= {};
+   c.fx[targetS].bend = clean;
+  }, false);
+  host.audition(c, false);
+  host.notify(en ? 'Bend applied' : '已应用推弦曲线');
+ });
+
+ const modal = document.getElementById('gtpBendModal');
+ if(!modal) return;
+ const svgWrap = document.getElementById('gtpBendSvgWrap');
+ const ptsWrap = document.getElementById('gtpBendPoints');
+
+ function syncBendUI(){
+  if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+  if(!ptsWrap) return;
+  ptsWrap.innerHTML = draftPts.map((pt, idx) => `
+   <div class="gtp-row" data-pt-row="${idx}">
+    <span style="font-size:11px;opacity:.7;width:24px">#${idx + 1}</span>
+    <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${Math.round(pt[0] * 100)}" style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
+    <span style="font-size:11px;opacity:.7">%</span>
+    <input type="number" class="gtp-input" data-pt-st="${idx}" min="0" max="3" step="0.25" value="${(pt[1] / 100).toFixed(2).replace(/\.00$/, '')}" style="width:74px" aria-label="${en ? 'Semitones' : '半音数'}"/>
+    <span style="font-size:11px;opacity:.7">${en ? 'st' : '半音'}</span>
+    ${draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
+   </div>`).join('');
+ }
+
+ modal.addEventListener('click', ev => {
+  const pb = ev.target.closest('[data-bend-preset]');
+  if(pb){
+   const pr = BEND_PRESETS.find(x => x.id === pb.dataset.bendPreset);
+   if(pr){ draftPts = pr.pts.map(pt => [...pt]); syncBendUI(); }
+   return;
+  }
+  const del = ev.target.closest('[data-pt-del]');
+  if(del && draftPts.length > 2){
+   draftPts.splice(Number(del.dataset.ptDel), 1);
+   syncBendUI();
+  }
+ });
+ ptsWrap?.addEventListener('input', ev => {
+  const xIn = ev.target.closest('[data-pt-x]');
+  if(xIn){
+   draftPts[Number(xIn.dataset.ptX)][0] = uClamp(Number(xIn.value) / 100, 0, 1);
+   if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+   return;
+  }
+  const sIn = ev.target.closest('[data-pt-st]');
+  if(sIn){
+   draftPts[Number(sIn.dataset.ptSt)][1] = uClamp(Math.round(Number(sIn.value) * 100), 0, 600);
+   if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+  }
+ });
+ document.getElementById('gtpBendAddPt')?.addEventListener('click', () => {
+  if(draftPts.length >= 8) return;
+  const last = draftPts[draftPts.length - 1] || [1, 200];
+  const prev = draftPts[draftPts.length - 2] || [0, 0];
+  draftPts.splice(draftPts.length - 1, 0, [Math.round(((prev[0] + last[0]) / 2) * 100) / 100, Math.round((prev[1] + last[1]) / 2)]);
+  syncBendUI();
+ });
+ document.getElementById('gtpBendTry')?.addEventListener('click', () => {
+  const clone = uClone(c);
+  clone.fx ??= {}; clone.fx[targetS] ??= {};
+  clone.fx[targetS].bend = [...draftPts].sort((a, z) => a[0] - z[0]);
+  host.audition(clone, false);
+ });
+ document.getElementById('gtpBendRemove')?.addEventListener('click', () => {
+  document.getElementById('popup')?.close();
+  host.change(() => { if(c.fx?.[targetS]) delete c.fx[targetS].bend; }, false);
+  host.notify(en ? 'Bend removed' : '已移除推弦');
+ });
+ syncBendUI();
+}
+
+// ---- 6.6 Grace Note Editor Modal ----
+function openGraceDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const b = p.bars[cur.i];
+ const c = b?.cols?.[cur.x];
+ if(!c || !colHasPitch(c)) return host.notify(isEn() ? 'Select a note first to edit grace note' : '请先选中一个音符再设置倚音');
+ const targetS = c.f[cur.s] != null ? cur.s : c.f.findIndex(v => v != null);
+ if(targetS < 0) return;
+ const en = isEn();
+ const mainFret = c.f[targetS];
+ const curG = c.fx?.[targetS]?.grace || { fret: Math.max(0, mainFret - 2), kind: 'hp', durTicks: 120 };
+
+ const html = `<div class="gtp-modal" id="gtpGraceModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? `Grace Fret (Target: String ${targetS + 1}, Fret ${mainFret})` : `倚音品位（目标音：${targetS + 1} 弦 ${mainFret} 品）`}</span>
+   <input type="number" id="gtpGraceFret" class="gtp-input" min="0" max="24" value="${uClamp(curG.fret ?? Math.max(0, mainFret - 2), 0, 24)}" style="width:90px"/>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Transition Style' : '衔接方式'}</span>
+   <div class="gtp-row">
+    <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="hp"${(curG.kind || 'hp') === 'hp' ? ' checked' : ''}/> ${en ? 'Hammer / Pull' : '击勾弦 (H/P)'}</label>
+    <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="slide"${curG.kind === 'slide' ? ' checked' : ''}/> ${en ? 'Grace Slide' : '倚滑 (Slide)'}</label>
+    <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="pluck"${curG.kind === 'pluck' ? ' checked' : ''}/> ${en ? 'Pluck' : '轻拨重弹'}</label>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Grace Speed' : '倚音时值速度'}</span>
+   <select id="gtpGraceDur" class="gtp-input" style="width:160px">
+    <option value="80"${(curG.durTicks || 120) <= 90 ? ' selected' : ''}>${en ? 'Fast (32nd · 80)' : '快速（三十二分 · 80）'}</option>
+    <option value="120"${(curG.durTicks || 120) > 90 && (curG.durTicks || 120) <= 150 ? ' selected' : ''}>${en ? 'Standard (16th · 120)' : '标准（十六分 · 120）'}</option>
+    <option value="180"${(curG.durTicks || 120) > 150 ? ' selected' : ''}>${en ? 'Broad (8th · 180)' : '舒展（八分 · 180）'}</option>
+   </select>
+  </div>
+  <div class="gtp-row" style="justify-content:flex-end">
+   <button type="button" class="gtp-pill" id="gtpGraceTry">${en ? 'Audition' : '试听倚音'}</button>
+   <button type="button" class="gtp-pill" id="gtpGraceRemove">${en ? 'Remove Grace' : '移除倚音'}</button>
+  </div>
+ </div>`;
+
+ const readDraft = () => ({
+  fret: uClamp(Math.round(Number(document.getElementById('gtpGraceFret')?.value ?? 0)), 0, 24),
+  kind: document.querySelector('input[name="gtpGraceKind"]:checked')?.value || 'hp',
+  durTicks: uClamp(Math.round(Number(document.getElementById('gtpGraceDur')?.value ?? 120)), 30, 480),
+ });
+
+ host.dialog(en ? 'Grace Note' : '倚音设置', html, en ? 'Apply Grace' : '应用倚音', () => {
+  const g = readDraft();
+  host.change(() => {
+   c.fx ??= {}; c.fx[targetS] ??= {};
+   c.fx[targetS].grace = g;
+  }, false);
+  host.audition(c, false);
+  host.notify(en ? `Grace note fret ${g.fret} applied` : `已添加 ${g.fret} 品倚音`);
+ });
+
+ document.getElementById('gtpGraceTry')?.addEventListener('click', () => {
+  const clone = uClone(c);
+  clone.fx ??= {}; clone.fx[targetS] ??= {};
+  clone.fx[targetS].grace = readDraft();
+  host.audition(clone, false);
+ });
+ document.getElementById('gtpGraceRemove')?.addEventListener('click', () => {
+  document.getElementById('popup')?.close();
+  host.change(() => { if(c.fx?.[targetS]) delete c.fx[targetS].grace; }, false);
+  host.notify(en ? 'Grace note removed' : '已移除倚音');
+ });
+}
+
+// ---- 6.7 AM Acoustic Modifiers Modal ----
+function openAmModDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const b = p.bars[cur.i];
+ const c = b?.cols?.[cur.x];
+ if(!c || !colHasPitch(c)) return host.notify(isEn() ? 'Write notes first for AM modifiers' : '请先在当前列写入音符再设置 AM 修饰');
+ const en = isEn();
+ let draftMode = c.am ? (c.mode === 'down' ? 'down' : c.mode === 'up' ? 'up' : 'pick') : 'down';
+
+ const html = `<div class="gtp-modal" id="gtpAmModModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'AM Stroke Direction' : 'AM 击弦方向'}</span>
+   <div class="gtp-pills" id="gtpAmDirPills">
+    <button type="button" class="gtp-pill${draftMode === 'pick' ? ' on' : ''}" data-am-dir="pick">${en ? 'AM (Strike)' : 'AM 同击'}</button>
+    <button type="button" class="gtp-pill${draftMode === 'down' ? ' on' : ''}" data-am-dir="down">AM↓</button>
+    <button type="button" class="gtp-pill${draftMode === 'up' ? ' on' : ''}" data-am-dir="up">AM↑</button>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Acoustic Modifiers' : '声学触弦修饰'}</span>
+   <label class="gtp-row"><input type="checkbox" id="gtpAmGlance"${c.glance ? ' checked' : ''}/> ${en ? 'Glance (lighter nail touch, shorter treble)' : '轻触 (Glance) · 指甲掠过，高音收短'}</label>
+   <label class="gtp-row"><input type="checkbox" id="gtpAmBridge"${c.nearBridge ? ' checked' : ''}/> ${en ? 'Near Bridge (crisper metallic contact)' : '靠近琴桥 (Near Bridge) · 更清脆偏亮'}</label>
+   <label class="gtp-row"><input type="checkbox" id="gtpAmMuteHigh"${c.muteHigh ? ' checked' : ''}/> ${en ? 'Mute High Strings (choke strings 1–3, keep bass)' : '闷住高音 (Mute High) · 收短 1–3 弦突出低音'}</label>
+  </div>
+  <div class="gtp-row" style="justify-content:flex-end">
+   <button type="button" class="gtp-pill" id="gtpAmTry">${en ? 'Audition AM' : '试听 AM'}</button>
+   <button type="button" class="gtp-pill" id="gtpAmRemove">${en ? 'Remove AM' : '取消 AM'}</button>
+  </div>
+ </div>`;
+
+ const readDraft = () => ({
+  mode: draftMode,
+  glance: !!document.getElementById('gtpAmGlance')?.checked,
+  nearBridge: !!document.getElementById('gtpAmBridge')?.checked,
+  muteHigh: !!document.getElementById('gtpAmMuteHigh')?.checked,
+ });
+
+ host.dialog(en ? 'AM Nail Attack Modifiers' : 'AM 声学修饰设置', html, en ? 'Apply AM' : '应用 AM', () => {
+  const d = readDraft();
+  host.change(() => {
+   c.am = true;
+   c.mode = d.mode;
+   c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio;
+   doClearRoll(b, cur.x, c);
+   if(d.glance) c.glance = true; else delete c.glance;
+   if(d.nearBridge) c.nearBridge = true; else delete c.nearBridge;
+   if(d.muteHigh) c.muteHigh = true; else delete c.muteHigh;
+   for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
+  }, false);
+  host.audition(c, true);
+  host.notify(en ? 'AM modifiers applied' : '已更新 AM 声学修饰');
+ });
+
+ document.getElementById('gtpAmDirPills')?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-am-dir]');
+  if(!btn) return;
+  draftMode = btn.dataset.amDir;
+  document.querySelectorAll('#gtpAmDirPills [data-am-dir]').forEach(el => el.classList.toggle('on', el === btn));
+ });
+ document.getElementById('gtpAmTry')?.addEventListener('click', () => {
+  const d = readDraft();
+  const clone = uClone(c);
+  clone.am = true; clone.mode = d.mode;
+  clone.glance = d.glance; clone.nearBridge = d.nearBridge; clone.muteHigh = d.muteHigh;
+  host.audition(clone, true);
+ });
+ document.getElementById('gtpAmRemove')?.addEventListener('click', () => {
+  document.getElementById('popup')?.close();
+  host.change(() => {
+   c.am = false; c.mode = 'pick';
+   delete c.glance; delete c.nearBridge; delete c.muteHigh;
+  }, false);
+  host.notify(en ? 'AM removed' : '已取消 AM');
+ });
+}
+
 // ============================================================================
 // Public API (`window.GTPEditor`)
 // ============================================================================
@@ -4303,6 +4933,9 @@ const GTPEditor = {
  openBarCapoDialog,
  openSectionDialog,
  openChordDialog,
+ openBendDialog,
+ openGraceDialog,
+ openAmModDialog,
  renderChordSVG,
 };
 
