@@ -135,9 +135,13 @@ function durationShift(b,x,len){
  const pin=tail&&tail.x>=from&&tail.x+tail.len===b.len&&!beatAt(b,tail.x)?tail:null
  return {delta,from,overflow,pin}
 }
-// Record an inferred duration without changing independent stops.
+// Only the space up to the next beat belongs to the column. A string's
+// release can extend past that beat or even past the bar line.
 function pinBeat(b,r){
- b.rhythm=[...(b.rhythm||[]),writtenBeat(r.x,r.len)].sort((a,b)=>a.x-b.x)
+ if(b.rhythm?.length>=8191)return
+ const next=rhythmEvents(b).find(e=>e.x>r.x&&!e.secondary)
+ const len=Math.min(r.len,(next?.x??b.len)-r.x)
+ b.rhythm=[...(b.rhythm||[]),writtenBeat(r.x,len)].sort((a,b)=>a.x-b.x)
 }
 function shiftDurationTail(b,{delta,from,overflow,pin}){
  if(pin)pinBeat(b,pin)

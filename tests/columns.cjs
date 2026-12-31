@@ -138,16 +138,26 @@ const SHOTS=process.argv.includes('--screenshots')
   await p.keyboard.down('Delete');await p.keyboard.down('Delete');await p.keyboard.up('Delete')
   assert.deepEqual(await ev(()=>Object.values(current().cols).map(c=>c.f[0])),[1,2])
   // A legacy chord keeps its original span whichever string is erased first.
-  for(const s of [0,1]){
-   await p.evaluate(s=>{
+  for(const [s,len,expected] of [[0,240,960],[1,240,960],[0,960,480],[1,960,480]]){
+   await p.evaluate(({s,len})=>{
     const p=blank(),b=p.bars[0]=bar()
-    const c=b.cols[480]=column();c.f[0]=3;c.f[1]=5;c.fx={0:{len:240},1:{len:960}}
+    const c=b.cols[480]=column();c.f[0]=3;c.f[1]=5;c.fx={0:{len},1:{len:1920}}
     b.cols[1200]=column();b.cols[1200].f[0]=1
     syncActiveTrack(p);replace(p);selectCell(0,480,s);redraw()
-   },s)
+   },{s,len})
    await key('Delete');await key(s?'ArrowUp':'ArrowDown');await key('Delete')
-   assert.deepEqual(await ev(()=>Object.keys(current().cols)),['960'])
+   assert.deepEqual(await ev(()=>Object.keys(current().cols)),[String(expected)])
   }
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar()
+   const c=b.cols[480]=column();c.f[0]=3;c.f[1]=5;c.fx={0:{len:4320},1:{len:4800}}
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);redraw()
+  })
+  await key('Delete')
+  assert.deepEqual(await ev(()=>{
+   const b=validate(JSON.parse(JSON.stringify(project))).bars[0]
+   return [beatAt(b,480).len,b.cols[480].fx[1].len]
+  }),[3360,4800])
   await ev(()=>{
    const p=blank(),b=p.bars[0]=bar()
    b.hits=[[480,80,'body']];b.stops=[480]
