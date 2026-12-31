@@ -2247,7 +2247,7 @@
   const UPD_SKIP_KEY = 'genmu_skip_update_ver_v1';
   const UPD_MIRROR_KEY = 'genmu_updater_mirror_v1';
   const UPD_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-  const UPD_APP_VERSION = '0.2.2';
+  const UPD_APP_VERSION = '0.2.3';
   const UPD_RELEASES_URL = 'https://github.com/g1331/Genmu/releases';
 
   const updaterState = {
