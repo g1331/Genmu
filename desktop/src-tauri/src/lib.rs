@@ -14,6 +14,7 @@ use url::{Host, Url};
 
 const MAX_READ_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project files
 const MAX_WRITE_BYTES: u64 = 50 * 1024 * 1024; // 50 MB safety cap for score/project saves
+const MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024; // 128 MB safety cap for exported WAV/GP/XML/MIDI files
 const MAX_FILENAME_STEM_CHARS: usize = 120;
 const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/g1331/Genmu/releases/latest/download/latest.json";
@@ -55,6 +56,74 @@ impl AuthorizedPaths {
             .map(|guard| guard.contains(canon_path))
             .unwrap_or(false)
     }
+}
+
+/// Tracks canonicalized export directories explicitly authorized by the user
+/// via native OS folder/save dialogs, plus remembers the last chosen folder.
+pub(crate) struct AuthorizedExportDirs {
+    dirs: Mutex<HashSet<PathBuf>>,
+    last_dir: Mutex<Option<PathBuf>>,
+}
+
+impl AuthorizedExportDirs {
+    pub(crate) fn new() -> Self {
+        Self {
+            dirs: Mutex::new(HashSet::new()),
+            last_dir: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn authorize_dir(&self, dir: &Path) -> Option<PathBuf> {
+        let canon = fs::canonicalize(dir).ok()?;
+        if !canon.is_dir() {
+            return None;
+        }
+        if let Ok(mut guard) = self.dirs.lock() {
+            guard.insert(canon.clone());
+        }
+        if let Ok(mut last) = self.last_dir.lock() {
+            *last = Some(canon.clone());
+        }
+        Some(canon)
+    }
+
+    pub(crate) fn contains(&self, canon_dir: &Path) -> bool {
+        self.dirs
+            .lock()
+            .map(|guard| guard.contains(canon_dir))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn last_dir(&self) -> Option<PathBuf> {
+        self.last_dir
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|p| p.is_dir())
+    }
+}
+
+pub(crate) fn is_allowed_export_path(path: &Path) -> bool {
+    let file_name = match path.file_name().and_then(|n| n.to_str()) {
+        Some(n) if !n.is_empty() && !n.starts_with('.') => n,
+        _ => return false,
+    };
+    let lower = file_name.to_ascii_lowercase();
+    for suffix in [
+        ".genmu.json",
+        ".musicxml",
+        ".wav",
+        ".gp",
+        ".mid",
+        ".midi",
+        ".xml",
+        ".json",
+    ] {
+        if lower.ends_with(suffix) && lower.len() > suffix.len() {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn is_allowed_read_score_path(path: &Path) -> bool {
@@ -123,6 +192,8 @@ pub struct LibraryScoreMeta {
     pub path: String,
     pub file_name: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score_id: Option<String>,
     pub bars_count: usize,
     pub tracks_count: usize,
     pub updated_at: u64,
@@ -151,10 +222,33 @@ struct MinimalTrackHeader {
 struct MinimalScoreHeader {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default, rename = "scoreId")]
+    score_id: Option<String>,
     #[serde(default)]
     bars: Option<Vec<serde::de::IgnoredAny>>,
     #[serde(default)]
     tracks: Option<Vec<MinimalTrackHeader>>,
+}
+
+fn extract_score_id_from_str(content: &str) -> Option<String> {
+    serde_json::from_str::<MinimalScoreHeader>(content)
+        .ok()
+        .and_then(|h| h.score_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+}
+
+fn read_score_id_from_file(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_READ_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice::<MinimalScoreHeader>(&bytes)
+        .ok()
+        .and_then(|h| h.score_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 128)
 }
 
 fn extract_launch_arg<I>(args: I) -> Option<String>
@@ -194,6 +288,110 @@ fn encode_base64(input: &[u8]) -> String {
         }
     }
     out
+}
+
+pub(crate) fn decode_base64(input: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    let mut pad = 0usize;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            pad += 1;
+            if pad > 2 {
+                return Err("Invalid base64 padding.".into());
+            }
+            vals.push(0);
+            continue;
+        }
+        if pad > 0 {
+            return Err("Invalid base64 character after padding.".into());
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64 character.".into()),
+        };
+        vals.push(v);
+    }
+    if vals.len() % 4 != 0 {
+        return Err("Invalid base64 length.".into());
+    }
+    let decoded_len = (vals.len() / 4) * 3 - pad;
+    if decoded_len > max_bytes {
+        return Err(format!(
+            "Export payload exceeds the {} MB size limit.",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let mut out = Vec::with_capacity(decoded_len);
+    for (ci, chunk) in vals.chunks_exact(4).enumerate() {
+        let is_last = (ci + 1) * 4 == vals.len();
+        let triple = ((chunk[0] as u32) << 18)
+            | ((chunk[1] as u32) << 12)
+            | ((chunk[2] as u32) << 6)
+            | (chunk[3] as u32);
+        out.push(((triple >> 16) & 0xff) as u8);
+        if !is_last || pad < 2 {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if !is_last || pad == 0 {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn sanitize_export_filename(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.trim().chars() {
+        match ch {
+            '/' | '\\' => {}
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => cleaned.push('_'),
+            c if c.is_control() => {}
+            c => cleaned.push(c),
+        }
+    }
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "");
+    }
+    let trimmed = cleaned.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let known_suffix = [
+        ".genmu.json",
+        ".musicxml",
+        ".wav",
+        ".gp",
+        ".mid",
+        ".midi",
+        ".xml",
+        ".json",
+    ]
+    .into_iter()
+    .find(|suf| lower.ends_with(suf));
+    let suffix = known_suffix.unwrap_or(".wav");
+    let raw_stem = if let Some(suf) = known_suffix {
+        &trimmed[..trimmed.len() - suf.len()]
+    } else {
+        trimmed
+    };
+    let mut stem = raw_stem
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .chars()
+        .take(MAX_FILENAME_STEM_CHARS)
+        .collect::<String>()
+        .trim_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
+    if stem.is_empty() {
+        stem = "untitled".to_string();
+    } else if is_windows_reserved_stem(&stem) {
+        stem.insert(0, '_');
+    }
+    format!("{}{}", stem, suffix)
 }
 
 fn is_windows_reserved_stem(stem: &str) -> bool {
@@ -278,7 +476,7 @@ pub(crate) fn sanitize_library_filename(raw: &str) -> String {
     format!("{}.genmu.json", stem)
 }
 
-fn write_text_atomic(target: &Path, content: &str) -> Result<(), String> {
+fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() && !parent.exists() {
         return Err(format!(
@@ -299,7 +497,7 @@ fn write_text_atomic(target: &Path, content: &str) -> Result<(), String> {
         seq
     ));
 
-    if let Err(e) = fs::write(&tmp_path, content.as_bytes()) {
+    if let Err(e) = fs::write(&tmp_path, bytes) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
             "Failed to write temporary file '{}': {}",
@@ -312,11 +510,49 @@ fn write_text_atomic(target: &Path, content: &str) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(_) => {
             // On Windows, fs::rename can fail if destination is locked or cross-device; fall back cleanly.
-            let write_res = fs::write(target, content.as_bytes());
+            let write_res = fs::write(target, bytes);
             let _ = fs::remove_file(&tmp_path);
             write_res.map_err(|e| format!("Failed to write '{}': {}", target.display(), e))
         }
     }
+}
+
+fn write_text_atomic(target: &Path, content: &str) -> Result<(), String> {
+    write_bytes_atomic(target, content.as_bytes())
+}
+
+pub(crate) fn write_export_file_in_authorized_dir(
+    authorized: &AuthorizedExportDirs,
+    dir_path: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<SaveResult, String> {
+    if bytes.len() > MAX_EXPORT_BYTES {
+        return Err(format!(
+            "Export file exceeds the {} MB size limit.",
+            MAX_EXPORT_BYTES / (1024 * 1024)
+        ));
+    }
+    let canon_dir = fs::canonicalize(Path::new(dir_path.trim()))
+        .map_err(|e| format!("Export directory does not exist: {}", e))?;
+    if !canon_dir.is_dir() || !authorized.contains(&canon_dir) {
+        return Err("Export directory was not authorized via native folder picker.".into());
+    }
+    let safe_name = sanitize_export_filename(file_name);
+    let target = canon_dir.join(&safe_name);
+    if !is_allowed_export_path(&target) {
+        return Err("Export file extension is not permitted.".into());
+    }
+    if target.parent() != Some(canon_dir.as_path()) {
+        return Err("Invalid export target path.".into());
+    }
+    write_bytes_atomic(&target, bytes)?;
+    Ok(SaveResult {
+        saved: true,
+        cancelled: Some(false),
+        path: target.to_string_lossy().into_owned(),
+        file_name: safe_name,
+    })
 }
 
 fn resolve_library_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -389,7 +625,7 @@ pub(crate) fn list_library_scores_in_dir(dir: &Path) -> Result<Vec<LibraryScoreM
             }
         };
 
-        let (title, bars_count, tracks_count) = if size_bytes <= MAX_READ_BYTES {
+        let (title, score_id, bars_count, tracks_count) = if size_bytes <= MAX_READ_BYTES {
             match fs::read(&path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<MinimalScoreHeader>(&bytes).ok())
@@ -402,6 +638,12 @@ pub(crate) fn list_library_scores_in_dir(dir: &Path) -> Result<Vec<LibraryScoreM
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .unwrap_or(fallback_title);
+                    let parsed_score_id = header
+                        .score_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && s.len() <= 128)
+                        .map(str::to_string);
                     let tracks_count = header
                         .tracks
                         .as_ref()
@@ -420,12 +662,12 @@ pub(crate) fn list_library_scores_in_dir(dir: &Path) -> Result<Vec<LibraryScoreM
                             .map(|b| b.len())
                             .unwrap_or(0)
                     };
-                    (parsed_title, bars_count, tracks_count)
+                    (parsed_title, parsed_score_id, bars_count, tracks_count)
                 }
-                None => (fallback_title, 0, 1),
+                None => (fallback_title, None, 0, 1),
             }
         } else {
-            (fallback_title, 0, 1)
+            (fallback_title, None, 0, 1)
         };
 
         let path_str = path.to_string_lossy().into_owned();
@@ -434,6 +676,7 @@ pub(crate) fn list_library_scores_in_dir(dir: &Path) -> Result<Vec<LibraryScoreM
             path: path_str,
             file_name,
             title,
+            score_id,
             bars_count,
             tracks_count,
             updated_at,
@@ -466,7 +709,53 @@ pub(crate) fn save_library_score_in_dir(
     if safe_name.contains('/') || safe_name.contains('\\') || safe_name.contains("..") {
         return Err("Invalid sanitized filename.".into());
     }
-    let target = dir.join(&safe_name);
+
+    let incoming_score_id = extract_score_id_from_str(content);
+    let stem = strip_score_suffix(&safe_name).to_string();
+    let mut chosen_name = safe_name.clone();
+    let mut target = dir.join(&chosen_name);
+
+    // Avoid overwriting a DIFFERENT score that happens to share the same title/filename.
+    // Only overwrite in place when both files carry the exact same persistent scoreId.
+    if target.exists() {
+        let same_score = incoming_score_id.is_some()
+            && read_score_id_from_file(&target) == incoming_score_id;
+        if !same_score {
+            let mut resolved = None;
+            for n in 2..=9999u32 {
+                let cand_name = sanitize_library_filename(&format!("{} ({})", stem, n));
+                let cand_path = dir.join(&cand_name);
+                if !cand_path.exists() {
+                    resolved = Some((cand_name, cand_path));
+                    break;
+                }
+                if incoming_score_id.is_some()
+                    && read_score_id_from_file(&cand_path) == incoming_score_id
+                {
+                    resolved = Some((cand_name, cand_path));
+                    break;
+                }
+            }
+            if let Some((cand_name, cand_path)) = resolved {
+                chosen_name = cand_name;
+                target = cand_path;
+            } else {
+                let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let cand_name = sanitize_library_filename(&format!(
+                    "{} ({}_{})",
+                    stem,
+                    std::process::id(),
+                    seq
+                ));
+                chosen_name = cand_name;
+                target = dir.join(&chosen_name);
+            }
+        }
+    }
+
+    if chosen_name.contains('/') || chosen_name.contains('\\') || chosen_name.contains("..") {
+        return Err("Invalid sanitized filename.".into());
+    }
     if target.parent() != Some(dir) {
         return Err("Target path escapes library directory.".into());
     }
@@ -476,7 +765,7 @@ pub(crate) fn save_library_score_in_dir(
         saved: true,
         cancelled: None,
         path: target.to_string_lossy().into_owned(),
-        file_name: safe_name,
+        file_name: chosen_name,
     })
 }
 
@@ -729,6 +1018,178 @@ async fn save_score_as_dialog(
     })
     .await
     .map_err(|e| format!("Save As dialog task failed: {}", e))?
+}
+
+fn default_export_start_dir(app: &tauri::AppHandle, custom: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(raw);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Some(exp) = app.try_state::<AuthorizedExportDirs>() {
+        if let Some(last) = exp.last_dir() {
+            return Some(last);
+        }
+    }
+    if let Ok(doc) = app.path().document_dir() {
+        let genmu_dir = doc.join("Genmu");
+        if genmu_dir.is_dir() {
+            return Some(genmu_dir);
+        }
+        if doc.is_dir() {
+            return Some(doc);
+        }
+    }
+    resolve_library_dir(app).ok()
+}
+
+/// Opens a native OS Save File dialog for exporting WAV, Guitar Pro (.gp),
+/// MusicXML, MIDI, or Genmu project files to any user-selected directory.
+#[tauri::command]
+async fn export_file_as_dialog(
+    app: tauri::AppHandle,
+    default_name: String,
+    data_b64: String,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<SaveResult, String> {
+    let bytes = decode_base64(&data_b64, MAX_EXPORT_BYTES)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let safe_default = sanitize_export_filename(&default_name);
+        let mut builder = app.dialog().file().set_file_name(&safe_default);
+
+        let allowed_exts: Vec<String> = extensions
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| {
+                matches!(
+                    e.as_str(),
+                    "wav" | "gp" | "musicxml" | "xml" | "mid" | "midi" | "genmu.json" | "json"
+                )
+            })
+            .collect();
+        if !allowed_exts.is_empty() {
+            let ext_refs: Vec<&str> = allowed_exts.iter().map(|s| s.as_str()).collect();
+            let label = filter_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Export File");
+            builder = builder.add_filter(label, &ext_refs);
+        }
+        if let Some(dir) = default_export_start_dir(&app, None) {
+            builder = builder.set_directory(&dir);
+        }
+
+        match builder.blocking_save_file() {
+            None => Ok(SaveResult {
+                saved: false,
+                cancelled: Some(true),
+                path: String::new(),
+                file_name: String::new(),
+            }),
+            Some(file_path) => {
+                let target = file_path.into_path().map_err(|e| {
+                    format!("Selected path is not a local filesystem path: {}", e)
+                })?;
+                if !is_allowed_export_path(&target) {
+                    return Err(
+                        "Unsupported export extension (allowed: .wav, .gp, .musicxml, .mid, .genmu.json)."
+                            .into(),
+                    );
+                }
+                write_bytes_atomic(&target, &bytes)?;
+                if let Some(parent) = target.parent() {
+                    if let Some(exp) = app.try_state::<AuthorizedExportDirs>() {
+                        exp.authorize_dir(parent);
+                    }
+                }
+                let file_name = target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&safe_default)
+                    .to_string();
+                Ok(SaveResult {
+                    saved: true,
+                    cancelled: Some(false),
+                    path: target.to_string_lossy().into_owned(),
+                    file_name,
+                })
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Export Save As dialog task failed: {}", e))?
+}
+
+/// Opens a native OS folder picker dialog for multi-file exports (e.g. WAV stems)
+/// and authorizes the chosen directory for subsequent exports in this session.
+#[tauri::command]
+async fn pick_export_dir_dialog(
+    app: tauri::AppHandle,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app.dialog().file();
+        if let Some(dir) = default_export_start_dir(&app, default_dir.as_deref()) {
+            builder = builder.set_directory(&dir);
+        }
+        match builder.blocking_pick_folder() {
+            None => Ok(None),
+            Some(folder_path) => {
+                let dir = folder_path.into_path().map_err(|e| {
+                    format!("Selected folder is not a local filesystem path: {}", e)
+                })?;
+                let canon = app
+                    .try_state::<AuthorizedExportDirs>()
+                    .and_then(|exp| exp.authorize_dir(&dir))
+                    .ok_or_else(|| "Selected export directory is not accessible.".to_string())?;
+                Ok(Some(canon.to_string_lossy().into_owned()))
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Folder picker dialog task failed: {}", e))?
+}
+
+/// Atomically writes one exported file inside a previously user-authorized export directory.
+#[tauri::command]
+fn write_export_file_in_dir(
+    authorized: tauri::State<'_, AuthorizedExportDirs>,
+    dir_path: String,
+    file_name: String,
+    data_b64: String,
+) -> Result<SaveResult, String> {
+    let bytes = decode_base64(&data_b64, MAX_EXPORT_BYTES)?;
+    write_export_file_in_authorized_dir(&authorized, &dir_path, &file_name, &bytes)
+}
+
+/// Opens a previously authorized export directory in the OS file manager.
+#[tauri::command]
+fn open_export_dir(
+    authorized: tauri::State<'_, AuthorizedExportDirs>,
+    dir_path: String,
+) -> Result<(), String> {
+    let canon_dir = fs::canonicalize(Path::new(dir_path.trim()))
+        .map_err(|e| format!("Export directory does not exist: {}", e))?;
+    if !canon_dir.is_dir() || !authorized.contains(&canon_dir) {
+        return Err("Export directory was not authorized.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    let spawn_res = Command::new("explorer").arg(&canon_dir).spawn();
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = Command::new("open").arg(&canon_dir).spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawn_res = Command::new("xdg-open").arg(&canon_dir).spawn();
+
+    spawn_res
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open export directory '{}': {}", canon_dir.display(), e))
 }
 
 /// Tracks pending OTA update verified by `tauri-plugin-updater` and prevents
@@ -1180,6 +1641,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(LaunchState(Mutex::new(launch_file)))
         .manage(authorized)
+        .manage(AuthorizedExportDirs::new())
         .manage(UpdaterState::new())
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
@@ -1202,6 +1664,10 @@ pub fn run() {
             delete_library_score,
             open_library_dir,
             save_score_as_dialog,
+            export_file_as_dialog,
+            pick_export_dir_dialog,
+            write_export_file_in_dir,
+            open_export_dir,
             get_updater_info,
             check_for_update,
             download_and_install_update,
@@ -1214,12 +1680,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        delete_library_score_in_dir, detect_install_kind_for_exe, encode_base64,
-        extract_launch_arg, is_allowed_read_score_path, is_allowed_write_score_path,
-        list_library_scores_in_dir, read_local_file_b64_checked, release_url_for_version,
-        sanitize_library_filename, save_library_score_in_dir, validate_custom_endpoint,
-        validate_release_page_url, write_local_file_text_checked, write_text_atomic,
-        AuthorizedPaths, MAX_WRITE_BYTES,
+        decode_base64, delete_library_score_in_dir, detect_install_kind_for_exe, encode_base64,
+        extract_launch_arg, is_allowed_export_path, is_allowed_read_score_path,
+        is_allowed_write_score_path, list_library_scores_in_dir, read_local_file_b64_checked,
+        release_url_for_version, sanitize_export_filename, sanitize_library_filename,
+        save_library_score_in_dir, validate_custom_endpoint, validate_release_page_url,
+        write_export_file_in_authorized_dir, write_local_file_text_checked, write_text_atomic,
+        AuthorizedExportDirs, AuthorizedPaths, MAX_EXPORT_BYTES, MAX_WRITE_BYTES,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -1249,6 +1716,48 @@ mod tests {
         assert_eq!(encode_base64(b"fo"), "Zm8=");
         assert_eq!(encode_base64(b"foo"), "Zm9v");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        for sample in [b"".as_slice(), b"f", b"fo", b"foo", b"foobar", b"\x00\xff\x7fRIFF"] {
+            let enc = encode_base64(sample);
+            let dec = decode_base64(&enc, MAX_EXPORT_BYTES).expect("decode roundtrip");
+            assert_eq!(dec, sample);
+        }
+        assert!(decode_base64("not!valid", MAX_EXPORT_BYTES).is_err());
+        assert!(decode_base64("Zm9vYmFy", 3).is_err());
+    }
+
+    #[test]
+    fn export_filename_and_authorized_dir_sandbox() {
+        assert!(is_allowed_export_path(PathBuf::from("mix.wav").as_path()));
+        assert!(is_allowed_export_path(PathBuf::from("song.gp").as_path()));
+        assert!(is_allowed_export_path(PathBuf::from("song.musicxml").as_path()));
+        assert!(is_allowed_export_path(PathBuf::from("song.mid").as_path()));
+        assert!(is_allowed_export_path(PathBuf::from("song.genmu.json").as_path()));
+        assert!(!is_allowed_export_path(PathBuf::from("evil.exe").as_path()));
+        assert!(!is_allowed_export_path(PathBuf::from(".wav").as_path()));
+
+        assert_eq!(sanitize_export_filename("../../evil:mix?.wav"), "evil_mix_.wav");
+        assert_eq!(sanitize_export_filename("CON.mid"), "_CON.mid");
+        assert_eq!(sanitize_export_filename("song.gp"), "song.gp");
+
+        let root = make_temp_dir("export_sandbox");
+        let auth = AuthorizedExportDirs::new();
+        // Writing before folder authorization must be rejected
+        assert!(write_export_file_in_authorized_dir(&auth, &root.to_string_lossy(), "mix.wav", b"RIFF").is_err());
+
+        auth.authorize_dir(&root).expect("authorize export dir");
+        let saved = write_export_file_in_authorized_dir(
+            &auth,
+            &root.to_string_lossy(),
+            "../../Track 1.wav",
+            b"RIFFWAVE",
+        )
+        .expect("write inside authorized dir");
+        assert!(saved.saved);
+        assert_eq!(saved.file_name, "Track 1.wav");
+        assert_eq!(fs::read(&saved.path).unwrap(), b"RIFFWAVE");
+        assert_eq!(PathBuf::from(&saved.path).parent().unwrap(), fs::canonicalize(&root).unwrap().as_path());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1361,6 +1870,46 @@ mod tests {
         let idx_duo = list.iter().position(|s| s.file_name == "晨光 Duo.genmu.json").unwrap();
         let idx_older = list.iter().position(|s| s.file_name == "older.genmu.json").unwrap();
         assert!(idx_duo < idx_older);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_library_score_prevents_same_name_overwrite_and_updates_matching_score_id() {
+        let dir = make_temp_dir("same_name_collision");
+        let score_a_v1 = r#"{"format":"genmu2","scoreId":"score_aaa","title":"未命名曲谱","bars":[{}],"tracks":[{"bars":[{}]}]}"#;
+        let score_b = r#"{"format":"genmu2","scoreId":"score_bbb","title":"未命名曲谱","bars":[{},{}],"tracks":[{"bars":[{},{}]}]}"#;
+        let score_a_v2 = r#"{"format":"genmu2","scoreId":"score_aaa","title":"未命名曲谱","bars":[{},{},{}],"tracks":[{"bars":[{},{},{}]}]}"#;
+        let legacy_no_id = r#"{"format":"genmu2","title":"未命名曲谱","bars":[{}]}"#;
+
+        let res_a1 = save_library_score_in_dir(&dir, "未命名曲谱.genmu.json", score_a_v1).expect("save A v1");
+        assert_eq!(res_a1.file_name, "未命名曲谱.genmu.json");
+
+        // Saving a distinct score with the exact same name MUST allocate a unique file instead of clobbering A
+        let res_b = save_library_score_in_dir(&dir, "未命名曲谱.genmu.json", score_b).expect("save B");
+        assert_eq!(res_b.file_name, "未命名曲谱 (2).genmu.json");
+        assert_ne!(res_a1.path, res_b.path);
+
+        // Saving a legacy score with no scoreId and same name MUST also allocate a unique file
+        let res_legacy = save_library_score_in_dir(&dir, "未命名曲谱.genmu.json", legacy_no_id).expect("save legacy");
+        assert_eq!(res_legacy.file_name, "未命名曲谱 (3).genmu.json");
+
+        // Re-saving score A with matching scoreId updates score A's file in place without creating (4)
+        let res_a2 = save_library_score_in_dir(&dir, "未命名曲谱.genmu.json", score_a_v2).expect("save A v2");
+        assert_eq!(res_a2.file_name, "未命名曲谱.genmu.json");
+        assert_eq!(res_a2.path, res_a1.path);
+
+        // Re-saving score B with matching scoreId updates score B's numbered file in place
+        let res_b2 = save_library_score_in_dir(&dir, "未命名曲谱.genmu.json", score_b).expect("save B v2");
+        assert_eq!(res_b2.file_name, "未命名曲谱 (2).genmu.json");
+        assert_eq!(res_b2.path, res_b.path);
+
+        let list = list_library_scores_in_dir(&dir).expect("list scores");
+        assert_eq!(list.len(), 3);
+        let a_meta = list.iter().find(|s| s.score_id.as_deref() == Some("score_aaa")).expect("find A");
+        let b_meta = list.iter().find(|s| s.score_id.as_deref() == Some("score_bbb")).expect("find B");
+        assert_eq!(a_meta.bars_count, 3);
+        assert_eq!(b_meta.bars_count, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

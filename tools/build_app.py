@@ -693,14 +693,63 @@ def render_bank_loader_js() -> str:
   return out;
  }
 
+ async function blobToB64(blob){
+  var buf=blob instanceof Uint8Array?blob:new Uint8Array(await blob.arrayBuffer());
+  var chunk=0x8000,parts=[];
+  for(var i=0;i<buf.length;i+=chunk){
+   parts.push(String.fromCharCode.apply(null,buf.subarray(i,i+chunk)));
+  }
+  return btoa(parts.join(''));
+ }
+
  function basenameOf(p){
   var parts=String(p||'').split(/[\\/]/);
   return parts[parts.length-1]||'score';
  }
 
  var projectPaths=new WeakMap();
+ var desktopProjectQueues=new WeakMap();
+ var desktopPathQueues=new Map();
  var launchFileConsumed=false;
  var framelessInitialized=false;
+
+ function normalizeDesktopPathKey(rawPath){
+  var s=String(rawPath||'').trim().replace(/\\/g,'/');
+  if(!s)return '__default__';
+  return /^[a-zA-Z]:\//.test(s)?s.toLowerCase():s;
+ }
+
+ function enqueueDesktopMap(map,key,task){
+  var k=normalizeDesktopPathKey(key);
+  var prev=map.get(k)||Promise.resolve();
+  var next=prev.catch(function(){}).then(task);
+  var tail=next.then(function(){},function(){});
+  map.set(k,tail);
+  tail.finally(function(){if(map.get(k)===tail)map.delete(k);});
+  return next;
+ }
+
+ function enqueueDesktopWeak(weakMap,obj,task){
+  if(!obj||(typeof obj!=='object'&&typeof obj!=='function')){
+   return Promise.resolve().then(task);
+  }
+  var prev=weakMap.get(obj)||Promise.resolve();
+  var next=prev.catch(function(){}).then(task);
+  var tail=next.then(function(){},function(){});
+  weakMap.set(obj,tail);
+  tail.finally(function(){if(weakMap.get(obj)===tail)weakMap.delete(obj);});
+  return next;
+ }
+
+ function libraryQueueKey(fileName,content){
+  try{
+   var parsed=JSON.parse(String(content||''));
+   if(parsed&&typeof parsed.scoreId==='string'&&parsed.scoreId.trim()){
+    return 'library_score:'+parsed.scoreId.trim();
+   }
+  }catch(_){}
+  return 'library_file:'+String(fileName||'untitled.genmu.json').trim().toLowerCase();
+ }
 
  var WIN_MAX_SVG='<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>';
  var WIN_RESTORE_SVG='<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="1.8" y="3.4" width="6.6" height="6.6" rx="0.9"/><path d="M3.8 3.4V2.5a.9.9 0 0 1 .9-.9h4.6a.9.9 0 0 1 .9.9v4.6a.9.9 0 0 1-.9.9h-.9"/></svg>';
@@ -934,13 +983,24 @@ def render_bank_loader_js() -> str:
   },
   getLaunchFile:function(){return isTauri?tauriInvoke('get_launch_file'):Promise.resolve(null);},
   readLocalFileB64:function(path){return tauriInvoke('read_local_file_b64',{path:path});},
-  writeLocalFileText:function(path,content){return tauriInvoke('write_local_file_text',{path:path,content:content});},
+  writeLocalFileText:function(path,content){
+   var targetPath=String(path||'');
+   var payload=String(content==null?'':content);
+   return enqueueDesktopMap(desktopPathQueues,targetPath,function(){
+    return tauriInvoke('write_local_file_text',{path:targetPath,content:payload});
+   });
+  },
   getLibraryDir:function(){return isTauri?tauriInvoke('get_library_dir'):Promise.resolve(null);},
   listLibraryScores:function(){return isTauri?tauriInvoke('list_library_scores'):Promise.resolve([]);},
   saveLibraryScore:function(fileName,content){
-   return tauriInvoke('save_library_score',{
-    fileName:String(fileName||'untitled.genmu.json'),
-    content:String(content==null?'':content)
+   var safeName=String(fileName||'untitled.genmu.json');
+   var payload=String(content==null?'':content);
+   var key=libraryQueueKey(safeName,payload);
+   return enqueueDesktopMap(desktopPathQueues,key,function(){
+    return tauriInvoke('save_library_score',{
+     fileName:safeName,
+     content:payload
+    });
    });
   },
   deleteLibraryScore:function(path){return tauriInvoke('delete_library_score',{path:String(path||'')});},
@@ -957,41 +1017,69 @@ def render_bank_loader_js() -> str:
    if(path)projectPaths.set(proj,String(path));
    else projectPaths.delete(proj);
   },
-  saveInPlace:async function(defaultName,content,proj){
-   if(!isTauri)return {saved:false,unsupported:true,path:'',fileName:''};
+  saveInPlace:function(defaultName,content,proj){
+   if(!isTauri)return Promise.resolve({saved:false,unsupported:true,path:'',fileName:''});
    var targetProj=resolveActiveProject(proj);
    var payload=serializeProjectText(targetProj,content);
-   var localPath=targetProj?projectPaths.get(targetProj):null;
-   if(localPath){
-    await DesktopBridge.writeLocalFileText(localPath,payload);
-    return {
-     saved:true,
-     path:localPath,
-     fileName:basenameOf(localPath),
-     location:'inplace'
-    };
-   }
    var safeName=defaultScoreFileName(defaultName,targetProj);
-   var res=await DesktopBridge.saveLibraryScore(safeName,payload);
-   if(res&&res.saved&&res.path){
-    if(targetProj)projectPaths.set(targetProj,res.path);
-    return {
-     saved:true,
-     path:res.path,
-     fileName:res.fileName||basenameOf(res.path),
-     location:'library'
-    };
-   }
-   return {saved:false,path:'',fileName:'',location:'library'};
+   return enqueueDesktopWeak(desktopProjectQueues,targetProj,async function(){
+    var localPath=targetProj?projectPaths.get(targetProj):null;
+    if(localPath){
+     await DesktopBridge.writeLocalFileText(localPath,payload);
+     return {
+      saved:true,
+      path:localPath,
+      fileName:basenameOf(localPath),
+      location:'inplace'
+     };
+    }
+    var res=await DesktopBridge.saveLibraryScore(safeName,payload);
+    if(res&&res.saved&&res.path){
+     if(targetProj)projectPaths.set(targetProj,res.path);
+     return {
+      saved:true,
+      path:res.path,
+      fileName:res.fileName||basenameOf(res.path),
+      location:'library'
+     };
+    }
+    return {saved:false,path:'',fileName:'',location:'library'};
+   });
   },
-  saveAs:async function(defaultName,content,proj){
-   if(!isTauri)return {saved:false,cancelled:false,unsupported:true,path:'',fileName:''};
+  saveAs:function(defaultName,content,proj){
+   if(!isTauri)return Promise.resolve({saved:false,cancelled:false,unsupported:true,path:'',fileName:''});
    var targetProj=resolveActiveProject(proj);
    var payload=serializeProjectText(targetProj,content);
    var suggested=defaultScoreFileName(defaultName,targetProj);
-   var res=await tauriInvoke('save_score_as_dialog',{defaultName:suggested,content:payload});
+   return enqueueDesktopWeak(desktopProjectQueues,targetProj,async function(){
+    var res=await tauriInvoke('save_score_as_dialog',{defaultName:suggested,content:payload});
+    if(res&&res.saved&&res.path){
+     if(targetProj)projectPaths.set(targetProj,res.path);
+     return {
+      saved:true,
+      cancelled:false,
+      path:res.path,
+      fileName:res.fileName||basenameOf(res.path)
+     };
+    }
+    return {
+     saved:false,
+     cancelled:res?Boolean(res.cancelled!==false):true,
+     path:'',
+     fileName:''
+    };
+   });
+  },
+  exportFileDialog:async function(blob,defaultName,opts){
+   if(!isTauri)return {saved:false,cancelled:false,unsupported:true,path:'',fileName:''};
+   var dataB64=await blobToB64(blob);
+   var res=await tauriInvoke('export_file_as_dialog',{
+    defaultName:String(defaultName||'export.wav'),
+    dataB64:dataB64,
+    filterName:(opts&&opts.filterName)||null,
+    extensions:Array.isArray(opts&&opts.extensions)?opts.extensions:null
+   });
    if(res&&res.saved&&res.path){
-    if(targetProj)projectPaths.set(targetProj,res.path);
     return {
      saved:true,
      cancelled:false,
@@ -1006,23 +1094,48 @@ def render_bank_loader_js() -> str:
     fileName:''
    };
   },
-  importToLibrary:async function(proj,opts){
+  pickExportDir:async function(defaultDir){
+   if(!isTauri)return null;
+   return tauriInvoke('pick_export_dir_dialog',{defaultDir:defaultDir||null});
+  },
+  writeExportFileInDir:async function(dirPath,fileName,blob){
    if(!isTauri)return {saved:false,unsupported:true,path:'',fileName:''};
+   var dataB64=await blobToB64(blob);
+   var res=await tauriInvoke('write_export_file_in_dir',{
+    dirPath:String(dirPath||''),
+    fileName:String(fileName||'export.wav'),
+    dataB64:dataB64
+   });
+   return {
+    saved:Boolean(res&&res.saved),
+    path:(res&&res.path)||'',
+    fileName:(res&&res.fileName)||basenameOf((res&&res.path)||fileName)
+   };
+  },
+  openExportDir:async function(dirPath){
+   if(!isTauri||!dirPath)return false;
+   await tauriInvoke('open_export_dir',{dirPath:String(dirPath)});
+   return true;
+  },
+  importToLibrary:function(proj,opts){
+   if(!isTauri)return Promise.resolve({saved:false,unsupported:true,path:'',fileName:''});
    var targetProj=resolveActiveProject(proj);
-   if(!targetProj)return {saved:false,path:'',fileName:''};
-   var payload=serializeProjectText(targetProj,null);
+   if(!targetProj)return Promise.resolve({saved:false,path:'',fileName:''});
+   var payload=serializeProjectText(targetProj,opts&&opts.content!=null?opts.content:null);
    var fileName=defaultScoreFileName(opts&&opts.fileName,targetProj);
-   var res=await DesktopBridge.saveLibraryScore(fileName,payload);
-   if(res&&res.saved&&res.path){
-    projectPaths.set(targetProj,res.path);
-    return {
-     saved:true,
-     path:res.path,
-     fileName:res.fileName||basenameOf(res.path),
-     location:'library'
-    };
-   }
-   return {saved:false,path:'',fileName:''};
+   return enqueueDesktopWeak(desktopProjectQueues,targetProj,async function(){
+    var res=await DesktopBridge.saveLibraryScore(fileName,payload);
+    if(res&&res.saved&&res.path){
+     projectPaths.set(targetProj,res.path);
+     return {
+      saved:true,
+      path:res.path,
+      fileName:res.fileName||basenameOf(res.path),
+      location:'library'
+     };
+    }
+    return {saved:false,path:'',fileName:''};
+   });
   },
   openLocalPath:async function(path){
    if(!isTauri||!path)return false;

@@ -33,7 +33,31 @@ function restoreScore(state){
 
 function bindScoreTabs(){
  const list=$('scoreTabs'),tabs=[]
- let selected=null
+ let selected=null,tabSeq=0,committingSave=false
+ function nextTabId(){
+  tabSeq+=1
+  return 'tab_'+Date.now().toString(36)+'_'+tabSeq.toString(36)+'_'+Math.random().toString(36).slice(2,6)
+ }
+ function ensureTabScoreId(p){
+  if(!p||typeof p!=='object')return ''
+  if(window.PracticeKit?.recent?.ensureScoreId)return window.PracticeKit.recent.ensureScoreId(p)
+  if(typeof p.scoreId==='string'&&p.scoreId.trim())return p.scoreId.trim()
+  const fallback='score_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10)
+  p.scoreId=fallback
+  return fallback
+ }
+ function findTabById(tabId){
+  if(!tabId)return selected
+  return tabs.find(t=>t.id===tabId)||null
+ }
+ function flushOutgoingTab(tab){
+  if(!tab)return
+  const proj=tab===selected?project:tab.state?.project
+  const isDirty=tab===selected?dirty:!!tab.state?.dirty
+  if(proj&&isDirty&&window.CommandKit?.autoDraft?.flushTab){
+   window.CommandKit.autoDraft.flushTab(tab.id,proj)
+  }
+ }
  function reveal(){
   if(!selected)return
   const node=selected.node
@@ -73,6 +97,21 @@ function bindScoreTabs(){
  function sync(){
   const tab=selected
   if(!tab)return
+  if(!committingSave){
+   const histMoved=tab.lastUndoLen!==undo.length||tab.lastRedoLen!==redo.length
+   const becameDirty=!tab.dirty&&!!dirty
+   if(histMoved||becameDirty){
+    tab.editRev+=1
+   }else if(tab.inFlightSaves>0){
+    const curJson=JSON.stringify(project)
+    if(curJson!==tab.lastSeenJson){
+     tab.editRev+=1
+     tab.lastSeenJson=curJson
+    }
+   }
+  }
+  tab.lastUndoLen=undo.length
+  tab.lastRedoLen=redo.length
   const en=window.GenmuI18n?.getLang?.()==='en'
   const rawTitle=tab.alias&&project.title===tab.original?tab.alias:project.title
   const coerced=rawTitle==null?'':String(rawTitle)
@@ -108,9 +147,17 @@ function bindScoreTabs(){
  function select(tab,focus=false){
   if(tab!==selected){
    document.activeElement?.blur()
-   if(selected)selected.state=captureScore()
+   const outgoing=selected
+   if(outgoing){
+    outgoing.state=captureScore()
+    flushOutgoingTab(outgoing)
+   }
    markActive(tab)
-   restoreScore(tab.state);tab.state=null
+   const st=tab.state
+   tab.state=null
+   tab.lastUndoLen=st?.undo?.length??0
+   tab.lastRedoLen=st?.redo?.length??0
+   restoreScore(st)
   }
   if(focus)tab.button.focus({preventScroll:true})
   reveal()
@@ -120,6 +167,8 @@ function bindScoreTabs(){
    const i=tabs.indexOf(tab)
    if(i<0)return
    tabs.splice(i,1);tab.node.remove()
+   if(window.CommandKit?.clearTabFileHandle)window.CommandKit.clearTabFileHandle(tab.id)
+   if(window.CommandKit?.autoDraft?.clear)window.CommandKit.autoDraft.clear(tab.id).catch(()=>{})
    if(tab===selected)selected=null
    if(!tabs.length){open(blank());return}
    if(!selected)select(tabs[Math.min(i,tabs.length-1)],true)
@@ -140,28 +189,156 @@ function bindScoreTabs(){
   const opts=alias&&typeof alias==='object'?alias:null
   const cleanAlias=typeof alias==='string'?alias:(opts&&typeof opts.alias==='string'?opts.alias:'')
   document.activeElement?.blur()
-  if(selected)selected.state=captureScore()
+  const outgoing=selected
+  if(outgoing){
+   outgoing.state=captureScore()
+   flushOutgoingTab(outgoing)
+  }
+  if(p&&typeof p==='object'){
+   ensureTabScoreId(p)
+   if(p===project&&!dirty&&undo.length===0){
+    if(typeof ensureMultiTrack==='function')ensureMultiTrack(project)
+    if(typeof syncActiveTrack==='function')syncActiveTrack(project)
+    savedScore=JSON.stringify(project)
+   }
+  }
   const node=document.createElement('div')
   node.className='scoreTab'
+  const id=nextTabId()
+  node.dataset.tabId=id
   node.innerHTML='<button role="tab" aria-controls="scorePanel"><span></span></button><button class="scoreClose" tabindex="-1">×</button>'
   const button=node.firstElementChild
-  const tab={node,button,label:button.firstElementChild,close:node.lastElementChild,alias:cleanAlias,original:p?.title}
+  const tab={
+   id,node,button,label:button.firstElementChild,close:node.lastElementChild,
+   alias:cleanAlias,original:p?.title,
+   editRev:0,saveSeq:0,lastCommittedSaveSeq:0,inFlightSaves:0,
+   lastUndoLen:0,lastRedoLen:0,lastSeenJson:''
+  }
   button.onclick=e=>{select(tab,!e.detail);if(e.detail)button.blur()}
   tab.close.onclick=()=>close(tab)
   node.onauxclick=e=>{if(e.button===1){e.preventDefault();close(tab)}}
   tabs.push(tab);list.append(node)
   markActive(tab)
-  if(p===project)sync()
-  else {
+  if(p===project){
+   tab.lastUndoLen=undo.length
+   tab.lastRedoLen=redo.length
+   sync()
+  }else {
    replace(p)
+   tab.lastUndoLen=undo.length
+   tab.lastRedoLen=redo.length
    if(typeof window.setHomeView==='function'&&document.body.classList.contains('homing'))window.setHomeView(false)
   }
   if(opts?.markDirty){
+   tab.editRev+=1
    dirty=true
    if(typeof showSaveState==='function')showSaveState()
    sync()
   }
   reveal()
+  return tab.id
+ }
+ function markEdited(tabId){
+  const tab=findTabById(tabId)
+  if(!tab)return 0
+  tab.editRev+=1
+  if(tab===selected&&tab.inFlightSaves>0){
+   tab.lastSeenJson=JSON.stringify(project)
+  }
+  return tab.editRev
+ }
+ function beginSave(tabId){
+  const tab=findTabById(tabId)
+  if(!tab)return null
+  const isActive=tab===selected
+  const targetProj=isActive?project:tab.state?.project
+  if(!targetProj||typeof targetProj!=='object')return null
+  if(typeof syncActiveTrack==='function')syncActiveTrack(targetProj)
+  ensureTabScoreId(targetProj)
+  const jsonText=JSON.stringify(targetProj)
+  if(tab.inFlightSaves>0&&jsonText!==tab.lastSeenJson){
+   tab.editRev+=1
+  }
+  tab.inFlightSaves+=1
+  tab.saveSeq+=1
+  tab.lastSeenJson=jsonText
+  return {
+   tabId:tab.id,
+   editRev:tab.editRev,
+   saveSeq:tab.saveSeq,
+   project:targetProj,
+   jsonText,
+   settled:false
+  }
+ }
+ function commitSave(token,savedJsonOverride){
+  if(!token||!token.tabId)return {committed:false,stale:false,clean:false}
+  if(token.settled)return {committed:false,stale:true,tabId:token.tabId,clean:false}
+  token.settled=true
+  const tab=tabs.find(t=>t.id===token.tabId)||null
+  if(!tab)return {committed:false,closed:true,stale:false,clean:false}
+  tab.inFlightSaves=Math.max(0,tab.inFlightSaves-1)
+  if(token.saveSeq<tab.lastCommittedSaveSeq){
+   return {committed:false,stale:true,tabId:tab.id,clean:false}
+  }
+  const savedJson=typeof savedJsonOverride==='string'?savedJsonOverride:token.jsonText
+  const isActive=tab===selected
+  const curProj=isActive?project:tab.state?.project
+  if(isActive&&typeof syncActiveTrack==='function'&&curProj)syncActiveTrack(curProj)
+  const curJson=curProj?JSON.stringify(curProj):''
+  const superseded=token.saveSeq<tab.saveSeq
+  const unchanged=!superseded&&tab.editRev===token.editRev&&curJson===savedJson
+  tab.lastCommittedSaveSeq=token.saveSeq
+  if(isActive){
+   savedScore=savedJson
+   dirty=!unchanged
+   tab.lastSeenJson=curJson
+   committingSave=true
+   try{
+    if(typeof showSaveState==='function')showSaveState()
+    else sync()
+   }finally{
+    committingSave=false
+   }
+  }else{
+   if(tab.state){
+    tab.state.savedScore=savedJson
+    tab.state.dirty=!unchanged
+   }
+   tab.lastSeenJson=curJson
+   tab.dirty=!unchanged
+   tab.node.classList.toggle('unsaved',tab.dirty)
+   syncTabLabels(tab,tab.state?.project,tab.dirty)
+  }
+  return {committed:true,stale:false,superseded,tabId:tab.id,isActive,clean:unchanged,dirty:!unchanged}
+ }
+ function abortSave(token){
+  if(!token||!token.tabId||token.settled)return
+  token.settled=true
+  const tab=tabs.find(t=>t.id===token.tabId)||null
+  if(tab)tab.inFlightSaves=Math.max(0,tab.inFlightSaves-1)
+ }
+ function getActiveId(){
+  return selected?.id||null
+ }
+ function getActiveTabInfo(){
+  if(!selected)return null
+  return {id:selected.id,name:selected.name,dirty:!!dirty,editRev:selected.editRev,project}
+ }
+ function getAllTabStates(){
+  return tabs.map(t=>{
+   const active=t===selected
+   return {
+    id:t.id,
+    active,
+    dirty:active?!!dirty:!!t.state?.dirty,
+    editRev:t.editRev,
+    project:active?project:(t.state?.project||null)
+   }
+  })
+ }
+ function hasTab(tabId){
+  return tabs.some(t=>t.id===tabId)
  }
  function cycle(delta,focus=false){
   select(tabs[(tabs.indexOf(selected)+delta+tabs.length)%tabs.length],focus)
@@ -203,6 +380,6 @@ function bindScoreTabs(){
  })
  open(project)
  new ResizeObserver(reveal).observe(list)
- return {open,sync}
+ return {open,sync,getActiveId,getActiveTabInfo,getAllTabStates,hasTab,markEdited,beginSave,commitSave,abortSave}
 }
 scoreTabs=bindScoreTabs()

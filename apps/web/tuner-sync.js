@@ -927,16 +927,34 @@ const _syncState = {
  objectUrl: null,
  fileName: '',
  duration: 0,
- offsetMs: 0,    // -2000..+2000 ms (positive = audio starts earlier into track; target = scoreSec + offsetMs/1000)
+ offsetMs: 0,    // -2000..+2000 ms (positive = audio starts earlier into track; target = scoreOrigSec + offsetMs/1000)
  volume: 80,     // 0..100
  mode: 'mix',    // 'mix' | 'ref' | 'genmu'
  rate: 1.0,
  playing: false,
  lastScoreSec: 0,
+ lastSeekPerf: 0,
  delayTimer: null,
  host: null,
  mountedBars: new Set(),
 };
+
+function syncNowPerf(){
+ return typeof performance !== 'undefined' && typeof performance.now === 'function'
+  ? performance.now()
+  : Date.now();
+}
+
+// Convert tempo-scaled score playback time (seconds at current BPM) to
+// original-tempo backing audio position (seconds at base BPM) + alignment offset.
+function scoreToOrigSec(scoreSec, speedRatio = _syncState.rate){
+ const r = uClamp(Number(speedRatio) || 1, 0.25, 4.0);
+ return Math.max(0, Number(scoreSec) || 0) * r;
+}
+
+function scoreToAudioSec(scoreSec, speedRatio = _syncState.rate){
+ return scoreToOrigSec(scoreSec, speedRatio) + _syncState.offsetMs / 1000;
+}
 
 function ensureAudioElement(){
  if(_syncState.audioEl) return _syncState.audioEl;
@@ -1098,13 +1116,15 @@ function syncPlay(scoreSec = 0, speedRatio = _syncState.rate){
  applyPitchPreservation(el);
  applySyncMix();
 
- const targetSec = _syncState.lastScoreSec + _syncState.offsetMs / 1000;
+ const targetSec = scoreToAudioSec(_syncState.lastScoreSec, _syncState.rate);
+ _syncState.lastSeekPerf = syncNowPerf();
  if(targetSec < 0){
   try{ el.pause(); el.currentTime = 0; }catch{}
   const waitMs = Math.max(0, Math.round((-targetSec / _syncState.rate) * 1000));
   _syncState.delayTimer = setTimeout(() => {
    _syncState.delayTimer = null;
    if(!_syncState.playing || !hasAudio()) return;
+   _syncState.lastSeekPerf = syncNowPerf();
    try{ el.currentTime = 0; }catch{}
    el.play()?.catch(() => {});
   }, waitMs);
@@ -1137,10 +1157,11 @@ function syncSeek(scoreSec = 0, speedRatio = _syncState.rate){
   return;
  }
  const el = _syncState.audioEl;
- const targetSec = _syncState.lastScoreSec + _syncState.offsetMs / 1000;
+ const targetSec = scoreToAudioSec(_syncState.lastScoreSec, _syncState.rate);
  const clamped = _syncState.duration > 0
   ? uClamp(targetSec, 0, Math.max(0, _syncState.duration - 0.01))
   : Math.max(0, targetSec);
+ _syncState.lastSeekPerf = syncNowPerf();
  try{ el.currentTime = clamped; }catch{}
 }
 
@@ -1151,9 +1172,22 @@ function syncTick(scoreSec, speedRatio){
   setRate(speedRatio);
  }
  const el = _syncState.audioEl;
- const expected = _syncState.lastScoreSec + _syncState.offsetMs / 1000;
- if(expected < 0 || (_syncState.duration > 0 && expected >= _syncState.duration)) return;
- if(Math.abs((el.currentTime || 0) - expected) > 0.11){
+ const expected = scoreToAudioSec(_syncState.lastScoreSec, _syncState.rate);
+ if(expected < 0){
+  if(!el.paused){ try{ el.pause(); }catch{} }
+  return;
+ }
+ if(_syncState.duration > 0 && expected >= _syncState.duration - 0.02){
+  if(!el.paused){ try{ el.pause(); }catch{} }
+  return;
+ }
+ if(el.seeking || el.paused) return;
+ const nowPerf = syncNowPerf();
+ // Brief settle cooldown after initial play or corrective seek avoids feedback loops
+ if(nowPerf - _syncState.lastSeekPerf < 220) return;
+ const driftTol = Math.max(0.11, 0.12 * _syncState.rate);
+ if(Math.abs((el.currentTime || 0) - expected) > driftTol){
+  _syncState.lastSeekPerf = nowPerf;
   try{ el.currentTime = expected; }catch{}
  }
 }
@@ -1334,6 +1368,8 @@ const audioSync = {
  syncSeek,
  syncTick,
  setRate,
+ scoreToOrigSec,
+ scoreToAudioSec,
  getState: getSyncState,
  mountBar,
  setHost(h){ _syncState.host = h; },
@@ -2069,7 +2105,7 @@ function openCreatorStudio(rawHost){
    recorder.ondataavailable = ev => {
     if(ev.data && ev.data.size > 0) recChunks.push(ev.data);
    };
-   recorder.onstop = () => {
+   recorder.onstop = async () => {
     const blob = new Blob(recChunks, { type: mime || 'video/webm' });
     recChunks = [];
     cleanupRecordingTap();
@@ -2080,6 +2116,20 @@ function openCreatorStudio(rawHost){
        ? (isEn ? '_white' : '_白底')
        : '';
      const fname = `${safeFilename(proj?.title || 'genmu')}${isEn ? '_strip' : '_跟随谱'}${tag}.webm`;
+     if(typeof global.saveExportFile === 'function'){
+      const res = await global.saveExportFile(blob, fname, { filterName: 'WebM Video', extensions: ['webm'], mime: mime || 'video/webm' });
+      if(res?.cancelled){
+       statusEl.textContent = isEn ? 'Recording save cancelled' : '已取消保存录屏';
+       host.notify(isEn ? 'Recording save cancelled' : '已取消保存录屏');
+       return;
+      }
+      const loc = res?.path || res?.fileName || fname;
+      statusEl.textContent = isEn
+       ? `Saved ${loc} (${(blob.size / 1048576).toFixed(2)} MB)`
+       : `已保存 ${loc}（${(blob.size / 1048576).toFixed(2)} MB）`;
+      host.notify(isEn ? `Saved recording: ${loc}` : `已保存录屏：${loc}`);
+      return;
+     }
      host.saveFile(blob, fname);
      statusEl.textContent = isEn
       ? `Saved ${fname} (${(blob.size / 1048576).toFixed(2)} MB)`

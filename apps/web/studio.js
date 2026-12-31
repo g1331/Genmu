@@ -183,17 +183,55 @@ function velocityCell(i,x,c){
  return cell
 }
 function clipboardBars(k){
- if(k==='c'){
+ const capoKey=()=>Array.isArray(project.capos)&&project.capos.length===6?project.capos.join():String(project.capo||0)
+ if(k==='c'||k==='x'){
   const {lo,hi}=region||{lo:pos.i,hi:pos.i+1}
-  barClipboard={bars:clone(project.bars.slice(lo,hi)),tuning:project.tuning.join(),capo:project.capo}
-  return notify('已复制 '+(hi-lo)+' 小节，Ctrl+V 插入当前小节之后')
+  barClipboard={bars:clone(project.bars.slice(lo,hi)),tuning:project.tuning.join(),capo:capoKey(),fromCut:k==='x'}
+  if(k==='x'){
+   change(()=>{
+    for(let i=lo;i<hi&&i<project.bars.length;i++){
+     if(typeof clearTrackBarContent==='function')clearTrackBarContent(project.bars[i])
+     else{
+      const b=project.bars[i]
+      b.cols={};b.name='';delete b.hits;delete b.rhythm;delete b.stops;delete b.annotations;delete b.capoChanges
+     }
+    }
+    pos.i=clamp(lo,0,project.bars.length-1);pos.x=0
+   },false)
+   setRegion(null)
+   return notify('已剪切 '+(hi-lo)+' 小节内容')
+  }
+  return notify('已复制 '+(hi-lo)+' 小节，Ctrl+V 粘贴')
  }
  if(!barClipboard)return notify('先用 Ctrl+C 复制小节')
- if(project.bars.length+barClipboard.bars.length>5000)return notify('最多 5000 小节')
- if(project.tuning.join()!==barClipboard.tuning||project.capo!==barClipboard.capo)return notify('调弦或变调夹不同，无法直接粘贴指法')
+ if(project.tuning.join()!==barClipboard.tuning||capoKey()!==barClipboard.capo)return notify('调弦或变调夹不同，无法直接粘贴指法')
+ const count=barClipboard.bars.length
+ const multiTrack=Array.isArray(project.tracks)&&project.tracks.length>1
+ if(multiTrack||barClipboard.fromCut){
+  if(pos.i+count>5000)return notify('最多 5000 小节')
+  const at=pos.i
+  change(()=>{
+   for(let j=0;j<count;j++){
+    if(at+j>=project.bars.length){
+     if(typeof ensureBarCount==='function')ensureBarCount(project,at+j+1,barClipboard.bars[j])
+     else project.bars.push(bar(barClipboard.bars[j]?.n||4,barClipboard.bars[j]?.d||4))
+    }
+    if(typeof replaceTrackBarContent==='function')replaceTrackBarContent(project.bars[at+j],barClipboard.bars[j])
+    else project.bars[at+j]=clone(barClipboard.bars[j])
+   }
+   pos.i=at;pos.x=0
+  },false)
+  setRegion({lo:at,hi:at+count})
+  return
+ }
+ if(project.bars.length+count>5000)return notify('最多 5000 小节')
  const at=pos.i+1
- change(()=>{project.bars.splice(at,0,...clone(barClipboard.bars));pos.i=at;pos.x=0})
- setRegion({lo:at,hi:at+barClipboard.bars.length})
+ change(()=>{
+  if(typeof spliceMasterBars==='function')spliceMasterBars(project,at,0,clone(barClipboard.bars))
+  else project.bars.splice(at,0,...clone(barClipboard.bars))
+  pos.i=at;pos.x=0
+ },false)
+ setRegion({lo:at,hi:at+count})
 }
 function bindInspector(){
  const tabs=document.querySelectorAll('[data-panel]')
@@ -267,12 +305,17 @@ function bindStudio(){
  },true)
  $('exportMore').onclick=async()=>{
   const {lo,hi}=region||{lo:pos.i,hi:pos.i+1}
-  const p=clone(project)
-  // Carry the last tempo automation into the first exported bar.
-  let inherited=p.base
-  for(const b of p.bars.slice(0,lo))for(const [,v]of b.tempo)inherited=v
-  p.bars=p.bars.slice(lo,hi)
-  if(!p.bars[0].tempo.some(([x])=>x===0))p.bars[0].tempo.unshift([0,inherited])
+  let p
+  if(typeof sliceProject==='function'){
+   p=sliceProject(project,lo,hi)
+  }else{
+   p=clone(project)
+   // Carry the last tempo automation into the first exported bar.
+   let inherited=p.base
+   for(const b of p.bars.slice(0,lo))for(const [,v]of b.tempo)inherited=v
+   p.bars=p.bars.slice(lo,hi)
+   if(!p.bars[0].tempo.some(([x])=>x===0))p.bars[0].tempo.unshift([0,inherited])
+  }
   await exportAudio(p,p.title+'_'+(lo+1)+'-'+hi)
  }
 }

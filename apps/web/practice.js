@@ -408,20 +408,44 @@ function configureSpeedTrainer(opts = {}){
  return { ..._stState };
 }
 
+function peekNextWrap(project){
+ if(!_stState.enabled) return null;
+ const nextPct = Math.min(_stState.endPct, _stState.currentPct + _stState.stepPct);
+ const nextBpm = bpmForPct(project, nextPct);
+ const curBpm = (project && typeof project === 'object' && Number.isFinite(project.bpm))
+  ? Math.round(project.bpm)
+  : bpmForPct(project, _stState.currentPct);
+ return {
+  pct: nextPct,
+  bpm: nextBpm,
+  prevBpm: curBpm,
+  bpmChanged: nextBpm !== curBpm,
+  reachedEnd: nextPct >= _stState.endPct,
+ };
+}
+
 function onLoopWrap(project, onTempoChange){
  if(!_stState.enabled) return null;
+ const prevBpm = (project && typeof project === 'object' && Number.isFinite(project.bpm))
+  ? Math.round(project.bpm)
+  : bpmForPct(project, _stState.currentPct);
  _stState.loopsDone++;
  _stState.currentPct = Math.min(_stState.endPct, _stState.currentPct + _stState.stepPct);
  const bpm = bpmForPct(project, _stState.currentPct);
- if(typeof onTempoChange === 'function'){
-  onTempoChange(bpm, _stState.currentPct);
- }else if(project && typeof project === 'object'){
-  project.bpm = bpm;
+ const bpmChanged = bpm !== prevBpm;
+ if(bpmChanged){
+  if(typeof onTempoChange === 'function'){
+   onTempoChange(bpm, _stState.currentPct);
+  }else if(project && typeof project === 'object'){
+   project.bpm = bpm;
+  }
  }
  updateBadge();
  return {
   pct: _stState.currentPct,
   bpm,
+  prevBpm,
+  bpmChanged,
   reachedEnd: _stState.currentPct >= _stState.endPct,
   loopsDone: _stState.loopsDone,
   badgeText: formatBadge(),
@@ -464,6 +488,7 @@ const speedTrainer = {
  bpmForPct,
  pctForBpm,
  applyPreset,
+ peekNextWrap,
  onLoopWrap,
  formatBadge,
  mountBadge(el){ _badgeEl = el; updateBadge(el); return el; },
@@ -477,11 +502,23 @@ const RECENT_DB = 'genmu_recent_v1';
 const RECENT_STORE = 'scores';
 const RECENT_MAX = 500;
 
-let _memStore = new Map();
 let _dbPromise = null;
-let _idbFailed = false;
 let _lastRecentTs = 0;
+let _scoreIdSeq = 0;
 const _desktopEntriesById = new Map();
+const _recentSaveQueues = new Map();
+
+function enqueueRecentSave(key, task){
+ const k = key == null || key === '' ? '__default__' : String(key);
+ const prev = _recentSaveQueues.get(k) || Promise.resolve();
+ const next = prev.catch(() => {}).then(task);
+ const tail = next.then(() => {}, () => {});
+ _recentSaveQueues.set(k, tail);
+ tail.finally(() => {
+  if(_recentSaveQueues.get(k) === tail) _recentSaveQueues.delete(k);
+ });
+ return next;
+}
 
 function isDesktopLibraryAvailable(){
  return !!(global.GenmuDesktop && global.GenmuDesktop.isDesktop);
@@ -505,10 +542,19 @@ function looksLikeDesktopScorePath(value){
  return s.includes('/') || s.includes('\\') || /\.json$/i.test(s);
 }
 
+function makeStorageError(message, cause){
+ const err = new Error(message || 'IndexedDB storage operation failed');
+ err.code = 'IDB_STORAGE_ERROR';
+ if(cause !== undefined) err.cause = cause;
+ return err;
+}
+
 function openRecentDB(){
- if(_idbFailed || typeof indexedDB === 'undefined') return Promise.resolve(null);
+ if(typeof indexedDB === 'undefined'){
+  return Promise.reject(makeStorageError('IndexedDB is unavailable in this environment'));
+ }
  if(_dbPromise) return _dbPromise;
- _dbPromise = new Promise(resolve => {
+ _dbPromise = new Promise((resolve, reject) => {
   try{
    const req = indexedDB.open(RECENT_DB, 1);
    req.onupgradeneeded = () => {
@@ -518,17 +564,61 @@ function openRecentDB(){
      store.createIndex('updatedAt', 'updatedAt', { unique: false });
     }
    };
-   req.onsuccess = () => resolve(req.result);
-   req.onerror = () => { _idbFailed = true; resolve(null); };
-   req.onblocked = () => { _idbFailed = true; resolve(null); };
-  }catch{
-   _idbFailed = true;
-   resolve(null);
+   req.onsuccess = () => {
+    const db = req.result;
+    db.onclose = () => { _dbPromise = null; };
+    db.onversionchange = () => {
+     try{ db.close(); }catch{}
+     _dbPromise = null;
+    };
+    resolve(db);
+   };
+   req.onerror = () => {
+    _dbPromise = null;
+    reject(makeStorageError(req.error?.message || 'Failed to open IndexedDB library', req.error));
+   };
+   req.onblocked = () => {
+    _dbPromise = null;
+    reject(makeStorageError('IndexedDB library open was blocked'));
+   };
+  }catch(err){
+   _dbPromise = null;
+   reject(makeStorageError(err?.message || 'Failed to open IndexedDB library', err));
   }
  });
  return _dbPromise;
 }
 
+function generateScoreId(){
+ if(typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'){
+  return 'score_' + crypto.randomUUID().replace(/-/g, '');
+ }
+ _scoreIdSeq = (_scoreIdSeq + 1) >>> 0;
+ const ts = Date.now().toString(36);
+ const rnd = Math.random().toString(36).slice(2, 10);
+ return `score_${ts}_${_scoreIdSeq.toString(36)}_${rnd}`;
+}
+
+function isValidScoreId(val){
+ return typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 128 && !/[\x00-\x1f<>:"/\\|?*]/.test(val.trim());
+}
+
+function getScoreId(p){
+ if(!p || typeof p !== 'object') return '';
+ for(const cand of [p.scoreId, p._scoreId, p._recentId]){
+  if(isValidScoreId(cand)) return cand.trim();
+ }
+ return '';
+}
+
+function ensureScoreId(p, preferredId){
+ if(!p || typeof p !== 'object') return '';
+ const id = isValidScoreId(preferredId) ? preferredId.trim() : (getScoreId(p) || generateScoreId());
+ p.scoreId = id;
+ return id;
+}
+
+// Legacy title-hash helper retained strictly for deduplicating pre-existing records on migration.
 function stableScoreId(title){
  const clean = String(title || 'untitled').trim().toLowerCase().slice(0, 48);
  let h = 2166136261;
@@ -542,7 +632,15 @@ function stableScoreId(title){
 function idbReq(req){
  return new Promise((resolve, reject) => {
   req.onsuccess = () => resolve(req.result);
-  req.onerror = () => reject(req.error);
+  req.onerror = () => reject(req.error || makeStorageError('IndexedDB request failed'));
+ });
+}
+
+function idbTxDone(tx){
+ return new Promise((resolve, reject) => {
+  tx.oncomplete = () => resolve();
+  tx.onerror = () => reject(makeStorageError(tx.error?.message || 'IndexedDB transaction failed', tx.error));
+  tx.onabort = () => reject(makeStorageError(tx.error?.message || 'IndexedDB transaction aborted', tx.error));
  });
 }
 
@@ -552,45 +650,49 @@ function idbGetAll(db){
 }
 
 async function readBrowserRecentRows(){
- const db = await openRecentDB();
- let rows;
- if(!db){
-  rows = [..._memStore.values()];
- }else{
-  try{ rows = await idbGetAll(db); }
-  catch{ _idbFailed = true; rows = [..._memStore.values()]; }
+ try{
+  const db = await openRecentDB();
+  const rows = await idbGetAll(db);
+  return (Array.isArray(rows) ? rows : []).map(r => ({
+   id: r.id,
+   scoreId: r.data?.scoreId || r.id,
+   title: r.title,
+   barsCount: r.barsCount,
+   tracksCount: r.tracksCount,
+   updatedAt: r.updatedAt,
+   source: 'browser',
+  }));
+ }catch{
+  return [];
  }
- return rows.map(r => ({
-  id: r.id,
-  title: r.title,
-  barsCount: r.barsCount,
-  tracksCount: r.tracksCount,
-  updatedAt: r.updatedAt,
-  source: 'browser',
- }));
 }
 
 async function recentSave(p, opts = {}){
- if(!p || typeof p !== 'object') return null;
- const title = String(p.title || '未命名曲谱');
- const barsCount = Array.isArray(p.bars) ? p.bars.length : 0;
- const tracksCount = Array.isArray(p.tracks) && p.tracks.length ? p.tracks.length : 1;
- const updatedAt = Math.max(Date.now(), _lastRecentTs + 1);
- _lastRecentTs = updatedAt;
+ if(!p || typeof p !== 'object') throw makeStorageError('Invalid score project');
+ const id = ensureScoreId(p, opts.id);
+ const snapshot = uClone(p);
+ snapshot.scoreId = id;
+ const title = String(snapshot.title || '未命名曲谱');
+ const barsCount = Array.isArray(snapshot.bars) ? snapshot.bars.length : 0;
+ const tracksCount = Array.isArray(snapshot.tracks) && snapshot.tracks.length ? snapshot.tracks.length : 1;
 
- // On Desktop, transparent managed files on disk are the source of truth
- if(isDesktopLibraryAvailable() && !opts.forceBrowser){
-  const desktop = global.GenmuDesktop;
-  const boundPath = typeof desktop.getProjectPath === 'function' ? desktop.getProjectPath(p) : null;
-  if(boundPath){
-   return { id: boundPath, path: boundPath, title, barsCount, tracksCount, updatedAt, source: 'desktop' };
-  }
-  if(opts.persistToLibrary && typeof desktop.importToLibrary === 'function'){
-   try{
-    const res = await desktop.importToLibrary(p, opts);
+ return enqueueRecentSave(id, async () => {
+  const updatedAt = Math.max(Date.now(), _lastRecentTs + 1);
+  _lastRecentTs = updatedAt;
+
+  // On Desktop, transparent managed files on disk are the source of truth
+  if(isDesktopLibraryAvailable() && !opts.forceBrowser){
+   const desktop = global.GenmuDesktop;
+   const boundPath = typeof desktop.getProjectPath === 'function' ? desktop.getProjectPath(p) : null;
+   if(boundPath){
+    return { id: boundPath, scoreId: id, path: boundPath, title, barsCount, tracksCount, updatedAt, source: 'desktop' };
+   }
+   if(opts.persistToLibrary && typeof desktop.importToLibrary === 'function'){
+    const res = await desktop.importToLibrary(p, { ...opts, content: JSON.stringify(snapshot) });
     if(res?.saved && res.path){
      return {
       id: res.path,
+      scoreId: id,
       path: res.path,
       fileName: res.fileName || '',
       title,
@@ -600,40 +702,39 @@ async function recentSave(p, opts = {}){
       source: 'desktop',
      };
     }
-   }catch{}
+    throw makeStorageError(res?.error || 'Desktop library did not confirm score write');
+   }
+   return {
+    id,
+    scoreId: id,
+    title,
+    barsCount,
+    tracksCount,
+    updatedAt,
+    source: 'desktop',
+    unsaved: true,
+   };
   }
-  return {
-   id: String(opts.id || p._recentId || stableScoreId(p.title)),
-   title,
-   barsCount,
-   tracksCount,
-   updatedAt,
-   source: 'desktop',
-   unsaved: true,
-  };
- }
 
- const id = String(opts.id || p._recentId || stableScoreId(p.title));
- const record = { id, title, barsCount, tracksCount, updatedAt, data: uClone(p) };
+  const record = { id, title, barsCount, tracksCount, updatedAt, data: snapshot };
 
- const db = await openRecentDB();
- if(!db){
-  _memStore.set(id, record);
-  return { id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
- }
-
- try{
-  const tx = db.transaction(RECENT_STORE, 'readwrite');
-  const store = tx.objectStore(RECENT_STORE);
-  store.put(record);
-  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
-  // Never silently auto-delete user scores!
-  return { id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
- }catch{
-  _idbFailed = true;
-  _memStore.set(id, record);
-  return { id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
- }
+  const db = await openRecentDB();
+  try{
+   const tx = db.transaction(RECENT_STORE, 'readwrite');
+   const store = tx.objectStore(RECENT_STORE);
+   const putReq = store.put(record);
+   const done = idbTxDone(tx);
+   await new Promise((resolve, reject) => {
+    putReq.onerror = () => reject(makeStorageError(putReq.error?.message || 'IndexedDB write failed', putReq.error));
+    done.then(resolve, reject);
+   });
+   // Never silently auto-delete user scores!
+   return { id, scoreId: id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
+  }catch(err){
+   if(err?.name === 'InvalidStateError') _dbPromise = null;
+   throw (err?.code === 'IDB_STORAGE_ERROR' ? err : makeStorageError(err?.message || 'IndexedDB write failed', err));
+  }
+ });
 }
 
 async function recentList(opts = {}){
@@ -646,12 +747,14 @@ async function recentList(opts = {}){
    _desktopEntriesById.clear();
    const desktopRows = [];
    const desktopIds = new Set();
+   const desktopScoreIds = new Set();
    const desktopTitles = new Set();
 
    for(const item of Array.isArray(rawFiles) ? rawFiles : []){
     if(!item || !item.path) continue;
     const entry = {
      id: String(item.id || item.path),
+     scoreId: item.scoreId ? String(item.scoreId) : '',
      path: String(item.path),
      fileName: String(item.fileName || ''),
      title: String(item.title || item.fileName || '未命名曲谱'),
@@ -664,6 +767,7 @@ async function recentList(opts = {}){
     _desktopEntriesById.set(entry.id, entry);
     _desktopEntriesById.set(entry.path, entry);
     desktopIds.add(entry.id);
+    if(entry.scoreId) desktopScoreIds.add(entry.scoreId);
     desktopTitles.add(entry.title.trim().toLowerCase());
     desktopRows.push(entry);
    }
@@ -672,7 +776,9 @@ async function recentList(opts = {}){
    const merged = [...desktopRows];
    for(const br of browserRows){
     const key = String(br.title || '').trim().toLowerCase();
-    if(desktopIds.has(br.id) || (key && desktopTitles.has(key))) continue;
+    const isLegacyTitleHash = br.id === stableScoreId(br.title);
+    if(desktopIds.has(br.id) || desktopScoreIds.has(br.id) || (br.scoreId && desktopScoreIds.has(br.scoreId))) continue;
+    if(isLegacyTitleHash && key && desktopTitles.has(key)) continue;
     merged.push(br);
    }
    merged.sort((a, z) => z.updatedAt - a.updatedAt);
@@ -710,20 +816,19 @@ async function recentLoad(idOrPath){
   }
  }
 
- const db = await openRecentDB();
- let rec = null;
- if(!db){
-  rec = _memStore.get(key) || null;
- }else{
-  try{
-   const tx = db.transaction(RECENT_STORE, 'readonly');
-   rec = await idbReq(tx.objectStore(RECENT_STORE).get(key));
-  }catch{
-   _idbFailed = true;
-   rec = _memStore.get(key) || null;
+ try{
+  const db = await openRecentDB();
+  const tx = db.transaction(RECENT_STORE, 'readonly');
+  const rec = await idbReq(tx.objectStore(RECENT_STORE).get(key));
+  if(!rec?.data) return null;
+  const loaded = uClone(rec.data);
+  if(!getScoreId(loaded) && isValidScoreId(rec.id)){
+   loaded.scoreId = rec.id;
   }
+  return loaded;
+ }catch{
+  return null;
  }
- return rec?.data ? uClone(rec.data) : null;
 }
 
 async function recentRemove(idOrPath){
@@ -741,32 +846,23 @@ async function recentRemove(idOrPath){
   }
  }
 
- const db = await openRecentDB();
- _memStore.delete(key);
- if(!db) return true;
- try{
+ return enqueueRecentSave(key, async () => {
+  const db = await openRecentDB();
   const tx = db.transaction(RECENT_STORE, 'readwrite');
   tx.objectStore(RECENT_STORE).delete(key);
-  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  await idbTxDone(tx);
   return true;
- }catch{
-  _idbFailed = true;
-  return true;
- }
+ });
 }
 
 async function recentClear(){
- _memStore.clear();
  _desktopEntriesById.clear();
- const db = await openRecentDB();
- if(!db) return;
  try{
+  const db = await openRecentDB();
   const tx = db.transaction(RECENT_STORE, 'readwrite');
   tx.objectStore(RECENT_STORE).clear();
-  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
- }catch{
-  _idbFailed = true;
- }
+  await idbTxDone(tx);
+ }catch{}
 }
 
 async function recentGetStorageInfo(){
@@ -790,6 +886,9 @@ async function recentGetStorageInfo(){
 const recent = {
  DB_NAME: RECENT_DB,
  MAX_ITEMS: RECENT_MAX,
+ generateScoreId,
+ getScoreId,
+ ensureScoreId,
  save: recentSave,
  list: recentList,
  load: recentLoad,
@@ -963,6 +1062,42 @@ function encodeTimeSigBytes(n, d){
  return metaEvent(0x58, [nn, dd, 24, 8]);
 }
 
+function normalizeMidiCapos(val, fallback = 0){
+ if(Array.isArray(val) && val.length === 6){
+  return val.map(v => uClamp(Math.round(+v || 0), 0, 14));
+ }
+ if(typeof val === 'number' && Number.isFinite(val)){
+  const c = uClamp(Math.round(val), 0, 14);
+  return [c, c, c, c, c, c];
+ }
+ if(fallback != null && fallback !== val) return normalizeMidiCapos(fallback, 0);
+ return [0, 0, 0, 0, 0, 0];
+}
+
+function resolveMidiCapoAt(source, barIdx, tick){
+ if(typeof effectiveCapoAt === 'function'){
+  return effectiveCapoAt(source, barIdx, tick);
+ }
+ let cur = Array.isArray(source?.capos) && source.capos.length === 6
+  ? normalizeMidiCapos(source.capos, 0)
+  : normalizeMidiCapos(source?.capo || 0, 0);
+ const bars = source?.bars || [];
+ const end = Math.min(Number.isFinite(barIdx) ? Math.floor(barIdx) : 0, bars.length - 1);
+ for(let k = 0; k <= end; k++){
+  const b = bars[k];
+  if(b?.capo != null) cur = normalizeMidiCapos(b.capo, cur);
+  if(Array.isArray(b?.capoChanges) && b.capoChanges.length){
+   const sorted = b.capoChanges.slice().sort((a, z) => (a[0] || 0) - (z[0] || 0));
+   for(const [tx, cs] of sorted){
+    if(k < end || (tick != null && tx <= tick) || (tick == null && tx <= 0)){
+     cur = normalizeMidiCapos(cs, cur);
+    }
+   }
+  }
+ }
+ return cur;
+}
+
 function normalizeTracksForMidi(p){
  if(Array.isArray(p.tracks) && p.tracks.length){
   // Sync active track snapshot without mutating caller's project
@@ -976,7 +1111,7 @@ function normalizeTracksForMidi(p){
      tuning: p.tuning || tr.tuning || STD_TUNING,
      capo: p.capo ?? tr.capo ?? 0,
      capos: activeCapos,
-     withBody: p.withBody ?? tr.withBody,
+     withBody: tr.kind === 'percussion' ? true : (p.withBody ?? tr.withBody),
      pmBass: p.pmBass ?? tr.pmBass,
     };
    }
@@ -1000,7 +1135,7 @@ function normalizeTracksForMidi(p){
  }];
 }
 
-function collectPercEvents(bars, pmBass, orderRef){
+function collectPercEvents(bars, pmBass, orderRef, seenHits){
  const events = [];
  let barTick = 0;
  for(const b of bars){
@@ -1012,6 +1147,11 @@ function collectPercEvents(bars, pmBass, orderRef){
    const note = DRUM_NOTE_MAP[kind] ?? DRUM_NOTE_MAP.body;
    const vel = uClamp(Math.round(rawV ?? 72), 1, 127);
    const onTick = genmuToMidiTick(barTick + x);
+   if(seenHits){
+    const key = `${onTick}:${note}`;
+    if(seenHits.has(key)) continue;
+    seenHits.add(key);
+   }
    const offTick = onTick + 120; // 16th note percussive impulse
    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | DRUM_CHANNEL, note, vel] });
    events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | DRUM_CHANNEL, note, 0] });
@@ -1036,7 +1176,8 @@ function encodeMidiBytes(project, tm){
  metaEvents.push({ tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(project.title || 'Genmu Score')) });
 
  // Check if bar 0 has an explicit tempo at tick 0
- const bar0Tempo0 = masterBars[0]?.tempo?.find(([x]) => x === 0)?.[1];
+ const bar0Tempo0List = (masterBars[0]?.tempo || []).filter(([x, v]) => x === 0 && Number.isFinite(v) && v > 0);
+ const bar0Tempo0 = bar0Tempo0List.length ? bar0Tempo0List[bar0Tempo0List.length - 1][1] : null;
  const initBpm = bar0Tempo0 != null ? bar0Tempo0 * bpmScale : (project.bpm || project.base || 86);
  metaEvents.push({ tick: 0, prio: 0, order: orderRef.n++, bytes: encodeTempoBytes(initBpm) });
 
@@ -1053,6 +1194,7 @@ function encodeMidiBytes(project, tm){
    metaEvents.push({ tick: mTick, prio: 0, order: orderRef.n++, bytes: metaEvent(0x06, utf8Bytes(b.section)) });
   }
   for(const [x, v] of b.tempo || []){
+   if(!Number.isFinite(v) || v <= 0) continue;
    if(i === 0 && x === 0) continue; // Already emitted initial tempo
    metaEvents.push({ tick: genmuToMidiTick(accTick + x), prio: 0, order: orderRef.n++, bytes: encodeTempoBytes(v * bpmScale) });
   }
@@ -1061,7 +1203,6 @@ function encodeMidiBytes(project, tm){
  chunks.push(buildMidiTrackChunk(metaEvents));
 
  // ---- Musical & Percussion Tracks ----
- const hasDedicatedPerc = tracks.some(t => t.kind === 'percussion');
  let nextMelodicCh = 0;
  function allocMelodicChannel(){
   if(nextMelodicCh === DRUM_CHANNEL) nextMelodicCh++;
@@ -1069,6 +1210,10 @@ function encodeMidiBytes(project, tm){
   return ch === DRUM_CHANNEL ? 0 : ch;
  }
 
+ // Shared Channel-10 dedup set (key: `${midiTick}:${drumNote}`) so dedicated
+ // percussion tracks and guitar inline body hits both export cleanly while
+ // avoiding duplicate same-tick same-note hits.
+ const seenPercHits = new Set();
  const companionPercBars = [];
 
  for(let ti = 0; ti < tracks.length; ti++){
@@ -1079,7 +1224,7 @@ function encodeMidiBytes(project, tm){
    const events = [
     { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || 'Guitar Percussion')) },
     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | DRUM_CHANNEL, 7, uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127)] },
-    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef),
+    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef, seenPercHits),
    ];
    chunks.push(buildMidiTrackChunk(events));
    continue;
@@ -1088,7 +1233,6 @@ function encodeMidiBytes(project, tm){
   // Guitar track
   const ch = allocMelodicChannel();
   const tuning = tr.tuning || project.tuning || STD_TUNING;
-  const capo = tr.capo ?? project.capo ?? 0;
   const volCC = uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127);
   const panCC = uClamp(Math.round(((tr.pan ?? 0) + 100) / 200 * 127), 0, 127);
 
@@ -1102,18 +1246,11 @@ function encodeMidiBytes(project, tm){
   // Gather per-string pitched notes in absolute Genmu ticks to resolve non-overlapping note-offs
   const perString = Array.from({ length: 6 }, () => []);
   const capoSource = tr.bars ? tr : { ...tr, bars };
-  let fallbackCapos = Array.isArray(tr.capos) && tr.capos.length === 6 ? tr.capos.map(v => uClamp(Math.round(+v || 0), 0, 14)) : Array(6).fill(capo);
   let barTick = 0;
   let hasHits = false;
 
   for(let barIdx = 0; barIdx < bars.length; barIdx++){
    const b = bars[barIdx];
-   if(b.capo != null){
-    fallbackCapos = Array.isArray(b.capo) && b.capo.length === 6
-     ? b.capo.map(v => uClamp(Math.round(+v || 0), 0, 14))
-     : Array(6).fill(uClamp(Math.round(+b.capo || 0), 0, 14));
-   }
-   const barCapos = typeof effectiveCapoAt === 'function' ? effectiveCapoAt(capoSource, barIdx) : fallbackCapos;
    if(b.hits?.length) hasHits = true;
    const sortedCols = Object.entries(b.cols || {})
     .map(([k, c]) => [Number(k), c])
@@ -1121,16 +1258,26 @@ function encodeMidiBytes(project, tm){
 
    for(const [x, c] of sortedCols){
     if(!c || !Array.isArray(c.f)) continue;
+    const beatCapos = resolveMidiCapoAt(capoSource, barIdx, x);
     const beatObj = b.rhythm?.find(r => r.x === x);
     for(let s = 0; s < 6; s++){
      const fret = c.f[s];
      if(fret == null) continue;
      const fx = c.fx?.[s] || {};
      if(fx.dead) continue;
-     const midiPitch = uClamp(
-      Math.round(fx.pitch != null ? fx.pitch : (tuning[s] ?? STD_TUNING[s]) + (barCapos[s] || 0) + fret),
-      0, 127
-     );
+     const openMidi = (tuning[s] ?? STD_TUNING[s]) + (beatCapos[s] || 0);
+     let rawPitch;
+     if(fx.pitch != null){
+      rawPitch = fx.pitch;
+     }else if(fx.harmonicType === 2){
+      rawPitch = openMidi + fret + 12;
+     }else if(fx.harmonicType === 1){
+      const nhOffset = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 }[fret];
+      rawPitch = openMidi + (nhOffset ?? fret);
+     }else{
+      rawPitch = openMidi + fret;
+     }
+     const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
      const vel = uClamp(Math.round(fx.force ?? c.v ?? 76), 1, 127);
      const writtenLen = fx.len || beatObj?.len || 480;
      perString[s].push({
@@ -1162,20 +1309,24 @@ function encodeMidiBytes(project, tm){
 
   chunks.push(buildMidiTrackChunk(events));
 
-  if(!hasDedicatedPerc && hasHits && (tr.withBody ?? project.withBody) !== false){
+  if(hasHits && (tr.withBody ?? project.withBody) !== false){
    companionPercBars.push({ bars, pmBass: tr.pmBass ?? project.pmBass });
   }
  }
 
- // Companion guitar-body percussion track for single-track fingerstyle scores with hits
+ // Companion guitar-body percussion track for guitar tracks with inline body hits
  if(companionPercBars.length){
-  const events = [
-   { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes('Guitar Body Percussion')) },
-  ];
+  const percEvents = [];
   for(const src of companionPercBars){
-   events.push(...collectPercEvents(src.bars, src.pmBass, orderRef));
+   percEvents.push(...collectPercEvents(src.bars, src.pmBass, orderRef, seenPercHits));
   }
-  chunks.push(buildMidiTrackChunk(events));
+  if(percEvents.length){
+   const events = [
+    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes('Guitar Body Percussion')) },
+    ...percEvents,
+   ];
+   chunks.push(buildMidiTrackChunk(events));
+  }
  }
 
  // Build SMF Header: 'MThd' + length(6) + format(1) + ntrks + division(480)

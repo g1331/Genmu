@@ -136,7 +136,11 @@ function spliceColumn(remove){
    en?'<p>Inserting a beat moves overflowing notes and hits to the start of a new bar. Following bars shift right by one measure, while tempo marks stay at their beats.</p>':'<p>插入一列后，多出的音符和敲击会移到新增小节开头。后续原谱整体后移一小节，速度标记留在原拍点。</p>',
    en?'Insert & Add Bar':'插入并新增小节',
    ()=>{
-    change(()=>project.bars.splice(pos.i+1,0,carryColumn(b,x,size)),false)
+    change(()=>{
+     const carried=carryColumn(b,x,size)
+     if(typeof spliceMasterBars==='function')spliceMasterBars(project,pos.i+1,0,[carried])
+     else project.bars.splice(pos.i+1,0,carried)
+    },false)
    }
   )
   return

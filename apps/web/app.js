@@ -578,7 +578,7 @@ function showAt(t,force=false){
  clock(t)
 }
 let resumeLimit=0
-async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(tm.bars[resumeLimit]?.time??tm.time)&&from+.00001>=(tm.bars[partStart]?.time??0)?resumeLimit:0,begin=limit?partStart:0){
+async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(tm.bars[resumeLimit]?.time??tm.time)&&from+.00001>=(tm.bars[partStart]?.time??0)?resumeLimit:0,begin=limit?partStart:0,skipCountIn=false){
  if(!limit||!tm.bars[begin]||limit>project.bars.length){begin=0;limit=0}
  partStart=begin;from=playOrigin=Math.max(from,tm.bars[partStart].time)
  halt();context();let token=serial
@@ -602,7 +602,7 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
    }
   }
   queue(from+1.8);await Promise.all(loaded.values());if(token!==serial)return
-  if(window.PracticeKit?.metronome?.countIn){
+  if(!skipCountIn&&window.PracticeKit?.metronome?.countIn){
    $('status').textContent=window.GenmuI18n?.t?GenmuI18n.t('预备拍…'):'预备拍…'
    const startBar=Math.max(0,clock.bars.findLastIndex(k=>k.time<=from+.001))
    const ok=await PracticeKit.metronome.playCountIn(audio,preview.out,selection,startBar,()=>token!==serial)
@@ -615,7 +615,7 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
   // Prepare the opening events on the same audio clock before crossing
   // the loop boundary. Reuse ringing voices, with no extra startup delay.
   const loopStart=clock.bars[begin].time,period=clock.time-loopStart
-  let nextCycle=null
+  let nextCycle=null,wrappedCycle=false
   function preloadCycle(){
    const notes=arrange(loopStart)
    const ready=new Map()
@@ -645,18 +645,34 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
     nextCycle=null
    }
    if(loop&&t>=clock.time-1.15){
-    nextCycle??=preloadCycle()
-    const upcoming=nextCycle.notes
-    while(nextCycle.cursor<upcoming.length&&upcoming[nextCycle.cursor].at<Math.min(clock.time,t+.23-period)){
-     const e=upcoming[nextCycle.cursor++]
-     schedule(e,nextCycle.ready.get(eventKey(e))||eventAudio(e),zero+period,nextCycle.guard)
+    const rampWillChange=!!window.PracticeKit?.speedTrainer?.peekNextWrap?.(project)?.bpmChanged
+    if(rampWillChange){
+     if(nextCycle){
+      nextCycle.guard.cancelled=true
+      active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();return false})
+      nextCycle=null
+     }
+    }else{
+     nextCycle??=preloadCycle()
+     const upcoming=nextCycle.notes
+     while(nextCycle.cursor<upcoming.length&&upcoming[nextCycle.cursor].at<Math.min(clock.time,t+.23-period)){
+      const e=upcoming[nextCycle.cursor++]
+      schedule(e,nextCycle.ready.get(eventKey(e))||eventAudio(e),zero+period,nextCycle.guard)
+     }
     }
     if(t>=clock.time){
+     if(wrappedCycle)return
+     let restartedForRamp=false
      if(window.PracticeKit?.speedTrainer?.getState().enabled){
-      const stepped=PracticeKit.speedTrainer.onLoopWrap(project,newBpm=>{tempo(newBpm)})
-      if(stepped)return
+      PracticeKit.speedTrainer.onLoopWrap(project,newBpm=>{
+       restartedForRamp=tempo(newBpm,{recordHistory:false,restartAtLoopStart:true,skipCountIn:true})
+      })
+      if(restartedForRamp){wrappedCycle=true;return}
      }
-     zero+=period;playOrigin=loopStart;t-=period;metroScheduled.clear()
+     nextCycle??=preloadCycle()
+     const upcoming=nextCycle.notes
+     const wraps=period>0?Math.max(1,Math.floor((t-loopStart)/period)):1
+     zero+=wraps*period;playOrigin=loopStart;t-=wraps*period;metroScheduled.clear()
      all=upcoming;index=nextCycle.cursor;prefetch=index;loaded=nextCycle.ready
      previous=-1;nextCycle=null;phraseGain(selection,clock,preview,zero,loopStart)
      if(window.StudioTools?.audioSync?.hasAudio())StudioTools.audioSync.syncSeek(loopStart,(project.bpm||86)/(project.base||project.bpm||86))
@@ -695,15 +711,27 @@ $('seek').oninput=()=>{let value=+$('seek').value/100000*tm.time;let play=runnin
 let oldVol=78
 $('vol').oninput=()=>{let v=+$('vol').value;range('vol',v);$('mute').innerHTML=icon(v?'vol':'off');if(preview)preview.out.gain.setTargetAtTime(v/100,audio.currentTime,.009)}
 $('mute').onclick=()=>{if(+$('vol').value){oldVol=+$('vol').value;$('vol').value=0}else $('vol').value=oldVol;$('vol').oninput()}
-function tempo(v){
+function tempo(v,opts={}){
+ const recordHistory=opts.recordHistory!==false
+ const restartAtLoopStart=!!opts.restartAtLoopStart
+ const skipCountIn=!!opts.skipCountIn
  let was=running,limit=resumeLimit,waiting=paused!=null
  let ratio=(was&&Number.isFinite(zero)?Math.max(playOrigin,audio.currentTime-zero):(paused??nowAt()))*project.bpm
  v=clamp(Math.round(v||project.bpm),20,400)
- if(v===project.bpm)return
- change(()=>project.bpm=v)
- let t=clamp(ratio/v,limit?tm.bars[partStart].time:0,tm.time)
- if(was)start(t,limit,partStart)
+ if(v===project.bpm)return false
+ if(recordHistory){
+  change(()=>project.bpm=v)
+ }else{
+  if(was)halt()
+  project.bpm=v
+  redraw()
+ }
+ let t=restartAtLoopStart
+  ?(tm.bars[partStart]?.time??0)
+  :clamp(ratio/v,limit?tm.bars[partStart].time:0,tm.time)
+ if(was)start(t,limit,partStart,skipCountIn)
  else if(waiting){makeMarkers();paused=t;showAt(t,true)}
+ return true
 }
 $('faster').onclick=()=>tempo(project.bpm+1);$('slower').onclick=()=>tempo(project.bpm-1);$('bpm').onchange=()=>tempo(+$('bpm').value)
 $('title').onchange=()=>change(()=>project.title=$('title').value.trim()||(window.GenmuI18n?.getLang?.()==='en'?'Untitled':'未命名曲谱'))
@@ -1067,6 +1095,79 @@ $('file').onchange=async()=>{
 function saveFile(blob,name){
  let url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_');a.click();setTimeout(()=>URL.revokeObjectURL(url),60000)
 }
+function inferExportFilter(name){
+ const lower=String(name||'').toLowerCase()
+ if(lower.endsWith('.wav'))return {filterName:'48 kHz WAV Audio',extensions:['wav'],mime:'audio/wav'}
+ if(lower.endsWith('.gp'))return {filterName:'Guitar Pro Score',extensions:['gp'],mime:'application/octet-stream'}
+ if(lower.endsWith('.musicxml')||lower.endsWith('.xml'))return {filterName:'MusicXML Score',extensions:['musicxml','xml'],mime:'application/vnd.recordare.musicxml+xml'}
+ if(lower.endsWith('.mid')||lower.endsWith('.midi'))return {filterName:'Standard MIDI',extensions:['mid','midi'],mime:'audio/midi'}
+ if(lower.endsWith('.json'))return {filterName:'Genmu Project',extensions:['json'],mime:'application/json'}
+ if(lower.endsWith('.webm'))return {filterName:'WebM Video',extensions:['webm'],mime:'video/webm'}
+ return {filterName:'All Files',extensions:[],mime:null}
+}
+function canUseWebSavePicker(){
+ if(typeof window==='undefined'||typeof window.showSaveFilePicker!=='function')return false
+ const custom=!/\[native code\]/.test(Function.prototype.toString.call(window.showSaveFilePicker))
+ return custom||(window.isSecureContext&&/^https?:$/i.test(window.location?.protocol||''))
+}
+async function openWebSavePicker(safeName,filterName,extensions,mime){
+ const accept=extensions.length?{[mime]:extensions.map(e=>'.'+String(e).replace(/^\./,''))}:undefined
+ const pickerOpts={suggestedName:safeName}
+ if(accept)pickerOpts.types=[{description:filterName,accept}]
+ return await window.showSaveFilePicker(pickerOpts)
+}
+async function saveExportFile(blob,name,opts={}){
+ const safeName=String(name||'export').replace(/[\\/:*?"<>|]/g,'_')
+ const inferred=inferExportFilter(safeName)
+ const filterName=opts.filterName||inferred.filterName
+ const extensions=Array.isArray(opts.extensions)?opts.extensions:inferred.extensions
+ const desktop=window.GenmuDesktop
+ if(desktop?.isDesktop&&typeof desktop.exportFileDialog==='function'){
+  const res=await desktop.exportFileDialog(blob,safeName,{filterName,extensions})
+  return {
+   saved:Boolean(res?.saved),
+   cancelled:Boolean(res?.cancelled),
+   path:res?.path||'',
+   fileName:res?.fileName||safeName,
+   method:'desktop'
+  }
+ }
+ const writeToHandle=async handle=>{
+  const runWrite=async ()=>{
+   const writable=await handle.createWritable()
+   try{
+    await writable.write(blob)
+    await writable.close()
+   }catch(writeErr){
+    if(typeof writable?.abort==='function'){
+     try{ await writable.abort() }catch{}
+    }
+    throw writeErr
+   }
+  }
+  if(typeof window.CommandKit?.serializeHandleWrite==='function'){
+   return window.CommandKit.serializeHandleWrite(handle,runWrite)
+  }
+  return runWrite()
+ }
+ if(opts.handle&&typeof opts.handle.createWritable==='function'){
+  await writeToHandle(opts.handle)
+  return {saved:true,cancelled:false,path:'',fileName:opts.handle.name||safeName,method:'fsa'}
+ }
+ if(!opts.skipPicker&&canUseWebSavePicker()){
+  try{
+   const mime=opts.mime||inferred.mime||blob?.type||'application/octet-stream'
+   const handle=await openWebSavePicker(safeName,filterName,extensions,mime)
+   await writeToHandle(handle)
+   return {saved:true,cancelled:false,path:'',fileName:handle.name||safeName,method:'fsa'}
+  }catch(err){
+   if(err?.name==='AbortError')return {saved:false,cancelled:true,path:'',fileName:'',method:'fsa'}
+  }
+ }
+ saveFile(blob,safeName)
+ return {saved:true,cancelled:false,path:'',fileName:safeName,method:'download'}
+}
+window.saveExportFile=saveExportFile
 $('save').onclick=()=>{
  savedScore=JSON.stringify(project)
  saveFile(new Blob([savedScore],{type:'application/json'}),project.title+'.genmu.json')
@@ -1077,8 +1178,27 @@ async function exportAudio(p,name){
  let button=$('export')
  if(button.disabled)return
  const t=s=>window.GenmuI18n?.t?GenmuI18n.t(s):s
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ const safeName=String((name||'score')+'.wav').replace(/[\\/:*?"<>|]/g,'_')
+ const filterLabel=en?'48 kHz Stereo WAV':'48 kHz 立体声 WAV'
+ let preHandle=null
+ if(!(window.GenmuDesktop?.isDesktop)&&canUseWebSavePicker()){
+  try{
+   preHandle=await openWebSavePicker(safeName,filterLabel,['wav'],'audio/wav')
+  }catch(err){
+   if(err?.name==='AbortError'){notify(en?'WAV export cancelled.':'已取消导出 WAV。');return}
+  }
+ }
  $('exportMore').disabled=button.disabled=true;button.textContent=t('正在渲染…')
- try{context();let blob=await renderWav(p);saveFile(blob,name+'.wav');notify('已生成 48 kHz 立体声 WAV。')}
+ try{
+  context()
+  let blob=await renderWav(p)
+  const res=await saveExportFile(blob,safeName,{filterName:filterLabel,extensions:['wav'],mime:'audio/wav',handle:preHandle,skipPicker:Boolean(!preHandle&&!(window.GenmuDesktop?.isDesktop))})
+  if(res.cancelled){notify(en?'WAV export cancelled.':'已取消导出 WAV。')}
+  else if(res.path){notify(en?`Saved 48 kHz WAV to ${res.path}`:`已保存 48 kHz WAV 到 ${res.path}`)}
+  else if(res.method==='fsa'){notify(en?`Saved 48 kHz WAV: ${res.fileName}`:`已保存 48 kHz WAV：${res.fileName}`)}
+  else{notify('已生成 48 kHz 立体声 WAV。')}
+ }
  catch(e){notify(e.message)}
  finally{$('exportMore').disabled=button.disabled=false;button.innerHTML=icon('download')+'<span>'+t('导出 WAV')+'</span>'}
 }

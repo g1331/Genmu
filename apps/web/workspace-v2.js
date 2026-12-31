@@ -406,15 +406,13 @@
     openHitDialog: () => $('configureHit')?.click(),
     openProject: (p, aliasOrOpts) => {
       if (typeof ensureMultiTrack === 'function') ensureMultiTrack(p);
-      const alias = typeof aliasOrOpts === 'string' ? aliasOrOpts : (aliasOrOpts?.alias || '');
-      scoreTabs.open(p, alias);
-      if (aliasOrOpts && typeof aliasOrOpts === 'object' && aliasOrOpts.markDirty) {
-        dirty = true;
-        showSaveState();
-      }
+      scoreTabs.open(p, aliasOrOpts || '');
       hasOpenedScoreInSession = true;
       setHomeView(false);
-      if (window.PracticeKit?.recent) PracticeKit.recent.save(p).catch(() => {});
+      const isObj = aliasOrOpts && typeof aliasOrOpts === 'object';
+      if (window.PracticeKit?.recent && !(isObj && (aliasOrOpts.recovered || aliasOrOpts.skipRecent))) {
+        PracticeKit.recent.save(p).catch(() => {});
+      }
     },
     openFilePicker: () => $('open')?.click(),
     importFile: file => window.importScoreFile?.(file),
@@ -456,14 +454,25 @@
       speedRatio: (project.bpm || 86) / (project.base || project.bpm || 86)
     }),
     getAudioContext: () => { context(); return { audio, preview }; },
-    markSaved: () => {
-      savedScore = JSON.stringify(project);
-      dirty = false;
-      showSaveState();
-      if (window.CommandKit?.autoDraft) CommandKit.autoDraft.clear().catch(() => {});
-      if (window.PracticeKit?.recent) PracticeKit.recent.save(project).catch(() => {});
+    beginSave: tabId => scoreTabs?.beginSave?.(tabId) || null,
+    commitSave: (token, savedJson) => scoreTabs?.commitSave?.(token, savedJson) || null,
+    abortSave: token => scoreTabs?.abortSave?.(token),
+    markSaved: (opts = {}) => {
+      const tok = opts.saveToken || scoreTabs?.beginSave?.(opts.tabId);
+      if (!tok) return;
+      const jsonText = typeof opts.jsonText === 'string' ? opts.jsonText : tok.jsonText;
+      const committed = scoreTabs?.commitSave?.(tok, jsonText);
+      const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+      const isClean = Boolean(isCommitted && committed.clean);
+      if (isClean && window.CommandKit?.autoDraft) {
+        CommandKit.autoDraft.clear(tok.tabId).catch(() => {});
+      }
+      if (isCommitted && window.PracticeKit?.recent) {
+        PracticeKit.recent.save(JSON.parse(jsonText), { id: tok.project?.scoreId }).catch(() => {});
+      }
     },
-    getTabId: () => project.title + ':' + (project.tracks?.length || 1)
+    getTabId: () => scoreTabs?.getActiveId?.() || ('fallback:' + (project?.scoreId || project?.title || 'untitled')),
+    getActiveTabKey: () => scoreTabs?.getActiveId?.() || ('fallback:' + (project?.scoreId || project?.title || 'untitled'))
   };
   window.__gtpHost = host;
 
@@ -634,7 +643,9 @@
       volIn.oninput = () => {
         tr.volume = +volIn.value;
         volOut.textContent = volIn.value;
+        scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
+        if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
       };
       volIn.onchange = () => { if (running) start(); };
       volWrap.append(document.createTextNode(t('音量')), volIn, volOut);
@@ -651,7 +662,9 @@
       panIn.oninput = () => {
         tr.pan = +panIn.value;
         panOut.textContent = fmtPan(tr.pan);
+        scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
+        if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
       };
       panIn.onchange = () => { if (running) start(); };
       panWrap.append(document.createTextNode(t('声像')), panIn, panOut);
@@ -965,14 +978,20 @@
       en ? 'Export Guitar Pro (.gp) — Compatibility Notice' : '导出 Guitar Pro (.gp) · 功能降级说明',
       `<div class="gtp-modal">${lead}${listHtml}${footerNote}</div>`,
       report.hasDowngrades ? (en ? 'Export .gp Anyway' : '了解并继续导出 .gp') : (en ? 'Export .gp' : '导出 .gp'),
-      () => {
+      async () => {
         try {
           const { blob } = exportGPBlob(project);
           const fname = (project.title || '未命名曲谱') + '.gp';
-          saveFile(blob, fname);
-          notify(en
-            ? ('Exported Guitar Pro 7/8 (.gp): ' + fname)
-            : ('已导出 Guitar Pro 7/8 (.gp)：' + fname));
+          const res = typeof saveExportFile === 'function'
+            ? await saveExportFile(blob, fname)
+            : (saveFile(blob, fname), { saved: true, cancelled: false, fileName: fname });
+          if (res?.cancelled) {
+            notify(en ? 'Guitar Pro export cancelled' : '已取消导出 .gp');
+          } else {
+            notify(en
+              ? ('Exported Guitar Pro 7/8 (.gp): ' + (res?.path || res?.fileName || fname))
+              : ('已导出 Guitar Pro 7/8 (.gp)：' + (res?.path || res?.fileName || fname)));
+          }
         } catch (e) {
           notify((en ? 'Export .gp failed: ' : '导出 .gp 失败：') + e.message);
         }
@@ -980,122 +999,295 @@
     );
   }
 
-  function doExportMusicXML() {
+  async function doExportMusicXML() {
     const en = window.GenmuI18n?.getLang?.() === 'en';
     if (typeof exportMusicXMLBlob !== 'function') return notify(en ? 'MusicXML module is not loaded' : 'MusicXML 模块未加载');
     try {
       const blob = exportMusicXMLBlob(project);
-      saveFile(blob, (project.title || (en ? 'Untitled' : '未命名曲谱')) + '.musicxml');
-      notify('已导出多轨 MusicXML 4.0，可直接用 Guitar Pro 7/8、MuseScore 4、Dorico 打开。');
+      const fname = (project.title || (en ? 'Untitled' : '未命名曲谱')) + '.musicxml';
+      const res = typeof saveExportFile === 'function'
+        ? await saveExportFile(blob, fname)
+        : (saveFile(blob, fname), { saved: true, cancelled: false, fileName: fname });
+      if (res?.cancelled) {
+        notify(en ? 'MusicXML export cancelled' : '已取消导出 MusicXML');
+      } else {
+        notify(en
+          ? ('Exported MusicXML 4.0: ' + (res?.path || res?.fileName || fname))
+          : ('已导出多轨 MusicXML 4.0：' + (res?.path || res?.fileName || fname)));
+      }
     } catch (e) {
       notify((en ? 'MusicXML export failed: ' : '导出 MusicXML 失败：') + e.message);
     }
   }
 
-  function doExportMidi() {
+  async function doExportMidi() {
     const en = window.GenmuI18n?.getLang?.() === 'en';
     if (!window.PracticeKit?.exportMidi) return notify(en ? 'MIDI module is not loaded' : 'MIDI 模块未加载');
     try {
       const blob = PracticeKit.exportMidi(project, tm);
-      saveFile(blob, (project.title || (en ? 'Untitled' : '未命名曲谱')) + '.mid');
-      notify('已导出多轨 MIDI 文件。');
+      const fname = (project.title || (en ? 'Untitled' : '未命名曲谱')) + '.mid';
+      const res = typeof saveExportFile === 'function'
+        ? await saveExportFile(blob, fname)
+        : (saveFile(blob, fname), { saved: true, cancelled: false, fileName: fname });
+      if (res?.cancelled) {
+        notify(en ? 'MIDI export cancelled' : '已取消导出 MIDI');
+      } else {
+        notify(en
+          ? ('Exported MIDI: ' + (res?.path || res?.fileName || fname))
+          : ('已导出多轨 MIDI：' + (res?.path || res?.fileName || fname)));
+      }
     } catch (e) {
       notify((en ? 'MIDI export failed: ' : '导出 MIDI 失败：') + e.message);
     }
   }
 
-  async function saveScoreSmart() {
-    if (typeof syncActiveTrack === 'function') syncActiveTrack(project);
-    const jsonText = JSON.stringify(project);
-    const en = window.GenmuI18n?.getLang?.() === 'en';
-    const fileName = (project.title || '未命名曲谱') + '.genmu.json';
+  const _fallbackTabSaveQueues = new Map();
+  const _desktopPathSaveQueues = new Map();
 
-    // 1. Desktop (Tauri): strict in-place overwrite for external/bound files, else transparent local Scores library!
-    if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveInPlace === 'function') {
-      try {
-        const res = await window.GenmuDesktop.saveInPlace(fileName, jsonText, project);
-        if (res?.saved) {
-          savedScore = jsonText;
-          dirty = false;
-          showSaveState();
-          if (window.CommandKit?.autoDraft) CommandKit.autoDraft.clear().catch(() => {});
+  function enqueueSaveMap(map, key, task) {
+    const k = key == null || key === '' ? '__default__' : String(key);
+    const prev = map.get(k) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    const tail = next.then(() => {}, () => {});
+    map.set(k, tail);
+    tail.finally(() => {
+      if (map.get(k) === tail) map.delete(k);
+    });
+    return next;
+  }
+
+  function serializeTabSave(tabKey, task) {
+    if (typeof window.CommandKit?.serializeTabSave === 'function') {
+      return window.CommandKit.serializeTabSave(tabKey, task);
+    }
+    return enqueueSaveMap(_fallbackTabSaveQueues, tabKey, task);
+  }
+
+  function normalizeDesktopPathKey(rawPath) {
+    const s = String(rawPath || '').trim().replace(/\\/g, '/');
+    if (!s) return '';
+    return /^[a-zA-Z]:\//.test(s) ? s.toLowerCase() : s;
+  }
+
+  function serializeDesktopPath(pathKey, task) {
+    const norm = normalizeDesktopPathKey(pathKey);
+    if (!norm) return task();
+    return enqueueSaveMap(_desktopPathSaveQueues, norm, task);
+  }
+
+  async function saveScoreSmart() {
+    const saveToken = scoreTabs?.beginSave?.();
+    const targetProject = saveToken?.project || project;
+    if (!targetProject || typeof targetProject !== 'object') {
+      if (saveToken) scoreTabs?.abortSave?.(saveToken);
+      return { saved: false, error: 'No active project' };
+    }
+    if (!saveToken) {
+      if (typeof syncActiveTrack === 'function') syncActiveTrack(targetProject);
+      window.PracticeKit?.recent?.ensureScoreId?.(targetProject);
+    }
+    const jsonText = saveToken?.jsonText || JSON.stringify(targetProject);
+    const scoreId = targetProject.scoreId || window.PracticeKit?.recent?.getScoreId?.(targetProject) || '';
+    const tabKey = saveToken?.tabId || host.getTabId();
+    const en = window.GenmuI18n?.getLang?.() === 'en';
+    const fileName = (targetProject.title || '未命名曲谱') + '.genmu.json';
+
+    return await serializeTabSave(tabKey, async () => {
+      // 1. Desktop (Tauri): strict in-place overwrite for external/bound files, else transparent local Scores library!
+      if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveInPlace === 'function') {
+        try {
+          const boundPath = typeof window.GenmuDesktop.getProjectPath === 'function'
+            ? window.GenmuDesktop.getProjectPath(targetProject)
+            : null;
+          const res = await serializeDesktopPath(boundPath, () =>
+            window.GenmuDesktop.saveInPlace(fileName, jsonText, targetProject)
+          );
+          if (res?.cancelled) {
+            scoreTabs?.abortSave?.(saveToken);
+            return { saved: false, cancelled: true, method: 'desktop' };
+          }
+          if (!res?.saved) {
+            scoreTabs?.abortSave?.(saveToken);
+            const msg = res?.error || (en ? 'Desktop storage did not confirm write.' : '桌面端存储未确认写入成功。');
+            notify((en ? 'Desktop save failed: ' : '保存失败：') + msg);
+            return { saved: false, error: msg, method: 'desktop' };
+          }
+          const committed = saveToken
+            ? scoreTabs?.commitSave?.(saveToken, jsonText)
+            : { committed: true, stale: false, clean: true };
+          const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+          const isClean = Boolean(isCommitted && committed.clean);
+          if (isClean && window.CommandKit?.autoDraft) {
+            try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+          }
           notify(res.location === 'inplace'
             ? (en ? ('Saved in place: ' + (res.fileName || fileName)) : ('已原地保存：' + (res.fileName || fileName)))
             : (en ? ('Saved to Library: ' + (res.fileName || fileName)) : ('已保存到曲谱库：' + (res.fileName || fileName))));
-          return;
+          return {
+            saved: true,
+            method: 'desktop',
+            location: res.location,
+            path: res.path || '',
+            fileName: res.fileName || fileName,
+            clean: isClean
+          };
+        } catch (err) {
+          scoreTabs?.abortSave?.(saveToken);
+          const msg = err?.message || String(err);
+          notify((en ? 'Desktop save failed: ' : '保存失败：') + msg);
+          return { saved: false, error: msg, method: 'desktop' };
         }
-      } catch (err) {
-        notify((en ? 'Desktop save failed: ' : '保存失败：') + (err?.message || String(err)));
-        return;
       }
-    }
 
-    // 2. Web HTTPS with an ALREADY-bound File System Access handle -> silent in-place overwrite (no picker popup)
-    const tabKey = host.getTabId();
-    if (window.CommandKit?.getTabFileHandle?.(tabKey) && window.CommandKit?.saveProjectInPlace) {
-      await CommandKit.saveProjectInPlace(project, host, { tabKey });
-      return;
-    }
+      // 2. Web HTTPS with an ALREADY-bound File System Access handle -> silent in-place overwrite (no picker popup)
+      if (window.CommandKit?.getTabFileHandle?.(tabKey) && window.CommandKit?.saveProjectInPlace) {
+        return await CommandKit.saveProjectInPlace(targetProject, host, {
+          tabKey,
+          saveToken,
+          jsonText,
+          _tabSerialized: true
+        });
+      }
 
-    // 3. Web / Standalone HTML default: silent save into uncapped local IndexedDB library (zero download spam!)
-    if (window.PracticeKit?.recent?.save) {
-      await PracticeKit.recent.save(project, { forceBrowser: true });
-      savedScore = jsonText;
-      dirty = false;
-      showSaveState();
-      if (window.CommandKit?.autoDraft) CommandKit.autoDraft.clear().catch(() => {});
-      notify(en
-        ? ('Saved to Local Library: "' + (project.title || 'Untitled') + '" (use File → Export Project for a file copy)')
-        : ('已保存到本地曲谱库：「' + (project.title || '未命名曲谱') + '」（导出文件请点「文件 → 导出工程」）'));
-      return;
-    }
+      // 3. Web / Standalone HTML default: silent save into uncapped local IndexedDB library (zero download spam!)
+      if (window.PracticeKit?.recent?.save) {
+        try {
+          const snapshotToSave = JSON.parse(jsonText);
+          const savedRec = await PracticeKit.recent.save(snapshotToSave, { forceBrowser: true, id: scoreId || targetProject.scoreId });
+          if (!savedRec || !savedRec.id) {
+            throw new Error(en ? 'Local library did not confirm write.' : '本地曲谱库未确认写入成功。');
+          }
+          const committed = saveToken
+            ? scoreTabs?.commitSave?.(saveToken, jsonText)
+            : { committed: true, stale: false, clean: true };
+          const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+          const isClean = Boolean(isCommitted && committed.clean);
+          if (isClean && window.CommandKit?.autoDraft) {
+            try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+          }
+          notify(en
+            ? ('Saved to Local Library: "' + (targetProject.title || 'Untitled') + '" (use File → Export Project for a file copy)')
+            : ('已保存到本地曲谱库：「' + (targetProject.title || '未命名曲谱') + '」（导出文件请点「文件 → 导出工程」）'));
+          return { saved: true, method: 'idb', id: savedRec.id, clean: isClean };
+        } catch (err) {
+          scoreTabs?.abortSave?.(saveToken);
+          const msg = err?.message || String(err);
+          notify((en
+            ? 'Save failed (local storage unavailable; unsaved changes & draft preserved — use File → Export Project): '
+            : '保存失败（本地存储不可用，已保留未保存状态与草稿，请使用「文件 → 导出工程」备份）：') + msg);
+          return { saved: false, error: msg, method: 'idb' };
+        }
+      }
 
-    // Fallback if library unavailable
-    doExportProject();
+      // Fallback if library unavailable
+      return await doExportProject({ saveToken, jsonText, tabKey, _tabSerialized: true });
+    });
   }
 
-  function doExportProject() {
-    if (typeof syncActiveTrack === 'function') syncActiveTrack(project);
-    const jsonText = JSON.stringify(project);
-    const en = window.GenmuI18n?.getLang?.() === 'en';
-    const fname = (project.title || '未命名曲谱') + '.genmu.json';
-    saveFile(new Blob([jsonText], { type: 'application/json' }), fname);
-    savedScore = jsonText;
-    dirty = false;
-    showSaveState();
-    if (window.CommandKit?.autoDraft) CommandKit.autoDraft.clear().catch(() => {});
-    if (window.PracticeKit?.recent?.save && !window.GenmuDesktop?.isDesktop) {
-      PracticeKit.recent.save(project, { forceBrowser: true }).catch(() => {});
+  async function doExportProject(opts = {}) {
+    const saveToken = opts.saveToken || scoreTabs?.beginSave?.();
+    const targetProject = saveToken?.project || project;
+    if (!saveToken) {
+      if (typeof syncActiveTrack === 'function') syncActiveTrack(targetProject);
+      window.PracticeKit?.recent?.ensureScoreId?.(targetProject);
     }
-    notify(en ? ('Exported project file: ' + fname) : ('已导出工程文件：' + fname));
+    const jsonText = opts.jsonText || saveToken?.jsonText || JSON.stringify(targetProject);
+    const scoreId = targetProject?.scoreId || window.PracticeKit?.recent?.getScoreId?.(targetProject) || '';
+    const tabKey = opts.tabKey || saveToken?.tabId || host.getTabId();
+    const en = window.GenmuI18n?.getLang?.() === 'en';
+    const fname = (targetProject.title || '未命名曲谱') + '.genmu.json';
+
+    const runExport = async () => {
+      try {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const res = typeof saveExportFile === 'function'
+          ? await saveExportFile(blob, fname)
+          : (saveFile(blob, fname), { saved: true, cancelled: false, method: 'download', fileName: fname });
+        if (res?.cancelled) {
+          scoreTabs?.abortSave?.(saveToken);
+          notify(en ? 'Project export cancelled' : '已取消导出工程');
+          return { saved: false, cancelled: true, method: res.method || 'export' };
+        }
+        const committed = saveToken
+          ? scoreTabs?.commitSave?.(saveToken, jsonText)
+          : { committed: true, stale: false, clean: true };
+        const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+        const isClean = Boolean(isCommitted && committed.clean);
+        if (isClean && window.CommandKit?.autoDraft) {
+          try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+        }
+        if (isCommitted && window.PracticeKit?.recent?.save && !window.GenmuDesktop?.isDesktop) {
+          try { await PracticeKit.recent.save(JSON.parse(jsonText), { forceBrowser: true, id: scoreId || targetProject.scoreId }); } catch (_) {}
+        }
+        notify(en
+          ? ('Exported project file: ' + (res?.path || res?.fileName || fname))
+          : ('已导出工程文件：' + (res?.path || res?.fileName || fname)));
+        return { saved: true, method: res?.method || 'blob', path: res?.path || '', fileName: res?.fileName || fname, clean: isClean };
+      } catch (err) {
+        scoreTabs?.abortSave?.(saveToken);
+        const msg = err?.message || String(err);
+        notify((en ? 'Export failed: ' : '导出失败：') + msg);
+        return { saved: false, error: msg, method: 'blob' };
+      }
+    };
+
+    if (opts._tabSerialized) return await runExport();
+    return await serializeTabSave(tabKey, runExport);
   }
 
   async function doSaveAsProject() {
-    if (typeof syncActiveTrack === 'function') syncActiveTrack(project);
-    const jsonText = JSON.stringify(project);
+    const saveToken = scoreTabs?.beginSave?.();
+    const targetProject = saveToken?.project || project;
+    if (!saveToken) {
+      if (typeof syncActiveTrack === 'function') syncActiveTrack(targetProject);
+      window.PracticeKit?.recent?.ensureScoreId?.(targetProject);
+    }
+    const jsonText = saveToken?.jsonText || JSON.stringify(targetProject);
+    const tabKey = saveToken?.tabId || host.getTabId();
     const en = window.GenmuI18n?.getLang?.() === 'en';
-    const fname = (project.title || '未命名曲谱') + '.genmu.json';
-    if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveAs === 'function') {
-      try {
-        const res = await window.GenmuDesktop.saveAs(fname, jsonText, project);
-        if (res?.saved) {
-          savedScore = jsonText;
-          dirty = false;
-          showSaveState();
-          if (window.CommandKit?.autoDraft) CommandKit.autoDraft.clear().catch(() => {});
-          notify(en ? ('Saved as: ' + (res.fileName || fname)) : ('已另存工程：' + (res.fileName || fname)));
+    const fname = (targetProject.title || '未命名曲谱') + '.genmu.json';
+
+    return await serializeTabSave(tabKey, async () => {
+      if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveAs === 'function') {
+        try {
+          const res = await window.GenmuDesktop.saveAs(fname, jsonText, targetProject);
+          if (res?.saved) {
+            const committed = saveToken
+              ? scoreTabs?.commitSave?.(saveToken, jsonText)
+              : { committed: true, stale: false, clean: true };
+            const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+            const isClean = Boolean(isCommitted && committed.clean);
+            if (isClean && window.CommandKit?.autoDraft) {
+              try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+            }
+            notify(en ? ('Saved as: ' + (res.fileName || fname)) : ('已另存工程：' + (res.fileName || fname)));
+            return { saved: true, method: 'desktop', fileName: res.fileName || fname, path: res.path || '', clean: isClean };
+          }
+          scoreTabs?.abortSave?.(saveToken);
+          if (!res?.cancelled) {
+            const msg = res?.error || (en ? 'Save As did not complete.' : '另存为未能完成。');
+            notify((en ? 'Save As failed: ' : '另存为失败：') + msg);
+            return { saved: false, error: msg, method: 'desktop' };
+          }
+          return { saved: false, cancelled: true, method: 'desktop' };
+        } catch (err) {
+          scoreTabs?.abortSave?.(saveToken);
+          const msg = err?.message || String(err);
+          notify((en ? 'Save As failed: ' : '另存为失败：') + msg);
+          return { saved: false, error: msg, method: 'desktop' };
         }
-        return;
-      } catch (err) {
-        notify((en ? 'Save As failed: ' : '另存为失败：') + (err?.message || String(err)));
-        return;
       }
-    }
-    if (window.CommandKit?.saveProjectInPlace) {
-      await CommandKit.saveProjectInPlace(project, host, { saveAs: true, tabKey: host.getTabId() });
-      return;
-    }
-    doExportProject();
+      if (window.CommandKit?.saveProjectInPlace) {
+        return await CommandKit.saveProjectInPlace(targetProject, host, {
+          saveAs: true,
+          tabKey,
+          saveToken,
+          jsonText,
+          _tabSerialized: true
+        });
+      }
+      return await doExportProject({ saveToken, jsonText, tabKey, _tabSerialized: true });
+    });
   }
 
   // ---- Unified Multi-Track GP / MusicXML / JSON File Importer ----
@@ -1446,7 +1638,11 @@
               : `<p>确定将「<b>${title}</b>」从本地曲谱库中移除吗？</p>`,
             en ? 'Remove' : '移除',
             async () => {
-              await window.PracticeKit?.recent?.remove?.(delId);
+              try {
+                await window.PracticeKit?.recent?.remove?.(delId);
+              } catch (err) {
+                notify((en ? 'Failed to remove score: ' : '移除曲谱失败：') + (err?.message || String(err)));
+              }
               renderHomeLibrary();
             }
           );
@@ -1884,7 +2080,9 @@
         activeTrackOf(project).volume = v;
         range('trackVolRange', v);
         if ($('trackVolV')) $('trackVolV').value = v + '%';
+        scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
+        if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
         renderMixerDock();
       };
       $('trackVolRange').onchange = () => { if (running) start(); };
@@ -1898,7 +2096,9 @@
         if ($('trackPanV')) $('trackPanV').value = en
           ? (v === 0 ? 'Center C' : (v < 0 ? 'Left L' + Math.abs(v) : 'Right R' + v))
           : (v === 0 ? '居中 C' : (v < 0 ? '左 L' + Math.abs(v) : '右 R' + v));
+        scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
+        if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
         renderMixerDock();
       };
       $('trackPanRange').onchange = () => { if (running) start(); };
@@ -2295,7 +2495,7 @@
     if (dlg) dlg.remove();
     dlg = document.createElement('dialog');
     dlg.id = 'genmuUpdateDialog';
-    dlg.className = 'gtp-modal';
+    dlg.className = 'updDialog';
     document.body.appendChild(dlg);
 
     let mirrorDraft = getSavedMirrorEndpoint();
@@ -2312,7 +2512,11 @@
 
       let statusHtml = '';
       if (updaterState.error) {
-        statusHtml = `<div class="updStatusBox err">${escapeHtml(updaterState.error)}</div>`;
+        statusHtml = `
+          <div class="updStatusBox err">
+            <span class="updStatusDot err" aria-hidden="true"></span>
+            <div class="updStatusContent">${escapeHtml(updaterState.error)}</div>
+          </div>`;
       } else if (updaterState.downloading) {
         const p = updaterState.progress || {};
         const pct = typeof p.percent === 'number' ? p.percent : 0;
@@ -2327,13 +2531,17 @@
         statusHtml = `
           <div class="updStatusBox">
             <div class="updProgressWrap">
-              <div>${escapeHtml(stageTxt)}</div>
+              <div class="updStageTitle">${escapeHtml(stageTxt)}</div>
               <div class="updProgressTrack"><div class="updProgressFill" style="width:${pct}%"></div></div>
               <div class="updProgressMeta"><span>${escapeHtml(bytesTxt)}</span><span>${pct}%</span></div>
             </div>
           </div>`;
       } else if (updaterState.checking) {
-        statusHtml = `<div class="updStatusBox">${en ? 'Checking for updates…' : '正在检查最新版本…'}</div>`;
+        statusHtml = `
+          <div class="updStatusBox">
+            <span class="updStatusDot checking" aria-hidden="true"></span>
+            <div class="updStatusContent">${en ? 'Checking GitHub Releases for newer versions…' : '正在检查最新版本…'}</div>
+          </div>`;
       } else if (hasUpdate) {
         const nextLabel = chk.version.startsWith('v') ? chk.version : 'v' + chk.version;
         const dateStr = chk.date ? ` · ${escapeHtml(String(chk.date).slice(0, 10))}` : '';
@@ -2346,16 +2554,31 @@
               : '当前为便携版或系统包管理器安装形态，不支持原地自覆盖，请点击下方按钮前往 Releases 下载新版。');
         statusHtml = `
           <div class="updStatusBox warn">
-            <div><strong>${en ? `New version available: ${escapeHtml(nextLabel)}` : `发现新版本：${escapeHtml(nextLabel)}`}</strong><span class="muted">${dateStr}</span></div>
-            <div style="margin-top:4px;font-size:12px">${escapeHtml(modeHint)}</div>
+            <span class="updStatusDot warn" aria-hidden="true"></span>
+            <div class="updStatusContent">
+              <div class="updStatusTitle"><strong>${en ? `New version available: ${escapeHtml(nextLabel)}` : `发现新版本：${escapeHtml(nextLabel)}`}</strong><span class="muted">${dateStr}</span></div>
+              <div class="updStatusHint">${escapeHtml(modeHint)}</div>
+            </div>
           </div>
-          ${chk.notes ? `<pre class="updNotes">${escapeHtml(chk.notes)}</pre>` : ''}`;
+          ${chk.notes ? `<div class="updNotesWrap"><div class="updNotesLbl">${en ? 'Release Notes' : '更新说明'}</div><pre class="updNotes">${escapeHtml(chk.notes)}</pre></div>` : ''}`;
       } else if (isDesktop && chk && chk.status === 'up_to_date') {
-        statusHtml = `<div class="updStatusBox">${en ? `You are up to date (v${escapeHtml(curVer)}).` : `当前已是最新版本（v${escapeHtml(curVer)}）。`}</div>`;
+        statusHtml = `
+          <div class="updStatusBox ok">
+            <span class="updStatusDot ok" aria-hidden="true"></span>
+            <div class="updStatusContent">${en ? `You are up to date (v${escapeHtml(curVer)}).` : `当前已是最新版本（v${escapeHtml(curVer)}）。`}</div>
+          </div>`;
       } else if (!isDesktop && updaterState.pwaStatus) {
-        statusHtml = `<div class="updStatusBox">${escapeHtml(updaterState.pwaStatus)}</div>`;
+        statusHtml = `
+          <div class="updStatusBox">
+            <span class="updStatusDot ok" aria-hidden="true"></span>
+            <div class="updStatusContent">${escapeHtml(updaterState.pwaStatus)}</div>
+          </div>`;
       } else {
-        statusHtml = `<div class="updStatusBox">${en ? 'Click "Check Now" to check GitHub Releases for newer versions.' : '点击「立即检查」从 GitHub Releases 获取最新版本信息。'}</div>`;
+        statusHtml = `
+          <div class="updStatusBox">
+            <span class="updStatusDot idle" aria-hidden="true"></span>
+            <div class="updStatusContent">${en ? 'Click "Check Now" to check GitHub Releases for newer versions.' : '点击「立即检查」从 GitHub Releases 获取最新版本信息。'}</div>
+          </div>`;
       }
 
       const modeBadgeText = isDesktop
@@ -2389,30 +2612,40 @@
       }
 
       const skipBtn = hasUpdate && !updaterState.downloading
-        ? `<button type="button" id="updSkipBtn">${en ? 'Skip This Version' : '跳过此版本'}</button>`
+        ? `<button type="button" class="updGhostBtn" id="updSkipBtn">${en ? 'Skip This Version' : '跳过此版本'}</button>`
         : '';
       const relLinkBtn = !(hasUpdate && !canAuto)
-        ? `<button type="button" id="updOpenRelBtn">${en ? 'Releases' : '发行页'}</button>`
+        ? `<button type="button" class="updGhostBtn" id="updOpenRelBtn">${en ? 'Releases' : '发行页'}</button>`
         : '';
 
       dlg.innerHTML = `
         <div class="updModal">
-          <div class="updHeadRow">
-            <h2 style="margin:0">${en ? 'Software Updates' : '软件更新'}</h2>
-            <span class="updBadge ${hasUpdate ? 'accent' : 'ok'}">${escapeHtml(modeBadgeText)}</span>
+          <div class="updHead">
+            <div class="updHeadMain">
+              <div class="updHeadRow">
+                <h2>${en ? 'Software Updates' : '软件更新'}</h2>
+                <span class="updBadge ${hasUpdate ? 'accent' : 'ok'}">${escapeHtml(modeBadgeText)}</span>
+              </div>
+              <div class="updVerRow">
+                <span>Genmu v${escapeHtml(curVer)}</span>
+                ${hasUpdate ? `<span class="updVerArrow">→</span><span class="updVerNext">v${escapeHtml(chk.version.replace(/^v/i, ''))}</span>` : ''}
+              </div>
+            </div>
+            <button type="button" class="updCloseIcon" id="updCloseIconBtn" aria-label="${en ? 'Close' : '关闭'}" ${updaterState.downloading ? 'disabled' : ''}>×</button>
           </div>
-          <div class="updVerRow">
-            <span>Genmu v${escapeHtml(curVer)}</span>
-            ${hasUpdate ? `<span>→</span><span style="color:var(--ui-accent)">v${escapeHtml(chk.version.replace(/^v/i, ''))}</span>` : ''}
+          <div class="updBody">
+            ${statusHtml}
+            ${desktopOptsHtml}
           </div>
-          ${statusHtml}
-          ${desktopOptsHtml}
           <div class="updActions">
-            ${relLinkBtn}
-            ${skipBtn}
-            <span class="spacer"></span>
-            <button type="button" id="updCloseBtn" ${updaterState.downloading ? 'disabled' : ''}>${en ? 'Close' : '关闭'}</button>
-            ${primaryBtn}
+            <div class="updActionsLeft">
+              ${relLinkBtn}
+              ${skipBtn}
+            </div>
+            <div class="updActionsRight">
+              <button type="button" id="updCloseBtn" ${updaterState.downloading ? 'disabled' : ''}>${en ? 'Close' : '关闭'}</button>
+              ${primaryBtn}
+            </div>
           </div>
         </div>`;
 
@@ -2425,8 +2658,11 @@
           setSavedMirrorEndpoint(mirrorDraft);
         };
       }
+      const closeHandler = () => { if (!updaterState.downloading) dlg.close(); };
       const closeBtn = dlg.querySelector('#updCloseBtn');
-      if (closeBtn) closeBtn.onclick = () => { if (!updaterState.downloading) dlg.close(); };
+      if (closeBtn) closeBtn.onclick = closeHandler;
+      const closeIconBtn = dlg.querySelector('#updCloseIconBtn');
+      if (closeIconBtn) closeIconBtn.onclick = closeHandler;
       const recheckBtn = dlg.querySelector('#updRecheckBtn');
       if (recheckBtn) recheckBtn.onclick = () => {
         if (mirrorInput) {
