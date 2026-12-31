@@ -1985,11 +1985,15 @@ function applyTechniqueInternal(host, id, opts = {}){
    }
    setWrittenBeat(b, x, tieLen, false, true);
    prev.col.fx ??= {};
+   const hasPriorUntrackedTie = hasTieBetween(p, prev, cur.i, x)
+    && !Object.values(prev.col.fx || {}).some(f => f?.tieOrigLen != null);
    for(let j = 0; j < 6; j++){
     if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
     const fxj = prev.col.fx[j] ??= {};
     if(fxj.len !== 0 && !fxj.naturalLength){
-     if(fxj.tieOrigLen == null) fxj.tieOrigLen = fxj.len > 0 ? fxj.len : 0;
+     if(!hasPriorUntrackedTie && fxj.tieOrigLen == null){
+      fxj.tieOrigLen = fxj.len > 0 ? fxj.len : 0;
+     }
      if(neededLen > (fxj.len || 0)) fxj.len = neededLen;
     }
    }

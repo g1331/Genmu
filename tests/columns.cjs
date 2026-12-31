@@ -385,6 +385,22 @@ const SHOTS=process.argv.includes('--screenshots')
    await act(repl)
    assert.equal(await ev(()=>current().cols[0].fx[0].len),480)
   }
+  // Regression: extending an imported/untracked tie chain with a new tie must still trim back to 480 when both ties are removed.
+  for(const repl of ['ta','rest','letRing']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}};writeBeat(b,0,480)
+    writeBeat(b,480,480,false,true)
+    syncActiveTrack(p);replace(p);selectCell(0,960,0);window.__gtpHost.setStep(480);redraw()
+   })
+   await act('letRing')
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),1440)
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),960)
+   await ev(()=>{selectCell(0,480,0);redraw()})
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),480)
+  }
   // Regression m4: '+' shortening shortcut must never lengthen 60/80/90-tick beats (including tied beat with Auto shift OFF)
   // and must not desync step on an empty slot at 120.
   for(const [startLen,expectedLen] of [[60,60],[80,80],[90,90]]){
