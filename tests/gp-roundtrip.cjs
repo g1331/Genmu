@@ -129,6 +129,13 @@ test('ordinary prose containing AM/PM/TA/Slap never false-triggers techniques', 
     'AM7 chord',
     'P.M. bass line',
     'M',
+    '拍号变化',
+    '拍子',
+    '拍速变化',
+    '拍点',
+    '拍号 3/4',
+    '拍感柔和',
+    '拍手',
   ];
   for (const txt of proseCases) {
     const res = core.parseGpBeatText(txt, { thumbKey: false, hasNotes: true, hasSlideLegato: true, thumbEligible: true });
@@ -178,7 +185,9 @@ test('legacy 3rd-party Chinese/English fingerstyle markers parse accurately', ()
 
   assert.strictEqual(core.parseGpBeatText('掌根敲音孔').pm, true);
   assert.strictEqual(core.parseGpBeatText('Hit 击板').hitBoard, true);
-  assert.strictEqual(core.parseGpBeatText('拍泛音').slapPrefix, true);
+  for (const tok of ['拍泛音', '拍弦', '拍板', '拍打', '拍击', '拍', '拍+扫', '拍 轻', '拍(重)', '拍12品', 'Capo 2 · 拍泛音']) {
+    assert.strictEqual(core.parseGpBeatText(tok).slapPrefix, true, `Expected slapPrefix=true for: ${tok}`);
+  }
   assert.strictEqual(core.parseGpBeatText('Ras.×3').roll, 3);
   assert.strictEqual(core.parseGpBeatText('RHT').rightTap, true);
   assert.strictEqual(core.parseGpBeatText('指板拍').boardSlap, true);
@@ -577,6 +586,179 @@ test('guitar inline body hits alongside a dedicated percussion track merge clean
   assert.strictEqual(collectAudioStats(rt3).pmKicks, 1);
 });
 
+test('same-tick cross-kind guitar text/golpe percussion & dedicated percussion both survive while same-kind deduplicates', () => {
+  // Case 1: Guitar beat text PM + dedicated percussion slap at tick 0 -> BOTH survive across GP binary RT
+  {
+    const p = make1Bar((proj, b) => {
+      b.annotations = { 0: 'PM' };
+      b.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 3840 }, 5: { len: 3840 } } };
+      core.syncActiveTrack(proj);
+      core.addTrack(proj, 'percussion', { name: 'Body Percussion', select: false });
+      proj.tracks[1].bars[0].hits = [[0, 71, 'slap', 3, 1]];
+    });
+    const bytes = core.exportGPBytes(p);
+    const sc = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
+    const rt1 = core.fromGPProject(sc, { name: 'pm-plus-slap' });
+    const perf1 = core.performanceNotesAll(rt1, core.timing(rt1));
+    assert.strictEqual(rt1.tracks[0].bars[0].hits?.length, 1, 'Guitar PM must survive when perc track has slap at tick 0');
+    assert.strictEqual(rt1.tracks[0].bars[0].hits[0][2], 'pm');
+    assert.strictEqual(perf1.filter(e => e.fx?.pm).length, 1, 'performanceNotesAll must emit 1 fx.pm event');
+    assert(perf1.some(e => e.s === 6 && /^slap\d+$/.test(e.id) && e.fx?.body), 'performanceNotesAll must also emit dedicated slap event');
+
+    // Verify 3x round-trip keeps exact 1 pm + 1 slap with zero duplication
+    const res3 = roundTrip(p, 3);
+    const perf3 = core.performanceNotesAll(res3.proj, core.timing(res3.proj));
+    assert.strictEqual(perf3.filter(e => e.fx?.pm).length, 1, 'Exact 1 fx.pm after 3 RTs');
+    assert.strictEqual(perf3.filter(e => e.s === 6 && /^slap\d+$/.test(e.id) && e.fx?.body).length, 1, 'Exact 1 slap after 3 RTs');
+    assert.deepStrictEqual(res3.projects[1].tracks, res3.projects[2].tracks, 'RT2 === RT3 stability');
+
+    // Legacy single-track fromGP(usePercussion=true) must also keep BOTH slap and PM in b.hits without overwriting
+    const single = core.fromGP(sc, sc.tracks[0].staves[0], 'single-pm-slap', true);
+    const kinds = (single.bars[0].hits || []).filter(h => h[0] === 0).map(h => h[2]).sort();
+    assert.deepStrictEqual(kinds, ['pm', 'slap'], 'fromGP inline companions must not overwrite slap with PM at same tick');
+  }
+
+  // Case 2: Guitar beat text PM + dedicated percussion tap at tick 0 -> BOTH survive across GP binary RT
+  {
+    const p = make1Bar((proj, b) => {
+      b.annotations = { 0: 'PM' };
+      b.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 3840 }, 5: { len: 3840 } } };
+      core.syncActiveTrack(proj);
+      core.addTrack(proj, 'percussion', { name: 'Body Percussion', select: false });
+      proj.tracks[1].bars[0].hits = [[0, 57, 'tap', 4, 3]];
+    });
+    const bytes = core.exportGPBytes(p);
+    const sc = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
+    const rt1 = core.fromGPProject(sc, { name: 'pm-plus-tap' });
+    const perf1 = core.performanceNotesAll(rt1, core.timing(rt1));
+    assert.strictEqual(rt1.tracks[0].bars[0].hits?.length, 1);
+    assert.strictEqual(rt1.tracks[0].bars[0].hits[0][2], 'pm');
+    assert.strictEqual(perf1.filter(e => e.fx?.pm).length, 1, 'performanceNotesAll must emit 1 fx.pm alongside tap');
+    assert(perf1.some(e => e.s === 6 && e.fx?.body && !e.fx?.pm && e.trackIndex === 1), 'performanceNotesAll must also emit dedicated tap event');
+
+    const res3 = roundTrip(p, 3);
+    const perf3 = core.performanceNotesAll(res3.proj, core.timing(res3.proj));
+    assert.strictEqual(perf3.filter(e => e.fx?.pm).length, 1);
+    assert.strictEqual(perf3.filter(e => e.s === 6 && e.fx?.body && !e.fx?.pm).length, 1);
+    assert.deepStrictEqual(res3.projects[1].tracks, res3.projects[2].tracks);
+  }
+
+  // Case 3: Guitar beat text PM + dedicated percussion PM at tick 0 -> deduplicated to EXACTLY 1 fx.pm
+  {
+    const p = make1Bar((proj, b) => {
+      b.annotations = { 0: 'PM' };
+      b.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 3840 }, 5: { len: 3840 } } };
+      core.syncActiveTrack(proj);
+      core.addTrack(proj, 'percussion', { name: 'Body Percussion', select: false });
+      proj.tracks[1].bars[0].hits = [[0, 85, 'pm', 2, 0]];
+    });
+    const bytes = core.exportGPBytes(p);
+    const sc = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
+    const rt1 = core.fromGPProject(sc, { name: 'pm-plus-pm' });
+    const perf1 = core.performanceNotesAll(rt1, core.timing(rt1));
+    assert.strictEqual(rt1.tracks[0].bars[0].hits, undefined, 'Same-kind PM on guitar must deduplicate against dedicated PM');
+    assert.strictEqual(perf1.filter(e => e.fx?.pm).length, 1, 'Same-tick PM must ring ONLY ONCE');
+  }
+
+  // Case 4: Guitar Hit 击板 + dedicated percussion slap (both survive) vs dedicated body (deduplicates)
+  {
+    const p = make1Bar((proj, b) => {
+      b.annotations = { 0: 'Hit 击板', 1920: 'Hit 击板' };
+      b.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 1920 }, 5: { len: 1920 } } };
+      b.cols[1920] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 1920 }, 5: { len: 1920 } } };
+      core.syncActiveTrack(proj);
+      core.addTrack(proj, 'percussion', { name: 'Body Percussion', select: false });
+      proj.tracks[1].bars[0].hits = [[0, 71, 'slap', 3, 1], [1920, 75, 'body', 1, 1]];
+    });
+    const bytes = core.exportGPBytes(p);
+    const sc = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
+    const rt1 = core.fromGPProject(sc, { name: 'hitboard-combo' });
+    const perf1 = core.performanceNotesAll(rt1, core.timing(rt1));
+    assert.deepStrictEqual(
+      (rt1.tracks[0].bars[0].hits || []).map(h => [h[0], h[2]]),
+      [[0, 'body']],
+      'Hit 击板 must survive alongside slap at tick 0, and deduplicate against body at tick 1920'
+    );
+    assert.strictEqual(perf1.filter(e => e.s === 6 && e.fx?.body && e.beat === 0).length, 2, 'Tick 0 must emit both Hit 击板 body and slap');
+    assert.strictEqual(perf1.filter(e => e.s === 6 && e.fx?.body && e.beat > 0.1).length, 1, 'Tick 1920 must deduplicate Hit 击板 against body');
+  }
+
+  // Case 5: Guitar GP golpe + dedicated percussion PM (both survive) vs dedicated tap (deduplicates)
+  {
+    const m = a.model;
+    const sc = new m.Score();
+    sc.title = 'Golpe + Perc';
+    const mb = new m.MasterBar();
+    const auto = new m.Automation();
+    auto.type = m.AutomationType.Tempo;
+    auto.value = 100;
+    mb.tempoAutomations.push(auto);
+    sc.addMasterBar(mb);
+
+    const gTr = new m.Track();
+    gTr.name = 'Steel Guitar';
+    gTr.ensureStaveCount(1);
+    gTr.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+    const gBar = new m.Bar();
+    const gVoice = new m.Voice();
+    for (let bi = 0; bi < 2; bi++) {
+      const bt = new m.Beat();
+      bt.duration = m.Duration.Half;
+      bt.isEmpty = false;
+      bt.golpe = m.GolpeType.Thumb;
+      const n = new m.Note();
+      n.string = 6;
+      n.fret = 0;
+      bt.addNote(n);
+      gVoice.addBeat(bt);
+    }
+    gBar.addVoice(gVoice);
+    gTr.staves[0].addBar(gBar);
+    sc.addTrack(gTr);
+
+    const pTr = new m.Track();
+    pTr.name = 'Body Percussion';
+    pTr.playbackInfo.primaryChannel = 9;
+    pTr.playbackInfo.secondaryChannel = 9;
+    pTr.ensureStaveCount(1);
+    pTr.staves[0].isPercussion = true;
+    for (const [elem, midi, line] of [['Kick', 36, 5], ['Hi-Hat', 42, 1]]) {
+      const art = new m.InstrumentArticulation();
+      art.elementType = elem;
+      art.outputMidiNumber = midi;
+      art.staffLine = line;
+      pTr.percussionArticulations.push(art);
+    }
+    const pBar = new m.Bar();
+    const pVoice = new m.Voice();
+    for (let artIdx = 0; artIdx < 2; artIdx++) {
+      const bt = new m.Beat();
+      bt.duration = m.Duration.Half;
+      bt.isEmpty = false;
+      const n = new m.Note();
+      n.percussionArticulation = artIdx;
+      bt.addNote(n);
+      pVoice.addBeat(bt);
+    }
+    pBar.addVoice(pVoice);
+    pTr.staves[0].addBar(pBar);
+    sc.addTrack(pTr);
+    sc.finish(new a.Settings());
+
+    const rawBytes = new a.exporter.Gp7Exporter().export(sc, new a.Settings());
+    const rt1 = core.fromGPProject(a.importer.ScoreLoader.loadScoreFromBytes(rawBytes, new a.Settings()), { name: 'golpe-combo' });
+    const perf1 = core.performanceNotesAll(rt1, core.timing(rt1));
+    assert.deepStrictEqual(
+      (rt1.tracks[0].bars[0].hits || []).map(h => [h[0], h[2]]),
+      [[0, 'tap']],
+      'golpe tap must survive alongside dedicated PM at tick 0 and deduplicate against dedicated tap at tick 1920'
+    );
+    assert.strictEqual(perf1.filter(e => e.fx?.pm).length, 1, 'Tick 0 must keep dedicated PM');
+    assert.strictEqual(perf1.filter(e => e.s === 6 && e.fx?.body && !e.fx?.pm && e.beat === 0).length, 1, 'Tick 0 must keep golpe tap');
+    assert.strictEqual(perf1.filter(e => e.s === 6 && e.fx?.body && !e.fx?.pm && e.beat > 0.1).length, 1, 'Tick 1920 must deduplicate golpe against dedicated tap');
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 5. Ordinary prose preservation & combined prose + techniques
 // ---------------------------------------------------------------------------
@@ -642,6 +824,109 @@ test('ordinary prose survives GP round-trip with zero false triggers and preserv
     3360: 'Slap feel',
   });
   assert.deepStrictEqual(getBeatTexts(res.scores[0]), getBeatTexts(res.scores[2]));
+});
+
+test('Chinese beat prose starting with 拍 stays untouched while explicit 拍 fingerstyle markers still trigger', () => {
+  const m = a.model;
+  // Part A: Ordinary Chinese beat text starting with 拍 (on both normal & natural harmonic beats)
+  {
+    const p = make1Bar((proj, b) => {
+      b.annotations = {
+        0: '拍号变化',
+        960: '拍速变化',
+        1920: '拍子',
+        2880: '拍点',
+      };
+      b.cols[0] = { mode: 'pick', v: 76, f: [0, null, null, null, null, 0], fx: {} };
+      b.cols[960] = { mode: 'pick', v: 76, f: [12, null, null, null, null, 0], fx: { 0: { harmonicType: 1, pitch: 76, touch: 12 } } };
+      b.cols[1920] = { mode: 'pick', v: 76, f: [0, 1, 2, null, null, null], fx: {} };
+      b.cols[2880] = { mode: 'pick', v: 76, f: [3, null, null, null, null, 3], fx: {} };
+    });
+    const res = roundTrip(p, 3);
+    const b = res.proj.bars[0];
+    assert.deepStrictEqual(b.annotations, {
+      0: '拍号变化',
+      960: '拍速变化',
+      1920: '拍子',
+      2880: '拍点',
+    });
+    for (const x of [0, 960, 1920, 2880]) {
+      assert(!b.cols[x].slap, `Beat text "${b.annotations[x]}" must NOT set c.slap=true`);
+      assert(!b.cols[x].tapH, `Beat text "${b.annotations[x]}" must NOT set c.tapH=true`);
+    }
+    assert.strictEqual(b.cols[960].fx[0].harmonicType, 1, 'Natural harmonic with 拍速变化 must stay N.H.');
+    assert.strictEqual(b.cols[960].fx[0].tapH, undefined, 'Natural harmonic with 拍速变化 must NOT become tapH');
+  }
+
+  // Part B: Explicit fingerstyle markers starting with 拍 via real GP7 binary import + 3 RTs
+  {
+    const sc = new m.Score();
+    sc.title = 'Chinese Slap Markers';
+    for (let i = 0; i < 2; i++) {
+      const mb = new m.MasterBar();
+      if (i === 0) {
+        const auto = new m.Automation();
+        auto.type = m.AutomationType.Tempo;
+        auto.value = 100;
+        mb.tempoAutomations.push(auto);
+      }
+      sc.addMasterBar(mb);
+    }
+    const tr = new m.Track();
+    tr.name = 'Steel Guitar';
+    tr.ensureStaveCount(1);
+    tr.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+
+    const addBeat = (voice, text, notesSpec) => {
+      const bt = new m.Beat();
+      bt.duration = m.Duration.Quarter;
+      bt.isEmpty = false;
+      bt.text = text;
+      for (const ns of notesSpec) {
+        const n = new m.Note();
+        n.string = 6 - ns.s;
+        n.fret = ns.f;
+        if (ns.hType) { n.harmonicType = ns.hType; n.harmonicValue = ns.hVal ?? ns.f; }
+        bt.addNote(n);
+      }
+      voice.addBeat(bt);
+    };
+
+    const b0 = new m.Bar(); const v0 = new m.Voice();
+    addBeat(v0, '拍泛音', [{ s: 0, f: 12, hType: m.HarmonicType.Natural, hVal: 12 }, { s: 5, f: 3 }]);
+    addBeat(v0, '拍弦', [{ s: 5, f: 0 }]);
+    addBeat(v0, '拍板', [{ s: 5, f: 0 }]);
+    addBeat(v0, '拍打', [{ s: 5, f: 0 }]);
+    b0.addVoice(v0); tr.staves[0].addBar(b0);
+
+    const b1 = new m.Bar(); const v1 = new m.Voice();
+    addBeat(v1, '拍击', [{ s: 5, f: 0 }]);
+    addBeat(v1, '拍', [{ s: 5, f: 0 }]);
+    addBeat(v1, '拍+底', [{ s: 5, f: 0 }]);
+    addBeat(v1, '拍号变化', [{ s: 5, f: 0 }]);
+    b1.addVoice(v1); tr.staves[0].addBar(b1);
+
+    sc.addTrack(tr);
+    sc.finish(new a.Settings());
+    const rawBytes = new a.exporter.Gp7Exporter().export(sc, new a.Settings());
+    const p0 = core.fromGPProject(a.importer.ScoreLoader.loadScoreFromBytes(rawBytes, new a.Settings()), { name: 'slap-markers' });
+
+    assert.strictEqual(p0.bars[0].cols[0].tapH, true, '拍泛音 with harmonic must set tapH=true');
+    assert.strictEqual(p0.bars[0].cols[0].fx[0].tapH, true);
+    assert.strictEqual(p0.bars[0].cols[0].fx[5].tapH, undefined);
+    assert(!p0.bars[0].cols[0].slap, '拍泛音 with harmonic must set tapH, not c.slap');
+    assert.strictEqual(p0.bars[0].cols[960].slap, true, '拍弦 must set c.slap=true');
+    assert.strictEqual(p0.bars[0].cols[1920].slap, true, '拍板 must set c.slap=true');
+    assert.strictEqual(p0.bars[0].cols[2880].slap, true, '拍打 must set c.slap=true');
+    assert.strictEqual(p0.bars[1].cols[0].slap, true, '拍击 must set c.slap=true');
+    assert.strictEqual(p0.bars[1].cols[960].slap, true, 'Standalone 拍 must set c.slap=true');
+    assert.strictEqual(p0.bars[1].cols[1920].slap, true, '拍+底 must set c.slap=true');
+    assert(!p0.bars[1].cols[2880].slap, '拍号变化 must NOT set c.slap=true');
+    assert.strictEqual(p0.bars[1].annotations[2880], '拍号变化');
+
+    const res3 = roundTrip(p0, 3);
+    assert.deepStrictEqual(res3.projects[0].bars, res3.projects[2].bars, 'Chinese 拍 markers + prose must stay 100% stable across 3 RTs');
+  }
 });
 
 // ---------------------------------------------------------------------------

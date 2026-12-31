@@ -7,6 +7,10 @@
   'use strict';
 
   const SEP = ' · ';
+  // Explicit Chinese fingerstyle slap/tap markers starting with '拍' (e.g. 拍泛音,
+  // 拍弦, 拍板, 拍打, 拍击, standalone 拍 + separator/end), avoiding ordinary prose
+  // such as 拍号变化 / 拍子 / 拍速变化 / 拍点.
+  const SLAP_PREFIX_RE = /^拍(?:$|[\s+，,/·\-—(（]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/;
 
   function splitSegments(rawText) {
     if (!rawText) return [];
@@ -193,6 +197,9 @@
         if (sub.includes('倚滑')) res.graceSlide = true;
         if (sub.includes('起音即滑')) res.pickupSlide = true;
 
+        if (SLAP_PREFIX_RE.test(sub)) {
+          res.slapPrefix = true;
+        }
         if (sub.includes('Hit 击板')) {
           res.hitBoard = true;
         } else if (
@@ -230,7 +237,6 @@
     }
 
     res.userText = kept.join(SEP);
-    if (res.userText.startsWith('拍')) res.slapPrefix = true;
     return res;
   }
 
