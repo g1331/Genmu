@@ -157,6 +157,34 @@ const SHOTS=process.argv.includes('--screenshots')
   await ev(()=>{selectCell(0,0,3);redraw()})
   await p.keyboard.press('Delete')
   assert.deepEqual(await lanes(),[[0,'tap']])
+  // Regression: inserting PM, boardSlap, lightMute, or TA into narrow gaps must
+  // clamp beat duration to available room and write/clean explicit b.rhythm entries.
+  await ev(()=>{
+   const score=blank(),b=bar(4,4)
+   score.bars=[b];score.bpm=score.base=120
+   for(const [x,len] of [[0,480],[480,240],[720,240],[960,240],[1200,240],[1440,240],[1680,240],[2160,240],[2400,480],[3120,240],[3360,480]]){
+    const c=b.cols[x]=column('pick',76);c.f[5]=0;c.fx={5:{len}}
+    writeBeat(b,x,len)
+   }
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,1920,4);redraw()
+  })
+  await action('pm')
+  assert.deepEqual(await ev(()=>[beatAt(current(),1920)?.len,inspectRhythm(current()).collisions]),[240,[]])
+  await ev(()=>{selectCell(0,2880,4);redraw()})
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[3]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880),inspectRhythm(current()).missing]),[false,false,240])
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[3]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880)]),[false,false])
+  await ev(()=>{selectCell(0,2880,5);redraw()})
+  await action('ta')
+  assert.deepEqual(await ev(()=>[beatAt(current(),2880)?.len,current().cols[2880]?.fx?.[5]?.len,inspectRhythm(current()).message]),[240,240,''])
+  await action('ta')
+  assert.deepEqual(await ev(()=>[!!current().cols[2880],!!beatAt(current(),2880)]),[false,false])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

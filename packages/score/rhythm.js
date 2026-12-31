@@ -15,6 +15,34 @@ function hasHitAt(b,x){return !!b.hits?.some(h=>h[0]===x)}
 function editableBeatAt(b,x){
  return beatAt(b,x)??(hasHitAt(b,x)&&!hasPitch(b.cols[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
 }
+const BINARY_BEAT_LENS=[3840,2880,1920,1440,960,720,480,360,240,180,120,90,60]
+const TRIPLET_BEAT_LENS=[1280,640,320,160,80]
+// Clamp newly inserted beats so they neither collide with an existing next onset
+// nor protrude past the barline when the active input step is wider than the room.
+function fitNewBeatLen(b,x,desired){
+ const want=Math.max(1,Math.round(desired||480))
+ if(!b||!(b.len>x))return want
+ const beats=rhythmEvents(b)
+ let covered=0
+ for(const r of beats){
+  if(r.x>=x)break
+  if(!r.secondary)covered=Math.max(covered,r.x+r.len)
+ }
+ let nextX=b.len
+ for(const r of beats){
+  if(r.x<=x)continue
+  const isSec=!!(r.secondary&&r.x<covered)
+  if(!isSec){nextX=r.x;break}
+ }
+ const room=Math.max(1,Math.round(nextX-x))
+ if(want<=room)return want
+ if(TRIPLET_BEAT_LENS.includes(room))return room
+ const pool=TRIPLET_BEAT_LENS.includes(want)
+  ?[...BINARY_BEAT_LENS,...TRIPLET_BEAT_LENS].sort((a,b)=>b-a)
+  :BINARY_BEAT_LENS
+ const std=pool.find(v=>v<=room)
+ return std??room
+}
 // Strings and simultaneous hits own one written slot. A hit has no release
 // instruction for the fretting hand, unlike a rest.
 function replaceHitsAt(b,x,hits,len){
@@ -24,7 +52,7 @@ function replaceHitsAt(b,x,hits,len){
  const r=beatAt(b,x)
  if(hasPitch(b.cols[x])||r?.rest||r?.tie)return
  if(hits.length){
-  if(!r)writeBeat(b,x,len)
+  if(!r)writeBeat(b,x,fitNewBeatLen(b,x,len))
  }else if(r)writeBeat(b,x,0)
 }
 function rhythmEvents(b){
@@ -95,7 +123,7 @@ function noteTimeChanged(b,x,before){
  if(before&&!on){
   if(!hasHitAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
-  const len=r?.len||step
+  const len=r?.len||fitNewBeatLen(b,x,step)
   // Record the written slot only. The performance engine may continue
   // sustaining this note until the player touches the string again.
   writeBeat(b,x,len)
@@ -124,8 +152,10 @@ function durationShift(b,x,len){
  // A second voice inside the edited beat stays in place. Don't collapse it
  // onto the following beat or silently turn it into a primary voice.
  if(ticks.some(t=>t>x&&t<from&&t>=x+len))return {blocked:true}
+ // A single beat must not protrude past the barline in Auto shift mode,
+ // even when no following beats exist in the bar (still allow shortening an already overfull beat).
+ if(len>here.len&&x+len>b.len)return {blocked:true,exceedsBar:true}
  if(!ticks.some(t=>t>=from))return null
- if(x+len>b.len)return {blocked:true}
  const overflow=delta>0&&(ticks.some(t=>t>=from&&t+delta>=b.len)||
   beats.some(r=>r.x>=from&&!r.secondary&&r.x+r.len+delta>b.len))
  if(overflow&&(!Number.isInteger(from)||!Number.isInteger(b.len)||beats.some(r=>r.x>=from&&!Number.isInteger(r.x))))return {blocked:true}

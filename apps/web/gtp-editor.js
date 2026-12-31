@@ -848,8 +848,9 @@ function normalizeHost(raw){
    const r = getBeatAt(b, cur.x);
    const removing = !!(r?.rest && !colHasPitch(b.cols[cur.x]));
    adapter.change(() => {
+    const restLen = r?.len || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, cur.x, st) : st);
     doRemoveBeatContents(p, cur.i, cur.x);
-    if(!removing) setWrittenBeat(b, cur.x, r?.len || st, true);
+    if(!removing) setWrittenBeat(b, cur.x, restLen, true);
    }, false);
   },
   spliceColumn(remove){
@@ -1490,7 +1491,9 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
   host.redraw();
   const en = isEn();
   if(shift.blocked || p.bars.length >= 5000){
-   host.notify(en ? 'Cannot shift without affecting other events. Choose another duration or turn off Auto shift.' : '顺延会影响其他记号，请换一个时值或关闭自动顺延。');
+   host.notify(shift.exceedsBar
+    ? (en ? 'Not enough room left in this bar for that duration. Move the beat or turn off Auto shift.' : '当前位置到小节末剩余拍数不足，无法超出小节线；请调整位置或关闭自动顺延。')
+    : (en ? 'Cannot shift without affecting other events. Choose another duration or turn off Auto shift.' : '顺延会影响其他记号，请换一个时值或关闭自动顺延。'));
   }else{
    host.dialog(en ? 'This bar is full' : '当前小节放不下',
     en ? '<p>Move overflowing beats to a new bar? Other tracks get an empty bar at the same position. Later bars move together.</p>'
@@ -1844,15 +1847,9 @@ function applyTechniqueInternal(host, id, opts = {}){
   }else if(barEmpty){
    tieLen = Math.max(120, b.len - x);
   }else{
-   let nextTick = b.len;
-   for(const k of Object.keys(b.cols || {})){
-    const tx = Number(k);
-    if(tx > x && colHasPitch(b.cols[tx]) && tx < nextTick) nextTick = tx;
-   }
-   for(const r of b.rhythm || []){
-    if(r.x > x && (r.rest || r.tie) && r.x < nextTick) nextTick = r.x;
-   }
-   tieLen = Math.max(60, Math.min(host.getStep(), nextTick - x));
+   tieLen = typeof fitNewBeatLen === 'function'
+    ? fitNewBeatLen(b, x, host.getStep())
+    : Math.max(60, Math.min(host.getStep(), b.len - x));
   }
   const tieEndAbs = barStartTick(p, cur.i) + x + tieLen;
   const neededLen = Math.max(1, tieEndAbs - prev.absTick);
@@ -2181,20 +2178,32 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff && !b.cols?.[x]?.thumb) return true;
   let on = false;
   host.change(() => {
-   const c = b.cols[x] ??= makeColumn('pick', 76);
-   if(c.thumb || forceOff){
-    delete c.thumb;
-    if(c.fx?.[5]?.thumbAdded){
-     delete c.fx[5]; c.f[5] = null;
-     if(!colHasPitch(c)) delete b.cols[x];
+   const old = b.cols[x];
+   if(old?.thumb || forceOff){
+    if(!old) return;
+    delete old.thumb;
+    if(old.fx?.[5]?.thumbAdded){
+     delete old.fx[5]; old.f[5] = null;
+     if(!colHasPitch(old)){
+      delete b.cols[x];
+      if(!b.hits?.some(h => h[0] === x)) setWrittenBeat(b, x, 0);
+     }
     }
     on = false;
     return;
    }
+   const existingBeat = getBeatAt(b, x);
+   const beatLen = existingBeat?.len
+    || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, host.getStep()) : host.getStep());
+   const c = b.cols[x] ??= makeColumn('pick', 76);
    if(c.f[5] == null){
-    c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: host.getStep(), dead: true, thumbAdded: true };
+    c.f[5] = 0; c.fx ??= {}; c.fx[5] = { len: beatLen, dead: true, thumbAdded: true };
    }
-   c.thumb = true; on = true;
+   c.thumb = true;
+   if(!existingBeat || existingBeat.rest || existingBeat.tie){
+    setWrittenBeat(b, x, beatLen);
+   }
+   on = true;
   }, false);
   if(colHasPitch(b.cols[x])) host.audition(b.cols[x], true);
   host.notify(on ? '已开启 TA 拇指击弦' : '已取消 TA 拇指击弦');
@@ -2218,10 +2227,14 @@ function applyTechniqueInternal(host, id, opts = {}){
     else{ delete old.returnStyle; }
     if(old.autoDeadStroke && colIsDeadStroke(old)){
      delete b.cols[x];
+     if(!b.hits?.some(h => h[0] === x)) setWrittenBeat(b, x, 0);
     }
     added = false;
     return;
    }
+   const existingBeat = getBeatAt(b, x);
+   const beatLen = existingBeat?.len
+    || (typeof fitNewBeatLen === 'function' ? fitNewBeatLen(b, x, host.getStep()) : host.getStep());
    const c = b.cols[x] ??= makeColumn(board ? 'pick' : 'up', board ? 82 : 63);
    if(!colHasPitch(c)){
     c.f = [null, null, null, 0, 0, 0];
@@ -2229,11 +2242,14 @@ function applyTechniqueInternal(host, id, opts = {}){
    }
    c.fx ??= {}; doClearRoll(b, x, c);
    c.f.forEach((fv, j) => {
-    if(fv != null){ const fx = c.fx[j] ??= { len: host.getStep() }; fx.dead = true; fx.mute = false; }
+    if(fv != null){ const fx = c.fx[j] ??= { len: beatLen }; fx.dead = true; fx.mute = false; }
    });
    c.slap = board; c.boardSlap = board;
    c.mode = board ? 'pick' : (c.mode === 'down' ? 'down' : 'up');
    if(board) delete c.returnStyle; else c.returnStyle = 'light';
+   if(!existingBeat || existingBeat.rest || existingBeat.tie){
+    setWrittenBeat(b, x, beatLen);
+   }
    added = true;
   }, false);
   if(added && b.cols[x]) host.audition(b.cols[x], true);

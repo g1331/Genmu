@@ -918,10 +918,11 @@ function applyContact(board){
    if(curCol.autoDeadStroke&&isDeadStroke(curCol))delete current().cols[pos.x]
    added=false;return
   }
+  const beatLen=beatAt(current(),pos.x)?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(current(),pos.x,step):step)
   const c=current().cols[pos.x]??=column(board?'pick':'up',board?82:63)
   if(c.f.every(n=>n==null)){c.f=[null,null,null,0,0,0];c.autoDeadStroke=true}
   c.fx??={};clearRoll(c)
-  c.f.forEach((v,s)=>{if(v!=null){const fx=c.fx[s]??={len:step};fx.dead=true;fx.mute=false}})
+  c.f.forEach((v,s)=>{if(v!=null){const fx=c.fx[s]??={len:beatLen};fx.dead=true;fx.mute=false}})
   c.slap=board;c.boardSlap=board;c.mode=board?'pick':c.mode==='down'?'down':'up'
   if(board)delete c.returnStyle;else c.returnStyle='light'
   added=true
@@ -940,8 +941,9 @@ $('thumbAttack').onclick=()=>{
    }
    return
   }
+  const beatLen=beatAt(current(),pos.x)?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(current(),pos.x,step):step)
   if(c.f[5]==null){
-   c.f[5]=0;c.fx??={};c.fx[5]={len:step,dead:true,thumbAdded:true}
+   c.f[5]=0;c.fx??={};c.fx[5]={len:beatLen,dead:true,thumbAdded:true}
   }
   c.thumb=true
  })
