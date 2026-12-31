@@ -67,7 +67,7 @@ function wood228ToneDb(tone){
  return clamp(((tone??62)-62)*.12,-4.5,4.5)
 }
 
-function wood228Bus(ctx,p,master=true){
+function wood228Bus(ctx,p,master=true,destination=ctx.destination){
  const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
@@ -111,7 +111,7 @@ function wood228Bus(ctx,p,master=true){
   })
   phrasing.connect(guard);guard.connect(out)
  }else phrasing.connect(out)
- out.connect(ctx.destination)
+ out.connect(destination)
 
  const hits=ctx.createGain()
  hits.gain.value=1

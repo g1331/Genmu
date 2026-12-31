@@ -63,7 +63,7 @@
     "mcp": "node packages/mcp/server.cjs",
     "cli": "node tools/genmu-cli.cjs",
     "test": "npm run test:public",
-    "test:public": "node tests/studio.cjs && node tests/percussion.cjs && node tests/columns.cjs && node tests/tabs.cjs && node tests/slides.cjs && node tests/harmonics.cjs && node tests/repluck.cjs && node tests/velocity.cjs && node tests/studio-v2.cjs && node tests/app-boot.cjs && node tests/wood228-quarantine.cjs && node tests/wood228-engine-fixes.cjs && node tests/save-recovery.cjs && node tests/multitrack-bar-ops.cjs && node tests/multitrack-audio-stems.cjs && node tests/practice-sync-midi.cjs",
+    "test:public": "node tests/studio.cjs && node tests/percussion.cjs && node tests/columns.cjs && node tests/tabs.cjs && node tests/slides.cjs && node tests/harmonics.cjs && node tests/repluck.cjs && node tests/velocity.cjs && node tests/studio-v2.cjs && node tests/video-strip.cjs && node tests/app-boot.cjs && node tests/wood228-quarantine.cjs && node tests/wood228-engine-fixes.cjs && node tests/save-recovery.cjs && node tests/multitrack-bar-ops.cjs && node tests/multitrack-audio-stems.cjs && node tests/practice-sync-midi.cjs",
     "test:ai": "node tests/ai-core.cjs && node tests/ai-audio.cjs && node tests/ai-mcp.cjs && node tests/ai-capo-fingering.cjs && node tests/gp-roundtrip.cjs && node tests/musicxml-roundtrip.cjs",
     "test:ai:unit": "node tests/ai-core.cjs && node tests/ai-mcp.cjs && node tests/ai-capo-fingering.cjs && node tests/gp-roundtrip.cjs && node tests/musicxml-roundtrip.cjs && node tests/updater-manifest.cjs",
     "test:v2": "node tests/studio-v2.cjs",

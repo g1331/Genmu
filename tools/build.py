@@ -212,6 +212,7 @@ def build(dev: bool = False) -> None:
     if code.count("/*STRING_WORKER*/") != 1:
         raise ValueError("Invalid worker marker")
     code = code.replace("/*STRING_WORKER*/", string_worker())
+    code += f"\nconst GENMU_BUILD_VERSION = {json.dumps(v)};"
 
     banks_dict = load_pruned_banks(spec)
     merged_bank: dict = {}

@@ -1,16 +1,26 @@
 let audio,preview,active=[],cache=new Map()
+let previewMuted=false
+function setPreviewMuted(muted){
+ previewMuted=muted
+ if(preview)preview.monitor.gain.setTargetAtTime(muted?0:1,audio.currentTime,.015)
+}
 function syncPreviewBus(p=project){
  if(!audio)return
  const wantWood=typeof isWood228==='function'&&isWood228(p)
  if(preview&&!!preview.isWood228===wantWood)return
- if(preview){try{preview.out.disconnect()}catch{}}
- preview=bus(audio,p)
+ if(preview){preview.out.disconnect();preview.monitor.disconnect()}
+ // Keep the recorder on the score master. Ref Only mutes just the speakers.
+ const monitor=audio.createGain()
+ monitor.gain.value=previewMuted?0:1
+ monitor.connect(audio.destination)
+ preview=bus(audio,p,true,monitor)
+ preview.monitor=monitor
  preview.out.gain.value=+$('vol').value/100
  if(typeof reconnectMeters==='function')reconnectMeters()
 }
 function context(){
- if(!audio){audio=new AudioContext({sampleRate:48000});preview=bus(audio,project);preview.out.gain.value=+$('vol').value/100}
- else syncPreviewBus(project)
+ if(!audio)audio=new AudioContext({sampleRate:48000})
+ syncPreviewBus(project)
  if(audio.state==='suspended')audio.resume()
  return audio
 }
