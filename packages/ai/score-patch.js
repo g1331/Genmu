@@ -114,12 +114,12 @@ function collectBarTechniques(b, core) {
   }
   for (const c of Object.values(b.cols || {})) {
     if (!c) continue;
-    const colPitchCount = Array.isArray(c.f) ? c.f.filter(v => v != null).length : 0;
+    const colPitchedCount = Array.isArray(c.f) ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
     if (c.am) tags.add(c.mode === 'down' ? 'amDown' : c.mode === 'up' ? 'amUp' : 'am');
-    else if (colPitchCount >= 2 && c.arpeggio === 'down') tags.add('arpeggioDown');
-    else if (colPitchCount >= 2 && c.arpeggio === 'up') tags.add('arpeggioUp');
-    else if (c.mode === 'down') tags.add('down');
-    else if (c.mode === 'up') tags.add('up');
+    else if (colPitchedCount >= 2 && c.arpeggio === 'down') tags.add('arpeggioDown');
+    else if (colPitchedCount >= 2 && c.arpeggio === 'up') tags.add('arpeggioUp');
+    else if (!c.arpeggio && c.mode === 'down') tags.add('down');
+    else if (!c.arpeggio && c.mode === 'up') tags.add('up');
     else if (c.mode === 'mute') tags.add('palmMute');
     if (c.roll) tags.add('ras');
     if (c.thumb) tags.add('ta');
@@ -332,6 +332,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
       const notes = [];
       if (c && Array.isArray(c.f)) {
+        const colPitchedCount = c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length;
         for (let s = 0; s < 6; s++) {
           const f = c.f[s];
           if (f == null) continue;
@@ -340,7 +341,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.am && c.glance) fx.glance = true;
           if (c.am && c.nearBridge) fx.nearBridge = true;
           if (c.am && c.muteHigh) fx.muteHigh = true;
-          if (c.arpeggio) fx.arpeggio = c.arpeggio;
+          if (c.arpeggio && colPitchedCount >= 2) fx.arpeggio = c.arpeggio;
           if (c.rightTap) fx.rightTap = true;
           if (c.neckVib) fx.neckVib = true;
           if (c.catchBrush) fx.catchBrush = true;
@@ -1453,6 +1454,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
               c.am = false;
               c.tapH = false;
               c.slap = false;
+              delete c.arpeggio;
+              delete c.spread;
+              delete c.brushTicks;
               b.annotations ??= {};
               const cleaned = (b.annotations[tick] || '').replace(/小轮扫[23]/g, '').trim();
               b.annotations[tick] = (cleaned + ' 小轮扫' + rolls).trim();
@@ -1464,6 +1468,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
             if (c && c.mode === tech) {
               c.mode = 'pick';
               delete c.roll;
+              if (b.annotations?.[tick]) {
+                b.annotations[tick] = b.annotations[tick].replace(/小轮扫[23]/g, '').trim();
+                if (!b.annotations[tick]) delete b.annotations[tick];
+              }
             }
           } else {
             const col = (b.cols[tick] ??= core.column(tech, 76));
@@ -1490,7 +1498,12 @@ function patchBars(project, ops, { trackIndex } = {}) {
             techErr = `Technique "${tech}" value must be an object of boolean modifiers (glance/nearBridge/muteHigh).`;
           } else {
             if (op.value) {
-              for (const mk of ['glance', 'nearBridge', 'muteHigh']) {
+              const allowedAmKeys = new Set(['glance', 'nearBridge', 'muteHigh']);
+              for (const mk of Object.keys(op.value)) {
+                if (!allowedAmKeys.has(mk)) {
+                  techErr = `Technique "${tech}" has unknown modifier "${mk}".`;
+                  break;
+                }
                 if (op.value[mk] !== undefined && typeof op.value[mk] !== 'boolean') {
                   techErr = `Technique "${tech}" modifier "${mk}" must be a boolean.`;
                   break;
@@ -1505,6 +1518,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.boardSlap;
               delete c.returnStyle;
               delete c.roll;
+              if (b.annotations?.[tick]) {
+                b.annotations[tick] = b.annotations[tick].replace(/小轮扫[23]/g, '').trim();
+                if (!b.annotations[tick]) delete b.annotations[tick];
+              }
               delete c.arpeggio;
               delete c.spread;
               delete c.brushTicks;
@@ -1544,10 +1561,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 const pts = [];
                 let prevT = -1;
                 for (const pt of op.value) {
-                  if (!Array.isArray(pt) || pt.length < 2 || typeof pt[0] !== 'number' || typeof pt[1] !== 'number' ||
+                  if (!Array.isArray(pt) || pt.length !== 2 || typeof pt[0] !== 'number' || typeof pt[1] !== 'number' ||
                       !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) ||
                       pt[0] < 0 || pt[0] > 1 || pt[0] < prevT || pt[1] < -4800 || pt[1] > 4800) {
-                    techErr = 'Technique "bend" points must be ordered [t in 0..1, cents in -4800..4800].';
+                    techErr = 'Technique "bend" points must be ordered 2-element [t in 0..1, cents in -4800..4800].';
                     break;
                   }
                   prevT = pt[0];
@@ -1576,8 +1593,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
               } else if (typeof v === 'number') {
                 rawFret = v;
               } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+                const allowedGraceKeys = new Set(['fret', 'kind', 'durTicks', 'placement']);
+                for (const gk of Object.keys(v)) {
+                  if (!allowedGraceKeys.has(gk)) {
+                    techErr = `Technique "grace" has unknown field "${gk}".`;
+                    break;
+                  }
+                }
                 rawFret = v.fret;
-                if (v.kind !== undefined) {
+                if (!techErr && v.kind !== undefined) {
                   if (typeof v.kind !== 'string' || !['hp', 'slide', 'pluck'].includes(v.kind)) {
                     techErr = `Technique "grace" kind must be "hp", "slide", or "pluck".`;
                   } else {
@@ -1730,6 +1754,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.nearBridge;
               delete c.muteHigh;
               delete c.roll;
+              if (b.annotations?.[tick]) {
+                b.annotations[tick] = b.annotations[tick].replace(/小轮扫[23]/g, '').trim();
+                if (!b.annotations[tick]) delete b.annotations[tick];
+              }
               delete c.spread;
               delete c.brushTicks;
             }

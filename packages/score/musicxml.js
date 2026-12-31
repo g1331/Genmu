@@ -832,7 +832,7 @@
          })
         }
 
-        const colPitchCount=repCol&&Array.isArray(repCol.f)?repCol.f.filter(v=>v!=null).length:g.slices.length
+        const colPitchCount=repCol&&Array.isArray(repCol.f)?repCol.f.filter((v,j)=>v!=null&&!repCol.fx?.[j]?.dead).length:g.slices.length
 
         g.slices.forEach((sl,ni)=>{
          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{},c=n.col||{}
@@ -920,8 +920,8 @@
          }
 
          // Arpeggiate / Brush on multi-note chord onset (preserved even across split voices)
-         const arpDir=(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:(c.mode==='down'||c.mode==='up'?c.mode:null)
-         if(isFirstPart&&sl.isOnset&&arpDir&&colPitchCount>1){
+         const arpDir=(c.arpeggio==='down'||c.arpeggio==='up')?(colPitchCount>1?c.arpeggio:null):(c.mode==='down'||c.mode==='up'?c.mode:null)
+         if(isFirstPart&&sl.isOnset&&arpDir&&colPitchCount>1&&!fx.dead){
           nots.push('<arpeggiate direction="'+(arpDir==='down'?'down':'up')+'"/>')
          }
 

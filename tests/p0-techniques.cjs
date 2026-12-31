@@ -265,15 +265,16 @@ function mkBase(title, opts = {}) {
       assert.deepEqual(JSON.parse(JSON.stringify(rtB.bars[1].capoChanges)), [[960, 3]], 'Mid-bar grace continuation must place capoChanges at written tick 960');
     }
 
-    // R4 (P1-4): Fast grace (240 BPM, tick 0 -> 60) & imported GP arpeggio (180 BPM, tick 0 -> 240) keep monotonic onset order
+    // R4 (P1-4): Fast grace (240 BPM, tick 0 -> 60) & imported GP arpeggio (180 BPM, tick 0 -> 240) keep all 3 attacks in strict score order
     {
       const pf = mkBase('FastGrace', { bars: 1, bpm: 240 });
       pf.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 60, grace: { fret: 3, kind: 'hp', durTicks: 120 } } } };
       pf.bars[0].cols[60] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 480 } } };
       const evF = core.performanceNotesAll(pf, core.timing(pf)).filter(e => e.s === 0);
-      for (let k = 1; k < evF.length; k++) {
-        assert(evF[k].at >= evF[k - 1].at, `Same-string attacks must stay in score order (${evF[k - 1].at} <= ${evF[k].at})`);
-      }
+      assert.equal(evF.length, 3, `Fast 240 BPM grace must keep all 3 events (grace+main+next), got ${evF.length}`);
+      assert.deepEqual(Array.from(evF, e => e.f), [3, 5, 7], 'Fast grace fret order must be [3, 5, 7]');
+      assert.equal(evF[0].fx.graceNote, true, 'First event must be marked graceNote');
+      assert(evF[0].at < evF[1].at && evF[1].at < evF[2].at, `Strict monotonic attack order required: ${evF.map(e => e.at)}`);
 
       const pa = mkBase('FastArp', { bars: 1, bpm: 180 });
       pa.bars[0].cols[0] = { mode: 'down', arpeggio: 'down', spread: 0.098, v: 80, f: [0, 0, 0, 2, 2, 0] };
@@ -366,19 +367,48 @@ function mkBase(title, opts = {}) {
       assert.equal(pDis.project.bars[0].cols[0].fx[0].vib, undefined, 'Disabling wideVib must clear vib');
       assert(pDis.project.bars[0].cols[0].fx[1].accent < -5, 'Disabling accent must preserve ghost note');
 
-      // Malformed values must return ok:false without throwing
+      // Malformed values (including unknown keys & 3-element bend points) must fail cleanly without throwing
       const badOps = [
         { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'bend', value: [] },
         { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'bend', value: [[1, 0], [0, 100]] },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'bend', value: [[0, 0, 99], [1, 100]] },
         { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'bend', value: [[{ toString: 1 }, 0], [1, 100]] },
         { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'grace', value: { fret: 3, kind: 'typo', durTicks: -1 } },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'grace', value: { fret: 3, bogus: true } },
         { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'grace', value: { fret: { toString: 1 } } },
         { op: 'set_technique', bar: 1, tick: 0, technique: 'amUp', value: { glance: 'false' } },
+        { op: 'set_technique', bar: 1, tick: 0, technique: 'amUp', value: { glanc: true } },
       ];
       for (const badOp of badOps) {
         const br = patchBars(p7, [badOp]);
         assert.equal(br.ok, false, `Malformed op must fail cleanly: ${JSON.stringify(badOp)}`);
       }
+
+      // Ras -> arpeggioUp clears '小轮扫2' annotation so GP RT never resurrects roll (R2 P2-1)
+      const pRasArp = patchBars(p7, [
+        { op: 'set_technique', bar: 1, tick: 0, technique: 'ras', value: 2 },
+        { op: 'set_technique', bar: 1, tick: 0, technique: 'arpeggioUp' },
+      ]);
+      assert.equal(pRasArp.ok, true);
+      assert.equal(pRasArp.project.bars[0].cols[0].roll, undefined);
+      assert(!pRasArp.project.bars[0].annotations?.[0], 'Switching ras -> arpeggioUp must strip 小轮扫 annotation');
+      const rtRasArp = core.validate(core.fromGPProject(alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(pRasArp.project), new alphaTab.Settings()), { name: 'ras-arp' }));
+      assert.equal(rtRasArp.bars[0].cols[0].roll, undefined, 'GP RT must not resurrect cleared roll');
+
+      // Degraded single-active-note arpeggio (1 pitched + 1 dead) stays inactive across perf, overview, readBars, XML & GP (R2 P2-3)
+      const pDeg = createBlankScore({ title: 'DegradedArp', bars: 1, bpm: 100 });
+      pDeg.bars[0].cols[0] = { mode: 'up', arpeggio: 'up', spread: 0.098, v: 80, f: [5, 7, null, null, null, null], fx: { 0: { len: 960, dead: true }, 1: { len: 960 } } };
+      const degEvs = core.performanceNotesAll(pDeg, core.timing(pDeg)).filter(e => e.s < 6);
+      assert(degEvs.every(e => !e.sweep), 'Degraded 1-pitched-note arpeggio must not emit sweep');
+      assert(!getScoreOverview(pDeg).barsSummary[0].techniques.includes('arpeggioUp'), 'Overview must not report degraded arpeggio');
+      assert.equal(readBars(pDeg, { fromBar: 1, toBar: 1 }).bars[0].beats[0].notes[1].fx.arpeggio, undefined, 'readBars must not report degraded arpeggio');
+      assert(!core.exportMusicXML(pDeg).includes('<arpeggiate'), 'MusicXML must not emit arpeggiate on degraded arpeggio');
+
+      // Custom grace durTicks != 120 emits honest GRACE_TIMING_NORMALIZED downgrade info warning (R2 P2-5)
+      const pGwarn = createBlankScore({ title: 'GraceWarn', bars: 1, bpm: 100 });
+      pGwarn.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 3, kind: 'hp', durTicks: 80 } } } };
+      const gWarns = core.inspectGpExportWarnings(pGwarn);
+      assert(gWarns.items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Custom grace durTicks!=120 must emit GRACE_TIMING_NORMALIZED warning');
     }
     console.log('  PASS  All adversarial edge cases verified');
   }
@@ -476,16 +506,31 @@ function mkBase(title, opts = {}) {
       const svgText = document.getElementById('scoreViewport')?.textContent || '';
       const hasGhostInSvg = svgText.includes('(5)');
 
-      // Test unchanged modal Apply preserves valid high fret (31), custom durTicks (420), and arbitrary bend (P1-6)
+      // Test unchanged modal Apply preserves valid high fret (31), fractional durTicks (92.5), and arbitrary bend (P1-6)
       b.cols[0].fx[0].bend = [[0, -50], [0.33, 137], [1, 650]];
       document.querySelector('[data-gtp-act="bend"]').click();
       document.getElementById('ok')?.click();
       const unchangedBendOk = JSON.stringify(b.cols[0].fx[0].bend) === JSON.stringify([[0, -50], [0.33, 137], [1, 650]]);
 
-      b.cols[0].fx[0].grace = { fret: 31, kind: 'hp', durTicks: 420 };
+      b.cols[0].fx[0].grace = { fret: 31, kind: 'hp', durTicks: 92.5 };
       document.querySelector('[data-gtp-act="grace"]').click();
       document.getElementById('ok')?.click();
-      const unchangedGraceOk = b.cols[0].fx[0].grace?.fret === 31 && b.cols[0].fx[0].grace?.durTicks === 420;
+      const unchangedGraceOk = b.cols[0].fx[0].grace?.fret === 31 && b.cols[0].fx[0].grace?.durTicks === 92.5;
+
+      // Test real notation.js changeTouch() path drops competing grace on landing note (R2 P1-2)
+      b.cols[960] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 120 } } } };
+      pos.i = 0; pos.x = 0; pos.s = 0; redraw();
+      document.querySelector('[data-gtp-act="hp"]').click();
+      const linkClearedGraceOk = b.cols[960].fx[0].link === 'hammer' && b.cols[960].fx[0].grace === undefined;
+      delete b.cols[960];
+
+      // Test Shift+V cycling neckVib off from another string clears all per-string neckVib (R2 P2-4)
+      pos.i = 0; pos.x = 0; pos.s = 0;
+      document.querySelector('[data-gtp-act="neckVib"]').click();
+      pos.s = 1;
+      document.querySelector('[data-gtp-act="vibrato"]').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+      const neckVibClearedAllOk = !b.cols[0].neckVib && !b.cols[0].fx?.[0]?.neckVib && !b.cols[0].fx?.[1]?.neckVib;
+      pos.s = 0;
 
       // Test Clear FX clears everything cleanly (including spread & brushTicks) while preserving fret (P2-3)
       b.cols[0].spread = 0.098;
@@ -521,7 +566,7 @@ function mkBase(title, opts = {}) {
         graceModalOpen, graceSaved,
         amModalOpen, amSaved,
         arpDown, arpUp, stacOn, acc1, acc2, ghostAcc, lhtOn, rhtOn, catchAndClear,
-        hasGhostInSvg, unchangedBendOk, unchangedGraceOk, afterClear, enBendTip,
+        hasGhostInSvg, unchangedBendOk, unchangedGraceOk, linkClearedGraceOk, neckVibClearedAllOk, afterClear, enBendTip,
       };
     });
 
@@ -551,7 +596,9 @@ function mkBase(title, opts = {}) {
     assert.equal(uiRes.catchAndClear, true);
     assert.equal(uiRes.hasGhostInSvg, true, 'TAB SVG must engrave ghost note in parentheses');
     assert.equal(uiRes.unchangedBendOk, true, 'Unchanged Bend modal Apply must preserve exact original curve');
-    assert.equal(uiRes.unchangedGraceOk, true, 'Unchanged Grace modal Apply must preserve fret 31 & custom durTicks 420');
+    assert.equal(uiRes.unchangedGraceOk, true, 'Unchanged Grace modal Apply must preserve fret 31 & fractional durTicks 92.5');
+    assert.equal(uiRes.linkClearedGraceOk, true, 'Real changeTouch() H/P must clear competing grace on landing note');
+    assert.equal(uiRes.neckVibClearedAllOk, true, 'Cycling neckVib off from another string must clear all per-string neckVib');
     assert.equal(uiRes.afterClear.fret, 5, 'Clear FX must preserve note pitch');
     assert.equal(uiRes.afterClear.bend, undefined);
     assert.equal(uiRes.afterClear.grace, undefined);

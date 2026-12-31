@@ -2288,8 +2288,9 @@
         }
 
         // Strum / Arpeggio arrows: vertical wavy line for Arpeggio (both modes!), straight arrow for Brush
-        const arpDir = (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
-        if (!isBoard && (arpDir || c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
+        const pitchedCount = playedStrings.filter(ps => !c.fx?.[ps]?.dead).length;
+        const arpDir = pitchedCount >= 2 && (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
+        if (!isBoard && (arpDir || (!c.arpeggio && (c.mode === 'down' || c.mode === 'up'))) && playedStrings.length >= 2) {
           if (arpDir) {
             const topY = tabTop + playedStrings[0] * tabGap - 3;
             const botY = tabTop + playedStrings[playedStrings.length - 1] * tabGap + 3;
@@ -2297,8 +2298,8 @@
             const hasGraceHere = playedStrings.some(ps => c.fx?.[ps]?.grace && Number.isInteger(c.fx[ps].grace.fret));
             const prevIt = j > 0 ? items[j - 1] : null;
             const prev2Dig = !!(prevIt?.c?.f?.some(v => v != null && v >= 10));
-            const minLeft = prevIt ? (prevIt.cx + (prev2Dig ? 10.5 : 7.5)) : (barLeft + 5.5);
-            const baseShift = hasGraceHere ? (has2DigHere ? 21.5 : 19.5) : (has2DigHere ? 12.6 : 10.6);
+            const minLeft = prevIt ? (prevIt.cx + (prev2Dig ? 10.5 : 7.5)) : (barLeft + 4.5);
+            const baseShift = hasGraceHere ? (has2DigHere ? 23.5 : 21.5) : (has2DigHere ? 12.6 : 10.6);
             const ax = Math.min(cx - 7.5, Math.max(minLeft, cx - baseShift));
             const col = isFS ? pal.ink : pal.accent;
             let d = `M ${ax} ${topY}`;
@@ -3344,26 +3345,35 @@
           const barLeft = curX;
           const barRight = curX + span;
           curX = barRight;
-          const firstBeatHasLeftGlyph = bd.perTrack.some(pt => {
-            if (pt.tr.kind === 'percussion') return false;
+          let firstBeatLeftPad = 16;
+          for (const pt of bd.perTrack) {
+            if (pt.tr.kind === 'percussion') continue;
             const b0 = pt.items[0];
-            if (!b0 || b0.emptySlot) return false;
-            if (b0.tie && !_hasPitch(b0.c)) return true;
-            if (!b0.c || !_hasPitch(b0.c)) return false;
+            if (!b0 || b0.emptySlot) continue;
+            if (b0.tie && !_hasPitch(b0.c)) { firstBeatLeftPad = Math.max(firstBeatLeftPad, 23); continue; }
+            if (!b0.c || !_hasPitch(b0.c)) continue;
             const c0 = b0.c;
-            if (!isFS && !_boardStroke(c0) && (c0.mode === 'down' || c0.mode === 'up') && c0.f.filter(v => v != null).length >= 2) return true;
+            const pitched0 = c0.f.filter((v, s) => v != null && !c0.fx?.[s]?.dead).length;
+            const hasGrace0 = Object.values(c0.fx || {}).some(f => f?.grace && Number.isInteger(f.grace.fret));
+            const hasArp0 = pitched0 >= 2 && (c0.arpeggio === 'down' || c0.arpeggio === 'up');
+            const has2Dig0 = c0.f.some(v => v != null && v >= 10);
+            if (hasGrace0 && hasArp0) firstBeatLeftPad = Math.max(firstBeatLeftPad, has2Dig0 ? 35 : 32);
+            else if (hasGrace0) firstBeatLeftPad = Math.max(firstBeatLeftPad, has2Dig0 ? 27 : 24);
+            else if (hasArp0) firstBeatLeftPad = Math.max(firstBeatLeftPad, 23);
+            if (!isFS && !_boardStroke(c0) && (c0.mode === 'down' || c0.mode === 'up') && c0.f.filter(v => v != null).length >= 2) {
+              firstBeatLeftPad = Math.max(firstBeatLeftPad, 23);
+            }
             if (view.showStaff) {
               const capos0 = pt.barCapos || _effectiveCapoAt(pt.tr, barIdx);
               for (let s = 0; s < 6; s++) {
                 if (c0.f[s] == null || c0.fx?.[s]?.dead) continue;
                 const fx = c0.fx?.[s] || {};
                 const snd = fx.pitch != null ? fx.pitch : (pt.tr.tuning[s] + (capos0[s] || 0) + c0.f[s]);
-                if (midiToTreble(snd).acc) return true;
+                if (midiToTreble(snd).acc) firstBeatLeftPad = Math.max(firstBeatLeftPad, 23);
               }
             }
-            return false;
-          });
-          const padLeft = (showTS ? 34 : 0) + (mb.repeatStart ? 14 : 0) + (firstBeatHasLeftGlyph ? 23 : 16);
+          }
+          const padLeft = (showTS ? 34 : 0) + (mb.repeatStart ? 14 : 0) + firstBeatLeftPad;
           const padRight = (mb.repeatEnd ? 14 : 0) + 12;
           const usableW = Math.max(24, span - padLeft - padRight);
           const totalWeight = bd.weights.reduce((a, b) => a + b, 0) || 1;

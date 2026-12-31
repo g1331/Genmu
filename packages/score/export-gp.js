@@ -313,6 +313,8 @@
     const fxKindsEn = new Set();
     const complexBendBars = new Set();
     let complexBendCount = 0;
+    const graceSpeedBars = new Set();
+    let graceSpeedCount = 0;
     const multiVoiceBars = new Set();
     let customAcousticCount = 0;
 
@@ -380,6 +382,10 @@
                 complexBendBars.add(i + 1);
                 complexBendCount++;
               }
+            }
+            if (fx.grace && Number.isInteger(fx.grace.fret) && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1) {
+              graceSpeedBars.add(i + 1);
+              graceSpeedCount++;
             }
             if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
             if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
@@ -457,6 +463,19 @@
         titleEn: 'Complex Bend Curves Fitted to Standard GP Bends',
         detailZh: `检测到 ${complexBendCount} 处超过 4 个控制点、中间点音高不等或含细微微分音变化的推弦曲线（${formatBarPreview(barsArr, false)}）。导出至 .gp 时已拟合为 Guitar Pro 可表达的标准推弦，保留起止音高、峰值与主要推放时机，原工程曲线保持不变。`,
         detailEn: `Detected ${complexBendCount} complex bend curve(s) with >4 control points, unequal middle pitches, or microtonal curvature (${formatBarPreview(barsArr, true)}). Exported .gp fits them into standard Guitar Pro bends preserving start/end pitch, peak, and main timing while leaving the original project untouched.`
+      });
+    }
+
+    if (graceSpeedCount > 0) {
+      const barsArr = uniqueSortedBars(graceSpeedBars);
+      items.push({
+        code: 'GRACE_TIMING_NORMALIZED',
+        severity: 'info',
+        bars: barsArr,
+        titleZh: '自定义倚音时值将归一化为标准速度',
+        titleEn: 'Custom Grace Note Timing Normalized',
+        detailZh: `Guitar Pro (.gp) 仅按标准倚音时值（120 tick）回读倚音，${graceSpeedCount} 处自定义倚音速度（${formatBarPreview(barsArr, false)}）在导出后将归一化为标准倚音时值，倚音品位与衔接方式保持不变。`,
+        detailEn: `Guitar Pro (.gp) normalizes grace-note playback duration to 120 ticks; ${graceSpeedCount} custom grace-note speed preset(s) (${formatBarPreview(barsArr, true)}) will normalize on export while preserving grace fret and transition style.`
       });
     }
 
@@ -1119,8 +1138,10 @@
               }
 
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
-              const arpDir = (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
-              if (activeStrings.length > 1 && (arpDir || c.mode === 'down' || c.mode === 'up')) {
+              const pitchedStrings = activeStrings.filter(s => !c.fx?.[s]?.dead);
+              const arpDir = pitchedStrings.length > 1 && (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
+              const brushMode = !c.arpeggio && (c.mode === 'down' || c.mode === 'up') ? c.mode : null;
+              if (activeStrings.length > 1 && (arpDir || brushMode)) {
                 if (arpDir) {
                   bt.brushType = arpDir === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
                   if (c.brushTicks > 0) {
@@ -1129,15 +1150,15 @@
                     bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
                   }
                 } else if (c.brushTicks > 0) {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+                  bt.brushType = brushMode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
                   bt.brushDuration = Math.round(c.brushTicks);
                 } else if (c.spread > 0) {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
+                  bt.brushType = brushMode === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
                   if (Math.abs(c.spread - 0.098) > 0.015) {
                     bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
                   }
                 } else {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+                  bt.brushType = brushMode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
                 }
               }
               if (c.slap || c.boardSlap) bt.slap = true;

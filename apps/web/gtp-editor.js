@@ -1465,7 +1465,7 @@ function syncPalette(rawHost){
   : (h[2] === 'pm' || (p.pmBass && (!h[2] || h[2] === 'body') && h[3] == null));
  const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && isPmHit(h));
  const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && !isPmHit(h));
- const chordCount = c ? c.f.filter(v => v != null).length : 0;
+ const chordCount = c ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
 
  const activeMap = {
   autoShift,
@@ -2101,8 +2101,9 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(curKind === 'off') return true;
    host.change(() => {
-    if(c.fx?.[s]){ delete c.fx[s].vib; delete c.fx[s].wideVib; delete c.fx[s].neckVib; }
+    if(c.fx?.[s]){ delete c.fx[s].vib; delete c.fx[s].wideVib; }
     delete c.neckVib;
+    for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
    }, false);
    host.notify(isEn() ? 'Vibrato removed' : '已取消揉弦');
    return true;
@@ -2120,8 +2121,11 @@ function applyTechniqueInternal(host, id, opts = {}){
   }
   host.change(() => {
    c.fx ??= {}; c.fx[s] ??= {};
-   delete c.fx[s].vib; delete c.fx[s].wideVib; delete c.fx[s].neckVib;
-   if(nextKind !== 'neck') delete c.neckVib;
+   delete c.fx[s].vib; delete c.fx[s].wideVib;
+   if(nextKind !== 'neck'){
+    delete c.neckVib;
+    for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+   }
    if(nextKind === 'std'){ c.fx[s].vib = true; }
    else if(nextKind === 'wide'){ c.fx[s].vib = true; c.fx[s].wideVib = true; }
    else if(nextKind === 'neck'){ c.neckVib = true; c.fx[s].neckVib = true; }
@@ -2211,7 +2215,11 @@ function applyTechniqueInternal(host, id, opts = {}){
   const on = !forceOff && !wasOn;
   host.change(() => {
    c.fx ??= {}; c.fx[s] ??= {};
-   if(on){ c.fx[s].wideVib = true; c.fx[s].vib = true; delete c.fx[s].neckVib; delete c.neckVib; }
+   if(on){
+    c.fx[s].wideVib = true; c.fx[s].vib = true;
+    delete c.neckVib;
+    for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+   }
    else{ delete c.fx[s].wideVib; delete c.fx[s].vib; }
   }, false);
   host.audition(c, false);
@@ -4784,14 +4792,16 @@ function openGraceDialog(rawHost){
  const mainFret = c.f[targetS];
  const origG = c.fx?.[targetS]?.grace || null;
  const curG = origG ? { ...origG } : { fret: Math.max(0, mainFret - 2), kind: 'hp', durTicks: 120 };
- const curDur = uClamp(Math.round(Number(curG.durTicks) || 120), 30, 480);
+ const rawOrigDur = curG.durTicks != null && Number.isFinite(Number(curG.durTicks)) ? uClamp(Number(curG.durTicks), 30, 480) : 120;
+ const curDur = Math.round(rawOrigDur);
+ let graceEdited = !origG;
  const durChoices = [
   { val: 80, lbl: en ? 'Fast (80 ticks)' : '快速 (80 tick)' },
   { val: 120, lbl: en ? 'Standard (120 ticks)' : '标准 (120 tick)' },
   { val: 180, lbl: en ? 'Broad (180 ticks)' : '舒展 (180 tick)' },
  ];
- if(![80, 120, 180].includes(curDur)){
-  durChoices.push({ val: curDur, lbl: en ? `Custom (${curDur} ticks)` : `原有时值 (${curDur} tick)` });
+ if(![80, 120, 180].includes(rawOrigDur)){
+  durChoices.push({ val: rawOrigDur, lbl: en ? `Custom (${rawOrigDur} ticks)` : `原有时值 (${rawOrigDur} tick)` });
  }
 
  const html = `<div class="gtp-modal" id="gtpGraceModal">
@@ -4810,7 +4820,7 @@ function openGraceDialog(rawHost){
   <div class="gtp-modal-sec">
    <span class="gtp-modal-label">${en ? 'Grace Playback Preset' : '倚音演奏速度'}</span>
    <select id="gtpGraceDur" class="gtp-input" style="width:180px">
-    ${durChoices.map(opt => `<option value="${opt.val}"${opt.val === curDur ? ' selected' : ''}>${uEsc(opt.lbl)}</option>`).join('')}
+    ${durChoices.map(opt => `<option value="${opt.val}"${opt.val === rawOrigDur ? ' selected' : ''}>${uEsc(opt.lbl)}</option>`).join('')}
    </select>
   </div>
   <div class="gtp-row" style="justify-content:flex-end">
@@ -4820,10 +4830,12 @@ function openGraceDialog(rawHost){
  </div>`;
 
  const readDraft = () => {
+  if(!graceEdited && origG) return { ...origG };
+  const rawSelDur = Number(document.getElementById('gtpGraceDur')?.value ?? curDur);
   const out = {
    fret: uClamp(Math.round(Number(document.getElementById('gtpGraceFret')?.value ?? 0)), 0, 36),
    kind: document.querySelector('input[name="gtpGraceKind"]:checked')?.value || 'hp',
-   durTicks: uClamp(Math.round(Number(document.getElementById('gtpGraceDur')?.value ?? curDur)), 30, 480),
+   durTicks: uClamp(Number.isFinite(rawSelDur) ? rawSelDur : curDur, 30, 480),
   };
   if(origG?.placement) out.placement = origG.placement;
   return out;
@@ -4847,6 +4859,9 @@ function openGraceDialog(rawHost){
   host.audition(c, false);
   host.notify(en ? `Grace note fret ${g.fret} applied` : `已添加 ${g.fret} 品倚音`);
  });
+
+ document.getElementById('gtpGraceModal')?.addEventListener('input', () => { graceEdited = true; });
+ document.getElementById('gtpGraceModal')?.addEventListener('change', () => { graceEdited = true; });
 
  document.getElementById('gtpGraceTry')?.addEventListener('click', () => {
   const clone = uClone(c);
@@ -4927,7 +4942,12 @@ function openAmModDialog(rawHost){
   const d = readDraft();
   const clone = uClone(c);
   clone.am = true; clone.mode = d.mode;
-  clone.glance = d.glance; clone.nearBridge = d.nearBridge; clone.muteHigh = d.muteHigh;
+  clone.slap = false; clone.thumb = false;
+  delete clone.boardSlap; delete clone.returnStyle; delete clone.arpeggio; delete clone.spread; delete clone.brushTicks; delete clone.roll;
+  if(d.glance) clone.glance = true; else delete clone.glance;
+  if(d.nearBridge) clone.nearBridge = true; else delete clone.nearBridge;
+  if(d.muteHigh) clone.muteHigh = true; else delete clone.muteHigh;
+  for(const fx of Object.values(clone.fx || {})){ delete fx.dead; delete fx.mute; }
   host.audition(clone, true);
  });
  document.getElementById('gtpAmRemove')?.addEventListener('click', () => {

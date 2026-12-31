@@ -65,8 +65,9 @@ function performanceNotes(p,tm,from=0){
    const beatCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i,+key):barCapos
    const pBeat=beatCapos.every(v=>v===(p.capo||0))?p:{...p,tuning:p.tuning.map((v,idx)=>v+beatCapos[idx]),capo:0}
    let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
-   const arpDir=order.length>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
-   const strokeDir=arpDir||(c.mode==='down'||c.mode==='up'?c.mode:null)
+   const pitchedCount=order.filter(s=>!(c.mode==='mute'||c.fx?.[s]?.dead)).length
+   const arpDir=pitchedCount>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
+   const strokeDir=arpDir||(!c.arpeggio&&(c.mode==='down'||c.mode==='up')?c.mode:null)
    let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=!!strokeDir
    if(strokeDir!=='up')order.reverse()
    let spread=c.spread??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
@@ -244,14 +245,14 @@ function performanceNotes(p,tm,from=0){
     const velocityPad=fx.link==='pull'?7:fx.legato?5:fx.glideIn?7:0
     let velocity=clamp(fx.force??(c.v+(fx.accent||0)+emphasis+human*(rand()-.5)*8-velocityPad),1,127)
     if(fx.accent<=-10&&fx.edge!=null)fx.edge=clamp(fx.edge*.72,.08,.96)
-    const inShiftSlide=!!(last[s]?.fx?.slide&&!last[s]?.fx?.exit&&Math.abs((last[s].f+last[s].fx.slide)-f)<.5&&beat-last[s].beat<=4)
+    const inShiftSlide=!!(last[s]?.fx?.slide&&!last[s]?.fx?.exit&&Math.abs((last[s].f+last[s].fx.slide)-f)<.5)
     if(fx.grace&&Number.isInteger(fx.grace.fret)&&!mute&&!fx.tapH&&fx.pitch==null&&!fx.glideIn&&!inShiftSlide&&fx.link!=='hammer'&&fx.link!=='pull'){
      const gAt=beat>=from-.00001?Math.max(from,at):at
      const remAfterAt=(nextTime.get(c)??tm.time)-gAt
-     if(remAfterAt>=.018){
+     if(remAfterAt>.003){
      const gf=clamp(fx.grace.fret,0,36),gKind=fx.grace.kind||'hp',gTicks=clamp(Number(fx.grace.durTicks)||120,30,480)
      const gMaxDur=Math.min(.095,remAfterAt*.40)
-     const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.022,gMaxDur),gMaxDur)
+     const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.006,gMaxDur),gMaxDur)
      const gVel=clamp(Math.round(velocity*.84),20,118)
      const gLayer=gVel<60?1:gVel<89?2:3
      let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
