@@ -12,6 +12,7 @@ function voice(ctx,b,e,buf,zero){
   return ()=>{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}
  }
  if(e.fx.model)return modelVoice(ctx,b,e,buf,zero)
+ if(e.nailReturn&&e.gain===0)return ()=>{}
  let moving=false
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
  buf=sustainedTake(ctx,e,buf,dur)
@@ -67,6 +68,18 @@ function voice(ctx,b,e,buf,zero){
   e.gain=fx.palmTarget/power
  }
  const useWood=!!(b.isWood228&&fx.wood228)
+ // Align nail sweeps to the recorded release. The bank-wide RMS misses
+ // large differences between the short attacks of adjacent velocity layers.
+ let nailOffset
+ if(e.wood228Nail&&dur<.25){
+  const rate=2**(e.detune/1200)
+  // Blend back to the original timing and sustained level over 150–250 ms.
+  const weight=Math.min(1,(.25-dur)/.10)
+  nailOffset=weight*sourceStart(buf,.003,rate)+(1-weight)*(e.delay+.001)
+  const nominal=steelNominalRms(bank[e.id][2])
+  const power=takeEnergy(buf,nailOffset,rate,clamp(dur,.05,.12))
+  e={...e,gain:e.gain*clamp(nominal/power,.55,1.4)**weight}
+ }
  let dry=useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env)
  if(!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
  if(!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
@@ -340,6 +353,7 @@ function voice(ctx,b,e,buf,zero){
   offset=Math.min(Math.max(0,buf.duration-.05),measuredAttack(buf)+skip*rate)
  }
  if(fx.leftVoice||e.path||fx.touchSource||fx.palmSample||fx.airTake)offset=0
+ if(nailOffset!=null)offset=nailOffset
  if(b.isWood228&&fx.wood228Dead){
   offset=Math.max(0,measuredAttack(buf)-.0020*2**(e.detune/1200))
  }

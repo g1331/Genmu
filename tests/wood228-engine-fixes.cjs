@@ -119,7 +119,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [1] Resonance track volume & stereo pan isolation
     // -----------------------------------------------------------------------
-    console.log('[1/5] Resonance track volume & stereo pan isolation');
+    console.log('[1/6] Resonance track volume & stereo pan isolation');
     const pVol85 = mkBase('Vol85', { bars: 1, bpm: 120 });
     pVol85.bars[0].cols[0] = { mode: 'down', v: 90, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:1920}, 1:{len:1920}, 2:{len:1920}, 3:{len:1920}, 4:{len:1920}, 5:{len:1920} } };
     const pVol1 = JSON.parse(JSON.stringify(pVol85));
@@ -153,7 +153,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [2] Dynamic capo sync in resonance layer (bar capo, mid-bar capo, Spider Capo)
     // -----------------------------------------------------------------------
-    console.log('[2/5] Dynamic capo sync in resonanceTrack (bar capo, mid-bar capo, Spider Capo)');
+    console.log('[2/6] Dynamic capo sync in resonanceTrack (bar capo, mid-bar capo, Spider Capo)');
     const pBarCapo = mkBase('BarCapo5', { bars: 2, bpm: 100, withBody: true });
     pBarCapo.bars[0].cols[0] = { mode: 'pick', v: 86, f: [0, null, null, null, null, 0], fx: { 0:{len:960}, 5:{len:960} } };
     pBarCapo.bars[0].hits = [[1920, 86, 'pm', 2, 0]];
@@ -191,7 +191,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [3] CLI renderSegment bleed elimination + legitimate tail preservation
     // -----------------------------------------------------------------------
-    console.log('[3/5] CLI renderSegment bleed elimination & legitimate tail preservation');
+    console.log('[3/6] CLI renderSegment bleed elimination & legitimate tail preservation');
     const renderer = createRenderer({ htmlPath: path.resolve(__dirname, '..', 'dist', 'genmu-standalone.html') });
     try {
       // 3a. Bar 1 = pure rest, Bar 2 = fortissimo chord + PM -> Bar 1 segment must be pure silence
@@ -234,7 +234,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [4] Bend action speed follows original notated duration (not auto-sustain)
     // -----------------------------------------------------------------------
-    console.log('[4/5] Bend action timing follows notated duration (not extended auto-sustain)');
+    console.log('[4/6] Bend action timing follows notated duration (not extended auto-sustain)');
     const pBendAuto = mkBase('BendAuto', { bars: 1, bpm: 120 });
     pBendAuto.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 960, bend: [[0, 0], [0.5, 200], [1, 200]] } } };
     const rBendAuto = await renderRaw(pBendAuto, 0.4);
@@ -255,7 +255,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [5] Bend + Vibrato coexistence (standalone, bend-release, slide+bend+vib)
     // -----------------------------------------------------------------------
-    console.log('[5/5] Bend + Vibrato coexistence (hold, release, slide+bend)');
+    console.log('[5/6] Bend + Vibrato coexistence (hold, release, slide+bend)');
     function measureVibSpread(mono, sr, tStart, tEnd, minHz, maxHz) {
       const trace = [];
       for (let t = tStart; t <= tEnd; t += 0.025) {
@@ -295,6 +295,43 @@ function mkBase(title, opts = {}) {
     assert(Math.abs(hzPeak - 493.9) < 18, `Bend-Release+Vib peak must hit ~494 Hz (got ${hzPeak.toFixed(1)})`);
     assert(Math.abs(vibTail.mean - 440.0) < 15, `Bend-Release+Vib must return to ~440 Hz (got ${vibTail.mean.toFixed(1)})`);
     assert(vibTail.p2pCents >= 14, `Bend-Release+Vib must retain vibrato after release (got ${vibTail.p2pCents.toFixed(1)}c)`);
+
+    console.log('[6/6] Muted upstrokes between short nail sweeps');
+    const strums = mkBase('Alternating strokes', { bars: 1, bpm: 120 });
+    strums.human = 69;
+    const cols = strums.bars[0].cols;
+    for (let i = 0; i < 8; i++) {
+      const dead = i % 2 === 1, glance = i % 4 === 0;
+      const c = cols[i * 240] = {
+        mode: dead ? 'up' : 'down', v: dead ? 64 : i === 6 ? 88 : 76,
+        f: Array(6).fill(null), fx: {},
+      };
+      if (!dead) { c.am = true; c.glance = glance; }
+      for (const s of dead ? [1, 2] : [2, 3]) {
+        c.f[s] = dead ? 0 : 5;
+        c.fx[s] = { len: 240, dead, accent: glance ? -20 : 0 };
+      }
+    }
+    async function strokeLevels() {
+      const { M, sr } = await renderRaw(strums);
+      const start = i => Math.round((0.02 + i * 0.125) * sr);
+      return Array.from({ length: 8 }, (_, i) => 20 * Math.log10(rms(M, start(i), start(i + 1))));
+    }
+    const levels = await strokeLevels();
+    console.log('  Sixteenth RMS (dBFS)', levels.map(v => v.toFixed(1)));
+    for (const i of [1, 5]) {
+      const jump = levels[i + 1] - levels[i];
+      assert(jump > 2 && jump < 13, `X must remain lighter than the next sweep without dropping out (${jump} dB)`);
+    }
+    cols[240].v = 93;
+    const below = await strokeLevels();
+    cols[240].v = 94;
+    const above = await strokeLevels();
+    assert(Math.abs(above[1] - below[1]) < 2, 'Crossing velocity 94 must not add a second impact');
+
+    strums.backMute = 0;
+    const off = await strokeLevels();
+    assert(above[1] > off[1] + 3 && levels[5] > off[5] + 3, 'Return control must work at both velocities');
 
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');

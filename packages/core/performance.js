@@ -2,6 +2,9 @@ function steelPitchComp(cents,scale=.79){
  const shift=Math.round(cents/100)*100
  return shift+clamp(cents-shift,-30,30)*scale
 }
+function steelNominalRms(rms){
+ return Math.max(.011,Math.pow(rms,.85)*Math.pow(.049,.15))
+}
 function performanceNotes(p,tm,from=0){
  const voices=melodyPlan(p,tm)
  const subtle=clamp((p.timeFeel??64)/64,0,1.35)
@@ -105,10 +108,14 @@ function performanceNotes(p,tm,from=0){
    }
    const plan=makeFan(c,order,beat,Math.max(beat+shift,from),from,nextTime.get(c)??tm.time,human,tm.at(t+960)-beat,priorTime)
    const pinch=pinchedChord(pBeat,c,order,t,roomToNext,tm.at(t+960)-beat,pluckMap.get(c))
-   const recovery=returnScale(priorStroke,c,t-priorTick,beat-priorTime,p)
-   const quiet=recovery<1
+   // A muted backswing after a nail stroke already has a return dynamic.
+   // Don't also apply the clipped alternating-hand gesture to the same X.
+   const nailReturn=priorStroke?.am&&c.mode==='up'&&!c.slap&&isDeadStroke(c)&&
+    c.returnStyle!=='light'&&quickReturn(t-priorTick,beat-priorTime)&&typeof isWood228==='function'&&isWood228(p)
+   const recovery=returnScale(priorStroke,c,t-priorTick,beat-priorTime,p,nailReturn)
+   const quiet=recovery<1||nailReturn
    if(order.length){priorStroke=c;priorTick=t;priorTime=beat}
-   const clipped=hand&&hand.dead&&order.length>=2&&!c.am
+   const clipped=!nailReturn&&hand&&hand.dead&&order.length>=2&&!c.am
    if(board)spread=.0013+.0004*order.length
    if(quiet)spread=Math.min(spread,.006+.008*recovery)
    if(c.tapH){
@@ -258,7 +265,7 @@ function performanceNotes(p,tm,from=0){
     }else duration=fx.dead?.064:mute?.118:fx.short?duration*(fx.glance?.68:.43):duration
     let semis=(fx.pitch??(p.tuning[s]+strCapo+f))-std[s]-base
     let detune=semis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*4
-    let gain=.051*Math.pow(velocity/80,1.37)/Math.max(.011,Math.pow(rms,.85)*Math.pow(.049,.15))
+    let gain=.051*Math.pow(velocity/80,1.37)/steelNominalRms(rms)
     gain*=damped?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
     if(fx.pulseBass)gain*=(handNote.inside?.79:.94)*(layer===3?.88:1)
     if(handNote&&s<=2&&!mute&&fx.pitch==null&&!fx.am&&Math.abs(p.tuning[s]-std[s])>1)gain*=.93
@@ -376,6 +383,7 @@ function performanceNotes(p,tm,from=0){
      fx.palmSpace=true
     }
     let event={buzz:p.buzz,capo:strCapo,midiOpen:p.tuning[s]+strCapo,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
+    if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0
     last[s]=event
     // Keep the sampler's automatic attenuation separate from written
