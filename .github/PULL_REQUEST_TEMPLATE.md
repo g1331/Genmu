@@ -30,6 +30,8 @@ Capture the same view, viewport size, theme, locale, and score state on the base
 - **After** — screenshot(s) of the PR revision
 - **What changed** — concise comparison of the visual, engraving, and interaction changes
 
+Attach screenshots directly to the PR via the GitHub web UI or `gh pr create/edit/comment --attach` (never commit screenshots or demo recordings into git branches).
+
 ## Before / After audio
 Required only when this PR changes how playback or exported audio sounds. Otherwise, delete this section.
 

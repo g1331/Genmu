@@ -383,7 +383,7 @@
                 complexBendCount++;
               }
             }
-            if (fx.grace && Number.isInteger(fx.grace.fret) && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1) {
+            if (fx.grace && Number.isInteger(fx.grace.fret) && !fx.dead && !fx.glideIn && fx.link !== 'hammer' && fx.link !== 'pull' && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1e-6) {
               graceSpeedBars.add(i + 1);
               graceSpeedCount++;
             }

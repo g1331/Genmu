@@ -70,9 +70,10 @@ function performanceNotes(p,tm,from=0){
    const strokeDir=arpDir||(!c.arpeggio&&(c.mode==='down'||c.mode==='up')?c.mode:null)
    let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=!!strokeDir
    if(strokeDir!=='up')order.reverse()
-   let spread=c.spread??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
+   const useSpread=!c.arpeggio||!!arpDir
+   let spread=(useSpread?c.spread:null)??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
    const roomToNext=Math.max(.008,(nextTime.get(c)??tm.time)-beat)
-   if(c.brushTicks){
+   if(useSpread&&c.brushTicks){
     let written=tm.at(t+c.brushTicks)-beat
     const width=(Math.abs(order.at(-1)-order[0])||0)/5
     let stroke=c.brushTicks>65?written:Math.sqrt(written*(.009+.024*width))

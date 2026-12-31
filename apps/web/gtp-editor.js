@@ -2584,6 +2584,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     c.roll = nextRoll;
     if(c.mode === 'pick'){ c.mode = 'down'; c.rollAutoDown = true; }
     c.am = false; c.tapH = false; c.slap = false;
+    delete c.arpeggio; delete c.spread; delete c.brushTicks;
    }else{
     delete c.roll;
     if(c.rollAutoDown){ c.mode = 'pick'; delete c.rollAutoDown; }

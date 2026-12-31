@@ -1177,6 +1177,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.fx[ts].exit;
               if (nextN && nextN.f === node.f + c.fx[ts].slide) {
                 nextN.c.fx ??= {}; nextN.c.fx[ts] ??= {};
+                delete nextN.c.fx[ts].grace;
                 if (isLegato) nextN.c.fx[ts].glideIn = true;
                 else delete nextN.c.fx[ts].glideIn;
               }
@@ -1254,12 +1255,19 @@ function patchBars(project, ops, { trackIndex } = {}) {
             c.fx ??= {}; c.fx[ts] ??= {};
             if (!enabled) {
               delete c.fx[ts].vib;
-              delete c.fx[ts].neckVib;
               delete c.fx[ts].wideVib;
+              delete c.neckVib;
+              for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
             } else {
               c.fx[ts].vib = true;
-              if (op.value === 'neck') c.fx[ts].neckVib = true;
-              if (op.value === 'wide') c.fx[ts].wideVib = true;
+              if (op.value === 'neck') {
+                c.neckVib = true;
+                c.fx[ts].neckVib = true;
+              } else {
+                delete c.neckVib;
+                for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+                if (op.value === 'wide') c.fx[ts].wideVib = true;
+              }
             }
           }
         } else if (tech === 'dead') {
@@ -1685,6 +1693,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
             } else if (tech === 'wideVib') {
               c.fx[ts].wideVib = true;
               c.fx[ts].vib = true;
+              delete c.neckVib;
+              for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
             } else {
               c.neckVib = true;
               c.fx[ts].neckVib = true;
