@@ -405,36 +405,75 @@ function mkBase(title, opts = {}) {
       assert.equal(readBars(pDeg, { fromBar: 1, toBar: 1 }).bars[0].beats[0].notes[1].fx.arpeggio, undefined, 'readBars must not report degraded arpeggio');
       assert(!core.exportMusicXML(pDeg).includes('<arpeggiate'), 'MusicXML must not emit arpeggiate on degraded arpeggio');
 
-      // Rasgueado + grace preserves grace -> main onset separation through fingerFan() (R3 P2-2)
+      // Rasgueado + grace preserves grace -> main onset separation AND emits no duplicate fan passes (R3 P2-2)
+      const pRasPlain = mkBase('RasPlain', { bars: 1, bpm: 120 });
+      pRasPlain.bars[0].cols[0] = { mode: 'down', roll: 2, v: 84, f: [5, 7, null, null, null, null], fx: { 0: { len: 960 }, 1: { len: 960 } } };
       const pRasGrace = mkBase('RasGrace', { bars: 1, bpm: 120 });
       pRasGrace.bars[0].cols[0] = { mode: 'down', roll: 2, v: 84, f: [5, 7, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 3, kind: 'hp', durTicks: 120 } }, 1: { len: 960 } } };
-      const rgEvs = core.performanceNotesAll(pRasGrace, core.timing(pRasGrace)).filter(e => e.s === 0 && !e.fx?.graze);
+      const rpAll = core.performanceNotesAll(pRasPlain, core.timing(pRasPlain)).filter(e => e.s < 6);
+      const rgAll = core.performanceNotesAll(pRasGrace, core.timing(pRasGrace)).filter(e => e.s < 6);
+      assert.equal(rgAll.filter(e => e.s === 0).length, rpAll.filter(e => e.s === 0).length + 1, 'Ras + grace must add exactly 1 grace event on string 0 with zero duplicate fan passes');
+      assert.equal(rgAll.filter(e => e.s === 1).length, rpAll.filter(e => e.s === 1).length, 'Ras + grace must not duplicate fan passes on other strings');
+      const rgEvs = rgAll.filter(e => e.s === 0 && !e.fx?.graze);
       assert.equal(rgEvs.length, 2, 'Ras + grace must emit grace + main on string 0');
       assert.equal(rgEvs[0].fx.graceNote, true);
       assert(rgEvs[1].at - rgEvs[0].at >= 0.005, `Ras + grace must preserve onset separation (got ${(rgEvs[1].at - rgEvs[0].at) * 1000} ms)`);
 
-      // Explicit numeric shift/slide clears competing landing grace (R3 P2-4)
-      const pNumSlide = createBlankScore({ title: 'NumSlideGrace', bars: 1, bpm: 100 });
-      pNumSlide.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960 } } };
-      pNumSlide.bars[0].cols[960] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 80 } } } };
-      const nsRes = patchBars(pNumSlide, [{ op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'shift', value: 2 }]);
-      assert.equal(nsRes.ok, true);
-      assert.equal(nsRes.project.bars[0].cols[960].fx[0].grace, undefined, 'Explicit numeric shift must clear competing landing grace');
+      // Explicit numeric shift AND slide both clear competing landing grace (R3 P2-4)
+      for (const slideTech of ['shift', 'slide']) {
+        const pNumSlide = createBlankScore({ title: `Num_${slideTech}_Grace`, bars: 1, bpm: 100 });
+        pNumSlide.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960 } } };
+        pNumSlide.bars[0].cols[960] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 80 } } } };
+        const nsRes = patchBars(pNumSlide, [{ op: 'set_technique', bar: 1, tick: 0, s: 0, technique: slideTech, value: 2 }]);
+        assert.equal(nsRes.ok, true);
+        assert.equal(nsRes.project.bars[0].cols[960].fx[0].grace, undefined, `Explicit numeric ${slideTech} must clear competing landing grace`);
+      }
 
-      // AI neckVib -> wideVib clears c.neckVib so wideVib takes effect cleanly (R3 P2-5)
-      const pAiVib = patchBars(p7, [
-        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'neckVib' },
+      // AI vibrato / wideVib / neckVib transitions stay strictly consistent with web editor (R3 P2-5 + R4 P2-1)
+      const pAiVib1 = patchBars(p7, [
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'vibrato', value: 'neck' },
+      ]);
+      assert.equal(pAiVib1.ok, true);
+      assert.equal(pAiVib1.project.bars[0].cols[0].fx[0].vib, undefined, 'vibrato(value=neck) must NOT set finger fx.vib=true');
+      assert.equal(pAiVib1.project.bars[0].cols[0].neckVib, true);
+      const pAiVib2 = patchBars(pAiVib1.project, [
         { op: 'set_technique', bar: 1, tick: 0, s: 1, technique: 'wideVib' },
       ]);
-      assert.equal(pAiVib.ok, true);
-      assert.equal(pAiVib.project.bars[0].cols[0].neckVib, undefined, 'AI enabling wideVib must clear c.neckVib');
-      assert.equal(pAiVib.project.bars[0].cols[0].fx[0].neckVib, undefined, 'AI enabling wideVib must clear per-string neckVib');
+      assert.equal(pAiVib2.ok, true);
+      assert.equal(pAiVib2.project.bars[0].cols[0].neckVib, undefined, 'wideVib must clear c.neckVib');
+      assert.equal(pAiVib2.project.bars[0].cols[0].fx[0].neckVib, undefined, 'wideVib must clear per-string neckVib');
+      assert.equal(pAiVib2.project.bars[0].cols[0].fx[0].vib, undefined, 'switching vibrato(neck) -> wideVib on s1 must not leave residual finger vib on s0');
+      assert.equal(pAiVib2.project.bars[0].cols[0].fx[1].wideVib, true);
+      const pAiVib3 = patchBars(pAiVib2.project, [
+        { op: 'set_technique', bar: 1, tick: 0, s: 1, technique: 'vibrato' },
+      ]);
+      assert.equal(pAiVib3.ok, true);
+      assert.equal(pAiVib3.project.bars[0].cols[0].fx[1].vib, true);
+      assert.equal(pAiVib3.project.bars[0].cols[0].fx[1].wideVib, undefined, 'generic vibrato must clear stale wideVib');
+      const pAiVib4 = patchBars(pAiVib3.project, [
+        { op: 'set_technique', bar: 1, tick: 0, s: 1, technique: 'neckVib' },
+      ]);
+      assert.equal(pAiVib4.ok, true);
+      assert.equal(pAiVib4.project.bars[0].cols[0].fx[1].vib, undefined, 'dedicated neckVib must clear finger vib');
+      assert.equal(pAiVib4.project.bars[0].cols[0].fx[1].neckVib, true);
 
-      // Custom grace durTicks != 120 (including 119) emits honest GRACE_TIMING_NORMALIZED warning (R3)
+      // Custom grace durTicks != 120 (including 119) emits GRACE_TIMING_NORMALIZED ONLY when grace actually exports (R3 + R4 P2-2)
       const pGwarn = createBlankScore({ title: 'GraceWarn', bars: 1, bpm: 100 });
       pGwarn.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 3, kind: 'hp', durTicks: 119 } } } };
-      const gWarns = core.inspectGpExportWarnings(pGwarn);
-      assert(gWarns.items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Custom grace durTicks!=120 (even 119) must emit GRACE_TIMING_NORMALIZED warning');
+      assert(core.inspectGpExportWarnings(pGwarn).items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Custom grace durTicks!=120 (even 119) must emit GRACE_TIMING_NORMALIZED warning');
+
+      const pGsuppSlide = createBlankScore({ title: 'GraceSuppSlide', bars: 1, bpm: 100 });
+      pGsuppSlide.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, slide: 2 } } };
+      pGsuppSlide.bars[0].cols[960] = { mode: 'pick', v: 80, f: [7, null, null, null, null, null], fx: { 0: { len: 960, grace: { fret: 6, kind: 'hp', durTicks: 119 } } } };
+      assert(!core.inspectGpExportWarnings(pGsuppSlide).items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Grace suppressed by incoming shift slide must NOT emit GRACE_TIMING_NORMALIZED warning');
+
+      const pGsuppLocal = createBlankScore({ title: 'GraceSuppLocal', bars: 1, bpm: 100 });
+      pGsuppLocal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, 7, 9, null, null, null], fx: {
+        0: { len: 960, dead: true, grace: { fret: 3, kind: 'hp', durTicks: 119 } },
+        1: { len: 960, link: 'hammer', grace: { fret: 5, kind: 'hp', durTicks: 119 } },
+        2: { len: 960, glideIn: true, grace: { fret: 7, kind: 'slide', durTicks: 119 } },
+      } };
+      assert(!core.inspectGpExportWarnings(pGsuppLocal).items.some(w => w.code === 'GRACE_TIMING_NORMALIZED'), 'Grace suppressed by dead/hammer/glideIn must NOT emit GRACE_TIMING_NORMALIZED warning');
     }
     console.log('  PASS  All adversarial edge cases verified');
   }
@@ -558,10 +597,13 @@ function mkBase(title, opts = {}) {
       const neckVibClearedAllOk = !b.cols[0].neckVib && !b.cols[0].fx?.[0]?.neckVib && !b.cols[0].fx?.[1]?.neckVib;
       pos.s = 0;
 
-      // Test web editor arpeggio -> ras clears arpeggio/spread/brushTicks cleanly (R3 P2-3)
-      document.querySelector('[data-gtp-act="arpeggio"]').click();
+      // Test web editor arpeggio -> ras clears active arpeggio/spread/brushTicks cleanly (R3 P2-3 + R4)
+      b.cols[0].arpeggio = 'down';
+      b.cols[0].spread = 0.098;
+      b.cols[0].brushTicks = 120;
+      delete b.cols[0].roll;
       document.querySelector('[data-gtp-act="ras"]').click();
-      const rasClearedArpOk = b.cols[0].roll === 2 && b.cols[0].arpeggio === undefined && b.cols[0].spread === undefined;
+      const rasClearedArpOk = b.cols[0].roll === 2 && b.cols[0].arpeggio === undefined && b.cols[0].spread === undefined && b.cols[0].brushTicks === undefined;
       document.querySelector('[data-gtp-act="ras"]').click();
 
       // Test Clear FX clears everything cleanly (including spread & brushTicks) while preserving fret (P2-3)

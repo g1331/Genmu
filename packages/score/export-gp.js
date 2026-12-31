@@ -336,6 +336,7 @@
       if (!isUniformLocal(baseC)) hasTrackSpider = true;
 
       let prevC = baseC;
+      const prevSlideOutByString = new Array(6).fill(false);
       for (let i = 0; i < bars.length; i++) {
         const b = bars[i];
         if (!b) continue;
@@ -357,7 +358,9 @@
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
         }
-        for (const c of Object.values(b.cols || {})) {
+        const sortedTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+        for (const x of sortedTicks) {
+          const c = b.cols[x];
           if (!c) continue;
           if (c.am) { fxBars.add(i + 1); fxKindsZh.add('AM 指甲击弦'); fxKindsEn.add('AM Nail Attack'); }
           if (c.thumb) { fxBars.add(i + 1); fxKindsZh.add('TA 拇指击弦'); fxKindsEn.add('Thumb Attack (TA)'); }
@@ -370,27 +373,32 @@
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
           if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
           const finiteLens = [];
-          for (const [sk, fx] of Object.entries(c.fx || {})) {
-            if (!fx || c.f?.[Number(sk)] == null) continue;
-            if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
-            if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
-              fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
-            }
-            if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
-              const fittedBend = fitGpBend(fx.bend);
-              if (fittedBend.downgraded) {
-                complexBendBars.add(i + 1);
-                complexBendCount++;
+          for (let s = 0; s < 6; s++) {
+            if (c.f?.[s] == null) continue;
+            const fx = c.fx?.[s];
+            const incomingSlideOut = prevSlideOutByString[s];
+            if (fx) {
+              if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
+              if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
+                fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
+              }
+              if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
+                const fittedBend = fitGpBend(fx.bend);
+                if (fittedBend.downgraded) {
+                  complexBendBars.add(i + 1);
+                  complexBendCount++;
+                }
+              }
+              if (fx.grace && Number.isInteger(fx.grace.fret) && !fx.dead && !fx.glideIn && fx.link !== 'hammer' && fx.link !== 'pull' && !incomingSlideOut && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1e-6) {
+                graceSpeedBars.add(i + 1);
+                graceSpeedCount++;
+              }
+              if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
+              if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
+                customAcousticCount++;
               }
             }
-            if (fx.grace && Number.isInteger(fx.grace.fret) && !fx.dead && !fx.glideIn && fx.link !== 'hammer' && fx.link !== 'pull' && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1e-6) {
-              graceSpeedBars.add(i + 1);
-              graceSpeedCount++;
-            }
-            if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
-            if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
-              customAcousticCount++;
-            }
+            prevSlideOutByString[s] = !!(!fx?.exit && fx?.slide);
           }
           if (finiteLens.length >= 2 && (Math.max(...finiteLens) - Math.min(...finiteLens)) >= 60) {
             multiVoiceBars.add(i + 1);

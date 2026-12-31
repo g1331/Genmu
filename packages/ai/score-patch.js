@@ -1259,13 +1259,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.neckVib;
               for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
             } else {
-              c.fx[ts].vib = true;
+              delete c.fx[ts].vib;
+              delete c.fx[ts].wideVib;
               if (op.value === 'neck') {
                 c.neckVib = true;
                 c.fx[ts].neckVib = true;
               } else {
                 delete c.neckVib;
                 for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+                c.fx[ts].vib = true;
                 if (op.value === 'wide') c.fx[ts].wideVib = true;
               }
             }
@@ -1696,6 +1698,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.neckVib;
               for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
             } else {
+              delete c.fx[ts].vib;
+              delete c.fx[ts].wideVib;
               c.neckVib = true;
               c.fx[ts].neckVib = true;
             }
