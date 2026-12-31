@@ -91,6 +91,84 @@ const SHOTS=process.argv.includes('--screenshots')
   const act=id=>click('[data-gtp-act="'+id+'"]')
   const shift=p.locator('[data-gtp-act="autoShift"]')
   assert.equal(await shift.getAttribute('aria-pressed'),'true')
+  // Only erasing the last sound closes the beat. The grid is deliberately
+  // different from the written sixteenth, and the next beat is a rest.
+  await ev(()=>{
+   const p=exampleDuo(),b=p.bars[0]=bar()
+   for(const [x,len] of [[0,480],[480,240],[720,480],[1200,2400]]){
+    writeBeat(b,x,len,x===720)
+    if(x===720)continue
+    const c=b.cols[x]=column();c.f[0]=3
+    if(x===480)c.f[1]=5
+   }
+   b.hits=[[480,80,'pm'],[3600,70,'tap']]
+   b.annotations={480:'kick',1200:'next'};b.capoChanges=[[1200,2]]
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(960);redraw()
+  })
+  const untouched=()=>ev(()=>JSON.stringify([project.bars.slice(1),project.tracks.slice(1)]))
+  const neighbours=await untouched()
+  await key('Delete')
+  assert.equal(await ev(()=>current().cols[480].f[1]),5)
+  await key('Delete') // empty string with another string still sounding
+  assert.equal(await ev(()=>current().hits.length),2)
+  await key('ArrowDown');await key('Delete')
+  assert.deepEqual(await ev(()=>[current().annotations[480],current().stops,beatAt(current(),480).len]),['kick',[720],240])
+  const kick=await ev(()=>JSON.stringify(project))
+  await key('Delete')
+  assert.deepEqual(await ev(()=>{
+   const b=validate(clone(project)).bars[0]
+   return [b.stops,beatAt(b,480).rest,b.annotations,b.capoChanges,b.hits[0][0],beatAt(b,3360).len]
+  }),[[480],true,{960:'next'},[[960,2]],3360,240])
+  assert.equal((await rhythm()).missing,240)
+  assert.equal(await untouched(),neighbours)
+  await click('#undo');assert.equal(await ev(()=>JSON.stringify(project)),kick)
+  await click('#redo')
+  await ev(()=>{selectCell(0,0,0);redraw()})
+  await act('autoShift');await key('Delete')
+  assert.deepEqual(await ev(()=>current().stops),[480])
+  await click('#undo');await act('autoShift');await key('Backspace')
+  assert.deepEqual(await ev(()=>current().stops),[0])
+  assert.equal(await untouched(),neighbours)
+  // Key repeat must not erase the note that just slid under the cursor.
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar()
+   for(const x of [0,480,960]){const c=b.cols[x]=column();c.f[0]=x/480;writeBeat(b,x,480)}
+   syncActiveTrack(p);replace(p);selectCell(0,0,0);redraw()
+  })
+  await p.keyboard.down('Delete');await p.keyboard.down('Delete');await p.keyboard.up('Delete')
+  assert.deepEqual(await ev(()=>Object.values(current().cols).map(c=>c.f[0])),[1,2])
+  // A legacy chord keeps its original span whichever string is erased first.
+  for(const [s,len,expected] of [[0,240,960],[1,240,960],[0,960,480],[1,960,480]]){
+   await p.evaluate(({s,len})=>{
+    const p=blank(),b=p.bars[0]=bar()
+    const c=b.cols[480]=column();c.f[0]=3;c.f[1]=5;c.fx={0:{len},1:{len:1920}}
+    b.cols[1200]=column();b.cols[1200].f[0]=1
+    syncActiveTrack(p);replace(p);selectCell(0,480,s);redraw()
+   },{s,len})
+   await key('Delete');await key(s?'ArrowUp':'ArrowDown');await key('Delete')
+   assert.deepEqual(await ev(()=>Object.keys(current().cols)),[String(expected)])
+  }
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar()
+   const c=b.cols[480]=column();c.f[0]=3;c.f[1]=5;c.fx={0:{len:4320},1:{len:4800}}
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);redraw()
+  })
+  await key('Delete')
+  assert.deepEqual(await ev(()=>{
+   const b=validate(JSON.parse(JSON.stringify(project))).bars[0]
+   return [beatAt(b,480).len,b.cols[480].fx[1].len]
+  }),[3360,4800])
+  await ev(()=>{
+   const p=blank(),b=p.bars[0]=bar()
+   b.hits=[[480,80,'body']];b.stops=[480]
+   b.cols[960]=column();b.cols[960].f[0]=3;writeBeat(b,960,480)
+   writeBeat(b,1440,480,false,true)
+   syncActiveTrack(p);replace(p);selectCell(0,480,0);redraw()
+  })
+  await key('Delete')
+  assert.deepEqual(await ev(()=>[current().stops,Object.keys(current().cols)]),[[480],['960']])
+  await ev(()=>{selectCell(0,960,0);redraw()});await key('Delete')
+  assert.equal(await ev(()=>beatAt(current(),1440)?.tie),true)
   // A chord's written value is independent of the selected string's gate.
   await ev(()=>{
    const p=blank(),b=p.bars[0]=bar()

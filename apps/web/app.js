@@ -415,7 +415,7 @@ function refresh(){
  const noteOnly=$('noteOnlyBlock'),emptyHint=$('emptyNoteHint')
  if(noteOnly)noteOnly.hidden=f===null
  if(emptyHint)emptyHint.hidden=f!==null
- refreshTouch();$('erase').disabled=f===null;$('clear').disabled=!b.cols[pos.x]&&!hit
+ refreshTouch();$('erase').disabled=!eraseTarget(b,pos.x,pos.s);$('clear').disabled=!b.cols[pos.x]&&!hit
  meterFeedback()
  if(!running)clock(nowAt())
  window.__v2Refresh?.()
@@ -463,22 +463,63 @@ function selectCell(i,x,s){
 function jump(i,x){
  let was=running,limit=resumeLimit;selectCell(i,x,pos.s);if(was)start(nowAt(),i<limit&&i>=partStart?limit:0,partStart)
 }
-function put(f){
- if(f==null&&getCol().f[pos.s]==null)return
+const percussionLanes=['tap','slap','body','pm']
+function percussionHitAt(b,x,lane){
+ const type=percussionLanes[lane]
+ return b.hits?.find(h=>h[0]===x&&_normGpHitKind(h,project.pmBass)===type)
+}
+function eraseTarget(b,x,s){
+ if(activeTrackOf(project)?.kind==='percussion')return percussionHitAt(b,x,s)
+ const c=b.cols[x]
+ // An empty string in a chord never selects the accompanying body hit.
+ if(hasPitch(c))return c.f[s]!=null?c:null
+ return b.hits?.find(h=>h[0]===x)
+}
+function setCellFret(c,f){
+ if(c.f[pos.s]!==null)unlinkCell(pos.s)
+ else{
+  const ghost={i:pos.i,x:pos.x,s:pos.s},l=nearby(ghost,-1),r=nearby(ghost,1)
+  if(l&&!l.fx.exit&&linkType(l,r))dropLink(l,r)
+ }
+ c.f[pos.s]=f
+ if(c.fx)delete c.fx[pos.s]
+ if(c.roll&&c.f.filter(f=>f!=null).length<2)clearRoll(c)
+ if(c.tapH&&!Object.values(c.fx||{}).some(f=>f.tapH))delete c.tapH
+ current().name=''
+}
+function eraseCell(){
+ const b=current(),{x,s}=pos,c=b.cols[x],target=eraseTarget(b,x,s)
+ if(!target)return
+ const r=beatAt(b,x)
+ const otherPitch=c?.f.some((f,i)=>f!=null&&(target!==c||i!==s))
+ const otherHit=b.hits?.some(h=>h[0]===x&&h!==target)
+ const keep=otherPitch||otherHit||r?.rest||r?.tie
+ const implicit=keep&&!r&&target===c?rhythmEvents(b).find(e=>e.x===x):null
+ const shift=!keep&&!b.stops?.includes(x)&&window.GTPEditor?.autoShift?durationShift(b,x,0):null
  change(()=>{
-  let b=current(),c=b.cols[pos.x]??=column(defaultMode,defaultV)
-  if(c.f[pos.s]!==null)unlinkCell(pos.s)
-  else if(f!=null){
-   let ghost={i:pos.i,x:pos.x,s:pos.s},l=nearby(ghost,-1),r=nearby(ghost,1)
-   if(l&&!l.fx.exit&&linkType(l,r))dropLink(l,r)
+  if(target===c){
+   setCellFret(c,null)
+   if(!hasPitch(c))delete b.cols[x]
+  }else{
+   b.hits=b.hits.filter(h=>h!==target)
   }
-  c.f[pos.s]=f;if(c.fx)delete c.fx[pos.s]
-  if(c.roll&&c.f.filter(f=>f!=null).length<2)clearRoll(c)
-  if(c.tapH&&!Object.values(c.fx||{}).some(f=>f.tapH))delete c.tapH
-  if(!c.f.some(n=>n!==null)){delete b.cols[pos.x];if(b.annotations)delete b.annotations[pos.x]}
-  b.name=''
- })
- if(f!=null)previewNote(pos.s,f,getCol())
+  if(keep){
+   // Deleting the shortest string must not resize a legacy chord or its hit.
+   if(implicit&&!implicit.secondary&&rhythmEvents(b).find(e=>e.x===x)?.len!==implicit.len)pinBeat(b,implicit)
+   return
+  }
+  delete b.cols[x]
+  if(r)b.rhythm=b.rhythm.filter(e=>e.x!==x)
+  if(b.stops?.includes(x))return
+  if(b.annotations)delete b.annotations[x]
+  if(shift&&!shift.blocked)shiftDurationTail(b,shift)
+ },false)
+ if(shift?.blocked)notify(window.GenmuI18n?.getLang?.()==='en'?'Erased without shifting to preserve other events.':'已擦除，为保留其他声部或记号，后续拍点未移动。')
+}
+function put(f){
+ if(f==null)return eraseCell()
+ change(()=>setCellFret(current().cols[pos.x]??=column(defaultMode,defaultV),f))
+ previewNote(pos.s,f,getCol())
 }
 function move(dx,ds){
  let {i,x,s}=pos,cols=columns(i),idx=cols.indexOf(x)+dx
@@ -1087,7 +1128,7 @@ document.addEventListener('keydown',e=>{
  if(e.target.matches('input[type=range]')&&key.startsWith('arrow'))return
  let dirs={arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,-1],arrowdown:[0,1]}
  if(dirs[key]){e.preventDefault();move(...dirs[key]);digits='';clearTimeout(absDigitTimer)}
- else if(key==='delete'||key==='backspace'){e.preventDefault();put(null);digits='';clearTimeout(absDigitTimer)}
+ else if(key==='delete'||key==='backspace'){e.preventDefault();if(!e.repeat)put(null);digits='';clearTimeout(absDigitTimer)}
  else if(/^\d$/.test(key)){
   e.preventDefault();handleDigitInput(key)
  }

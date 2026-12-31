@@ -101,14 +101,16 @@ function noteTimeChanged(b,x,before){
   writeBeat(b,x,len)
  }
 }
-// Only a duration edit moves the tail. Changing a string's release, a grid
-// setting or the duration of an empty input cell must not move the score.
+// Erasing the last note or hit reduces a primary beat to zero ticks.
+// Secondary voices occupy no additional time.
 function durationShift(b,x,len){
  const beats=rhythmEvents(b)
  const here=beats.find(r=>r.x===x)
  if(!here||here.len===len)return null
- if(here.secondary)return {blocked:true}
+ if(here.secondary)return len===0?null:{blocked:true}
  const next=beats.find(r=>r.x>x&&!r.secondary)
+ // A continuation must not slide onto a different note when its source goes.
+ if(len===0&&next?.tie)return {blocked:true}
  // Preserve intentional gaps. A pre-existing overlap has already consumed
  // part of the written duration, so don't pull the next beat back twice.
  const oldSpan=next?Math.min(here.len,next.x-x):here.len
@@ -133,9 +135,16 @@ function durationShift(b,x,len){
  const pin=tail&&tail.x>=from&&tail.x+tail.len===b.len&&!beatAt(b,tail.x)?tail:null
  return {delta,from,overflow,pin}
 }
+// Only the space up to the next beat belongs to the column. A string's
+// release can extend past that beat or even past the bar line.
+function pinBeat(b,r){
+ if(b.rhythm?.length>=8191)return
+ const next=rhythmEvents(b).find(e=>e.x>r.x&&!e.secondary)
+ const len=Math.min(r.len,(next?.x??b.len)-r.x)
+ b.rhythm=[...(b.rhythm||[]),writtenBeat(r.x,len)].sort((a,b)=>a.x-b.x)
+}
 function shiftDurationTail(b,{delta,from,overflow,pin}){
- // Preserve independent stop events on older percussion columns.
- if(pin)b.rhythm=[...(b.rhythm||[]),writtenBeat(pin.x,pin.len)].sort((a,b)=>a.x-b.x)
+ if(pin)pinBeat(b,pin)
  if(overflow){
   const next=carryColumn(b,from,delta)
   next.len=b.len
