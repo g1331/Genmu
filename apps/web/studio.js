@@ -324,12 +324,12 @@ bindStudio()
 // A parallel tap after the monitor gain. Do not double-route it to speakers.
 let meters=null,meterSplitter=null,animateUntil=0,meterFrame=0
 function reconnectMeters(){
- if(meterSplitter&&preview){try{preview.out.connect(meterSplitter)}catch{}}
+ if(meterSplitter&&preview){try{preview.monitor.connect(meterSplitter)}catch{}}
 }
 function watchLevels(){
  if(!meters){
   meterSplitter=audio.createChannelSplitter(2)
-  preview.out.connect(meterSplitter)
+  preview.monitor.connect(meterSplitter)
   meters=[0,1].map(ch=>{
    const meter=audio.createAnalyser()
    meter.fftSize=2048;meterSplitter.connect(meter,ch)

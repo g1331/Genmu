@@ -53,16 +53,18 @@ function formatClock(sec){
 function safeFilename(name){
  return String(name || 'genmu').replace(/[\\/:*?"<>|]/g, '_').trim() || 'genmu';
 }
-function resolveCaposAt(source, barIdx = 0){
- if(typeof effectiveCapoAt === 'function') return effectiveCapoAt(source, barIdx);
+function resolveCaposAt(source, barIdx = 0, tick = 0){
+ if(typeof effectiveCapoAt === 'function') return effectiveCapoAt(source, barIdx, tick);
  let cur = Array.isArray(source?.capos) && source.capos.length === 6
   ? source.capos.map(v => uClamp(Math.round(+v || 0), 0, 14))
   : Array(6).fill(uClamp(Math.round(source?.capo ?? 0), 0, 14));
  const bars = source?.bars || [];
  const lim = Math.min(Math.max(0, barIdx | 0), bars.length - 1);
  for(let k = 0; k <= lim; k++){
-  const bc = bars[k]?.capo;
-  if(bc != null){
+  const bar = bars[k];
+  const changes = [[0, bar?.capo], ...(bar?.capoChanges || [])];
+  for(const [at, bc] of changes){
+   if(bc == null || (k === lim && at > tick)) continue;
    cur = Array.isArray(bc) && bc.length === 6
     ? bc.map(v => uClamp(Math.round(+v || 0), 0, 14))
     : Array(6).fill(uClamp(Math.round(+bc || 0), 0, 14));
@@ -198,13 +200,7 @@ function normalizeHost(raw){
   },
   setGenmuMuted(muted){
    if(typeof h.setGenmuMuted === 'function'){ h.setGenmuMuted(!!muted); return; }
-   if(typeof preview !== 'undefined' && preview?.out && typeof audio !== 'undefined' && audio){
-    const volEl = byId('vol');
-    const targetGain = muted ? 0 : (volEl ? (+volEl.value || 0) / 100 : 0.78);
-    try{
-     preview.out.gain.setTargetAtTime(targetGain, audio.currentTime, 0.015);
-    }catch{}
-   }
+   if(typeof setPreviewMuted === 'function') setPreviewMuted(!!muted);
   },
   saveFile(blob, name){
    if(typeof h.saveFile === 'function'){ h.saveFile(blob, name); return; }
@@ -1389,13 +1385,16 @@ function buildCreatorTimeline(p, tm){
  const tr = (typeof activeTrackOf === 'function') ? activeTrackOf(p)
   : (Array.isArray(p.tracks) && p.tracks.length ? p.tracks[uClamp(p.activeTrack || 0, 0, p.tracks.length - 1)] : p);
  const tuning = (Array.isArray(tr?.tuning) && tr.tuning.length === 6) ? tr.tuning : (p.tuning || STD_TUNING);
- const capoSource = tr || p;
+ const capoSource = tr?.bars === p.bars ? p : (tr || p);
  const initCapos = typeof baseCaposOf === 'function' ? baseCaposOf(capoSource) : resolveCaposAt(capoSource, 0);
  const clock = tm || buildFallbackTiming(p);
 
  for(let i = 0; i < p.bars.length; i++){
   const b = p.bars[i];
   const barCapos = resolveCaposAt(capoSource, i);
+  const changes = (b.capoChanges || []).filter(([x]) => x > 0).map(([x]) => ({
+   x, time: clock.at(clock.bars[i].tick + x), capos: resolveCaposAt(capoSource, i, x),
+  }));
   const barStart = clock.bars[i]?.time ?? 0;
   const barEnd = clock.bars[i + 1]?.time ?? clock.time;
   barMarkers.push({
@@ -1405,6 +1404,7 @@ function buildCreatorTimeline(p, tm){
    chord: b.name || '',
    section: b.section || '',
    capos: barCapos,
+   changes,
    n: b.n || 4,
    d: b.d || 4,
   });
@@ -1418,7 +1418,9 @@ function buildCreatorTimeline(p, tm){
   barMarkers[barMarkers.length - 1].beatTimes = beatTimes;
 
   const colKeys = Object.keys(b.cols || {}).map(Number).sort((a, z) => a - z);
+  let nextChange = 0, noteCapos = barCapos;
   for(const x of colKeys){
+   while(nextChange < changes.length && changes[nextChange].x <= x) noteCapos = changes[nextChange++].capos;
    const c = b.cols[x];
    if(!c || !Array.isArray(c.f) || !c.f.some(v => v != null)) continue;
    const t = clock.at(clock.bars[i].tick + x);
@@ -1438,7 +1440,7 @@ function buildCreatorTimeline(p, tm){
     const f = c.f[s];
     if(f == null) continue;
     const fx = c.fx?.[s] || {};
-    const midi = fx.pitch != null ? fx.pitch : (tuning[s] + (barCapos[s] || 0) + f);
+    const midi = fx.pitch != null ? fx.pitch : (tuning[s] + (noteCapos[s] || 0) + f);
     if(fx.link === 'hammer') techs.add('H');
     if(fx.link === 'pull') techs.add('P');
     if(fx.slide) techs.add('S');
@@ -1504,13 +1506,16 @@ function pickRecorderMime(){
 
 function openCreatorStudio(rawHost){
  if(typeof document === 'undefined') return null;
- if(_activeCreatorClose){ _activeCreatorClose(); _activeCreatorClose = null; }
+ if(_activeCreatorClose && !_activeCreatorClose()) return null;
  ensureStyles();
 
  const host = normalizeHost(rawHost);
  const proj = host.getProject();
  const tmObj = host.getTiming();
- let timeline = buildCreatorTimeline(proj, tmObj);
+ const timeline = buildCreatorTimeline(proj, tmObj);
+ // Keep the neck scale fixed across frames, including high-position passages.
+ let frets = 15;
+ for(const ev of timeline.events) for(const note of ev.notes) frets = Math.max(frets, note.f);
 
  let bgMode = 'dark'; // 'white' | 'chroma-green' | 'dark'
  let layoutPreset = 'bar'; // 'bar' (1280x420 lower-third) | 'full' (1280x720)
@@ -1523,7 +1528,6 @@ function openCreatorStudio(rawHost){
 
  // Recording state
  let recorder = null;
- let recChunks = [];
  let recStartPerf = 0;
  let recTapNode = null;
  let recMediaDest = null;
@@ -1655,7 +1659,7 @@ function openCreatorStudio(rawHost){
  function findActiveEvent(t){
   let active = null;
   for(const ev of timeline.events){
-   if(ev.time <= t + 0.045) active = ev;
+   if(ev.time <= t + 0.001) active = ev;
    else break;
   }
   if(active && t - active.time > 1.8) return null;
@@ -1709,12 +1713,16 @@ function openCreatorStudio(rawHost){
   ctx2d.fillText(titleText, padX + 18, 46, 320);
 
   // Tuning + Capo + BPM badge
-  const curCapos = curBar?.capos || timeline.capos || [0, 0, 0, 0, 0, 0];
-  const capoLabel = curCapos.some(c => c > 0) ? formatCapoText(curCapos, { compact: true }) : '';
+  let curCapos = curBar?.capos || timeline.capos;
+  for(const change of curBar?.changes || []){
+   if(change.time > t + 0.001) break;
+   curCapos = change.capos;
+  }
+  const capoLabel = curCapos.some(c => c > 0) ? formatCapoText(curCapos, { compact: true, en: isEn }) : '';
   const tuneStr = timeline.tuning.slice().reverse().map(midiToNoteName).join(' ') + (capoLabel ? ` · ${capoLabel}` : '');
   ctx2d.fillStyle = pal.muted;
   ctx2d.font = '600 14px Consolas,monospace';
-  ctx2d.fillText(`${tuneStr}  ·  ${proj?.bpm || 86} BPM`, padX + 350, 46);
+  ctx2d.fillText(`${tuneStr}  ·  ${proj?.bpm || 86} BPM`, padX + 350, 46, W - 2 * padX - 780);
 
   // Active Chord & Sounding Notes strip on right
   const chordName = curBar?.chord || curEv?.chord || '—';
@@ -1894,7 +1902,6 @@ function openCreatorStudio(rawHost){
    ctx2d.lineWidth = 1.5;
    ctx2d.stroke();
 
-   const frets = 15;
    const fLeft = padX + 64;
    const fW = W - padX * 2 - 86;
    const nTop = neckY + 28;
@@ -1910,10 +1917,10 @@ function openCreatorStudio(rawHost){
     ctx2d.lineTo(fx, nTop + 5 * nStrGap + 8);
     ctx2d.stroke();
 
-    if([3, 5, 7, 9, 12, 15].includes(f)){
+    if(f > 0 && [0, 3, 5, 7, 9].includes(f % 12)){
      const mx = fLeft + ((f - 0.5) / frets) * fW;
      ctx2d.fillStyle = 'rgba(235,222,195,0.45)';
-     if(f === 12){
+     if(f % 12 === 0){
       ctx2d.beginPath(); ctx2d.arc(mx, nTop + 1.5 * nStrGap, 6, 0, Math.PI * 2); ctx2d.fill();
       ctx2d.beginPath(); ctx2d.arc(mx, nTop + 3.5 * nStrGap, 6, 0, Math.PI * 2); ctx2d.fill();
      }else{
@@ -1948,8 +1955,7 @@ function openCreatorStudio(rawHost){
    if(curEv){
     for(const n of curEv.notes){
      const y = nTop + n.s * nStrGap;
-     const clampedF = uClamp(n.f, 0, frets);
-     const cx = clampedF === 0 ? fLeft - 14 : fLeft + ((clampedF - 0.5) / frets) * fW;
+     const cx = n.f === 0 ? fLeft - 14 : fLeft + ((n.f - 0.5) / frets) * fW;
      ctx2d.beginPath();
      ctx2d.arc(cx, y, 14, 0, Math.PI * 2);
      ctx2d.fillStyle = pal.activeFill;
@@ -1970,7 +1976,7 @@ function openCreatorStudio(rawHost){
   ctx2d.textAlign = 'left';
   ctx2d.fillText(`${isEn ? 'Bar' : '小节'} ${((curBar?.bar ?? 0) + 1)} / ${timeline.barMarkers.length || 1}   ${formatClock(t)} / ${formatClock(timeline.totalSec)}`, padX + 6, footY);
   ctx2d.textAlign = 'right';
-  ctx2d.fillText(isEn ? 'Genmu 0.2.0' : '弦木 Genmu 0.2.0', W - padX - 6, footY);
+  ctx2d.fillText((isEn ? 'Genmu ' : '弦木 Genmu ') + GENMU_BUILD_VERSION, W - padX - 6, footY);
  }
 
  function tick(){
@@ -2044,6 +2050,11 @@ function openCreatorStudio(rawHost){
  speedSlider.addEventListener('input', () => { pxPerSec = Number(speedSlider.value) || 190; });
 
  function cleanupRecordingTap(){
+  recorder = null;
+  isRecording = false;
+  recBtn.disabled = false;
+  recBtn.textContent = isEn ? '● Record .webm' : '● 开始录制 .webm';
+  recTimeEl.hidden = true;
   if(recTapNode && recMediaDest){
    try{ recTapNode.disconnect(recMediaDest); }catch{}
   }
@@ -2058,12 +2069,13 @@ function openCreatorStudio(rawHost){
  function stopRecording(download = true){
   if(!isRecording || !recorder) return;
   isRecording = false;
-  recBtn.textContent = isEn ? '● Record .webm' : '● 开始录制 .webm';
-  recTimeEl.hidden = true;
+  // Do not start another take until the last dataavailable and stop have fired.
+  recBtn.disabled = true;
   const activeRec = recorder;
-  recorder = null;
   if(!download){
    activeRec.onstop = null;
+   activeRec.ondataavailable = null;
+   activeRec.onerror = null;
    try{ if(activeRec.state !== 'inactive') activeRec.stop(); }catch{}
    cleanupRecordingTap();
    return;
@@ -2076,30 +2088,28 @@ function openCreatorStudio(rawHost){
  }
 
  function startRecording(){
+  if(recorder) return;
   if(typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function'){
    host.notify(isEn ? 'Your browser does not support MediaRecorder. Please use latest Chrome or Edge.' : '当前浏览器不支持原生 MediaRecorder 录屏，请使用最新版 Chrome 或 Edge。');
    return;
   }
   try{
-   const videoStream = canvas.captureStream(30);
-   const tracks = [...videoStream.getVideoTracks()];
+   recStream = canvas.captureStream(30);
 
    if(withAudioChk.checked){
     const audioCtx = host.ensureAudioContext();
     const tapNode = host.getAudioTapNode();
-    if(audioCtx && tapNode && typeof audioCtx.createMediaStreamDestination === 'function'){
-     const dest = audioCtx.createMediaStreamDestination();
-     tapNode.connect(dest);
-     recTapNode = tapNode;
-     recMediaDest = dest;
-     tracks.push(...dest.stream.getAudioTracks());
-    }
+    if(!audioCtx || !tapNode || typeof audioCtx.createMediaStreamDestination !== 'function')
+     throw new Error(isEn ? 'Genmu audio capture is unavailable.' : '无法录制弦木音频。');
+    recMediaDest = audioCtx.createMediaStreamDestination();
+    recTapNode = tapNode;
+    recTapNode.connect(recMediaDest);
+    recStream.addTrack(recMediaDest.stream.getAudioTracks()[0]);
    }
 
-   recStream = new MediaStream(tracks);
    const mime = pickRecorderMime();
    const options = mime ? { mimeType: mime, videoBitsPerSecond: 5_000_000 } : { videoBitsPerSecond: 5_000_000 };
-   recChunks = [];
+   const recChunks = [];
    recorder = new MediaRecorder(recStream, options);
 
    recorder.ondataavailable = ev => {
@@ -2107,7 +2117,6 @@ function openCreatorStudio(rawHost){
    };
    recorder.onstop = async () => {
     const blob = new Blob(recChunks, { type: mime || 'video/webm' });
-    recChunks = [];
     cleanupRecordingTap();
     if(blob.size > 0){
      const tag = bgMode === 'chroma-green'
@@ -2117,7 +2126,14 @@ function openCreatorStudio(rawHost){
        : '';
      const fname = `${safeFilename(proj?.title || 'genmu')}${isEn ? '_strip' : '_跟随谱'}${tag}.webm`;
      if(typeof global.saveExportFile === 'function'){
-      const res = await global.saveExportFile(blob, fname, { filterName: 'WebM Video', extensions: ['webm'], mime: mime || 'video/webm' });
+      let res;
+      try{
+       res = await global.saveExportFile(blob, fname, { filterName: 'WebM Video', extensions: ['webm'], mime: mime || 'video/webm' });
+      }catch(err){
+       statusEl.textContent = (isEn ? 'Could not save recording. ' : '录屏保存失败。') + err.message;
+       host.notify(statusEl.textContent);
+       return;
+      }
       if(res?.cancelled){
        statusEl.textContent = isEn ? 'Recording save cancelled' : '已取消保存录屏';
        host.notify(isEn ? 'Recording save cancelled' : '已取消保存录屏');
@@ -2138,9 +2154,7 @@ function openCreatorStudio(rawHost){
     }
    };
    recorder.onerror = () => {
-    isRecording = false;
-    recBtn.textContent = isEn ? '● Record .webm' : '● 开始录制 .webm';
-    recTimeEl.hidden = true;
+    recorder.onstop = null;
     cleanupRecordingTap();
     host.notify(isEn ? 'Error during recording' : '录制过程中发生错误');
    };
@@ -2167,12 +2181,19 @@ function openCreatorStudio(rawHost){
  });
 
  function close(){
-  if(isRecording) stopRecording(false);
+  if(isRecording){
+   const discard = global.confirm(isEn
+    ? 'Discard this recording and close? Cancel to continue recording, then use Stop & Save to keep it.'
+    : '丢弃本次录制并关闭？选择“取消”可继续录制，之后点击“停止并保存”保留视频。');
+   if(!discard) return false;
+   stopRecording(false);
+  }
   pausePlayback();
   if(rafId){ cancelAnimationFrame(rafId); rafId = 0; }
   document.removeEventListener('keydown', onKey, true);
   backdrop.remove();
   if(_activeCreatorClose === close) _activeCreatorClose = null;
+  return true;
  }
  function onKey(e){
   if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); close(); }

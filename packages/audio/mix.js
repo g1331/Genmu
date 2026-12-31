@@ -1,5 +1,5 @@
-function bus(ctx,p,master=true){
- if(typeof isWood228==='function'&&isWood228(p))return wood228Bus(ctx,p,master)
+function bus(ctx,p,master=true,destination=ctx.destination){
+ if(typeof isWood228==='function'&&isWood228(p))return wood228Bus(ctx,p,master,destination)
  let input=ctx.createGain(),tone=ctx.createBiquadFilter(),conv=ctx.createConvolver(),wet=ctx.createGain(),lim=ctx.createDynamicsCompressor(),out=ctx.createGain()
  let body=ctx.createBiquadFilter(),edge=ctx.createBiquadFilter()
  body.type='peaking';body.frequency.value=263;body.Q.value=1.05;body.gain.value=-1.0
@@ -41,7 +41,7 @@ function bus(ctx,p,master=true){
   })
   phrasing.connect(ceiling);ceiling.connect(out)
  }else phrasing.connect(out)
- out.connect(ctx.destination)
+ out.connect(destination)
  let hits=ctx.createGain();hits.gain.value=1;hits.connect(input)
  const trackHits=new Map()
  function hitInput(ti,initialGain=1){

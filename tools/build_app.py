@@ -1574,6 +1574,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
     if code.count("/*STRING_WORKER*/") != 1:
         raise ValueError("Invalid /*STRING_WORKER*/ marker in scripts")
     code = code.replace("/*STRING_WORKER*/", string_worker())
+    code += f"\nconst GENMU_BUILD_VERSION = {json.dumps(version)};"
 
     # 2. Copy optional builtin scores (works seamlessly whether scores[] is populated or empty)
     score_entries: list[dict] = []
