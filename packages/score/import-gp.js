@@ -197,6 +197,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    if(!src)continue
    const firstVoice=src.voices.find(v=>v.beats.some(bt=>!bt.isEmpty&&!bt.isRest&&Math.round(bt.playbackStart)>=sl.minX&&Math.round(bt.playbackStart)<sl.maxX))||src.voices[0]
    let beats=src.voices.flatMap(v=>v.beats).sort((a,b)=>a.playbackStart-b.playbackStart)
+   const extTicks=opts.externalPercHits?.get(k)||null
    for(let bt of beats){
     let x=clamp(Math.round(bt.playbackStart),0,b.len-1)
     if(x<sl.minX||x>=sl.maxX)continue
@@ -205,55 +206,83 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(chord)b.name=chord
     }
     let tag=decodeScoreText(bt.text)
-    if(tag){b.annotations??={};b.annotations[x]=tag}
+    const hasDeadStr6=bt.notes.some(n=>6-n.string===5&&n.isDead)
+    const isLegatoSlide=n=>!!(n&&(n.slideOutType===2||(n.slideOutType===1&&n.slideTarget&&n.slurDestination===n.slideTarget)))
+    const hasSlideLegatoBeat=bt.notes.some(n=>{
+     let cur=n
+     while(cur){
+      if(cur.slideTarget&&cur.slideTarget.fret!==cur.fret&&isLegatoSlide(cur))return true
+      cur=cur.tieDestination
+     }
+     return false
+    })
+    const parsed=typeof parseGpBeatText==='function'
+     ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
+     :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([23])/)?.[1]||0),rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:tag.startsWith('拍'),userText:tag}
+    if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
     if(bt.voice===firstVoice&&bt.playbackDuration>0&&!bt.isEmpty){
      b.rhythm.push({x,len:Math.min(sl.maxX-x,bt.playbackDuration),den:bt.duration>0?bt.duration:1,
       dots:bt.dots||0,tuplet:bt.tupletNumerator>1?bt.tupletNumerator:0,rest:bt.isRest,
       tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
     }
     if(bt.isRest&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
-    let am=/^AM(?:$|[ +，\n])|此处AM/.test(tag)
-    let pm=/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)
-    let tapH=bt.notes.some(n=>n.harmonicType===4||(n.harmonicType&&tag.startsWith('拍')))
+    let am=parsed.am
+    let pm=parsed.pm
+    let tapText=parsed.slapPrefix&&bt.notes.some(n=>n.harmonicType)
+    let tapH=bt.notes.some(n=>n.harmonicType===4||(n.harmonicType&&bt.tap))||tapText
     let hit=b.hits?.find(h=>h[0]===x)
-    if(tag.includes('Hit 击板')){
-     withBody=true;b.hits??=[];if(hit)hit.splice(1,4,110,'body',0,4);else b.hits.push([x,110,'body',0,4])
-    }else if(pm||tag.endsWith(' PM')){withBody=true;b.hits??=[];if(hit)hit.splice(2,3,'pm',2,0);else b.hits.push([x,72,'pm',2,0])}
-    else if(bt.golpe&&!am&&!tapH&&!hit&&!bt.slap&&!tag.startsWith('拍')){
-     withBody=true;b.hits??=[];b.hits.push([x,58,'tap',2,bt.golpe===1?1:2])
+    const extCovered=!!(extTicks&&extTicks.some(tx=>Math.abs(tx-x)<=15))
+    if(!extCovered){
+     if(parsed.hitBoard){
+      withBody=true;b.hits??=[];if(hit)hit.splice(1,4,110,'body',0,4);else b.hits.push([x,110,'body',0,4])
+     }else if(pm){withBody=true;b.hits??=[];if(hit)hit.splice(2,3,'pm',2,0);else b.hits.push([x,72,'pm',2,0])}
+     else if(bt.golpe&&!am&&!tapH&&!hit&&!bt.slap&&!parsed.slapPrefix){
+      withBody=true;b.hits??=[];b.hits.push([x,58,'tap',2,bt.golpe===1?1:2])
+     }
     }
     if(!bt.notes.length)continue
     let mode=['pick','up','down','up','down'][bt.brushType]||'pick'
+    if(am&&mode==='pick'&&parsed.amDir)mode=parsed.amDir
     let vel=[30,42,53,63,76,88,102,115][bt.dynamics]||79
     if(mode==='pick'&&bt.notes.length&&bt.notes.every(n=>n.isPalmMute&&!n.isDead))mode='mute'
     for(let n of bt.notes){
      let s=6-n.string;if(s<0||s>5)continue
      if(n.isTieDestination&&held[s]){
        const h=held[s];if(h.fx.len)h.fx.len=absolute+x+bt.playbackDuration-h.start
+       if((n.slideOutType===4&&n.fret>0)||(n.slideOutType===3&&n.fret<36)){
+        h.fx.slide=n.slideOutType===4?-Math.min(3,n.fret):Math.min(3,36-n.fret)
+        h.fx.exit=true;h.fx.slideLegato=false;h.fx.hold='lift'
+       }else if(n.slideTarget&&n.slideTarget.fret!==n.fret){
+        h.fx.slide=n.slideTarget.fret-n.fret;h.fx.slideLegato=isLegatoSlide(n)
+        if(h.fx.slideLegato&&h.pickupSlide)h.fx.motion='pickup'
+       }
        continue
      }
      let c=b.cols[x]??={...column(mode,vel),fx:{}}
-     if(am){c.am=true;if(tag.includes('轻触'))c.glance=true}
-     const fan=tag.match(/小轮扫([23])/)
-     if(fan)c.roll=+fan[1]
-     if(tag.includes('轻扫收弦'))c.catchBrush=true
-     if(tag.includes('短扫留低音'))c.clearTop=true
-     if(tag.includes('R.H.T.'))c.rightTap=true
-     if(tag.includes('琴颈揉弦'))c.neckVib=true
-     if(/拍指板与面板|指板拍|拍板止弦/.test(tag)){c.boardSlap=true;c.slap=true}
-     if(tag.includes('轻闷扫'))c.returnStyle='light'
-     if(tag.includes('倚滑'))c.graceSlide=true
-     if(am&&tag.includes('琴桥'))c.nearBridge=true
-     if(am&&tag.includes('闷住高音'))c.muteHigh=true
-     if(thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag)&&s===5&&n.isDead)c.thumb=true
-     if(tag.startsWith('拍')&&!tapH||bt.slap)c.slap=true
+     if(am){
+      c.am=true
+      if(parsed.amDir&&c.mode==='pick')c.mode=parsed.amDir
+      if(parsed.glance)c.glance=true
+      if(parsed.nearBridge)c.nearBridge=true
+      if(parsed.muteHigh)c.muteHigh=true
+     }
+     if(parsed.roll)c.roll=parsed.roll
+     if(parsed.catchBrush)c.catchBrush=true
+     if(parsed.clearTop)c.clearTop=true
+     if(parsed.rightTap)c.rightTap=true
+     if(parsed.neckVib)c.neckVib=true
+     if(parsed.boardSlap){c.boardSlap=true;c.slap=true}
+     if(parsed.returnStyle==='light')c.returnStyle='light'
+     if(parsed.graceSlide)c.graceSlide=true
+     if(parsed.thumb&&s===5&&n.isDead)c.thumb=true
+     if((parsed.slapPrefix&&!tapH)||bt.slap)c.slap=true
      if(tapH)c.tapH=true
      if(bt.brushDuration>0&&mode!=='pick')c.brushTicks=bt.brushDuration
      else if(bt.brushType>=3)c.spread=.098
      const keepNodeFret=delta!==0&&(n.harmonicType===1||(n.harmonicType===4&&n.fret===0))
      const dispFret=keepNodeFret?n.fret:n.fret+delta
      c.f[s]=clamp(Math.round(dispFret),0,36)
-     let fx=c.fx[s]={len:n.isLetRing?0:Math.max(1,bt.playbackDuration),dead:!!n.isDead,short:!!n.isStaccato,mute:!!n.isPalmMute,legato:!!n.hammerPullOrigin||!!n.isLeftHandTapped,accent:n.isGhost?-20:n.accentuated?12:0,vib:!!n.vibrato}
+     let fx=c.fx[s]={len:n.isLetRing?0:Math.max(1,bt.playbackDuration),dead:!!n.isDead,short:!!n.isStaccato,mute:!!n.isPalmMute,legato:!!n.hammerPullOrigin||!!n.isLeftHandTapped||!!(bt.tap&&!n.harmonicType),accent:n.isGhost?-20:n.accentuated?12:0,vib:!!n.vibrato}
      if(keepNodeFret)fx.capoShift=delta
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
      if(c.clearTop&&s<4){fx.short=true;fx.hold='lift'}
@@ -261,29 +290,52 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(c.rightTap&&s===5&&n.slideOutType===4)fx.travelMs=96
      if(c.neckVib)fx.neckVib=true
      if(n.isLetRing)fx.writtenRing=true
-     if(n.leftHandFinger>0)fx.finger=n.leftHandFinger
+     if(Number.isInteger(n.leftHandFinger)&&n.leftHandFinger>=0&&n.leftHandFinger<=4)fx.finger=n.leftHandFinger
      if(n.hammerPullOrigin)fx.link=n.fret>n.hammerPullOrigin.fret?'hammer':'pull'
-     if(n.isLeftHandTapped&&!fx.link)fx.link='tap'
-     if(n.slideOrigin?.slideOutType===2)fx.glideIn=true
+     if((n.isLeftHandTapped||(bt.tap&&!n.harmonicType))&&!fx.link)fx.link='tap'
+     if(isLegatoSlide(n.slideOrigin))fx.glideIn=true
      if(n.slideInType===1&&n.fret>0)fx.entry=-Math.min(n.fret>2?2:1,n.fret)
      else if(n.slideInType===2&&n.fret<36)fx.entry=Math.min(2,36-n.fret)
      if(n.vibrato===2)fx.wideVib=true
-     if(tapH&&n.harmonicType){fx.tapH=true;if(n.harmonicType===4)c.f[s]=clamp(Math.round(n.harmonicValue+dispFret),0,36)}
-     if(n.bendPoints?.length)fx.bend=n.bendPoints.map(pt=>[pt.offset/60,pt.value*50])
+     const noteTapH=n.harmonicType===4||(n.harmonicType&&(tapText||bt.tap))
+     if(noteTapH){
+      fx.tapH=true
+      if(n.harmonicType===4){
+       if(n.fret===0)c.f[s]=clamp(Math.round(n.harmonicValue+dispFret),0,36)
+       else c.f[s]=clamp(Math.round(dispFret),0,36)
+      }
+     }
+     if(n.bendPoints?.length){
+      const bpts=[]
+      for(const pt of n.bendPoints){
+       const x=clamp(Math.round(pt.offset*100)/6000,0,1),c=pt.value*50
+       const prev=bpts[bpts.length-1]
+       if(prev&&Math.abs(prev[0]-x)<1e-6&&prev[1]===c)continue
+       bpts.push([x,c])
+      }
+      if(bpts.length===1)bpts.push([1,bpts[0][1]])
+      if(bpts[0][0]>0&&bpts[0][1]>0)bpts.unshift([0,bpts[0][1]])
+      fx.bend=bpts
+     }
      if((n.slideOutType===4&&n.fret>0)||(n.slideOutType===3&&n.fret<36)){
       fx.slide=n.slideOutType===4?-Math.min(3,n.fret):Math.min(3,36-n.fret)
       fx.exit=true;fx.slideLegato=false;fx.hold='lift'
-     }else if(n.slideTarget&&n.slideTarget.fret!==n.fret){fx.slide=n.slideTarget.fret-n.fret;fx.slideLegato=n.slideOutType===2}
-     if(fx.slide&&fx.slideLegato&&tag.includes('起音即滑'))fx.motion='pickup'
+     }else if(n.slideTarget&&n.slideTarget.fret!==n.fret){fx.slide=n.slideTarget.fret-n.fret;fx.slideLegato=isLegatoSlide(n)}
+     if(fx.slide&&fx.slideLegato&&parsed.pickupSlide)fx.motion='pickup'
      if(n.harmonicType){
       fx.pitch=n.realValue
       if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
-      fx.harmonicType=n.harmonicType
+      if(n.harmonicType===4&&n.fret>0){
+       fx.harmonicType=2
+       if(n.harmonicValue>0&&n.harmonicValue!==12)fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+      }else{
+       fx.harmonicType=n.harmonicType
+      }
       // Some GP5 node labels are outside the reader's mapping. Keep the raw
       // fret visible and surface ambiguous metadata rather than guessing AH.
       if(n.harmonicType===1&&n.harmonicValue===12&&n.fret!==12)fx.verifyNode=true
      }
-     held[s]={start:absolute+x,fx};notes++
+     held[s]={start:absolute+x,fx,pickupSlide:parsed.pickupSlide};notes++
     }
    }
   }
@@ -325,21 +377,19 @@ function _importPercussionTrackData(g,staff,isBody=false){
        dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest,tie:false})
      }
      if(!beat.notes.length)continue
-     if(isBody){
-      const key=x+':body'
-      if(!seen.has(key)){
-       seen.add(key)
-       b.hits??=[];b.hits.push([x,clamp(54+beat.dynamics*7,42,118),'body',0,1])
-       hitCount++
-      }
-     }else{
-      for(const note of beat.notes){
-       const hit=companionHit(note.realValue,beat.dynamics,x)
-       if(!hit)continue
+     for(const note of beat.notes){
+      const hit=companionHit(note.realValue,beat.dynamics,x)
+      if(hit){
        const key=hit[0]+':'+hit[2]+':'+hit[3]+':'+hit[4]
        if(seen.has(key))continue
        seen.add(key)
        b.hits??=[];b.hits.push(hit)
+       hitCount++
+      }else if(isBody){
+       const key=x+':body'
+       if(seen.has(key))continue
+       seen.add(key)
+       b.hits??=[];b.hits.push([x,clamp(54+beat.dynamics*7,42,118),'body',0,1])
        hitCount++
       }
      }
@@ -387,13 +437,28 @@ function fromGPProject(score,opts={}){
  const consumed=new Set()
  const tracks=[]
  const guitarTracks=[]
+ const importedPercs=[]
+ const externalPercHits=new Map()
+ for(const item of percEntries){
+  const data=_importPercussionTrackData(g,item.staff,item.isBody)
+  if(!data.hitCount)continue
+  importedPercs.push({item,data})
+  for(const b of data.bars){
+   if(!b.hits?.length)continue
+   const k=(b.source||1)-1
+   let arr=externalPercHits.get(k)
+   if(!arr){arr=[];externalPercHits.set(k,arr)}
+   for(const h of b.hits)arr.push(h[0])
+  }
+ }
  for(const item of guitarEntries){
   if(consumed.has(item.staff))continue
   const data=_importGuitarTrackData(score,g,item.staff,{
    mergeScrollCapo,
    allowedSet:allowedGuitars,
    inlineBody:false,
-   inlineCompanions:false
+   inlineCompanions:false,
+   externalPercHits
   })
   for(const c of data.conts)consumed.add(c.staff)
   if(!data.notes)continue
@@ -425,9 +490,7 @@ function fromGPProject(score,opts={}){
    guitarTracks[i].pan=Math.round(-28+56*i/(guitarTracks.length-1))
   }
  }
- for(const item of percEntries){
-  const data=_importPercussionTrackData(g,item.staff,item.isBody)
-  if(!data.hitCount)continue
+ for(const {item,data} of importedPercs){
   const tr=makeTrack('percussion',{
    id:'tr_'+(tracks.length+1),
    name:(decodeScoreText(item.name)||'琴体打击乐').slice(0,60),

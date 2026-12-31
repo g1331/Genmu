@@ -266,6 +266,8 @@ function loadGenmuCore() {
     companionHit,
     fromGP,
     fromGPProject,
+    parseGpBeatText,
+    formatGpBeatText,
     octaveHarmonic,
     decodeScoreText,
     exportMusicXML,
