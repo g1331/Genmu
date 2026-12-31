@@ -22,6 +22,7 @@ function validate(p){
  }
  check(p&&typeof p==='object'&&(p.format==='genmu1'||p.format==='genmu2'))
  check(typeof p.title==='string'&&p.title.length<=200&&num(p.bpm,20,400)&&num(p.base,1,500)&&['tone','room','human'].every(k=>num(p[k],0,100)))
+ if(p.scoreId!=null)check(typeof p.scoreId==='string'&&p.scoreId.length>0&&p.scoreId.length<=128&&!/[\x00-\x1f<>:"/\\|?*]/.test(p.scoreId))
  p.title=decode(p.title)
  check(p.title.length<=200)
  validateCaposField(p)
