@@ -46,7 +46,9 @@ function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
 }
 function fingerFan(events,first,c,order,beat,from,next,amount,plan){
  if(!plan)return
- const notes=events.slice(first).filter(e=>e.s<6&&plan.contacts.has(e.s))
+ const graceByStr=new Map()
+ for(const ge of events.slice(first))if(ge.s<6&&ge.fx?.graceNote)graceByStr.set(ge.s,ge)
+ const notes=events.slice(first).filter(e=>e.s<6&&!e.fx?.graceNote&&plan.contacts.has(e.s))
  const up=c.mode==='up'
  const endIntensity=(c.v/92)**.94/Math.sqrt(Math.max(1,notes.length/2))
  for(let e of notes){
@@ -74,6 +76,17 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
     }
    }else{
     e.at=release;e.fx.fan=k+1;e.fx.fanRelease=true
+    const ge=graceByStr.get(e.s)
+    if(ge){
+     const rem=Math.max(.004,next-release)
+     const gDur=clamp(ge.nominal||.025,Math.min(.006,rem*.40),Math.min(.095,rem*.40))
+     ge.at=release
+     ge.nominal=gDur
+     ge.notatedEnd=release+gDur
+     ge.end=release+gDur+(ge.fx.slide?.008:.004)
+     if(ge.fx.slide){ge.glide=gDur*.95;ge.fx.travelMs=Math.round(gDur*950)}
+     e.at=release+gDur
+    }
     e.gain=initial*(k<plan.count-1?.74:1)*(.80+.21*depth)*(plan.harmonic?(e.f===5?.82:.91):.93)
     if(e.fx.edge!=null&&e.fx.nail==null)e.fx.edge=.47+.21*arc
     e.fx.brush=.12*depth

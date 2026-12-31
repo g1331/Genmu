@@ -79,7 +79,7 @@ When `format` is `'gp'` (via `genmu_export_score` or `genmu-cli export`), Genmu 
 ### Patch Operations (`genmu_patch_bars` -> `ops[]`)
 1-indexed `bar`, `tick` (960 ticks/quarter) or 1-indexed `beat` (`1`, `1.5`, `2.25`), 0-indexed `string` (`0` = 1st/high E .. `5` = 6th/low E):
 - `set_note`, `delete_note`, `set_beat`, `clear_beat`
-- `set_technique` (`hp`, `hammer`, `pull`, `slide`, `shift`, `slideIn`, `slideOut`, `vibrato`, `dead`, `palmMute`, `buzz`, `nh`, `ah`, `th`, `letRing`, `ras`, `down`, `up`, `am`, `amDown`, `ta`, `boardSlap`, `lightMute`)
+- `set_technique` (`hp`, `hammer`, `pull`, `slide`, `shift`, `slideIn`, `slideOut`, `vibrato`, `wideVib`, `neckVib`, `bend`, `grace`, `rht`, `lht`, `staccato`, `accent`, `heavyAccent`, `ghost`, `dead`, `palmMute`, `buzz`, `nh`, `ah`, `th`, `letRing`, `ras`, `down`, `up`, `arpeggioDown`, `arpeggioUp`, `am`, `amDown`, `amUp`, `ta`, `boardSlap`, `lightMute`, `catchBrush`, `clearTop`)
 - `set_hit` (`pm`, `body`, `tap`, `slap`, `none`)
 - `set_bar_meta`, `insert_bar`, `delete_bar`, `set_tuning`, `set_track`
 

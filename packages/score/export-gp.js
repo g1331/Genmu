@@ -313,6 +313,8 @@
     const fxKindsEn = new Set();
     const complexBendBars = new Set();
     let complexBendCount = 0;
+    const graceSpeedBars = new Set();
+    let graceSpeedCount = 0;
     const multiVoiceBars = new Set();
     let customAcousticCount = 0;
 
@@ -334,6 +336,7 @@
       if (!isUniformLocal(baseC)) hasTrackSpider = true;
 
       let prevC = baseC;
+      const prevSlideOutByString = new Array(6).fill(false);
       for (let i = 0; i < bars.length; i++) {
         const b = bars[i];
         if (!b) continue;
@@ -355,7 +358,9 @@
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
         }
-        for (const c of Object.values(b.cols || {})) {
+        const sortedTicks = [...new Set(Object.keys(b.cols || {}).map(Number))].filter(Number.isFinite).sort((a, z) => a - z);
+        for (const x of sortedTicks) {
+          const c = b.cols[x];
           if (!c) continue;
           if (c.am) { fxBars.add(i + 1); fxKindsZh.add('AM 指甲击弦'); fxKindsEn.add('AM Nail Attack'); }
           if (c.thumb) { fxBars.add(i + 1); fxKindsZh.add('TA 拇指击弦'); fxKindsEn.add('Thumb Attack (TA)'); }
@@ -368,23 +373,32 @@
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
           if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
           const finiteLens = [];
-          for (const [sk, fx] of Object.entries(c.fx || {})) {
-            if (!fx || c.f?.[Number(sk)] == null) continue;
-            if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
-            if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
-              fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
-            }
-            if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
-              const fittedBend = fitGpBend(fx.bend);
-              if (fittedBend.downgraded) {
-                complexBendBars.add(i + 1);
-                complexBendCount++;
+          for (let s = 0; s < 6; s++) {
+            if (c.f?.[s] == null) continue;
+            const fx = c.fx?.[s];
+            const incomingSlideOut = prevSlideOutByString[s];
+            if (fx) {
+              if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
+              if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
+                fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
+              }
+              if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
+                const fittedBend = fitGpBend(fx.bend);
+                if (fittedBend.downgraded) {
+                  complexBendBars.add(i + 1);
+                  complexBendCount++;
+                }
+              }
+              if (fx.grace && Number.isInteger(fx.grace.fret) && !fx.dead && !fx.glideIn && fx.link !== 'hammer' && fx.link !== 'pull' && !incomingSlideOut && fx.grace.durTicks != null && Math.abs(Number(fx.grace.durTicks) - 120) > 1e-6) {
+                graceSpeedBars.add(i + 1);
+                graceSpeedCount++;
+              }
+              if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
+              if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
+                customAcousticCount++;
               }
             }
-            if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
-            if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
-              customAcousticCount++;
-            }
+            prevSlideOutByString[s] = !!(!fx?.exit && fx?.slide);
           }
           if (finiteLens.length >= 2 && (Math.max(...finiteLens) - Math.min(...finiteLens)) >= 60) {
             multiVoiceBars.add(i + 1);
@@ -457,6 +471,19 @@
         titleEn: 'Complex Bend Curves Fitted to Standard GP Bends',
         detailZh: `检测到 ${complexBendCount} 处超过 4 个控制点、中间点音高不等或含细微微分音变化的推弦曲线（${formatBarPreview(barsArr, false)}）。导出至 .gp 时已拟合为 Guitar Pro 可表达的标准推弦，保留起止音高、峰值与主要推放时机，原工程曲线保持不变。`,
         detailEn: `Detected ${complexBendCount} complex bend curve(s) with >4 control points, unequal middle pitches, or microtonal curvature (${formatBarPreview(barsArr, true)}). Exported .gp fits them into standard Guitar Pro bends preserving start/end pitch, peak, and main timing while leaving the original project untouched.`
+      });
+    }
+
+    if (graceSpeedCount > 0) {
+      const barsArr = uniqueSortedBars(graceSpeedBars);
+      items.push({
+        code: 'GRACE_TIMING_NORMALIZED',
+        severity: 'info',
+        bars: barsArr,
+        titleZh: '自定义倚音时值将归一化为标准速度',
+        titleEn: 'Custom Grace Note Timing Normalized',
+        detailZh: `Guitar Pro (.gp) 仅按标准倚音时值（120 tick）回读倚音，${graceSpeedCount} 处自定义倚音速度（${formatBarPreview(barsArr, false)}）在导出后将归一化为标准倚音时值，倚音品位与衔接方式保持不变。`,
+        detailEn: `Guitar Pro (.gp) normalizes grace-note playback duration to 120 ticks; ${graceSpeedCount} custom grace-note speed preset(s) (${formatBarPreview(barsArr, true)}) will normalize on export while preserving grace fret and transition style.`
       });
     }
 
@@ -1086,18 +1113,60 @@
             if (textStr) bt.text = textStr;
 
             if (activeStrings.length) {
+              // Emit a native GP7 grace beat when any note in this beat carries fx.grace
+              // (skip if competing with an incoming slide or H/P link on the same string).
+              const graceStrings = activeStrings.filter(s => {
+                const fx = c.fx?.[s];
+                const gr = fx?.grace;
+                if (!gr || !Number.isInteger(gr.fret) || fx?.dead) return false;
+                if (fx.glideIn || fx.link === 'hammer' || fx.link === 'pull') return false;
+                const prevN = prevNoteByString[s];
+                if (prevN && (prevN.slideOutType === m.SlideOutType.Shift || prevN.slideOutType === m.SlideOutType.Legato)) return false;
+                return true;
+              });
+              if (graceStrings.length && m.GraceType) {
+                const gbt = new m.Beat();
+                const minTicks = Math.min(...graceStrings.map(s => Number(c.fx[s].grace.durTicks) || 120));
+                const anyOnBeat = graceStrings.some(s => c.fx[s].grace.placement === 'onBeat');
+                gbt.duration = minTicks <= 90 ? m.Duration.ThirtySecond : minTicks <= 150 ? m.Duration.Sixteenth : m.Duration.Eighth;
+                gbt.graceType = anyOnBeat ? m.GraceType.OnBeat : m.GraceType.BeforeBeat;
+                gbt.isEmpty = false;
+                gbt.dynamics = velToDynamic(Math.round((c.v || 76) * 0.85), m.DynamicValue);
+                for (const s of graceStrings) {
+                  const gr = c.fx[s].grace;
+                  const capoDelta = curCapos[s] - headerCapos[s];
+                  const gn = new m.Note();
+                  gn.string = 6 - s;
+                  gn.fret = uClamp(Math.round(gr.fret + capoDelta), 0, 36);
+                  if (gr.kind === 'slide') gn.slideOutType = m.SlideOutType.Legato;
+                  else if (gr.kind === 'hp' || !gr.kind) gn.isHammerPullOrigin = true;
+                  gbt.addNote(gn);
+                }
+                voice.addBeat(gbt);
+              }
+
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
-              if (activeStrings.length > 1 && (c.mode === 'down' || c.mode === 'up')) {
-                if (c.brushTicks > 0) {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+              const pitchedStrings = activeStrings.filter(s => !c.fx?.[s]?.dead);
+              const arpDir = pitchedStrings.length > 1 && (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
+              const brushMode = !c.arpeggio && (c.mode === 'down' || c.mode === 'up') ? c.mode : null;
+              if (activeStrings.length > 1 && (arpDir || brushMode)) {
+                if (arpDir) {
+                  bt.brushType = arpDir === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
+                  if (c.brushTicks > 0) {
+                    bt.brushDuration = Math.round(c.brushTicks);
+                  } else if (c.spread > 0 && Math.abs(c.spread - 0.098) > 0.015) {
+                    bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
+                  }
+                } else if (c.brushTicks > 0) {
+                  bt.brushType = brushMode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
                   bt.brushDuration = Math.round(c.brushTicks);
                 } else if (c.spread > 0) {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
+                  bt.brushType = brushMode === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
                   if (Math.abs(c.spread - 0.098) > 0.015) {
                     bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
                   }
                 } else {
-                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+                  bt.brushType = brushMode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
                 }
               }
               if (c.slap || c.boardSlap) bt.slap = true;
@@ -1131,6 +1200,7 @@
                 if (fx.wideVib) note.vibrato = m.VibratoType.Wide;
                 else if (fx.vib || fx.neckVib || colHasNeckVib) note.vibrato = m.VibratoType.Slight;
                 if (fx.accent < -5) note.isGhost = true;
+                else if (fx.accent >= 20) note.accentuated = m.AccentuationType.Heavy;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 

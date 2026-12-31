@@ -690,10 +690,16 @@
       }
       if(b.annotations?.[x])labels.push(b.annotations[x])
       if(c?.am&&!labels.some(t=>/AM/.test(t)))labels.push(c.mode==='down'?'AM↓':c.mode==='up'?'AM↑':'AM')
+      if(c?.am&&c.glance&&!labels.some(t=>/轻触/.test(t)))labels.push('轻触')
+      if(c?.am&&c.nearBridge&&!labels.some(t=>/琴桥/.test(t)))labels.push('琴桥')
+      if(c?.am&&c.muteHigh&&!labels.some(t=>/闷住高音/.test(t)))labels.push('闷住高音')
       if(c?.thumb&&!labels.some(t=>/TA|拇指/.test(t)))labels.push('T.A.')
       if(c?.boardSlap&&!labels.some(t=>/板拍|指板/.test(t)))labels.push('拍指板与面板')
       if(c?.roll&&!labels.some(t=>/轮扫/.test(t)))labels.push('小轮扫'+c.roll)
       if(c?.rightTap&&!labels.some(t=>/R\.H\.T/.test(t)))labels.push('R.H.T.')
+      if(c?.catchBrush&&!labels.some(t=>/轻扫收弦/.test(t)))labels.push('轻扫收弦')
+      if(c?.clearTop&&!labels.some(t=>/短扫留低音/.test(t)))labels.push('短扫留低音')
+      if(c?.neckVib&&!labels.some(t=>/琴颈揉弦/.test(t)))labels.push('琴颈揉弦')
       if(c?.returnStyle==='light'&&!labels.some(t=>/轻闷扫/.test(t)))labels.push('轻闷扫')
       const hit=(b.hits||[]).find(h=>h[0]===x)
       if(hit){
@@ -788,6 +794,46 @@
         const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
         const dotsXml='<dot/>'.repeat(spec.dots)
 
+        // Emit ALL grace notes for this onset BEFORE any main chord note so <chord/>
+        // never attaches a main chord tone to a preceding grace note (W3C MusicXML 4.0).
+        const graceEligible=new Set()
+        if(isFirstPart){
+         const graceList=[]
+         for(const sl of g.slices){
+          const n=sl.note,fx=n.fx||{}
+          if(sl.isOnset&&fx.grace&&Number.isInteger(fx.grace.fret)&&!fx.dead&&!n.hpIn&&!n.slideIn&&!fx.glideIn){
+           graceEligible.add(n.s)
+           graceList.push(sl)
+          }
+         }
+         graceList.forEach((sl,gi)=>{
+          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{}
+          const gf=Math.max(0,Math.min(36,Math.round(fx.grace.fret)))
+          const gMidi=tuning[s]+beatCapos[s]+gf
+          const gpt=midiToPitch(gMidi)
+          const gKind=fx.grace.kind||'hp'
+          const num=String(s+1)
+          const gTech=['<string>'+num+'</string>','<fret>'+gf+'</fret>']
+          const gNots=[]
+          if(gKind==='hp'&&gf!==f){
+           gTech.push(gf<f?'<hammer-on type="start" number="'+num+'">H</hammer-on>':'<pull-off type="start" number="'+num+'">P</pull-off>')
+           gNots.push('<slur type="start" number="'+num+'"/>')
+          }else if(gKind==='slide'&&gf!==f){
+           gNots.push('<slur type="start" number="'+num+'"/>')
+           gNots.push('<slide type="start" number="'+num+'"/>')
+          }
+          gNots.push('<technical>'+gTech.join('')+'</technical>')
+          lines.push(
+           '      <note><grace slash="yes"/>'+(gi>0?'<chord/>':'')+
+           '<pitch><step>'+gpt.step+'</step>'+(gpt.alter?'<alter>'+gpt.alter+'</alter>':'')+'<octave>'+gpt.octave+'</octave></pitch>'+
+           '<voice>'+vNum+'</voice><type>16th</type>'+
+           '<notations>'+gNots.join('')+'</notations></note>'
+          )
+         })
+        }
+
+        const colPitchCount=repCol&&Array.isArray(repCol.f)?repCol.f.filter((v,j)=>v!=null&&!repCol.fx?.[j]?.dead).length:g.slices.length
+
         g.slices.forEach((sl,ni)=>{
          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{},c=n.col||{}
          const baseMidi=tuning[s]+beatCapos[s]+f
@@ -801,8 +847,19 @@
          const tieXml=(tieStop?'<tie type="stop"/>':'')+(tieStart?'<tie type="start"/>':'')
 
          const num=String(s+1)
+         const hasGrace=graceEligible.has(s)
          const tech=['<string>'+num+'</string>','<fret>'+f+'</fret>']
          const nots=[]
+         if(hasGrace&&fx.grace.fret!==f){
+          const gKind=fx.grace.kind||'hp'
+          if(gKind==='hp'){
+           tech.push(fx.grace.fret<f?'<hammer-on type="stop" number="'+num+'"/>':'<pull-off type="stop" number="'+num+'"/>')
+           nots.push('<slur type="stop" number="'+num+'"/>')
+          }else if(gKind==='slide'){
+           nots.push('<slur type="stop" number="'+num+'"/>')
+           nots.push('<slide type="stop" number="'+num+'"/>')
+          }
+         }
 
          if(tieStop)nots.push('<tied type="stop"/>')
          if(tieStart)nots.push('<tied type="start"/>')
@@ -853,17 +910,19 @@
           nots.push('<ornaments><wavy-line type="start" number="'+num+'"/><wavy-line type="stop" number="'+num+'"/></ornaments>')
          }
 
-         // Articulations (accent, staccato)
+         // Articulations (heavy accent, accent, staccato)
          if(isFirstPart&&sl.isOnset){
           const arts=[]
-          if(fx.accent>5)arts.push('<accent/>')
+          if(fx.accent>=20)arts.push('<strong-accent/>')
+          else if(fx.accent>5)arts.push('<accent/>')
           if(fx.short)arts.push('<staccato/>')
           if(arts.length)nots.push('<articulations>'+arts.join('')+'</articulations>')
          }
 
-         // Arpeggiate / Brush on multi-note chord onset
-         if(isFirstPart&&sl.isOnset&&ni===0&&(c.mode==='down'||c.mode==='up')&&g.slices.length>1){
-          nots.push('<arpeggiate direction="'+(c.mode==='down'?'down':'up')+'"/>')
+         // Arpeggiate / Brush on multi-note chord onset (preserved even across split voices)
+         const arpDir=(c.arpeggio==='down'||c.arpeggio==='up')?(colPitchCount>1?c.arpeggio:null):(c.mode==='down'||c.mode==='up'?c.mode:null)
+         if(isFirstPart&&sl.isOnset&&arpDir&&colPitchCount>1&&!fx.dead){
+          nots.push('<arpeggiate direction="'+(arpDir==='down'?'down':'up')+'"/>')
          }
 
          // Notehead (dead x / ghost parentheses)

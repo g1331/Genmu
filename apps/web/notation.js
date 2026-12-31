@@ -97,6 +97,7 @@ function changeTouch(kind,n=stringNote(pos.i,pos.x,pos.s),r=nearby(n,1)){
   f.len=r.t-n.t;delete f.short;delete f.writtenRing
   if(f.hold==='lift'||f.hold==='damp')delete f.hold
   r.c.fx??={};let landing=r.c.fx[n.s]??={}
+  delete landing.grace
   if(kind==='hammer'||kind==='pull'){
    landing.link=kind;landing.legato=true
   }else{

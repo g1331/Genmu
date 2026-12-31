@@ -21,6 +21,17 @@ Check all checks you ran locally (replace with notes if any were skipped):
 - [ ] `npm run test:ai` (AI core, MCP server, CLI & audio-diff suite)
 - [ ] `cargo test --manifest-path desktop/src-tauri/Cargo.toml` *(if `desktop/` changed)*
 
+## Before / After UI
+Required whenever this PR changes visible UI, layout, controls, modals, themes, or SVG score engraving. Otherwise, delete this section.
+
+Capture the same view, viewport size, theme, locale, and score state on the base and PR revisions, plus screenshots of any newly added panels or modals.
+
+- **Before** — screenshot of the base revision
+- **After** — screenshot(s) of the PR revision
+- **What changed** — concise comparison of the visual, engraving, and interaction changes
+
+Attach screenshots directly to the PR via the GitHub web UI or `gh pr create/edit/comment --attach` (never commit screenshots or demo recordings into git branches).
+
 ## Before / After audio
 Required only when this PR changes how playback or exported audio sounds. Otherwise, delete this section.
 

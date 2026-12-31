@@ -82,9 +82,9 @@ function planTreble(notes,p){
 // A finger rocks about a biased rest position. The wrist accelerates,
  // eases off and changes its excursion each time it returns to rest.
 function vibPoints(e,dur){
- const f=e.fx,neck=f.neckVib||e.neckTail
- if(!neck&&(e.mute||f.dead||f.pitch!=null||(e.lastFret??e.f)===0&&!f.vib))return []
- const tail=e.tailVib||e.neckTail||f.entry&&f.vib
+ const f=e.fx,neck=f.neckVib||e.neckTail,wide=f.wideVib||e.tailWideVib
+ if(!neck&&(e.mute||f.dead||f.pitch!=null||(e.lastFret??e.f)===0&&!f.vib&&!wide))return []
+ const tail=e.tailVib||e.tailWideVib||e.neckTail||f.entry&&(f.vib||f.wideVib)
  const start=tail?Math.max(e.vibStart||0,e.path?.at(-1)?.at||0):0
  const limit=Math.min(8,e.path&&!tail?e.path[0].begin:dur)
  const avail=limit-start

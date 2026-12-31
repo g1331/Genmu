@@ -64,12 +64,16 @@ function performanceNotes(p,tm,from=0){
   for(let [key,c] of Object.entries(b.cols)){
    const beatCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i,+key):barCapos
    const pBeat=beatCapos.every(v=>v===(p.capo||0))?p:{...p,tuning:p.tuning.map((v,idx)=>v+beatCapos[idx]),capo:0}
-   let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=c.mode==='down'||c.mode==='up'
    let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
-   if(c.mode!=='up')order.reverse()
-   let spread=c.spread??(sweep?(c.mode==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
+   const pitchedCount=order.filter(s=>!(c.mode==='mute'||c.fx?.[s]?.dead)).length
+   const arpDir=pitchedCount>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
+   const strokeDir=arpDir||(!c.arpeggio&&(c.mode==='down'||c.mode==='up')?c.mode:null)
+   let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=!!strokeDir
+   if(strokeDir!=='up')order.reverse()
+   const useSpread=!c.arpeggio||!!arpDir
+   let spread=(useSpread?c.spread:null)??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
    const roomToNext=Math.max(.008,(nextTime.get(c)??tm.time)-beat)
-   if(c.brushTicks){
+   if(useSpread&&c.brushTicks){
     let written=tm.at(t+c.brushTicks)-beat
     const width=(Math.abs(order.at(-1)-order[0])||0)/5
     let stroke=c.brushTicks>65?written:Math.sqrt(written*(.009+.024*width))
@@ -86,7 +90,7 @@ function performanceNotes(p,tm,from=0){
    }
    if(sweep&&!c.am&&!c.tapH&&order.length>3&&spread<.035)spread*=1+.09*(order.length-3)
    if(c.roll&&!c.am&&!c.tapH)spread=Math.min(.022,.0044*(order.length-1))
-   if(!c.spread)spread=Math.min(spread,.48*roomToNext)
+   spread=Math.min(spread,.48*roomToNext)
    const first=events.length
    let shift=human*(rand()-.5)*.010*(c.mode==="pick"||c.mode==="mute"?.49*subtle:1)
    // A return brush follows the departing hand. Fractionally delay its
@@ -107,7 +111,7 @@ function performanceNotes(p,tm,from=0){
     }
    }
    const plan=makeFan(c,order,beat,Math.max(beat+shift,from),from,nextTime.get(c)??tm.time,human,tm.at(t+960)-beat,priorTime)
-   const pinch=pinchedChord(pBeat,c,order,t,roomToNext,tm.at(t+960)-beat,pluckMap.get(c))
+   const pinch=arpDir?null:pinchedChord(pBeat,c,order,t,roomToNext,tm.at(t+960)-beat,pluckMap.get(c))
    // A muted backswing after a nail stroke already has a return dynamic.
    // Don't also apply the clipped alternating-hand gesture to the same X.
    const nailReturn=priorStroke?.am&&c.mode==='up'&&!c.slap&&isDeadStroke(c)&&
@@ -159,15 +163,17 @@ function performanceNotes(p,tm,from=0){
    for(let [j,s] of order.entries()){
     const strCapo=beatCapos[s]
     let f=c.f[s],fx={...c.fx?.[s],am:!!c.am},mute=c.mode==='mute'||fx.mute||fx.dead
+    if(c.neckVib)fx.neckVib=true
+    if(c.clearTop&&s<4&&!fx.writtenRing){fx.short=true;fx.hold??='lift'}
     if(fx.glideIn||last[s]?.fx.slide){
      const a=last[s]
      fx.glideIn=slideJoins(a,{fx,f,mute,beat})&&a.beat>=from-.00001
     }
     if(!mute&&!c.am&&!fx.tapH&&!fx.legato&&!fx.link&&!fx.glideIn&&!c.slap){
      // Contact duration, release edge and partial mix vary independently of velocity.
-     fx.edge=(fx.nail??(sweep?(c.mode==='up'?49:76):s>=4?27:s===3?44:61))/100
+     fx.edge=(fx.nail??(sweep?(strokeDir==='up'?49:76):s>=4?27:s===3?44:61))/100
     }
-    if(sweep&&!c.am&&!c.tapH&&!c.slap&&!fx.link&&!fx.glideIn&&order.length>1&&!c.spread)fx.brush=(c.mode==='up'?.83:1)*(mute?.35:.39)*(1-.23*j/order.length)
+    if(sweep&&!arpDir&&!c.am&&!c.tapH&&!c.slap&&!fx.link&&!fx.glideIn&&order.length>1&&!c.spread)fx.brush=(strokeDir==='up'?.83:1)*(mute?.35:.39)*(1-.23*j/order.length)
     if(fx.am&&c.glance){fx.glance=true;fx.short=true}
     if(c.slap)fx.fullStop=true
     if(sweep&&s>=3&&!mute&&!fx.am&&!fx.slide&&f===0&&order.length>=3){if(fx.nail==null)fx.edge=.76;fx.ringBass=true}
@@ -183,7 +189,7 @@ function performanceNotes(p,tm,from=0){
      fx.nailSweep=sweep
      if(sweep&&!mute)fx.brush=impact*.16*(1-.42*across)
     }
-    fx.rake=fx.am&&!mute;fx.up=c.mode==='up'
+    fx.rake=fx.am&&!mute;fx.up=strokeDir==='up'
     let at=Math.max(0,beat+shift+(j+(j?human*(rand()-.5)*.21:0))*spread/Math.max(order.length-1,1))
     if(fx.edge!=null&&fx.nail==null&&sweep&&!mute&&order.length>=4)fx.edge*=.81
     if(fx.legato&&fx.link&&roomToNext<.15)at=Math.max(0,at-.0015)
@@ -239,6 +245,40 @@ function performanceNotes(p,tm,from=0){
     }
     const velocityPad=fx.link==='pull'?7:fx.legato?5:fx.glideIn?7:0
     let velocity=clamp(fx.force??(c.v+(fx.accent||0)+emphasis+human*(rand()-.5)*8-velocityPad),1,127)
+    if(fx.accent<=-10&&fx.edge!=null)fx.edge=clamp(fx.edge*.72,.08,.96)
+    const inShiftSlide=!!(last[s]?.fx?.slide&&!last[s]?.fx?.exit&&Math.abs((last[s].f+last[s].fx.slide)-f)<.5)
+    if(fx.grace&&Number.isInteger(fx.grace.fret)&&!mute&&!fx.tapH&&fx.pitch==null&&!fx.glideIn&&!inShiftSlide&&fx.link!=='hammer'&&fx.link!=='pull'){
+     const gAt=beat>=from-.00001?Math.max(from,at):at
+     const remAfterAt=(nextTime.get(c)??tm.time)-gAt
+     if(remAfterAt>.003){
+     const gf=clamp(fx.grace.fret,0,36),gKind=fx.grace.kind||'hp',gTicks=clamp(Number(fx.grace.durTicks)||120,30,480)
+     const gMaxDur=Math.min(.095,remAfterAt*.40)
+     const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.006,gMaxDur),gMaxDur)
+     const gVel=clamp(Math.round(velocity*.84),20,118)
+     const gLayer=gVel<60?1:gVel<89?2:3
+     let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
+     const gId=[s,gBase,gLayer].join('_'),[gDelay,,gRms,gCents]=bank[gId]
+     const gSemis=(p.tuning[s]+strCapo+gf)-std[s]-gBase
+     const gDetune=gSemis*100-steelPitchComp(gCents,.79)+human*(rand()-.5)*3
+     const gGain=.051*Math.pow(gVel/80,1.37)/steelNominalRms(gRms)*(s>=4?1.14:.94)
+     const gFx={graceNote:true,edge:fx.edge??.55}
+     const gSlide=(gKind==='slide'&&gf!==f)?(f-gf):0
+     if(gSlide){
+      gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(gDur*950)
+     }
+     const gEv={buzz:p.buzz,capo:strCapo,midiOpen:p.tuning[s]+strCapo,velocity:gVel,
+      glide:gSlide?gDur*.95:0,nominal:gDur,at:gAt,sweep:false,
+      notatedEnd:gAt+gDur,barEnd:tm.at(tm.bars[i].tick+b.len),
+      end:gAt+gDur+(gSlide?.008:.004),id:gId,s,f:gf,detune:gDetune,gain:gGain,
+      delay:Math.max(0,gDelay-3)/1000,mute:false,fx:gFx,beat,
+      damp:gKind==='pluck'?'replace':'link'}
+     last[s]=gEv
+     if(beat>=from-.00001)events.push(gEv)
+     at=gAt+gDur
+     if(gSlide){fx.glideIn=true}
+     else if(gKind==='hp'&&gf!==f){fx.link=gf<f?'hammer':'pull';fx.legato=true}
+     }
+    }
     let layer=velocity<60?1:velocity<89?2:3
     if(sweep&&last[s]?.f===f&&!mute&&fx.pitch==null&&!fx.am&&!fx.force&&beat-last[s].beat<.32&&human>.08){
      let old=last[s].id
