@@ -2,13 +2,14 @@
 
 # 弦木 · Genmu
 
-**开源原声钢弦指弹吉他打谱工坊与实时 Web Audio 原声引擎（`v0.2.0` · `wood228`）。**
+**开源原声钢弦指弹吉他打谱工坊与实时 Web Audio 原声引擎（`v0.2.3` · `wood228`）。**
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** | [**在线体验 Web / PWA 版 →**](https://g1331.github.io/Genmu/)
 
+[![在线体验 Web / PWA](https://img.shields.io/badge/Web%20%2F%20PWA-%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C-orange.svg)](https://g1331.github.io/Genmu/)
 [![CI](https://github.com/g1331/Genmu/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT + CC0/CC-BY](https://img.shields.io/badge/License-MIT%20(Code)%20%2B%20CC0%2FCC--BY%20(Audio)-amber.svg)](LICENSE)
-[![Version: v0.2.0](https://img.shields.io/badge/version-v0.2.0%20(wood228)-teal.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/github/v/release/g1331/Genmu?label=version&color=teal)](https://github.com/g1331/Genmu/releases/latest)
 
 </div>
 
