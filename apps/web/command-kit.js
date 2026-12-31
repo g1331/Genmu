@@ -25,6 +25,7 @@
 const DRAFT_DB = 'genmu_draft_v1';
 const DRAFT_STORE = 'drafts';
 const DRAFT_KEY = 'latest';
+const DRAFT_KEY_PREFIX = 'tab:';
 const DRAFT_LS_KEY = 'genmu_draft_fallback_v1';
 const DRAFT_DEBOUNCE_MS = 2500;
 const WELCOME_HIDE_KEY = 'genmu_welcome_hide_v1';
@@ -95,9 +96,44 @@ function normalizeHost(raw){
   },
   getActiveTabKey(proj){
    if(typeof h.getActiveTabKey === 'function') return h.getActiveTabKey();
+   if(typeof h.getTabId === 'function') return h.getTabId();
+   try{
+    if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.getActiveId === 'function'){
+     const id = scoreTabs.getActiveId();
+     if(id) return id;
+    }
+   }catch{}
    const cur = dom?.querySelector('#scoreTabs .scoreTab.current');
+   if(cur?.dataset?.tabId) return cur.dataset.tabId;
    if(cur) return cur;
-   return proj || adapter.getProject() || 'default_tab';
+   return proj?.scoreId || proj || adapter.getProject() || 'default_tab';
+  },
+  beginSave(tabKey){
+   if(typeof h.beginSave === 'function') return h.beginSave(tabKey);
+   try{
+    if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.beginSave === 'function'){
+     return scoreTabs.beginSave(tabKey);
+    }
+   }catch{}
+   return null;
+  },
+  commitSave(token, savedJson){
+   if(typeof h.commitSave === 'function') return h.commitSave(token, savedJson);
+   try{
+    if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.commitSave === 'function'){
+     return scoreTabs.commitSave(token, savedJson);
+    }
+   }catch{}
+   adapter.markClean(savedJson);
+   return { committed: true, clean: true, dirty: false };
+  },
+  abortSave(token){
+   if(typeof h.abortSave === 'function'){ h.abortSave(token); return; }
+   try{
+    if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.abortSave === 'function'){
+     scoreTabs.abortSave(token);
+    }
+   }catch{}
   },
   markClean(savedJson){
    if(typeof h.markClean === 'function'){ h.markClean(savedJson); return; }
@@ -142,11 +178,7 @@ function normalizeHost(raw){
    const validP = typeof validate === 'function' ? validate(p) : p;
    if(typeof h.openProject === 'function'){ h.openProject(validP, opts); return; }
    if(typeof scoreTabs !== 'undefined' && scoreTabs?.open){
-    scoreTabs.open(validP, opts.alias || '');
-    if(opts.markDirty){
-     try{ if(typeof dirty !== 'undefined') dirty = true; }catch{}
-     if(typeof showSaveState === 'function') showSaveState();
-    }
+    scoreTabs.open(validP, opts);
     return;
    }
    if(typeof replace === 'function') replace(validP);
@@ -813,7 +845,10 @@ function buildCommands(host){
    label: '原位保存工程', enLabel: 'Save Project In-Place',
    keywords: 'save file handle inplace json 保存 工程 原位',
    kbd: 'Ctrl S',
-   run: () => saveProjectInPlace(host.getProject(), host._raw),
+   run: () => {
+    if(typeof host._raw?.saveInPlace === 'function') host._raw.saveInPlace();
+    else saveProjectInPlace(host.getProject(), host._raw);
+   },
   },
   {
    id: 'score.export.wav', cat: '导出', enCat: 'Export',
@@ -840,15 +875,22 @@ function buildCommands(host){
    id: 'score.export.musicxml', cat: '导出', enCat: 'Export',
    label: '导出 MusicXML 4.0', enLabel: 'Export MusicXML 4.0',
    keywords: 'export musicxml xml gp8 musescore dorico 导出 乐谱',
-   run: () => {
+   run: async () => {
     const p = host.getProject();
     if(!p){ host.notify('当前没有可导出的曲谱'); return; }
     const fn = global.exportMusicXMLBlob || (typeof exportMusicXMLBlob === 'function' ? exportMusicXMLBlob : null);
     if(!fn){ host.notify('MusicXML 导出模块尚未加载'); return; }
     try{
      const blob = fn(p);
-     host.saveFile(blob, `${safeFilename(p.title)}.musicxml`);
-     host.notify('已导出 MusicXML 4.0 文件');
+     const fname = `${safeFilename(p.title)}.musicxml`;
+     if(typeof global.saveExportFile === 'function'){
+      const res = await global.saveExportFile(blob, fname, { filterName: 'MusicXML 4.0', extensions: ['musicxml', 'xml'], mime: 'application/vnd.recordare.musicxml+xml' });
+      if(res?.cancelled){ host.notify('已取消导出 MusicXML。'); return; }
+      host.notify(res?.path ? `已导出 MusicXML 4.0：${res.path}` : '已导出 MusicXML 4.0 文件');
+     }else{
+      host.saveFile(blob, fname);
+      host.notify('已导出 MusicXML 4.0 文件');
+     }
     }catch(e){ host.notify('导出 MusicXML 失败：' + e.message); }
    },
   },
@@ -856,14 +898,21 @@ function buildCommands(host){
    id: 'score.export.midi', cat: '导出', enCat: 'Export',
    label: '导出多轨 MIDI', enLabel: 'Export Multi-Track MIDI',
    keywords: 'export midi mid smf daw 导出',
-   run: () => {
+   run: async () => {
     const p = host.getProject();
     if(!p){ host.notify('当前没有可导出的曲谱'); return; }
     if(!global.PracticeKit?.exportMidi){ host.notify('MIDI 导出模块尚未加载'); return; }
     try{
      const blob = global.PracticeKit.exportMidi(p, host.getTiming());
-     host.saveFile(blob, `${safeFilename(p.title)}.mid`);
-     host.notify('已导出多轨 MIDI 文件');
+     const fname = `${safeFilename(p.title)}.mid`;
+     if(typeof global.saveExportFile === 'function'){
+      const res = await global.saveExportFile(blob, fname, { filterName: 'Standard MIDI', extensions: ['mid', 'midi'], mime: 'audio/midi' });
+      if(res?.cancelled){ host.notify('已取消导出 MIDI。'); return; }
+      host.notify(res?.path ? `已导出多轨 MIDI：${res.path}` : '已导出多轨 MIDI 文件');
+     }else{
+      host.saveFile(blob, fname);
+      host.notify('已导出多轨 MIDI 文件');
+     }
     }catch(e){ host.notify('导出 MIDI 失败：' + e.message); }
    },
   },
@@ -1073,14 +1122,43 @@ function bindShortcut(rawHost){
 // 2. Data-Safety Auto-Draft & Crash Recovery (`CommandKit.autoDraft`)
 // ============================================================================
 let _draftDbPromise = null;
-let _draftIdbFailed = false;
-let _draftMem = null;
-let _draftTimer = null;
-let _pendingProject = null;
+const _draftMemMap = new Map();
+const _draftTimers = new Map();
+const _pendingDrafts = new Map();
 let _autoSaveBound = false;
 
+function resolveDraftTabKey(p, opts = {}){
+ const explicit = opts?.tabKey ?? opts?.tabId;
+ if(typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+ try{
+  if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.getActiveId === 'function'){
+   const id = scoreTabs.getActiveId();
+   if(id) return id;
+  }
+ }catch{}
+ if(typeof _defaultHost?.getTabId === 'function'){
+  const id = _defaultHost.getTabId();
+  if(typeof id === 'string' && id.trim()) return id.trim();
+ }
+ if(typeof document !== 'undefined'){
+  const cur = document.querySelector('#scoreTabs .scoreTab.current');
+  if(cur?.dataset?.tabId) return cur.dataset.tabId;
+ }
+ if(p && typeof p === 'object' && typeof p.scoreId === 'string' && p.scoreId.trim()){
+  return 'score_' + p.scoreId.trim();
+ }
+ return DRAFT_KEY;
+}
+
+function toDraftStorageKey(tabKey){
+ const s = String(tabKey || '').trim();
+ if(!s || s === DRAFT_KEY) return DRAFT_KEY;
+ if(s.startsWith(DRAFT_KEY_PREFIX)) return s;
+ return DRAFT_KEY_PREFIX + s;
+}
+
 function openDraftDB(){
- if(_draftIdbFailed || typeof indexedDB === 'undefined') return Promise.resolve(null);
+ if(typeof indexedDB === 'undefined') return Promise.resolve(null);
  if(_draftDbPromise) return _draftDbPromise;
  _draftDbPromise = new Promise(resolve => {
   try{
@@ -1091,44 +1169,123 @@ function openDraftDB(){
      db.createObjectStore(DRAFT_STORE, { keyPath: 'id' });
     }
    };
-   req.onsuccess = () => resolve(req.result);
-   req.onerror = () => { _draftIdbFailed = true; resolve(null); };
-   req.onblocked = () => { _draftIdbFailed = true; resolve(null); };
+   req.onsuccess = () => {
+    const db = req.result;
+    db.onclose = () => { _draftDbPromise = null; };
+    db.onversionchange = () => {
+     try{ db.close(); }catch{}
+     _draftDbPromise = null;
+    };
+    resolve(db);
+   };
+   req.onerror = () => { _draftDbPromise = null; resolve(null); };
+   req.onblocked = () => { _draftDbPromise = null; resolve(null); };
   }catch{
-   _draftIdbFailed = true;
+   _draftDbPromise = null;
    resolve(null);
   }
  });
  return _draftDbPromise;
 }
 
-function writeDraftFallback(record){
- _draftMem = record ? uClone(record) : null;
- if(typeof localStorage === 'undefined') return;
- try{
-  if(record) localStorage.setItem(DRAFT_LS_KEY, JSON.stringify(record));
-  else localStorage.removeItem(DRAFT_LS_KEY);
- }catch{}
+function draftTxDone(tx){
+ return new Promise((resolve, reject) => {
+  tx.oncomplete = () => resolve();
+  tx.onerror = () => reject(tx.error || new Error('Draft IndexedDB transaction failed'));
+  tx.onabort = () => reject(tx.error || new Error('Draft IndexedDB transaction aborted'));
+ });
 }
 
-function readDraftFallback(){
+function readLocalStorageDraftMap(){
+ const map = new Map();
  if(typeof localStorage !== 'undefined'){
   try{
    const raw = localStorage.getItem(DRAFT_LS_KEY);
-   if(raw) return JSON.parse(raw);
+   if(raw){
+    const parsed = JSON.parse(raw);
+    if(parsed && typeof parsed === 'object'){
+     if(parsed.version === 2 && parsed.drafts && typeof parsed.drafts === 'object'){
+      for(const [k, rec] of Object.entries(parsed.drafts)){
+       if(rec && typeof rec === 'object' && rec.project){
+        map.set(rec.id || k, rec);
+       }
+      }
+     }else if(parsed.project){
+      // Backward-compatible migration of legacy v1 single-draft fallback
+      const legacyKey = parsed.id || DRAFT_KEY;
+      map.set(legacyKey, { ...parsed, id: legacyKey });
+     }
+    }
+   }
   }catch{}
  }
- return _draftMem ? uClone(_draftMem) : null;
+ return map;
+}
+
+function readDraftFallbackMap(){
+ const map = readLocalStorageDraftMap();
+ for(const [k, rec] of _draftMemMap.entries()){
+  const prev = map.get(k);
+  if(!prev || (rec.savedAt || 0) >= (prev.savedAt || 0)){
+   map.set(k, uClone(rec));
+  }
+ }
+ return map;
+}
+
+function persistDraftFallbackMap(map){
+ if(typeof localStorage === 'undefined') return;
+ try{
+  if(!map.size){
+   localStorage.removeItem(DRAFT_LS_KEY);
+  }else{
+   const drafts = {};
+   for(const [k, rec] of map.entries()) drafts[k] = rec;
+   localStorage.setItem(DRAFT_LS_KEY, JSON.stringify({ version: 2, drafts }));
+  }
+ }catch{}
+}
+
+function setFallbackDraft(storageKey, record){
+ const copy = uClone(record);
+ _draftMemMap.set(storageKey, copy);
+ const lsMap = readLocalStorageDraftMap();
+ lsMap.set(storageKey, copy);
+ persistDraftFallbackMap(lsMap);
+}
+
+function deleteFallbackDraft(storageKey){
+ _draftMemMap.delete(storageKey);
+ const lsMap = readLocalStorageDraftMap();
+ if(lsMap.delete(storageKey)){
+  persistDraftFallbackMap(lsMap);
+ }
+}
+
+function clearAllFallbackDrafts(){
+ _draftMemMap.clear();
+ if(typeof localStorage !== 'undefined'){
+  try{ localStorage.removeItem(DRAFT_LS_KEY); }catch{}
+ }
 }
 
 async function saveDraftNow(p, opts = {}){
  if(!p || typeof p !== 'object') return null;
- if(_draftTimer){ clearTimeout(_draftTimer); _draftTimer = null; }
- _pendingProject = null;
+ const tabKey = resolveDraftTabKey(p, opts);
+ const storageKey = toDraftStorageKey(tabKey);
 
+ const prevTimer = _draftTimers.get(storageKey);
+ if(prevTimer){ clearTimeout(prevTimer); _draftTimers.delete(storageKey); }
+ _pendingDrafts.delete(storageKey);
+
+ if(typeof syncActiveTrack === 'function' && Array.isArray(p.tracks)){
+  try{ syncActiveTrack(p); }catch{}
+ }
  const snapshot = uClone(p);
  const record = {
-  id: DRAFT_KEY,
+  id: storageKey,
+  tabKey: storageKey === DRAFT_KEY ? DRAFT_KEY : (tabKey.startsWith(DRAFT_KEY_PREFIX) ? tabKey.slice(DRAFT_KEY_PREFIX.length) : tabKey),
+  scoreId: typeof snapshot.scoreId === 'string' ? snapshot.scoreId : '',
   title: String(snapshot.title || '未命名曲谱'),
   barsCount: Array.isArray(snapshot.bars) ? snapshot.bars.length : 0,
   tracksCount: Array.isArray(snapshot.tracks) && snapshot.tracks.length ? snapshot.tracks.length : 1,
@@ -1137,79 +1294,166 @@ async function saveDraftNow(p, opts = {}){
   project: snapshot,
  };
 
- _draftMem = record;
+ if(opts.syncFallback){
+  // Synchronous fallback persistence guarantees survival across abrupt pagehide/reload
+  setFallbackDraft(storageKey, record);
+ }
+
  const db = await openDraftDB();
  if(!db){
-  writeDraftFallback(record);
-  return { title: record.title, savedAt: record.savedAt, storage: 'fallback' };
+  setFallbackDraft(storageKey, record);
+  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
  }
 
  try{
   const tx = db.transaction(DRAFT_STORE, 'readwrite');
   tx.objectStore(DRAFT_STORE).put(record);
-  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
-  return { title: record.title, savedAt: record.savedAt, storage: 'idb' };
+  await draftTxDone(tx);
+  _draftMemMap.set(storageKey, uClone(record));
+  if(!opts.syncFallback){
+   // Keep localStorage clean once IDB durably stores this tab's draft
+   const lsMap = readLocalStorageDraftMap();
+   if(lsMap.delete(storageKey)){
+    persistDraftFallbackMap(lsMap);
+   }
+  }
+  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'idb' };
  }catch{
-  _draftIdbFailed = true;
-  writeDraftFallback(record);
-  return { title: record.title, savedAt: record.savedAt, storage: 'fallback' };
+  _draftDbPromise = null;
+  setFallbackDraft(storageKey, record);
+  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
  }
 }
 
 function scheduleDraft(p, opts = {}){
  if(!p || typeof p !== 'object') return;
- _pendingProject = p;
- if(_draftTimer) clearTimeout(_draftTimer);
- const delay = Number.isFinite(opts.delayMs) ? Math.max(0, opts.delayMs) : DRAFT_DEBOUNCE_MS;
- _draftTimer = setTimeout(() => {
-  _draftTimer = null;
-  const target = _pendingProject;
-  _pendingProject = null;
-  if(target) saveDraftNow(target, opts).catch(() => {});
- }, delay);
-}
-
-async function loadDraft(){
- const db = await openDraftDB();
- if(!db) return readDraftFallback();
- try{
-  const tx = db.transaction(DRAFT_STORE, 'readonly');
-  const rec = await new Promise((res, rej) => {
-   const req = tx.objectStore(DRAFT_STORE).get(DRAFT_KEY);
-   req.onsuccess = () => res(req.result || null);
-   req.onerror = () => rej(req.error);
-  });
-  return rec || readDraftFallback();
- }catch{
-  _draftIdbFailed = true;
-  return readDraftFallback();
+ const tabKey = resolveDraftTabKey(p, opts);
+ const storageKey = toDraftStorageKey(tabKey);
+ if(!opts.skipEditBump){
+  try{
+   if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.markEdited === 'function'){
+    scoreTabs.markEdited(tabKey);
+   }
+  }catch{}
  }
+ _pendingDrafts.set(storageKey, { tabKey, project: p, opts: { ...opts, tabKey } });
+ const existing = _draftTimers.get(storageKey);
+ if(existing) clearTimeout(existing);
+ const delay = Number.isFinite(opts.delayMs) ? Math.max(0, opts.delayMs) : DRAFT_DEBOUNCE_MS;
+ const timer = setTimeout(() => {
+  _draftTimers.delete(storageKey);
+  const pending = _pendingDrafts.get(storageKey);
+  _pendingDrafts.delete(storageKey);
+  if(pending?.project) saveDraftNow(pending.project, pending.opts).catch(() => {});
+ }, delay);
+ _draftTimers.set(storageKey, timer);
 }
 
-async function clearDraft(){
- if(_draftTimer){ clearTimeout(_draftTimer); _draftTimer = null; }
- _pendingProject = null;
- writeDraftFallback(null);
+function flushTabDraft(tabKey, proj, opts = {}){
+ if(!tabKey) return Promise.resolve(null);
+ const storageKey = toDraftStorageKey(tabKey);
+ const pending = _pendingDrafts.get(storageKey);
+ const target = proj || pending?.project;
+ if(!target) return Promise.resolve(null);
+ return saveDraftNow(target, { ...(pending?.opts || {}), ...opts, tabKey }).catch(() => null);
+}
+
+async function loadAllDrafts(){
+ const merged = new Map();
+ const fallbackMap = readDraftFallbackMap();
+ for(const [k, rec] of fallbackMap.entries()){
+  if(rec && rec.project) merged.set(rec.id || k, rec);
+ }
+
+ const db = await openDraftDB();
+ if(db){
+  try{
+   const tx = db.transaction(DRAFT_STORE, 'readonly');
+   const rows = await new Promise((res, rej) => {
+    const req = tx.objectStore(DRAFT_STORE).getAll();
+    req.onsuccess = () => res(Array.isArray(req.result) ? req.result : []);
+    req.onerror = () => rej(req.error);
+   });
+   for(const rec of rows){
+    if(!rec || !rec.project) continue;
+    const key = rec.id || DRAFT_KEY;
+    const prev = merged.get(key);
+    if(!prev || (rec.savedAt || 0) >= (prev.savedAt || 0)){
+     merged.set(key, rec);
+    }
+   }
+  }catch{
+   _draftDbPromise = null;
+  }
+ }
+
+ return [...merged.values()].sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+}
+
+async function loadDraft(tabKey){
+ if(tabKey != null && String(tabKey).trim()){
+  const storageKey = toDraftStorageKey(tabKey);
+  const all = await loadAllDrafts();
+  return all.find(d => d.id === storageKey || d.tabKey === tabKey) || null;
+ }
+ const all = await loadAllDrafts();
+ return all[0] || null;
+}
+
+async function clearDraft(tabKeyOrOpts){
+ // Support clearing a single tab key, an array of storage/tab keys, or all drafts
+ const clearAll = tabKeyOrOpts === undefined || tabKeyOrOpts === null || tabKeyOrOpts?.all === true;
+ if(clearAll){
+  for(const tid of _draftTimers.values()) clearTimeout(tid);
+  _draftTimers.clear();
+  _pendingDrafts.clear();
+  clearAllFallbackDrafts();
+  const db = await openDraftDB();
+  if(!db) return true;
+  try{
+   const tx = db.transaction(DRAFT_STORE, 'readwrite');
+   tx.objectStore(DRAFT_STORE).clear();
+   await draftTxDone(tx);
+   return true;
+  }catch{
+   _draftDbPromise = null;
+   return true;
+  }
+ }
+
+ const rawList = Array.isArray(tabKeyOrOpts)
+  ? tabKeyOrOpts
+  : [typeof tabKeyOrOpts === 'object' ? (tabKeyOrOpts.id || tabKeyOrOpts.tabKey || tabKeyOrOpts.tabId) : tabKeyOrOpts];
+ const keys = [...new Set(rawList.filter(k => typeof k === 'string' && k.trim()).map(toDraftStorageKey))];
+ if(!keys.length) return true;
+
+ for(const storageKey of keys){
+  const tid = _draftTimers.get(storageKey);
+  if(tid){ clearTimeout(tid); _draftTimers.delete(storageKey); }
+  _pendingDrafts.delete(storageKey);
+  deleteFallbackDraft(storageKey);
+ }
+
  const db = await openDraftDB();
  if(!db) return true;
  try{
   const tx = db.transaction(DRAFT_STORE, 'readwrite');
-  tx.objectStore(DRAFT_STORE).delete(DRAFT_KEY);
-  await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+  const store = tx.objectStore(DRAFT_STORE);
+  for(const storageKey of keys) store.delete(storageKey);
+  await draftTxDone(tx);
   return true;
  }catch{
-  _draftIdbFailed = true;
+  _draftDbPromise = null;
   return true;
  }
 }
 
 async function checkRecovery(rawHost, opts = {}){
- const draft = await loadDraft();
- if(!draft || !draft.project) return null;
- // Ignore drafts created by this exact live session unless forced (e.g. test)
- if(!opts.includeCurrentSession && draft.sessionId === SESSION_ID) return null;
+ const all = await loadAllDrafts();
+ const drafts = all.filter(d => d && d.project && (opts.includeCurrentSession || d.sessionId !== SESSION_ID));
+ if(!drafts.length) return null;
 
- if(typeof document === 'undefined') return draft;
+ if(typeof document === 'undefined') return drafts.length === 1 ? drafts[0] : drafts;
  ensureStyles();
 
  const existing = document.getElementById('ckRecoveryBanner');
@@ -1217,33 +1461,75 @@ async function checkRecovery(rawHost, opts = {}){
 
  const en = isEn();
  const host = normalizeHost(rawHost);
- const draftTitle = draft.title || (en ? 'Untitled' : '未命名曲谱');
  const banner = document.createElement('div');
  banner.id = 'ckRecoveryBanner';
  banner.setAttribute('role', 'status');
- banner.innerHTML = en
-  ? `
-  <span class="ck-rec-dot" aria-hidden="true"></span>
-  <span class="ck-rec-msg">Unsaved draft "<strong>${uEsc(draftTitle)}</strong>" detected (${uEsc(formatRelativeTime(draft.savedAt))} · ${draft.barsCount || 0} ${(draft.barsCount || 0) === 1 ? 'bar' : 'bars'}). Restore it?</span>
-  <button type="button" class="primary" data-rec="restore">Restore</button>
-  <button type="button" class="box" data-rec="ignore">Dismiss</button>
- `
-  : `
-  <span class="ck-rec-dot" aria-hidden="true"></span>
-  <span class="ck-rec-msg">检测到上次未保存草稿「<strong>${uEsc(draftTitle)}</strong>」（${uEsc(formatRelativeTime(draft.savedAt))} · ${draft.barsCount || 0} 小节），是否恢复？</span>
-  <button type="button" class="primary" data-rec="restore">恢复</button>
-  <button type="button" class="box" data-rec="ignore">忽略</button>
- `;
+
+ if(drafts.length === 1){
+  const draft = drafts[0];
+  const draftTitle = draft.title || (en ? 'Untitled' : '未命名曲谱');
+  banner.innerHTML = en
+   ? `
+   <span class="ck-rec-dot" aria-hidden="true"></span>
+   <span class="ck-rec-msg">Unsaved draft "<strong>${uEsc(draftTitle)}</strong>" detected (${uEsc(formatRelativeTime(draft.savedAt))} · ${draft.barsCount || 0} ${(draft.barsCount || 0) === 1 ? 'bar' : 'bars'}). Restore it?</span>
+   <button type="button" class="primary" data-rec="restore">Restore</button>
+   <button type="button" class="box" data-rec="ignore">Dismiss</button>
+  `
+   : `
+   <span class="ck-rec-dot" aria-hidden="true"></span>
+   <span class="ck-rec-msg">检测到上次未保存草稿「<strong>${uEsc(draftTitle)}</strong>」（${uEsc(formatRelativeTime(draft.savedAt))} · ${draft.barsCount || 0} 小节），是否恢复？</span>
+   <button type="button" class="primary" data-rec="restore">恢复</button>
+   <button type="button" class="box" data-rec="ignore">忽略</button>
+  `;
+ }else{
+  const previewTitles = drafts.slice(0, 3).map(d => d.title || (en ? 'Untitled' : '未命名曲谱'));
+  const titleSummary = previewTitles.map(t => (en ? `"${uEsc(t)}"` : `「${uEsc(t)}」`)).join(en ? ', ' : '、')
+   + (drafts.length > 3 ? (en ? ` +${drafts.length - 3} more` : ` 等 ${drafts.length} 份`) : '');
+  banner.innerHTML = en
+   ? `
+   <span class="ck-rec-dot" aria-hidden="true"></span>
+   <span class="ck-rec-msg"><strong>${drafts.length}</strong> unsaved drafts detected (${titleSummary}). Restore all?</span>
+   <button type="button" class="primary" data-rec="restore">Restore All</button>
+   <button type="button" class="box" data-rec="ignore">Dismiss</button>
+  `
+   : `
+   <span class="ck-rec-dot" aria-hidden="true"></span>
+   <span class="ck-rec-msg">检测到 <strong>${drafts.length}</strong> 份上次未保存草稿（${titleSummary}），是否全部恢复？</span>
+   <button type="button" class="primary" data-rec="restore">全部恢复</button>
+   <button type="button" class="box" data-rec="ignore">忽略</button>
+  `;
+ }
  document.body.append(banner);
+
+ const draftIds = drafts.map(d => d.id);
 
  banner.querySelector('[data-rec="restore"]').addEventListener('click', () => {
   banner.remove();
   const enNow = isEn();
+  let restoredCount = 0;
+  const staleIds = [];
   try{
-   host.openProject(uClone(draft.project), { markDirty: true, recovered: true });
-   host.notify(enNow
-    ? `Restored unsaved draft "${draftTitle}". Remember to save with Ctrl+S.`
-    : `已恢复未保存草稿「${draftTitle}」，请记得按 Ctrl+S 保存`);
+   for(const draft of drafts){
+    const cloned = uClone(draft.project);
+    host.openProject(cloned, { markDirty: true, recovered: true });
+    restoredCount++;
+    const newTabKey = host.getActiveTabKey(cloned);
+    if(newTabKey && toDraftStorageKey(newTabKey) !== draft.id){
+     staleIds.push(draft.id);
+     saveDraftNow(cloned, { tabKey: newTabKey }).catch(() => {});
+    }
+   }
+   if(staleIds.length) clearDraft(staleIds).catch(() => {});
+   if(restoredCount === 1){
+    const t = drafts[0].title || (enNow ? 'Untitled' : '未命名曲谱');
+    host.notify(enNow
+     ? `Restored unsaved draft "${t}". Remember to save with Ctrl+S.`
+     : `已恢复未保存草稿「${t}」，请记得按 Ctrl+S 保存`);
+   }else{
+    host.notify(enNow
+     ? `Restored ${restoredCount} unsaved drafts. Remember to save with Ctrl+S.`
+     : `已恢复 ${restoredCount} 份未保存草稿，请记得按 Ctrl+S 保存`);
+   }
   }catch(err){
    host.notify((enNow ? 'Failed to restore draft: ' : '恢复草稿失败：') + (err?.message || (enNow ? 'Unknown error' : '未知错误')));
   }
@@ -1251,28 +1537,57 @@ async function checkRecovery(rawHost, opts = {}){
 
  banner.querySelector('[data-rec="ignore"]').addEventListener('click', () => {
   banner.remove();
-  clearDraft().catch(() => {});
-  host.notify(isEn() ? 'Dismissed unsaved draft' : '已忽略上次未保存草稿');
+  clearDraft(draftIds).catch(() => {});
+  host.notify(isEn() ? 'Dismissed unsaved draft(s)' : '已忽略上次未保存草稿');
  });
 
- return draft;
+ return drafts.length === 1 ? drafts[0] : drafts;
 }
 
 function bindAutoSave(rawHost){
  if(_autoSaveBound || typeof window === 'undefined') return;
  _autoSaveBound = true;
- const flush = () => {
+ const flushAll = (syncFallback = false) => {
   const host = normalizeHost(rawHost || _defaultHost);
-  if(_pendingProject){
-   saveDraftNow(_pendingProject).catch(() => {});
-  }else if(host.isDirty()){
+  const flushedKeys = new Set();
+
+  // 1. Flush any pending debounced edits across all tabs
+  for(const [storageKey, entry] of [..._pendingDrafts.entries()]){
+   flushedKeys.add(storageKey);
+   if(entry?.project){
+    saveDraftNow(entry.project, { ...(entry.opts || {}), tabKey: entry.tabKey, syncFallback }).catch(() => {});
+   }
+  }
+
+  // 2. Flush every currently dirty tab (active and backgrounded)
+  let handledTabs = false;
+  try{
+   if(typeof scoreTabs !== 'undefined' && typeof scoreTabs?.getAllTabStates === 'function'){
+    handledTabs = true;
+    for(const t of scoreTabs.getAllTabStates()){
+     if(!t.dirty || !t.project) continue;
+     const sk = toDraftStorageKey(t.id);
+     if(flushedKeys.has(sk)) continue;
+     flushedKeys.add(sk);
+     saveDraftNow(t.project, { tabKey: t.id, syncFallback }).catch(() => {});
+    }
+   }
+  }catch{}
+
+  if(!handledTabs && host.isDirty()){
    const p = host.getProject();
-   if(p) saveDraftNow(p).catch(() => {});
+   if(p){
+    const tk = host.getActiveTabKey(p);
+    const sk = toDraftStorageKey(tk);
+    if(!flushedKeys.has(sk)){
+     saveDraftNow(p, { tabKey: tk, syncFallback }).catch(() => {});
+    }
+   }
   }
  };
- window.addEventListener('pagehide', flush);
+ window.addEventListener('pagehide', () => flushAll(true));
  document.addEventListener('visibilitychange', () => {
-  if(document.visibilityState === 'hidden') flush();
+  if(document.visibilityState === 'hidden') flushAll(true);
  });
 }
 
@@ -1281,8 +1596,10 @@ const autoDraft = {
  DEBOUNCE_MS: DRAFT_DEBOUNCE_MS,
  SESSION_ID,
  schedule: scheduleDraft,
+ flushTab: flushTabDraft,
  saveNow: saveDraftNow,
  load: loadDraft,
+ loadAll: loadAllDrafts,
  clear: clearDraft,
  checkRecovery,
  bindAutoSave,
@@ -1310,74 +1627,104 @@ function clearTabFileHandle(tabKey){
 async function saveProjectInPlace(projArg, rawHost, opts = {}){
  const en = isEn();
  const host = normalizeHost(rawHost);
- const p = projArg || host.getProject();
+ const ownedToken = !opts.saveToken;
+ const saveToken = opts.saveToken || host.beginSave(opts.tabKey);
+ const p = saveToken?.project || projArg || host.getProject();
  if(!p || typeof p !== 'object'){
+  if(ownedToken && saveToken) host.abortSave(saveToken);
   host.notify(en ? 'No score project to save' : '当前没有可保存的曲谱工程');
   return { saved: false, method: 'none' };
  }
 
- if(typeof syncActiveTrack === 'function' && Array.isArray(p.tracks)){
-  syncActiveTrack(p);
+ if(!saveToken){
+  if(typeof syncActiveTrack === 'function' && Array.isArray(p.tracks)){
+   syncActiveTrack(p);
+  }
+  global.PracticeKit?.recent?.ensureScoreId?.(p);
  }
- const jsonText = JSON.stringify(p);
+ const jsonText = opts.jsonText || saveToken?.jsonText || JSON.stringify(p);
  const suggestedName = safeFilename(p.title || (en ? 'Untitled' : '未命名曲谱')) + '.genmu.json';
- const tabKey = opts.tabKey ?? host.getActiveTabKey(p);
- const hasFSA = typeof window !== 'undefined'
-  && typeof window.showSaveFilePicker === 'function'
-  && window.isSecureContext
-  && /^https?:$/i.test(window.location?.protocol || '')
-  && !navigator.webdriver;
+ const tabKey = opts.tabKey ?? saveToken?.tabId ?? host.getActiveTabKey(p);
 
- if(hasFSA){
-  let handle = opts.saveAs ? null : getTabFileHandle(tabKey);
+ let handle = opts.saveAs ? null : getTabFileHandle(tabKey);
+ const hasExistingHandle = !!(handle && typeof handle.createWritable === 'function');
+ const hasPickerFn = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+ const pickerIsCustom = hasPickerFn && !/\[native code\]/.test(Function.prototype.toString.call(window.showSaveFilePicker));
+ const canUsePicker = hasPickerFn && (
+  pickerIsCustom
+  || (window.isSecureContext && /^https?:$/i.test(window.location?.protocol || '') && !navigator.webdriver)
+ );
+
+ if(hasExistingHandle || canUsePicker){
+  let acquiredHandle = handle;
   try{
-   if(!handle){
-    handle = await window.showSaveFilePicker({
+   if(!acquiredHandle){
+    acquiredHandle = await window.showSaveFilePicker({
      suggestedName,
      types: [{
       description: en ? 'Genmu Score Project (.genmu.json)' : '弦木曲谱工程 (.genmu.json)',
       accept: { 'application/json': ['.genmu.json', '.json'] },
      }],
     });
-    setTabFileHandle(tabKey, handle);
+    const tabStillOpen = typeof scoreTabs === 'undefined' || typeof scoreTabs?.hasTab !== 'function' || scoreTabs.hasTab(tabKey);
+    if(tabStillOpen) setTabFileHandle(tabKey, acquiredHandle);
    }
 
    // Ensure readwrite permission if handle was kept across saves
-   if(typeof handle.queryPermission === 'function'){
-    let perm = await handle.queryPermission({ mode: 'readwrite' });
-    if(perm !== 'granted' && typeof handle.requestPermission === 'function'){
-     perm = await handle.requestPermission({ mode: 'readwrite' });
+   if(typeof acquiredHandle.queryPermission === 'function'){
+    let perm = await acquiredHandle.queryPermission({ mode: 'readwrite' });
+    if(perm !== 'granted' && typeof acquiredHandle.requestPermission === 'function'){
+     perm = await acquiredHandle.requestPermission({ mode: 'readwrite' });
     }
     if(perm !== 'granted') throw new Error(en ? 'File write permission denied' : '未获得文件写入权限');
    }
 
-   const writable = await handle.createWritable();
+   const writable = await acquiredHandle.createWritable();
    await writable.write(jsonText);
    await writable.close();
 
-   host.markClean(jsonText);
-   autoDraft.clear().catch(() => {});
-   global.PracticeKit?.recent?.save?.(p).catch(() => {});
-   const savedName = handle.name || suggestedName;
+   const committed = saveToken ? host.commitSave(saveToken, jsonText) : (host.markClean(jsonText), { committed: true, clean: true });
+   if(committed?.clean !== false){
+    autoDraft.clear(tabKey).catch(() => {});
+   }
+   global.PracticeKit?.recent?.save?.(JSON.parse(jsonText), { id: p.scoreId }).catch(() => {});
+   const savedName = acquiredHandle.name || suggestedName;
    host.notify(en ? `Saved in place: ${savedName}` : `已原位保存：${savedName}`);
-   return { saved: true, method: 'fsa', fileName: savedName, handle };
+   return { saved: true, method: 'fsa', fileName: savedName, handle: acquiredHandle, clean: committed?.clean !== false };
   }catch(err){
    if(err?.name === 'AbortError'){
+    if(saveToken) host.abortSave(saveToken);
     return { saved: false, cancelled: true, method: 'fsa' };
    }
-   // Stale handle or SecurityError -> clear handle and fall back cleanly to Blob download
-   clearTabFileHandle(tabKey);
+   // If picker itself failed due to browser context restriction before acquiring a handle, allow Blob fallback
+   const pickerBlockedBeforeHandle = !acquiredHandle && (err?.name === 'SecurityError' || err?.name === 'NotAllowedError' || err?.name === 'TypeError');
+   if(!pickerBlockedBeforeHandle){
+    if(err?.name === 'NotFoundError') clearTabFileHandle(tabKey);
+    if(saveToken) host.abortSave(saveToken);
+    const msg = err?.message || String(err);
+    host.notify((en ? 'Failed to write file: ' : '写入文件失败：') + msg);
+    return { saved: false, error: msg, method: 'fsa' };
+   }
   }
  }
 
- // Graceful fallback: Blob download
- const blob = new Blob([jsonText], { type: 'application/json' });
- host.saveFile(blob, suggestedName);
- host.markClean(jsonText);
- autoDraft.clear().catch(() => {});
- global.PracticeKit?.recent?.save?.(p).catch(() => {});
- host.notify(en ? `Saved project file: ${suggestedName}` : `已保存工程文件：${suggestedName}`);
- return { saved: true, method: 'blob', fileName: suggestedName };
+ // Graceful fallback: Blob download (when FSA picker is unavailable)
+ try{
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  host.saveFile(blob, suggestedName);
+  const committed = saveToken ? host.commitSave(saveToken, jsonText) : (host.markClean(jsonText), { committed: true, clean: true });
+  if(committed?.clean !== false){
+   autoDraft.clear(tabKey).catch(() => {});
+  }
+  global.PracticeKit?.recent?.save?.(JSON.parse(jsonText), { id: p.scoreId }).catch(() => {});
+  host.notify(en ? `Saved project file: ${suggestedName}` : `已保存工程文件：${suggestedName}`);
+  return { saved: true, method: 'blob', fileName: suggestedName, clean: committed?.clean !== false };
+ }catch(err){
+  if(saveToken) host.abortSave(saveToken);
+  const msg = err?.message || String(err);
+  host.notify((en ? 'Save failed: ' : '保存失败：') + msg);
+  return { saved: false, error: msg, method: 'blob' };
+ }
 }
 
 // ============================================================================
@@ -1626,6 +1973,7 @@ function getAudibleTracks(p){
     kind: 'guitar',
     tuning: p.tuning || [64, 59, 55, 50, 45, 40],
     capo: p.capo || 0,
+    ...(Array.isArray(p.capos) && p.capos.length === 6 ? { capos: [...p.capos] } : {}),
     volume: 85,
     pan: 0,
     mute: false,
@@ -1657,13 +2005,35 @@ function buildStemProject(baseProject, tr, dry = false){
  stemTrack.solo = false;
  copy.tracks = [stemTrack];
  copy.activeTrack = 0;
- copy.bars = stemTrack.bars;
- copy.tuning = stemTrack.tuning;
- copy.capo = stemTrack.capo ?? 0;
- copy.firstString = stemTrack.firstString ?? copy.firstString ?? 'wood228';
- copy.withBody = stemTrack.kind === 'percussion' ? true : !!stemTrack.withBody;
- copy.pmBass = !!stemTrack.pmBass;
- copy.hitVolume = stemTrack.hitVolume ?? copy.hitVolume ?? 74;
+ if(typeof _mirrorTrackToTop === 'function'){
+  _mirrorTrackToTop(copy, stemTrack);
+ }else{
+  copy.bars = stemTrack.bars;
+  copy.tuning = Array.isArray(stemTrack.tuning) && stemTrack.tuning.length === 6 ? stemTrack.tuning : [64, 59, 55, 50, 45, 40];
+  if(Array.isArray(stemTrack.capos) && stemTrack.capos.length === 6){
+   const arr = stemTrack.capos.map(v => uClamp(Math.round(+v || 0), 0, 14));
+   if(arr.every(v => v === arr[0])){
+    stemTrack.capo = arr[0];
+    delete stemTrack.capos;
+    copy.capo = arr[0];
+    delete copy.capos;
+   }else{
+    stemTrack.capo = 0;
+    stemTrack.capos = arr;
+    copy.capo = 0;
+    copy.capos = [...arr];
+   }
+  }else{
+   delete stemTrack.capos;
+   copy.capo = stemTrack.capo ?? 0;
+   delete copy.capos;
+  }
+  copy.firstString = stemTrack.firstString ?? 'wood228';
+  copy.withBody = stemTrack.kind === 'percussion' ? true : !!stemTrack.withBody;
+  copy.pmBass = !!stemTrack.pmBass;
+  copy.hitVolume = stemTrack.hitVolume ?? 74;
+ }
+ if(stemTrack.kind === 'percussion') copy.resonate = false;
  if(dry) copy.room = 0;
  return copy;
 }
@@ -1775,6 +2145,17 @@ function exportStemsDialog(rawHost, opts = {}){
 
  let abortCtrl = null;
  let exporting = false;
+ const desktopBridge = global.GenmuDesktop;
+ const hasDesktopDirPicker = Boolean(desktopBridge?.isDesktop && typeof desktopBridge.pickExportDir === 'function' && typeof desktopBridge.writeExportFileInDir === 'function');
+ const hasRawWebDirPicker = !hasDesktopDirPicker && typeof global.showDirectoryPicker === 'function';
+ const hasWebDirPicker = hasRawWebDirPicker && (
+  !/\[native code\]/.test(Function.prototype.toString.call(global.showDirectoryPicker))
+  || (global.isSecureContext && /^https?:$/i.test(global.location?.protocol || ''))
+ );
+ const hasDirPicker = hasDesktopDirPicker || hasWebDirPicker;
+ let targetDirPath = '';
+ let targetDirHandle = null;
+ let lastExportedDir = '';
 
  const backdrop = document.createElement('div');
  backdrop.className = 'ck-backdrop center';
@@ -1823,6 +2204,14 @@ function exportStemsDialog(rawHost, opts = {}){
      <input type="checkbox" id="ckStemsSplitBody"/> ${en ? 'Split single-track Guitar and Body Percussion into two separate WAV stems' : '分轨模式时将单轨内的「钢弦吉他」与「琴箱打击」拆为两个独立 WAV'}
     </label>` : ''}
 
+    ${hasDirPicker ? `<div id="ckStemsDirBar" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:10px;border:1px solid var(--ui-border-subtle,#2b333d);background:var(--ui-surface-inset,rgba(255,255,255,.03))">
+     <div style="min-width:0;flex:1">
+      <div style="font-size:11.5px;color:var(--ui-text-secondary,#98a3ad);margin-bottom:2px">${en ? 'Export Folder' : '导出目录'}</div>
+      <div id="ckStemsDirLabel" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${en ? (hasDesktopDirPicker ? 'Ask when exporting (or choose folder now)' : 'Browser Downloads (click to choose folder)') : (hasDesktopDirPicker ? '导出时选择位置（也可先指定目录）' : '默认浏览器下载目录（可指定导出文件夹）')}</div>
+     </div>
+     <button type="button" class="box" id="ckStemsPickDir" style="flex:none;height:30px;padding:0 11px;font-size:12px">${en ? 'Choose Folder…' : '选择目录…'}</button>
+    </div>` : ''}
+
     <div>
      <div class="ck-sec-title"><span>${en ? `Audible Tracks to Export (${audibleTracks.length})` : `将导出的发声轨道 (${audibleTracks.length})`}</span></div>
      <div class="ck-track-chips">
@@ -1839,6 +2228,8 @@ function exportStemsDialog(rawHost, opts = {}){
     </div>
    </div>
    <div class="ck-m-foot">
+    <button type="button" class="box" id="ckOpenExportDir" hidden>${en ? 'Open Folder' : '打开导出目录'}</button>
+    <span style="flex:1"></span>
     <button type="button" class="box" id="ckStemsCancel">${en ? 'Close' : '关闭'}</button>
     <button type="button" class="primary" id="ckStemsStart" ${audibleTracks.length ? '' : 'disabled'}>${en ? 'Start Export' : '开始导出'}</button>
    </div>
@@ -1855,6 +2246,56 @@ function exportStemsDialog(rawHost, opts = {}){
  const progFill = backdrop.querySelector('#ckStemsProgFill');
  const regionChk = backdrop.querySelector('#ckStemsRegionOnly');
  const splitBodyChk = backdrop.querySelector('#ckStemsSplitBody');
+ const pickDirBtn = backdrop.querySelector('#ckStemsPickDir');
+ const dirLabelEl = backdrop.querySelector('#ckStemsDirLabel');
+ const openDirBtn = backdrop.querySelector('#ckOpenExportDir');
+
+ function syncDirLabel(){
+  if(!dirLabelEl) return;
+  if(targetDirPath){
+   dirLabelEl.textContent = targetDirPath;
+   dirLabelEl.title = targetDirPath;
+  }else if(targetDirHandle){
+   dirLabelEl.textContent = (en ? 'Folder: ' : '已选文件夹：') + (targetDirHandle.name || '');
+   dirLabelEl.title = targetDirHandle.name || '';
+  }
+ }
+
+ async function pickTargetDirectory(){
+  if(hasDesktopDirPicker){
+   const picked = await desktopBridge.pickExportDir(targetDirPath || null);
+   if(picked){
+    targetDirPath = String(picked);
+    syncDirLabel();
+    return true;
+   }
+   return false;
+  }
+  if(hasWebDirPicker){
+   try{
+    const handle = await global.showDirectoryPicker({ mode: 'readwrite' });
+    if(handle){
+     targetDirHandle = handle;
+     syncDirLabel();
+     return true;
+    }
+   }catch(err){
+    if(err?.name !== 'AbortError'){
+     host.notify((en ? 'Failed to select folder: ' : '选择导出目录失败：') + (err?.message || ''));
+    }
+   }
+  }
+  return false;
+ }
+
+ if(pickDirBtn){
+  pickDirBtn.addEventListener('click', () => { if(!exporting) pickTargetDirectory(); });
+ }
+ if(openDirBtn){
+  openDirBtn.addEventListener('click', () => {
+   if(lastExportedDir && desktopBridge?.openExportDir) desktopBridge.openExportDir(lastExportedDir);
+  });
+ }
 
  function setProgress(frac, label){
   const pct = Math.round(uClamp(frac, 0, 1) * 100);
@@ -1869,6 +2310,7 @@ function exportStemsDialog(rawHost, opts = {}){
   startBtn.disabled = active || !audibleTracks.length;
   startBtn.textContent = active ? (en ? 'Rendering…' : '渲染中…') : (en ? 'Start Export' : '开始导出');
   cancelBtn.textContent = active ? (en ? 'Cancel Export' : '取消导出') : (en ? 'Close' : '关闭');
+  if(pickDirBtn) pickDirBtn.disabled = active;
   backdrop.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach(el => { el.disabled = active; });
  }
 
@@ -1935,6 +2377,12 @@ function exportStemsDialog(rawHost, opts = {}){
     }
    }
 
+   if(hasDesktopDirPicker && jobs.length > 1 && !targetDirPath){
+    setProgress(0, en ? 'Choose export folder…' : '请选择导出目录…');
+    const picked = await pickTargetDirectory();
+    if(!picked) throw makeAbortError();
+   }
+
    const completed = [];
    for(let j = 0; j < jobs.length; j++){
     if(signal.aborted) throw makeAbortError();
@@ -1962,17 +2410,47 @@ function exportStemsDialog(rawHost, opts = {}){
 
    if(!completed.length) throw new Error('所有轨道均为空，没有生成 WAV 文件。');
 
-   // Trigger staggered browser downloads so Chrome/Edge won't throttle multi-file downloads
-   for(let i = 0; i < completed.length; i++){
-    if(signal.aborted) throw makeAbortError();
-    host.saveFile(completed[i].blob, completed[i].fileName);
-    if(i + 1 < completed.length){
-     await new Promise(r => setTimeout(r, 180));
+   if(hasDesktopDirPicker && targetDirPath){
+    for(let i = 0; i < completed.length; i++){
+     if(signal.aborted) throw makeAbortError();
+     const wr = await desktopBridge.writeExportFileInDir(targetDirPath, completed[i].fileName, completed[i].blob);
+     if(!wr?.saved) throw new Error((en ? 'Failed to write file: ' : '写入文件失败：') + completed[i].fileName);
     }
+    lastExportedDir = targetDirPath;
+    if(openDirBtn) openDirBtn.hidden = false;
+    setProgress(1, en ? `Saved ${completed.length} WAV file(s) to ${targetDirPath}` : `已保存 ${completed.length} 个 48 kHz WAV 到 ${targetDirPath}`);
+    host.notify(en ? `Exported ${completed.length} WAV file(s) to ${targetDirPath}` : `已导出 ${completed.length} 个 WAV 到 ${targetDirPath}`);
+   }else if(targetDirHandle){
+    for(let i = 0; i < completed.length; i++){
+     if(signal.aborted) throw makeAbortError();
+     const fh = await targetDirHandle.getFileHandle(completed[i].fileName, { create: true });
+     const wr = await fh.createWritable();
+     await wr.write(completed[i].blob);
+     await wr.close();
+    }
+    setProgress(1, en ? `Saved ${completed.length} WAV file(s) to folder "${targetDirHandle.name}"` : `已保存 ${completed.length} 个 48 kHz WAV 到目录「${targetDirHandle.name}」`);
+    host.notify(en ? `Exported ${completed.length} WAV file(s) to "${targetDirHandle.name}"` : `已导出 ${completed.length} 个 WAV 到「${targetDirHandle.name}」`);
+   }else if(completed.length === 1 && typeof global.saveExportFile === 'function'){
+    const res = await global.saveExportFile(completed[0].blob, completed[0].fileName, { filterName: en ? '48 kHz Stereo WAV' : '48 kHz 立体声 WAV', extensions: ['wav'], mime: 'audio/wav' });
+    if(res?.cancelled) throw makeAbortError();
+    if(res?.path && hasDesktopDirPicker){
+     const slash = Math.max(res.path.lastIndexOf('\\'), res.path.lastIndexOf('/'));
+     if(slash > 0){ lastExportedDir = res.path.slice(0, slash); if(openDirBtn) openDirBtn.hidden = false; }
+    }
+    setProgress(1, res?.path ? (en ? `Saved to ${res.path}` : `已保存到 ${res.path}`) : `已完成导出 ${completed[0].fileName}`);
+    host.notify(res?.path ? `已导出到 ${res.path}` : `已导出 ${completed[0].fileName}`);
+   }else{
+    // Trigger staggered browser downloads so Chrome/Edge won't throttle multi-file downloads
+    for(let i = 0; i < completed.length; i++){
+     if(signal.aborted) throw makeAbortError();
+     host.saveFile(completed[i].blob, completed[i].fileName);
+     if(i + 1 < completed.length){
+      await new Promise(r => setTimeout(r, 180));
+     }
+    }
+    setProgress(1, `已完成导出 ${completed.length} 个 48 kHz WAV 文件`);
+    host.notify(completed.length === 1 ? `已导出 ${completed[0].fileName}` : `已导出 ${completed.length} 轨 48 kHz 分轨 WAV`);
    }
-
-   setProgress(1, `已完成导出 ${completed.length} 个 48 kHz WAV 文件`);
-   host.notify(completed.length === 1 ? `已导出 ${completed[0].fileName}` : `已导出 ${completed.length} 轨 48 kHz 分轨 WAV`);
   }catch(err){
    if(err?.name === 'AbortError'){
     setProgress(0, '已取消导出');
@@ -2039,6 +2517,7 @@ const CommandKit = {
  openWelcome,
  shouldShowWelcomeOnStartup,
  exportStemsDialog,
+ buildStemProject,
  renderWavAbortable,
  getAudibleTracks,
 };

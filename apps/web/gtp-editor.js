@@ -367,9 +367,101 @@ function syncProjectTracks(p){
     if(src.repeatStart != null) dst.repeatStart = src.repeatStart; else delete dst.repeatStart;
     if(src.repeatEnd != null) dst.repeatEnd = src.repeatEnd; else delete dst.repeatEnd;
     if(src.ending != null) dst.ending = src.ending; else delete dst.ending;
+    trimBarToLen(dst, dst.len);
    }
   }
  }
+}
+
+function clearBarContentLocal(b){
+ if(typeof clearTrackBarContent === 'function') return clearTrackBarContent(b);
+ if(!b || typeof b !== 'object') return b;
+ b.cols = {};
+ b.name = '';
+ delete b.hits;
+ delete b.rhythm;
+ delete b.stops;
+ delete b.annotations;
+ delete b.capoChanges;
+ return b;
+}
+
+function replaceBarContentLocal(dst, src){
+ if(typeof replaceTrackBarContent === 'function') return replaceTrackBarContent(dst, src);
+ if(!dst || typeof dst !== 'object') return dst;
+ clearBarContentLocal(dst);
+ if(!src || typeof src !== 'object') return dst;
+ const c = uClone(src);
+ dst.cols = c.cols && typeof c.cols === 'object' ? c.cols : {};
+ dst.name = typeof c.name === 'string' ? c.name : '';
+ if(Array.isArray(c.hits) && c.hits.length) dst.hits = c.hits;
+ if(Array.isArray(c.rhythm) && c.rhythm.length) dst.rhythm = c.rhythm;
+ if(Array.isArray(c.stops) && c.stops.length) dst.stops = c.stops;
+ if(c.annotations && typeof c.annotations === 'object' && Object.keys(c.annotations).length) dst.annotations = c.annotations;
+ if(Array.isArray(c.capoChanges) && c.capoChanges.length) dst.capoChanges = c.capoChanges;
+ if(dst.len > 0) trimBarToLen(dst, dst.len);
+ return dst;
+}
+
+function unlinkWholeBar(p, bi){
+ const b = p?.bars?.[bi];
+ if(!b?.cols) return;
+ for(const k of Object.keys(b.cols)){
+  const x = +k;
+  const c = b.cols[x];
+  if(!c?.f) continue;
+  for(let s = 0; s < 6; s++){
+   if(c.f[s] != null) doUnlinkAt(p, bi, x, s);
+  }
+ }
+}
+
+function growMasterBarEnd(p, refBar){
+ if(typeof ensureBarCount === 'function'){
+  ensureBarCount(p, p.bars.length + 1, refBar);
+  return;
+ }
+ const ref = refBar || p.bars.at(-1) || makeBar();
+ if(Array.isArray(p.tracks) && p.tracks.length){
+  const activeIdx = uClamp(p.activeTrack || 0, 0, p.tracks.length - 1);
+  for(const tr of p.tracks){
+   tr.bars.push(makeBar(ref.n || 4, ref.d || 4));
+  }
+  p.bars = p.tracks[activeIdx].bars;
+ }else{
+  p.bars.push(makeBar(ref.n || 4, ref.d || 4));
+ }
+}
+
+function spliceMasterBarsLocal(p, at, deleteCount = 0, insertBars = []){
+ if(typeof spliceMasterBars === 'function'){
+  return spliceMasterBars(p, at, deleteCount, insertBars);
+ }
+ const pos = uClamp(Math.round(at), 0, p.bars.length);
+ const del = uClamp(Math.round(deleteCount || 0), 0, p.bars.length - pos);
+ const ins = Array.isArray(insertBars) ? insertBars : [];
+ if(Array.isArray(p.tracks) && p.tracks.length){
+  const activeIdx = uClamp(p.activeTrack || 0, 0, p.tracks.length - 1);
+  for(let ti = 0; ti < p.tracks.length; ti++){
+   const tr = p.tracks[ti];
+   const toIns = ti === activeIdx ? ins : ins.map(sb => {
+    const nb = makeBar(sb?.n || 4, sb?.d || 4);
+    nb.tempo = uClone(sb?.tempo || []);
+    if(sb?.section != null && sb.section !== '') nb.section = sb.section;
+    if(sb?.repeatStart) nb.repeatStart = true;
+    if(sb?.repeatEnd != null) nb.repeatEnd = sb.repeatEnd;
+    if(sb?.ending != null && sb.ending !== '') nb.ending = sb.ending;
+    return nb;
+   });
+   tr.bars.splice(pos, del, ...toIns);
+   if(!tr.bars.length) tr.bars.push(makeBar());
+  }
+  p.bars = p.tracks[activeIdx].bars;
+ }else{
+  p.bars.splice(pos, del, ...ins);
+  if(!p.bars.length) p.bars.push(makeBar());
+ }
+ return true;
 }
 
 function barStartTick(p, barIdx){
@@ -688,7 +780,7 @@ function normalizeHost(raw){
    if(typeof add === 'function'){ add(false); syncPalette(adapter); return; }
    adapter.change(() => {
     const b = p.bars[cur.i];
-    p.bars.splice(cur.i + 1, 0, makeBar(b?.n || 4, b?.d || 4));
+    spliceMasterBarsLocal(p, cur.i + 1, 0, [makeBar(b?.n || 4, b?.d || 4)]);
     cur.i++; cur.x = 0;
     syncProjectTracks(p);
    }, false);
@@ -707,8 +799,17 @@ function normalizeHost(raw){
    }
    if(typeof add === 'function'){ add(true); syncPalette(adapter); return; }
    adapter.change(() => {
-    const b = p.bars[cur.i];
-    p.bars.splice(cur.i + 1, 0, uClone(b));
+    if(Array.isArray(p.tracks) && p.tracks.length){
+     const activeIdx = uClamp(p.activeTrack || 0, 0, p.tracks.length - 1);
+     for(const tr of p.tracks){
+      const src = tr.bars[cur.i];
+      tr.bars.splice(cur.i + 1, 0, src ? uClone(src) : makeBar());
+     }
+     p.bars = p.tracks[activeIdx].bars;
+    }else{
+     const b = p.bars[cur.i];
+     p.bars.splice(cur.i + 1, 0, uClone(b));
+    }
     cur.i++; cur.x = 0;
     syncProjectTracks(p);
    }, false);
@@ -726,8 +827,7 @@ function normalizeHost(raw){
     return;
    }
    adapter.change(() => {
-    p.bars.splice(cur.i, 1);
-    if(!p.bars.length) p.bars.push(makeBar());
+    spliceMasterBarsLocal(p, cur.i, 1, []);
     cur.i = Math.min(cur.i, p.bars.length - 1);
     cur.x = 0;
     syncProjectTracks(p);
@@ -2210,28 +2310,32 @@ function copySelection(rawHost, cut = false){
   return _clipboard;
  }
 
- // Case 2: Whole-bar region selected
+ // Case 2: Whole-bar region selected (single-track content edit; never deletes master bars of other tracks)
  if(region && region.hi > region.lo){
   const bars = uClone(p.bars.slice(region.lo, region.hi));
   _clipboard = {
    kind: 'bars',
    bars,
+   fromCut: !!cut,
    tuning: p.tuning.join(','),
    capo: p.capo || 0,
    count: bars.length,
   };
   if(cut){
    host.change(() => {
-    const delCount = region.hi - region.lo;
-    p.bars.splice(region.lo, delCount);
-    if(!p.bars.length) p.bars.push(makeBar());
+    for(let bi = region.lo; bi < region.hi && bi < p.bars.length; bi++){
+     unlinkWholeBar(p, bi);
+     clearBarContentLocal(p.bars[bi]);
+    }
     cur.i = uClamp(region.lo, 0, p.bars.length - 1);
     cur.x = 0;
     syncProjectTracks(p);
    }, false);
    host.setRegion(null);
   }
-  host.notify(`${cut ? '已剪切' : '已复制'} ${bars.length} 小节`);
+  host.notify(cut
+   ? (isEn() ? `Cut content of ${bars.length} bar(s)` : `已剪切 ${bars.length} 小节内容`)
+   : (isEn() ? `Copied ${bars.length} bar(s)` : `已复制 ${bars.length} 小节`));
   return _clipboard;
  }
 
@@ -2271,18 +2375,44 @@ function pasteSelection(rawHost){
  }
 
  if(_clipboard.kind === 'bars'){
-  if(p.bars.length + _clipboard.bars.length > 5000){
-   host.notify('超出 5000 小节上限');
+  const count = _clipboard.bars.length;
+  const multiTrack = Array.isArray(p.tracks) && p.tracks.length > 1;
+  if(multiTrack || _clipboard.fromCut){
+   // Single-track content paste onto active track starting at cur.i;
+   // grows master timeline across ALL tracks only if pasting past end.
+   if(cur.i + count > 5000){
+    host.notify(isEn() ? 'Exceeds 5000 bar limit' : '超出 5000 小节上限');
+    return false;
+   }
+   const at = cur.i;
+   host.change(() => {
+    for(let k = 0; k < count; k++){
+     if(at + k >= p.bars.length){
+      growMasterBarEnd(p, _clipboard.bars[k]);
+     }
+     unlinkWholeBar(p, at + k);
+     replaceBarContentLocal(p.bars[at + k], _clipboard.bars[k]);
+    }
+    cur.i = at; cur.x = 0;
+    syncProjectTracks(p);
+   }, false);
+   host.setRegion({ lo: at, hi: at + count });
+   host.notify(isEn() ? `Pasted ${count} bar(s)` : `已粘贴 ${count} 小节`);
+   return true;
+  }
+  // Single-track copy-paste: insert copied bars after current bar
+  if(p.bars.length + count > 5000){
+   host.notify(isEn() ? 'Exceeds 5000 bar limit' : '超出 5000 小节上限');
    return false;
   }
   const at = cur.i + 1;
   host.change(() => {
-   p.bars.splice(at, 0, ...uClone(_clipboard.bars));
+   spliceMasterBarsLocal(p, at, 0, uClone(_clipboard.bars));
    cur.i = at; cur.x = 0;
    syncProjectTracks(p);
   }, false);
-  host.setRegion({ lo: at, hi: at + _clipboard.bars.length });
-  host.notify(`已粘贴 ${_clipboard.bars.length} 小节`);
+  host.setRegion({ lo: at, hi: at + count });
+  host.notify(isEn() ? `Pasted ${count} bar(s)` : `已粘贴 ${count} 小节`);
   return true;
  }
 
@@ -2307,7 +2437,7 @@ function pasteSelection(rawHost){
    while(bi >= p.bars.length){
     if(p.bars.length >= 5000) break;
     const ref = p.bars.at(-1) || makeBar();
-    p.bars.push(makeBar(ref.n, ref.d));
+    growMasterBarEnd(p, ref);
     if(acc + p.bars[bi].len <= abs){
      acc += p.bars[bi].len;
      bi++;

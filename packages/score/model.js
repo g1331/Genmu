@@ -207,9 +207,17 @@ function _syncMasterBarMeta(src,dst){
  if(src.ending!=null&&src.ending!=='')dst.ending=src.ending;else delete dst.ending
  if(dst.len>0){
   if(dst.cols)for(const x of Object.keys(dst.cols))if(+x>=dst.len)delete dst.cols[x]
+  if(dst.annotations){
+   for(const x of Object.keys(dst.annotations))if(+x>=dst.len)delete dst.annotations[x]
+   if(!Object.keys(dst.annotations).length)delete dst.annotations
+  }
   if(dst.hits)dst.hits=dst.hits.filter(h=>h[0]<dst.len)
   if(dst.stops)dst.stops=dst.stops.filter(t=>t<=dst.len)
-  if(dst.rhythm)dst.rhythm=dst.rhythm.filter(r=>r.x<=dst.len)
+  if(dst.rhythm)dst.rhythm=dst.rhythm.filter(r=>r.x<dst.len).map(r=>r.x+r.len>dst.len?{...r,len:dst.len-r.x}:r)
+  if(dst.capoChanges){
+   dst.capoChanges=dst.capoChanges.filter(([t])=>t<dst.len)
+   if(!dst.capoChanges.length)delete dst.capoChanges
+  }
  }
  return dst
 }
@@ -375,7 +383,7 @@ function addTrack(p,kind='guitar',opts={}){
   firstString:opts.firstString??(p.firstString??'wood228'),
   withBody:opts.withBody??(k==='percussion'),
   pmBass:opts.pmBass??false,
-  hitVolume:opts.hitVolume??(p.hitVolume??74),
+  hitVolume:opts.hitVolume??74,
   color:opts.color??TRACK_COLORS[p.tracks.length%TRACK_COLORS.length],
   bars
  })
@@ -395,6 +403,100 @@ function removeTrack(p,idx){
  _mirrorTrackToTop(p,p.tracks[next])
  return true
 }
+function cloneMasterBarLayout(refBar,copyMeta=false){
+ const nb=bar(refBar?.n||4,refBar?.d||4)
+ if(refBar?.len>0)nb.len=refBar.len
+ if(copyMeta&&refBar)_syncMasterBarMeta(refBar,nb)
+ return nb
+}
+function clearTrackBarContent(b){
+ if(!b||typeof b!=='object')return b
+ b.cols={}
+ b.name=''
+ delete b.hits
+ delete b.rhythm
+ delete b.stops
+ delete b.annotations
+ delete b.capoChanges
+ return b
+}
+function replaceTrackBarContent(dst,src){
+ if(!dst||typeof dst!=='object')return dst
+ clearTrackBarContent(dst)
+ if(!src||typeof src!=='object')return dst
+ const c=clone(src)
+ dst.cols=c.cols&&typeof c.cols==='object'?c.cols:{}
+ dst.name=typeof c.name==='string'?c.name:''
+ if(Array.isArray(c.hits)&&c.hits.length)dst.hits=c.hits
+ if(Array.isArray(c.rhythm)&&c.rhythm.length)dst.rhythm=c.rhythm
+ if(Array.isArray(c.stops)&&c.stops.length)dst.stops=c.stops
+ if(c.annotations&&typeof c.annotations==='object'&&Object.keys(c.annotations).length)dst.annotations=c.annotations
+ if(Array.isArray(c.capoChanges)&&c.capoChanges.length)dst.capoChanges=c.capoChanges
+ if(dst.len>0){
+  for(const x of Object.keys(dst.cols))if(+x>=dst.len)delete dst.cols[x]
+  if(dst.annotations){
+   for(const x of Object.keys(dst.annotations))if(+x>=dst.len)delete dst.annotations[x]
+   if(!Object.keys(dst.annotations).length)delete dst.annotations
+  }
+  if(dst.hits){
+   dst.hits=dst.hits.filter(h=>h[0]<dst.len)
+   if(!dst.hits.length)delete dst.hits
+  }
+  if(dst.stops){
+   dst.stops=dst.stops.filter(t=>t<=dst.len)
+   if(!dst.stops.length)delete dst.stops
+  }
+  if(dst.rhythm){
+   dst.rhythm=dst.rhythm.filter(r=>r.x<dst.len).map(r=>r.x+r.len>dst.len?{...r,len:dst.len-r.x}:r)
+   if(!dst.rhythm.length)delete dst.rhythm
+  }
+  if(dst.capoChanges){
+   dst.capoChanges=dst.capoChanges.filter(([t])=>t<dst.len)
+   if(!dst.capoChanges.length)delete dst.capoChanges
+  }
+ }
+ return dst
+}
+function ensureBarCount(p,targetCount,refBar=null){
+ ensureMultiTrack(p)
+ syncActiveTrack(p)
+ const goal=clamp(Math.round(targetCount),1,5000)
+ const master=p.tracks[p.activeTrack].bars
+ while(master.length<goal){
+  const ref=refBar||master.at(-1)||bar()
+  for(const tr of p.tracks){
+   tr.bars.push(cloneMasterBarLayout(ref,false))
+  }
+ }
+ _mirrorTrackToTop(p,p.tracks[p.activeTrack])
+ return master.length
+}
+function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
+ ensureMultiTrack(p)
+ syncActiveTrack(p)
+ const activeIdx=p.activeTrack
+ const len=p.tracks[activeIdx].bars.length
+ const pos=clamp(Math.round(at),0,len)
+ const del=clamp(Math.round(deleteCount||0),0,len-pos)
+ const ins=Array.isArray(insertActiveBars)?insertActiveBars:[]
+ if(len-del+ins.length>5000)return false
+ const copyMeta=opts.copyMeta!==false
+ for(let ti=0;ti<p.tracks.length;ti++){
+  const tr=p.tracks[ti]
+  let toInsert
+  if(ti===activeIdx){
+   toInsert=ins
+  }else if(Array.isArray(opts.perTrackBars?.[ti])){
+   toInsert=opts.perTrackBars[ti]
+  }else{
+   toInsert=ins.map(sb=>cloneMasterBarLayout(sb,copyMeta))
+  }
+  tr.bars.splice(pos,del,...toInsert)
+  if(!tr.bars.length)tr.bars.push(bar())
+ }
+ _mirrorTrackToTop(p,p.tracks[activeIdx])
+ return true
+}
 function insertMasterBar(p,at,copy=false){
  ensureMultiTrack(p)
  syncActiveTrack(p)
@@ -405,11 +507,7 @@ function insertMasterBar(p,at,copy=false){
  const refBar=p.tracks[p.activeTrack].bars[refIdx]
  for(const tr of p.tracks){
   const src=tr.bars[refIdx]
-  const nb=copy&&src?clone(src):_syncMasterBarMeta(refBar,bar(refBar.n,refBar.d))
-  if(!copy){
-   nb.tempo=[]
-   delete nb.section;delete nb.repeatStart;delete nb.repeatEnd;delete nb.ending
-  }
+  const nb=copy&&src?clone(src):cloneMasterBarLayout(refBar,false)
   tr.bars.splice(pos,0,nb)
  }
  _mirrorTrackToTop(p,p.tracks[p.activeTrack])
@@ -420,12 +518,7 @@ function deleteMasterBar(p,at){
  syncActiveTrack(p)
  const len=p.tracks[p.activeTrack].bars.length
  const pos=clamp(Math.round(at),0,len-1)
- for(const tr of p.tracks){
-  tr.bars.splice(pos,1)
-  if(!tr.bars.length)tr.bars.push(bar())
- }
- _mirrorTrackToTop(p,p.tracks[p.activeTrack])
- return true
+ return spliceMasterBars(p,pos,1,[])
 }
 function sliceProject(p,lo,hi){
  const copy=clone(p)
