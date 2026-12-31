@@ -794,6 +794,46 @@
         const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
         const dotsXml='<dot/>'.repeat(spec.dots)
 
+        // Emit ALL grace notes for this onset BEFORE any main chord note so <chord/>
+        // never attaches a main chord tone to a preceding grace note (W3C MusicXML 4.0).
+        const graceEligible=new Set()
+        if(isFirstPart){
+         const graceList=[]
+         for(const sl of g.slices){
+          const n=sl.note,fx=n.fx||{}
+          if(sl.isOnset&&fx.grace&&Number.isInteger(fx.grace.fret)&&!fx.dead&&!n.hpIn&&!n.slideIn&&!fx.glideIn){
+           graceEligible.add(n.s)
+           graceList.push(sl)
+          }
+         }
+         graceList.forEach((sl,gi)=>{
+          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{}
+          const gf=Math.max(0,Math.min(36,Math.round(fx.grace.fret)))
+          const gMidi=tuning[s]+beatCapos[s]+gf
+          const gpt=midiToPitch(gMidi)
+          const gKind=fx.grace.kind||'hp'
+          const num=String(s+1)
+          const gTech=['<string>'+num+'</string>','<fret>'+gf+'</fret>']
+          const gNots=[]
+          if(gKind==='hp'&&gf!==f){
+           gTech.push(gf<f?'<hammer-on type="start" number="'+num+'">H</hammer-on>':'<pull-off type="start" number="'+num+'">P</pull-off>')
+           gNots.push('<slur type="start" number="'+num+'"/>')
+          }else if(gKind==='slide'&&gf!==f){
+           gNots.push('<slur type="start" number="'+num+'"/>')
+           gNots.push('<slide type="start" number="'+num+'"/>')
+          }
+          gNots.push('<technical>'+gTech.join('')+'</technical>')
+          lines.push(
+           '      <note><grace slash="yes"/>'+(gi>0?'<chord/>':'')+
+           '<pitch><step>'+gpt.step+'</step>'+(gpt.alter?'<alter>'+gpt.alter+'</alter>':'')+'<octave>'+gpt.octave+'</octave></pitch>'+
+           '<voice>'+vNum+'</voice><type>16th</type>'+
+           '<notations>'+gNots.join('')+'</notations></note>'
+          )
+         })
+        }
+
+        const colPitchCount=repCol&&Array.isArray(repCol.f)?repCol.f.filter(v=>v!=null).length:g.slices.length
+
         g.slices.forEach((sl,ni)=>{
          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{},c=n.col||{}
          const baseMidi=tuning[s]+beatCapos[s]+f
@@ -807,31 +847,7 @@
          const tieXml=(tieStop?'<tie type="stop"/>':'')+(tieStart?'<tie type="start"/>':'')
 
          const num=String(s+1)
-         // Grace note emitted immediately before its target main note (W3C MusicXML 4.0)
-         const hasGrace=isFirstPart&&sl.isOnset&&fx.grace&&Number.isInteger(fx.grace.fret)&&!fx.dead
-         if(hasGrace){
-          const gf=Math.max(0,Math.min(36,Math.round(fx.grace.fret)))
-          const gMidi=tuning[s]+beatCapos[s]+gf
-          const gpt=midiToPitch(gMidi)
-          const gKind=fx.grace.kind||'hp'
-          const gTech=['<string>'+num+'</string>','<fret>'+gf+'</fret>']
-          const gNots=[]
-          if(gKind==='hp'&&gf!==f){
-           gTech.push(gf<f?'<hammer-on type="start" number="'+num+'">H</hammer-on>':'<pull-off type="start" number="'+num+'">P</pull-off>')
-           gNots.push('<slur type="start" number="'+num+'"/>')
-          }else if(gKind==='slide'&&gf!==f){
-           gNots.push('<slur type="start" number="'+num+'"/>')
-           gNots.push('<slide type="start" number="'+num+'"/>')
-          }
-          gNots.push('<technical>'+gTech.join('')+'</technical>')
-          lines.push(
-           '      <note><grace slash="yes"/>'+
-           '<pitch><step>'+gpt.step+'</step>'+(gpt.alter?'<alter>'+gpt.alter+'</alter>':'')+'<octave>'+gpt.octave+'</octave></pitch>'+
-           '<voice>'+vNum+'</voice><type>16th</type>'+
-           '<notations>'+gNots.join('')+'</notations></note>'
-          )
-         }
-
+         const hasGrace=graceEligible.has(s)
          const tech=['<string>'+num+'</string>','<fret>'+f+'</fret>']
          const nots=[]
          if(hasGrace&&fx.grace.fret!==f){
@@ -903,9 +919,9 @@
           if(arts.length)nots.push('<articulations>'+arts.join('')+'</articulations>')
          }
 
-         // Arpeggiate / Brush on multi-note chord onset
+         // Arpeggiate / Brush on multi-note chord onset (preserved even across split voices)
          const arpDir=(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:(c.mode==='down'||c.mode==='up'?c.mode:null)
-         if(isFirstPart&&sl.isOnset&&ni===0&&arpDir&&g.slices.length>1){
+         if(isFirstPart&&sl.isOnset&&arpDir&&colPitchCount>1){
           nots.push('<arpeggiate direction="'+(arpDir==='down'?'down':'up')+'"/>')
          }
 

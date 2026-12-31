@@ -64,10 +64,10 @@ function performanceNotes(p,tm,from=0){
   for(let [key,c] of Object.entries(b.cols)){
    const beatCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i,+key):barCapos
    const pBeat=beatCapos.every(v=>v===(p.capo||0))?p:{...p,tuning:p.tuning.map((v,idx)=>v+beatCapos[idx]),capo:0}
-   const arpDir=(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
+   let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
+   const arpDir=order.length>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
    const strokeDir=arpDir||(c.mode==='down'||c.mode==='up'?c.mode:null)
    let t=tm.bars[i].tick+(+key),beat=tm.at(t),sweep=!!strokeDir
-   let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
    if(strokeDir!=='up')order.reverse()
    let spread=c.spread??(arpDir?Math.min(.24,(.092+.020*Math.max(0,order.length-2))*(1+human*(rand()-.5)*.22)):sweep?(strokeDir==='down'?.054:.036)*Math.min(1,(order.length-1)/4)*(1+human*(rand()-.5)*.48):.012*human)
    const roomToNext=Math.max(.008,(nextTime.get(c)??tm.time)-beat)
@@ -88,7 +88,7 @@ function performanceNotes(p,tm,from=0){
    }
    if(sweep&&!c.am&&!c.tapH&&order.length>3&&spread<.035)spread*=1+.09*(order.length-3)
    if(c.roll&&!c.am&&!c.tapH)spread=Math.min(.022,.0044*(order.length-1))
-   if(!c.spread)spread=Math.min(spread,.48*roomToNext)
+   spread=Math.min(spread,.48*roomToNext)
    const first=events.length
    let shift=human*(rand()-.5)*.010*(c.mode==="pick"||c.mode==="mute"?.49*subtle:1)
    // A return brush follows the departing hand. Fractionally delay its
@@ -244,10 +244,14 @@ function performanceNotes(p,tm,from=0){
     const velocityPad=fx.link==='pull'?7:fx.legato?5:fx.glideIn?7:0
     let velocity=clamp(fx.force??(c.v+(fx.accent||0)+emphasis+human*(rand()-.5)*8-velocityPad),1,127)
     if(fx.accent<=-10&&fx.edge!=null)fx.edge=clamp(fx.edge*.72,.08,.96)
-    if(fx.grace&&Number.isInteger(fx.grace.fret)&&!mute&&!fx.tapH&&fx.pitch==null&&!fx.glideIn){
+    const inShiftSlide=!!(last[s]?.fx?.slide&&!last[s]?.fx?.exit&&Math.abs((last[s].f+last[s].fx.slide)-f)<.5&&beat-last[s].beat<=4)
+    if(fx.grace&&Number.isInteger(fx.grace.fret)&&!mute&&!fx.tapH&&fx.pitch==null&&!fx.glideIn&&!inShiftSlide&&fx.link!=='hammer'&&fx.link!=='pull'){
+     const gAt=beat>=from-.00001?Math.max(from,at):at
+     const remAfterAt=(nextTime.get(c)??tm.time)-gAt
+     if(remAfterAt>=.018){
      const gf=clamp(fx.grace.fret,0,36),gKind=fx.grace.kind||'hp',gTicks=clamp(Number(fx.grace.durTicks)||120,30,480)
-     const gMaxDur=Math.max(.022,Math.min(.095,roomToNext*.38))
-     const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.028,gMaxDur),gMaxDur)
+     const gMaxDur=Math.min(.095,remAfterAt*.40)
+     const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.022,gMaxDur),gMaxDur)
      const gVel=clamp(Math.round(velocity*.84),20,118)
      const gLayer=gVel<60?1:gVel<89?2:3
      let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
@@ -260,7 +264,6 @@ function performanceNotes(p,tm,from=0){
      if(gSlide){
       gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(gDur*950)
      }
-     const gAt=beat>=from-.00001?Math.max(from,at):at
      const gEv={buzz:p.buzz,capo:strCapo,midiOpen:p.tuning[s]+strCapo,velocity:gVel,
       glide:gSlide?gDur*.95:0,nominal:gDur,at:gAt,sweep:false,
       notatedEnd:gAt+gDur,barEnd:tm.at(tm.bars[i].tick+b.len),
@@ -272,6 +275,7 @@ function performanceNotes(p,tm,from=0){
      at=gAt+gDur
      if(gSlide){fx.glideIn=true}
      else if(gKind==='hp'&&gf!==f){fx.link=gf<f?'hammer':'pull';fx.legato=true}
+     }
     }
     let layer=velocity<60?1:velocity<89?2:3
     if(sweep&&last[s]?.f===f&&!mute&&fx.pitch==null&&!fx.am&&!fx.force&&beat-last[s].beat<.32&&human>.08){

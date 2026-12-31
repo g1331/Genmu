@@ -1424,7 +1424,8 @@
       }
 
       // Defer compact outer strum arrow until stems/beams are placed so arrows clear BOTH high ledger noteheads AND upward beams!
-      if (isFS && (c.mode === 'down' || c.mode === 'up') && allNotes.length >= 2 && !c.roll) {
+      const hasArpHere = c.arpeggio === 'down' || c.arpeggio === 'up';
+      if (isFS && !hasArpHere && (c.mode === 'down' || c.mode === 'up') && allNotes.length >= 2 && !c.roll) {
         const beatTopY = Math.min(staffTop, ...allNotes.map(n => n.y));
         staffStrumArrows.push({ x: e.x, cx, mode: c.mode, beatTopY });
       }
@@ -1721,7 +1722,7 @@
           if (c.neckVib) {
             neckVibs.push({ kind: 'neckVib', x1: cx - 10, x2: cx + 10, startY: startAboveY });
           }
-          if (isFS && !isBoard && !c.roll && (c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
+          if (isFS && !isBoard && !c.roll && c.arpeggio !== 'down' && c.arpeggio !== 'up' && (c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
             strumArrows.push({
               kind: 'strumArrow',
               x: cx,
@@ -1770,7 +1771,7 @@
           const colFxVals = Object.values(c.fx || {});
           const maxAcc = colFxVals.reduce((m, f) => Math.max(m, f?.accent || 0), 0);
           if (maxAcc >= 20) tags.push({ t: '^', col: isFS ? pal.ink : pal.accent, size: 11 });
-          else if (maxAcc >= 10) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
+          else if (maxAcc > 5) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
           if (!c.glance && !c.clearTop && colFxVals.some(f => f?.short)) {
             tags.push({ t: '•', col: isFS ? pal.ink : pal.accent, size: 11 });
           }
@@ -2137,7 +2138,7 @@
               svgPath(parent, `M ${gx - 3.5} ${y + 3.8} L ${gx + 3.5} ${y - 4.2}`, isFS ? pal.ink : pal.blue, 0.9);
               if (fx.grace.kind === 'slide') {
                 svgPath(parent, `M ${gx + 3.5} ${y + 1.5} L ${cx - 5.5} ${y - 1.5}`, isFS ? pal.ink : pal.blue, 1.0);
-              } else {
+              } else if (!fx.grace.kind || fx.grace.kind === 'hp') {
                 svgPath(parent, `M ${gx + 1} ${y - 5.2} Q ${(gx + cx) / 2} ${y - 8.5} ${cx - 3.5} ${y - 4.5}`, isFS ? pal.ink : pal.teal, 0.95);
               }
             }
@@ -2293,10 +2294,12 @@
             const topY = tabTop + playedStrings[0] * tabGap - 3;
             const botY = tabTop + playedStrings[playedStrings.length - 1] * tabGap + 3;
             const has2DigHere = playedStrings.some(ps => c.f[ps] >= 10);
+            const hasGraceHere = playedStrings.some(ps => c.fx?.[ps]?.grace && Number.isInteger(c.fx[ps].grace.fret));
             const prevIt = j > 0 ? items[j - 1] : null;
             const prev2Dig = !!(prevIt?.c?.f?.some(v => v != null && v >= 10));
             const minLeft = prevIt ? (prevIt.cx + (prev2Dig ? 10.5 : 7.5)) : (barLeft + 5.5);
-            const ax = Math.min(cx - 7.5, Math.max(minLeft, cx - (has2DigHere ? 12.6 : 10.6)));
+            const baseShift = hasGraceHere ? (has2DigHere ? 21.5 : 19.5) : (has2DigHere ? 12.6 : 10.6);
+            const ax = Math.min(cx - 7.5, Math.max(minLeft, cx - baseShift));
             const col = isFS ? pal.ink : pal.accent;
             let d = `M ${ax} ${topY}`;
             const segs = Math.max(3, Math.round((botY - topY) / 5.5));
@@ -2377,7 +2380,7 @@
           const colFxVals = Object.values(c.fx || {});
           const maxAcc = colFxVals.reduce((m, f) => Math.max(m, f?.accent || 0), 0);
           if (maxAcc >= 20) tags.push({ t: '^', col: isFS ? pal.ink : pal.accent, size: 11 });
-          else if (maxAcc >= 10) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
+          else if (maxAcc > 5) tags.push({ t: '>', col: isFS ? pal.ink : pal.accent, size: 11 });
           if (!c.glance && !c.clearTop && colFxVals.some(f => f?.short)) {
             tags.push({ t: '•', col: isFS ? pal.ink : pal.accent, size: 11 });
           }

@@ -137,6 +137,7 @@ function validate(p){
       check(Number.isInteger(fx.grace.fret)&&num(fx.grace.fret,0,36))
       check(fx.grace.kind==null||['hp','slide','pluck'].includes(fx.grace.kind))
       check(fx.grace.durTicks==null||num(fx.grace.durTicks,30,480))
+      check(fx.grace.placement==null||['beforeBeat','onBeat'].includes(fx.grace.placement))
      }
      if(fx.bend)check(Array.isArray(fx.bend)&&fx.bend.length<=200&&fx.bend.every(([t,v])=>num(t,0,1)&&num(v,-4800,4800)))
     }

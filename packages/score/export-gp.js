@@ -1086,16 +1086,23 @@
             if (textStr) bt.text = textStr;
 
             if (activeStrings.length) {
-              // Emit a native GP7 BeforeBeat grace beat when any note in this beat carries fx.grace
+              // Emit a native GP7 grace beat when any note in this beat carries fx.grace
+              // (skip if competing with an incoming slide or H/P link on the same string).
               const graceStrings = activeStrings.filter(s => {
-                const gr = c.fx?.[s]?.grace;
-                return gr && Number.isInteger(gr.fret) && !c.fx?.[s]?.dead;
+                const fx = c.fx?.[s];
+                const gr = fx?.grace;
+                if (!gr || !Number.isInteger(gr.fret) || fx?.dead) return false;
+                if (fx.glideIn || fx.link === 'hammer' || fx.link === 'pull') return false;
+                const prevN = prevNoteByString[s];
+                if (prevN && (prevN.slideOutType === m.SlideOutType.Shift || prevN.slideOutType === m.SlideOutType.Legato)) return false;
+                return true;
               });
               if (graceStrings.length && m.GraceType) {
                 const gbt = new m.Beat();
                 const minTicks = Math.min(...graceStrings.map(s => Number(c.fx[s].grace.durTicks) || 120));
+                const anyOnBeat = graceStrings.some(s => c.fx[s].grace.placement === 'onBeat');
                 gbt.duration = minTicks <= 90 ? m.Duration.ThirtySecond : minTicks <= 150 ? m.Duration.Sixteenth : m.Duration.Eighth;
-                gbt.graceType = m.GraceType.BeforeBeat;
+                gbt.graceType = anyOnBeat ? m.GraceType.OnBeat : m.GraceType.BeforeBeat;
                 gbt.isEmpty = false;
                 gbt.dynamics = velToDynamic(Math.round((c.v || 76) * 0.85), m.DynamicValue);
                 for (const s of graceStrings) {

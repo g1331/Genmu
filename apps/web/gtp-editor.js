@@ -1465,6 +1465,7 @@ function syncPalette(rawHost){
   : (h[2] === 'pm' || (p.pmBass && (!h[2] || h[2] === 'body') && h[3] == null));
  const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && isPmHit(h));
  const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && !isPmHit(h));
+ const chordCount = c ? c.f.filter(v => v != null).length : 0;
 
  const activeMap = {
   autoShift,
@@ -1492,7 +1493,7 @@ function syncPalette(rawHost){
   ras: !!c?.roll,
   down: !!(c && !c.am && !c.arpeggio && c.mode === 'down'),
   up: !!(c && !c.am && !c.arpeggio && c.mode === 'up'),
-  arpeggio: !!(c && (c.arpeggio === 'down' || c.arpeggio === 'up')),
+  arpeggio: !!(c && chordCount >= 2 && (c.arpeggio === 'down' || c.arpeggio === 'up')),
   am: !!(c?.am && c.mode === 'pick'),
   amDown: !!(c?.am && c.mode === 'down'),
   amUp: !!(c?.am && c.mode === 'up'),
@@ -1846,6 +1847,7 @@ function applyLinkTechnique(host, mode, opts = {}){
   n.c.fx ??= {}; const f = n.c.fx[n.s] ??= {};
   f.len = r.t - n.t; delete f.short; delete f.writtenRing;
   r.c.fx ??= {}; const landing = r.c.fx[n.s] ??= {};
+  delete landing.grace;
   if(targetKind === 'hammer' || targetKind === 'pull'){
    landing.link = targetKind; landing.legato = true;
   }else{
@@ -1920,8 +1922,14 @@ function clearNoteAndBeatFx(host){
   if(c.nearBridge){ delete c.nearBridge; changed = true; }
   if(c.muteHigh){ delete c.muteHigh; changed = true; }
   if(c.arpeggio){ delete c.arpeggio; changed = true; }
+  if(c.spread != null){ delete c.spread; changed = true; }
+  if(c.brushTicks != null){ delete c.brushTicks; changed = true; }
   if(c.rightTap){ delete c.rightTap; changed = true; }
-  if(c.neckVib){ delete c.neckVib; changed = true; }
+  if(c.neckVib){
+   delete c.neckVib;
+   for(const fxObj of Object.values(c.fx || {})) if(fxObj?.neckVib) delete fxObj.neckVib;
+   changed = true;
+  }
   if(c.catchBrush){ delete c.catchBrush; changed = true; }
   if(c.clearTop){ delete c.clearTop; changed = true; }
   if(c.graceSlide){ delete c.graceSlide; changed = true; }
@@ -2270,7 +2278,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    for(const j of targets){
     c.fx[j] ??= {};
     if(nextAcc) c.fx[j].accent = nextAcc;
-    else delete c.fx[j].accent;
+    else if((c.fx[j].accent || 0) > 5) delete c.fx[j].accent;
    }
   }, false);
   host.audition(c, false);
@@ -2301,13 +2309,22 @@ function applyTechniqueInternal(host, id, opts = {}){
  // Arpeggio Wave (〰): 1-click toggles down <-> off; Shift+Click cycles down -> up -> off
  if(id === 'arpeggio'){
   const c = b.cols?.[x];
-  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write a chord first for arpeggio' : '请先在当前列写入和弦音符再设置琶音');
-  const curDir = c.arpeggio || '';
-  let nextDir = '';
+  const curDir = c?.arpeggio || '';
   if(forceOff){
    if(!curDir) return true;
-   nextDir = '';
-  }else if(shiftKey){
+   host.change(() => {
+    delete c.arpeggio; delete c.spread; delete c.brushTicks;
+    if(c.mode === curDir) c.mode = 'pick';
+   }, false);
+   host.notify(isEn() ? 'Arpeggio removed' : '已取消琶音');
+   return true;
+  }
+  const pitchedCount = c ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
+  if(!curDir && (!c || pitchedCount < 2)){
+   return host.notify(isEn() ? 'Arpeggio requires at least 2 pitched strings in the beat' : '波浪琶音需要当前列至少有 2 根弦音符');
+  }
+  let nextDir = '';
+  if(shiftKey){
    nextDir = curDir === '' ? 'down' : curDir === 'down' ? 'up' : '';
   }else{
    nextDir = curDir ? '' : 'down';
@@ -2315,9 +2332,13 @@ function applyTechniqueInternal(host, id, opts = {}){
   host.change(() => {
    if(nextDir){
     c.arpeggio = nextDir;
+    c.mode = 'pick';
+    c.am = false; delete c.glance; delete c.nearBridge; delete c.muteHigh;
+    delete c.spread; delete c.brushTicks;
     doClearRoll(b, x, c);
    }else{
-    delete c.arpeggio;
+    delete c.arpeggio; delete c.spread; delete c.brushTicks;
+    if(c.mode === curDir) c.mode = 'pick';
    }
   }, false);
   host.audition(c, false);
@@ -2602,7 +2623,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.am = on;
    c.mode = on ? mode : 'pick';
    if(on){
-    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio;
+    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
     doClearRoll(b, x, c);
     for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
    }else{
@@ -4592,12 +4613,15 @@ const BEND_PRESETS = [
 function renderBendCurveSVG(pts){
  const w = 280, h = 92, padL = 28, padR = 12, padT = 10, padB = 18;
  const iw = w - padL - padR, ih = h - padT - padB;
+ const minCents = Math.min(0, ...pts.map(p => p[1] || 0));
  const maxCents = Math.max(200, ...pts.map(p => p[1] || 0));
+ const yMin = Math.floor(minCents / 100) * 100;
  const yMax = Math.ceil(maxCents / 100) * 100;
+ const span = Math.max(100, yMax - yMin);
  const px = x => (padL + uClamp(x, 0, 1) * iw).toFixed(1);
- const py = c => (padT + (1 - uClamp(c, 0, yMax) / Math.max(100, yMax)) * ih).toFixed(1);
+ const py = c => (padT + (1 - (uClamp(c, yMin, yMax) - yMin) / span) * ih).toFixed(1);
  let svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="width:100%;max-width:${w}px;height:auto;display:block;border-radius:6px;background:var(--ui-bg,#14171a);border:1px solid var(--ui-border,#323840)">`;
- for(let c = 0; c <= yMax; c += 100){
+ for(let c = yMin; c <= yMax; c += 100){
   const yy = py(c);
   svg += `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" stroke="currentColor" stroke-opacity="${c === 0 ? '.38' : '.16'}" stroke-dasharray="${c === 0 ? '' : '3 3'}"/>`;
   const lbl = c === 0 ? '0' : c === 100 ? '½' : c === 200 ? '1' : c === 300 ? '1½' : (c / 200) + '';
@@ -4626,10 +4650,12 @@ function openBendDialog(rawHost){
  const targetS = c.f[cur.s] != null ? cur.s : c.f.findIndex(v => v != null);
  if(targetS < 0) return;
  const en = isEn();
- const existing = Array.isArray(c.fx?.[targetS]?.bend) && c.fx[targetS].bend.length >= 2
+ const hasExisting = Array.isArray(c.fx?.[targetS]?.bend) && c.fx[targetS].bend.length >= 2;
+ const existing = hasExisting
   ? c.fx[targetS].bend.map(pt => [Number(pt[0]), Number(pt[1])])
   : BEND_PRESETS[2].pts.map(pt => [...pt]);
- let draftPts = existing;
+ let draftPts = existing.map(pt => [...pt]);
+ let bendEdited = !hasExisting;
 
  const html = `<div class="gtp-modal" id="gtpBendModal">
   <div class="gtp-modal-sec">
@@ -4655,10 +4681,15 @@ function openBendDialog(rawHost){
   </div>
  </div>`;
 
- host.dialog(en ? 'Bend Curve Editor' : '推弦编辑', html, en ? 'Apply Bend' : '应用推弦', () => {
-  const clean = [...draftPts]
-   .map(pt => [uClamp(Number(pt[0]) || 0, 0, 1), uClamp(Math.round((Number(pt[1]) || 0) / 25) * 25, 0, 600)])
+ const normalizeBendDraft = () => {
+  if(!bendEdited && hasExisting) return existing.map(pt => [...pt]);
+  return [...draftPts]
+   .map(pt => [uClamp(Number(pt[0]) || 0, 0, 1), uClamp(Math.round(Number(pt[1]) || 0), -1200, 1200)])
    .sort((a, z) => a[0] - z[0]);
+ };
+
+ host.dialog(en ? 'Bend Curve Editor' : '推弦编辑', html, en ? 'Apply Bend' : '应用推弦', () => {
+  const clean = normalizeBendDraft();
   if(clean.length < 2) return;
   host.change(() => {
    c.fx ??= {}; c.fx[targetS] ??= {};
@@ -4681,7 +4712,7 @@ function openBendDialog(rawHost){
     <span style="font-size:11px;opacity:.7;width:24px">#${idx + 1}</span>
     <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${Math.round(pt[0] * 100)}" style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
     <span style="font-size:11px;opacity:.7">%</span>
-    <input type="number" class="gtp-input" data-pt-st="${idx}" min="0" max="3" step="0.25" value="${(pt[1] / 100).toFixed(2).replace(/\.00$/, '')}" style="width:74px" aria-label="${en ? 'Semitones' : '半音数'}"/>
+    <input type="number" class="gtp-input" data-pt-st="${idx}" min="-12" max="12" step="0.25" value="${(pt[1] / 100).toFixed(2).replace(/\.?0+$/, '')}" style="width:74px" aria-label="${en ? 'Semitones' : '半音数'}"/>
     <span style="font-size:11px;opacity:.7">${en ? 'st' : '半音'}</span>
     ${draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
    </div>`).join('');
@@ -4691,12 +4722,13 @@ function openBendDialog(rawHost){
   const pb = ev.target.closest('[data-bend-preset]');
   if(pb){
    const pr = BEND_PRESETS.find(x => x.id === pb.dataset.bendPreset);
-   if(pr){ draftPts = pr.pts.map(pt => [...pt]); syncBendUI(); }
+   if(pr){ draftPts = pr.pts.map(pt => [...pt]); bendEdited = true; syncBendUI(); }
    return;
   }
   const del = ev.target.closest('[data-pt-del]');
   if(del && draftPts.length > 2){
    draftPts.splice(Number(del.dataset.ptDel), 1);
+   bendEdited = true;
    syncBendUI();
   }
  });
@@ -4704,12 +4736,14 @@ function openBendDialog(rawHost){
   const xIn = ev.target.closest('[data-pt-x]');
   if(xIn){
    draftPts[Number(xIn.dataset.ptX)][0] = uClamp(Number(xIn.value) / 100, 0, 1);
+   bendEdited = true;
    if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
    return;
   }
   const sIn = ev.target.closest('[data-pt-st]');
   if(sIn){
-   draftPts[Number(sIn.dataset.ptSt)][1] = uClamp(Math.round(Number(sIn.value) * 100), 0, 600);
+   draftPts[Number(sIn.dataset.ptSt)][1] = uClamp(Math.round(Number(sIn.value) * 100), -1200, 1200);
+   bendEdited = true;
    if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
   }
  });
@@ -4718,12 +4752,13 @@ function openBendDialog(rawHost){
   const last = draftPts[draftPts.length - 1] || [1, 200];
   const prev = draftPts[draftPts.length - 2] || [0, 0];
   draftPts.splice(draftPts.length - 1, 0, [Math.round(((prev[0] + last[0]) / 2) * 100) / 100, Math.round((prev[1] + last[1]) / 2)]);
+  bendEdited = true;
   syncBendUI();
  });
  document.getElementById('gtpBendTry')?.addEventListener('click', () => {
   const clone = uClone(c);
   clone.fx ??= {}; clone.fx[targetS] ??= {};
-  clone.fx[targetS].bend = [...draftPts].sort((a, z) => a[0] - z[0]);
+  clone.fx[targetS].bend = normalizeBendDraft();
   host.audition(clone, false);
  });
  document.getElementById('gtpBendRemove')?.addEventListener('click', () => {
@@ -4747,12 +4782,22 @@ function openGraceDialog(rawHost){
  if(targetS < 0) return;
  const en = isEn();
  const mainFret = c.f[targetS];
- const curG = c.fx?.[targetS]?.grace || { fret: Math.max(0, mainFret - 2), kind: 'hp', durTicks: 120 };
+ const origG = c.fx?.[targetS]?.grace || null;
+ const curG = origG ? { ...origG } : { fret: Math.max(0, mainFret - 2), kind: 'hp', durTicks: 120 };
+ const curDur = uClamp(Math.round(Number(curG.durTicks) || 120), 30, 480);
+ const durChoices = [
+  { val: 80, lbl: en ? 'Fast (80 ticks)' : '快速 (80 tick)' },
+  { val: 120, lbl: en ? 'Standard (120 ticks)' : '标准 (120 tick)' },
+  { val: 180, lbl: en ? 'Broad (180 ticks)' : '舒展 (180 tick)' },
+ ];
+ if(![80, 120, 180].includes(curDur)){
+  durChoices.push({ val: curDur, lbl: en ? `Custom (${curDur} ticks)` : `原有时值 (${curDur} tick)` });
+ }
 
  const html = `<div class="gtp-modal" id="gtpGraceModal">
   <div class="gtp-modal-sec">
    <span class="gtp-modal-label">${en ? `Grace Fret (Target: String ${targetS + 1}, Fret ${mainFret})` : `倚音品位（目标音：${targetS + 1} 弦 ${mainFret} 品）`}</span>
-   <input type="number" id="gtpGraceFret" class="gtp-input" min="0" max="24" value="${uClamp(curG.fret ?? Math.max(0, mainFret - 2), 0, 24)}" style="width:90px"/>
+   <input type="number" id="gtpGraceFret" class="gtp-input" min="0" max="36" value="${uClamp(curG.fret ?? Math.max(0, mainFret - 2), 0, 36)}" style="width:90px"/>
   </div>
   <div class="gtp-modal-sec">
    <span class="gtp-modal-label">${en ? 'Transition Style' : '衔接方式'}</span>
@@ -4763,11 +4808,9 @@ function openGraceDialog(rawHost){
    </div>
   </div>
   <div class="gtp-modal-sec">
-   <span class="gtp-modal-label">${en ? 'Grace Speed' : '倚音时值速度'}</span>
-   <select id="gtpGraceDur" class="gtp-input" style="width:160px">
-    <option value="80"${(curG.durTicks || 120) <= 90 ? ' selected' : ''}>${en ? 'Fast (32nd · 80)' : '快速（三十二分 · 80）'}</option>
-    <option value="120"${(curG.durTicks || 120) > 90 && (curG.durTicks || 120) <= 150 ? ' selected' : ''}>${en ? 'Standard (16th · 120)' : '标准（十六分 · 120）'}</option>
-    <option value="180"${(curG.durTicks || 120) > 150 ? ' selected' : ''}>${en ? 'Broad (8th · 180)' : '舒展（八分 · 180）'}</option>
+   <span class="gtp-modal-label">${en ? 'Grace Playback Preset' : '倚音演奏速度'}</span>
+   <select id="gtpGraceDur" class="gtp-input" style="width:180px">
+    ${durChoices.map(opt => `<option value="${opt.val}"${opt.val === curDur ? ' selected' : ''}>${uEsc(opt.lbl)}</option>`).join('')}
    </select>
   </div>
   <div class="gtp-row" style="justify-content:flex-end">
@@ -4776,16 +4819,29 @@ function openGraceDialog(rawHost){
   </div>
  </div>`;
 
- const readDraft = () => ({
-  fret: uClamp(Math.round(Number(document.getElementById('gtpGraceFret')?.value ?? 0)), 0, 24),
-  kind: document.querySelector('input[name="gtpGraceKind"]:checked')?.value || 'hp',
-  durTicks: uClamp(Math.round(Number(document.getElementById('gtpGraceDur')?.value ?? 120)), 30, 480),
- });
+ const readDraft = () => {
+  const out = {
+   fret: uClamp(Math.round(Number(document.getElementById('gtpGraceFret')?.value ?? 0)), 0, 36),
+   kind: document.querySelector('input[name="gtpGraceKind"]:checked')?.value || 'hp',
+   durTicks: uClamp(Math.round(Number(document.getElementById('gtpGraceDur')?.value ?? curDur)), 30, 480),
+  };
+  if(origG?.placement) out.placement = origG.placement;
+  return out;
+ };
 
  host.dialog(en ? 'Grace Note' : '倚音设置', html, en ? 'Apply Grace' : '应用倚音', () => {
   const g = readDraft();
   host.change(() => {
+   const curNode = getNoteAt(p, cur.i, cur.x, targetS);
+   if(curNode){
+    const prevNode = getNearby(p, curNode, -1);
+    if(prevNode && !prevNode.fx.exit && getLinkKind(prevNode, curNode)) doDropLink(prevNode, curNode);
+   }
    c.fx ??= {}; c.fx[targetS] ??= {};
+   delete c.fx[targetS].glideIn;
+   if(c.fx[targetS].link === 'hammer' || c.fx[targetS].link === 'pull'){
+    delete c.fx[targetS].link; delete c.fx[targetS].legato;
+   }
    c.fx[targetS].grace = g;
   }, false);
   host.audition(c, false);
@@ -4850,7 +4906,7 @@ function openAmModDialog(rawHost){
   host.change(() => {
    c.am = true;
    c.mode = d.mode;
-   c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio;
+   c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
    doClearRoll(b, cur.x, c);
    if(d.glance) c.glance = true; else delete c.glance;
    if(d.nearBridge) c.nearBridge = true; else delete c.nearBridge;

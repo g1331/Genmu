@@ -88,7 +88,9 @@ function staffSpan(st){
  for(let k=0;k<st.bars.length;k++){
   for(const v of st.bars[k].voices)for(const bt of v.beats){
    if(!bt.notes.length)continue
-   const pos=[k,Math.round(bt.playbackStart)]
+   if(bt.graceType>0&&bt.graceType!==3)continue
+   const startTick=bt.displayStart!=null&&bt.displayStart>=0?bt.displayStart:bt.playbackStart
+   const pos=[k,Math.round(startTick)]
    if(!first||pos[0]<first[0]||(pos[0]===first[0]&&pos[1]<first[1]))first=pos
    if(!last||pos[0]>last[0]||(pos[0]===last[0]&&pos[1]>last[1]))last=pos
    for(const n of bt.notes)if(n.harmonicType!==1)minNormal=Math.min(minNormal,n.fret)
@@ -211,25 +213,34 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   for(const sl of slices){
    const src=sl.src,delta=sl.delta
    if(!src)continue
-   const firstVoice=src.voices.find(v=>v.beats.some(bt=>!bt.isEmpty&&!bt.isRest&&Math.round(bt.playbackStart)>=sl.minX&&Math.round(bt.playbackStart)<sl.maxX))||src.voices[0]
-   let beats=src.voices.flatMap(v=>v.beats).sort((a,b)=>a.playbackStart-b.playbackStart)
+   const beatWrittenStart=bt=>(bt.displayStart!=null&&bt.displayStart>=0?bt.displayStart:bt.playbackStart)
+   const beatWrittenDur=bt=>(bt.displayDuration>0?bt.displayDuration:bt.playbackDuration)
+   const firstVoice=src.voices.find(v=>v.beats.some(bt=>!bt.isEmpty&&!bt.isRest&&!(bt.graceType>0&&bt.graceType!==3)&&Math.round(beatWrittenStart(bt))>=sl.minX&&Math.round(beatWrittenStart(bt))<sl.maxX))||src.voices[0]
+   let beats=src.voices.flatMap(v=>v.beats).sort((a,b)=>(beatWrittenStart(a)-beatWrittenStart(b))||((b.graceType>0&&b.graceType!==3?1:0)-(a.graceType>0&&a.graceType!==3?1:0))||(a.playbackStart-b.playbackStart))
    const extHits=opts.externalPercHits?.get(k)||null
    const pendingGrace=new Map()
    for(let bt of beats){
-    if(bt.graceType>0&&bt.graceType!==3&&bt.nextBeat&&!bt.nextBeat.isEmpty&&bt.notes.length){
-     const gMap=pendingGrace.get(bt.nextBeat)||{onBeat:bt.graceType===1,start:bt.playbackStart,dur:bt.playbackDuration||120,byString:new Map()}
-     for(const gn of bt.notes){
-      const gs=6-gn.string
-      if(gs<0||gs>5)continue
-      const gKind=(gn.slideOutType===1||gn.slideOutType===2)?'slide':gn.hammerPullDestination?'hp':'pluck'
-      gMap.byString.set(gs,{fret:clamp(Math.round(gn.fret+delta),0,36),kind:gKind,durTicks:clamp(Math.round(bt.playbackDuration||120),30,480)})
+    if(bt.graceType>0&&bt.graceType!==3&&bt.notes.length){
+     let target=bt.nextBeat
+     while(target&&target.graceType>0&&target.graceType!==3)target=target.nextBeat
+     if(target&&!target.isEmpty){
+      const gMap=pendingGrace.get(target)||{byString:new Map()}
+      for(const gn of bt.notes){
+       if(gn.isDead)continue
+       const gs=6-gn.string
+       if(gs<0||gs>5)continue
+       const gKind=(gn.slideOutType===1||gn.slideOutType===2)?'slide':gn.hammerPullDestination?'hp':'pluck'
+       const gEntry={fret:clamp(Math.round(gn.fret+delta),0,36),kind:gKind,durTicks:clamp(Math.round(bt.playbackDuration||120),30,480)}
+       if(bt.graceType===1)gEntry.placement='onBeat'
+       gMap.byString.set(gs,gEntry)
+      }
+      if(gMap.byString.size)pendingGrace.set(target,gMap)
      }
-     pendingGrace.set(bt.nextBeat,gMap)
      continue
     }
     const pg=pendingGrace.get(bt)||null
-    let x=clamp(Math.round(pg?.onBeat?pg.start:bt.playbackStart),0,b.len-1)
-    const effDur=pg?.onBeat?(bt.playbackDuration+pg.dur):bt.playbackDuration
+    let x=clamp(Math.round(beatWrittenStart(bt)),0,b.len-1)
+    const effDur=beatWrittenDur(bt)
     if(x<sl.minX||x>=sl.maxX)continue
     if(!b.name&&bt.chord?.name){
      const chord=decodeScoreText(bt.chord.name).slice(0,40)
@@ -281,7 +292,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     for(let n of bt.notes){
      let s=6-n.string;if(s<0||s>5)continue
      if(n.isTieDestination&&held[s]){
-       const h=held[s];if(h.fx.len)h.fx.len=absolute+x+bt.playbackDuration-h.start
+       const h=held[s];if(h.fx.len)h.fx.len=absolute+x+effDur-h.start
        if((n.slideOutType===4&&n.fret>0)||(n.slideOutType===3&&n.fret<36)){
         h.fx.slide=n.slideOutType===4?-Math.min(3,n.fret):Math.min(3,36-n.fret)
         h.fx.exit=true;h.fx.slideLegato=false;h.fx.hold='lift'
@@ -323,7 +334,6 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(pg?.byString?.has(s))fx.grace={...pg.byString.get(s)}
      if(keepNodeFret)fx.capoShift=delta
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
-     if(c.clearTop&&s<4){fx.short=true;fx.hold='lift'}
      if(c.clearTop&&s===5)fx.travelMs=226
      if(c.rightTap&&s===5&&n.slideOutType===4)fx.travelMs=96
      if(c.neckVib)fx.neckVib=true

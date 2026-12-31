@@ -114,9 +114,10 @@ function collectBarTechniques(b, core) {
   }
   for (const c of Object.values(b.cols || {})) {
     if (!c) continue;
+    const colPitchCount = Array.isArray(c.f) ? c.f.filter(v => v != null).length : 0;
     if (c.am) tags.add(c.mode === 'down' ? 'amDown' : c.mode === 'up' ? 'amUp' : 'am');
-    else if (c.arpeggio === 'down') tags.add('arpeggioDown');
-    else if (c.arpeggio === 'up') tags.add('arpeggioUp');
+    else if (colPitchCount >= 2 && c.arpeggio === 'down') tags.add('arpeggioDown');
+    else if (colPitchCount >= 2 && c.arpeggio === 'up') tags.add('arpeggioUp');
     else if (c.mode === 'down') tags.add('down');
     else if (c.mode === 'up') tags.add('up');
     else if (c.mode === 'mute') tags.add('palmMute');
@@ -1126,6 +1127,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                delete dst.c.fx[ts].grace;
                 dst.c.fx[ts].link = kind;
                 dst.c.fx[ts].legato = true;
               }
@@ -1142,6 +1144,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
+                delete dst.c.fx[ts].grace;
                 dst.c.fx[ts].link = tech;
                 dst.c.fx[ts].legato = true;
               } else {
@@ -1192,6 +1195,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
                 delete dst.c.fx[ts].entry;
                 delete dst.c.fx[ts].entryMs;
+                delete dst.c.fx[ts].grace;
                 if (isLegato) dst.c.fx[ts].glideIn = true;
                 else delete dst.c.fx[ts].glideIn;
               }
@@ -1468,6 +1472,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
             col.slap = false;
             delete col.boardSlap;
             delete col.returnStyle;
+            delete col.arpeggio;
+            delete col.spread;
+            delete col.brushTicks;
           }
         } else if (tech === 'am' || tech === 'amDown' || tech === 'amUp') {
           const c = b.cols[tick];
@@ -1479,22 +1486,37 @@ function patchBars(project, ops, { trackIndex } = {}) {
             }
           } else if (!c || !core.hasPitch(c)) {
             techErr = `Technique "${tech}" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else if (op.value !== undefined && (typeof op.value !== 'object' || op.value === null || Array.isArray(op.value))) {
+            techErr = `Technique "${tech}" value must be an object of boolean modifiers (glance/nearBridge/muteHigh).`;
           } else {
-            c.am = true;
-            c.mode = tech === 'amDown' ? 'down' : tech === 'amUp' ? 'up' : 'pick';
-            c.slap = false;
-            c.thumb = false;
-            delete c.boardSlap;
-            delete c.returnStyle;
-            delete c.roll;
-            if (op.value && typeof op.value === 'object') {
-              if (op.value.glance != null) c.glance = !!op.value.glance;
-              if (op.value.nearBridge != null) c.nearBridge = !!op.value.nearBridge;
-              if (op.value.muteHigh != null) c.muteHigh = !!op.value.muteHigh;
+            if (op.value) {
+              for (const mk of ['glance', 'nearBridge', 'muteHigh']) {
+                if (op.value[mk] !== undefined && typeof op.value[mk] !== 'boolean') {
+                  techErr = `Technique "${tech}" modifier "${mk}" must be a boolean.`;
+                  break;
+                }
+              }
             }
-            for (const fx of Object.values(c.fx || {})) {
-              delete fx.dead;
-              delete fx.mute;
+            if (!techErr) {
+              c.am = true;
+              c.mode = tech === 'amDown' ? 'down' : tech === 'amUp' ? 'up' : 'pick';
+              c.slap = false;
+              c.thumb = false;
+              delete c.boardSlap;
+              delete c.returnStyle;
+              delete c.roll;
+              delete c.arpeggio;
+              delete c.spread;
+              delete c.brushTicks;
+              if (op.value) {
+                if (op.value.glance !== undefined) c.glance = op.value.glance;
+                if (op.value.nearBridge !== undefined) c.nearBridge = op.value.nearBridge;
+                if (op.value.muteHigh !== undefined) c.muteHigh = op.value.muteHigh;
+              }
+              for (const fx of Object.values(c.fx || {})) {
+                delete fx.dead;
+                delete fx.mute;
+              }
             }
           }
         } else if (tech === 'bend') {
@@ -1506,17 +1528,35 @@ function patchBars(project, ops, { trackIndex } = {}) {
             c.fx ??= {}; c.fx[ts] ??= {};
             if (!enabled) {
               delete c.fx[ts].bend;
-            } else {
-              let pts = null;
-              if (Array.isArray(op.value) && op.value.length >= 2) {
-                pts = op.value.filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
-                  .map(pt => [core.clamp(Number(pt[0]), 0, 1), core.clamp(Number(pt[1]), 0, 600)]);
+            } else if (op.value === undefined) {
+              c.fx[ts].bend = [[0, 0], [0.45, 200], [1, 200]];
+            } else if (typeof op.value === 'number') {
+              if (!Number.isFinite(op.value) || op.value < -12 || op.value > 12 || op.value === 0) {
+                techErr = 'Technique "bend" numeric value must be non-zero semitones in [-12, 12].';
               } else {
-                const semis = typeof op.value === 'number' && Number.isFinite(op.value) ? core.clamp(op.value, 0.25, 3) : 2;
-                pts = [[0, 0], [0.45, Math.round(semis * 100)], [1, Math.round(semis * 100)]];
+                const cents = Math.round(op.value * 100);
+                c.fx[ts].bend = [[0, 0], [0.45, cents], [1, cents]];
               }
-              if (!pts || pts.length < 2) techErr = 'Technique "bend" requires valid [x, cents] curve points.';
-              else c.fx[ts].bend = pts;
+            } else if (Array.isArray(op.value)) {
+              if (op.value.length < 2 || op.value.length > 200) {
+                techErr = 'Technique "bend" curve must contain between 2 and 200 [x, cents] points.';
+              } else {
+                const pts = [];
+                let prevT = -1;
+                for (const pt of op.value) {
+                  if (!Array.isArray(pt) || pt.length < 2 || typeof pt[0] !== 'number' || typeof pt[1] !== 'number' ||
+                      !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) ||
+                      pt[0] < 0 || pt[0] > 1 || pt[0] < prevT || pt[1] < -4800 || pt[1] > 4800) {
+                    techErr = 'Technique "bend" points must be ordered [t in 0..1, cents in -4800..4800].';
+                    break;
+                  }
+                  prevT = pt[0];
+                  pts.push([pt[0], pt[1]]);
+                }
+                if (!techErr) c.fx[ts].bend = pts;
+              }
+            } else {
+              techErr = 'Technique "bend" value must be a semitone number or an array of [t, cents] points.';
             }
           }
         } else if (tech === 'grace') {
@@ -1530,15 +1570,52 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.fx[ts].grace;
             } else {
               const v = op.value;
-              const rawFret = typeof v === 'number' ? v : (v && typeof v === 'object' ? v.fret : Math.max(0, c.f[ts] - 2));
-              if (!Number.isInteger(rawFret) || rawFret < 0 || rawFret > 36) {
-                techErr = `Technique "grace" requires integer fret 0..36, got ${rawFret}.`;
+              let rawFret, kind = 'hp', durTicks = 120, placement;
+              if (v === undefined) {
+                rawFret = Math.max(0, c.f[ts] - 2);
+              } else if (typeof v === 'number') {
+                rawFret = v;
+              } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+                rawFret = v.fret;
+                if (v.kind !== undefined) {
+                  if (typeof v.kind !== 'string' || !['hp', 'slide', 'pluck'].includes(v.kind)) {
+                    techErr = `Technique "grace" kind must be "hp", "slide", or "pluck".`;
+                  } else {
+                    kind = v.kind;
+                  }
+                }
+                if (!techErr && v.durTicks !== undefined) {
+                  if (typeof v.durTicks !== 'number' || !Number.isFinite(v.durTicks) || v.durTicks < 30 || v.durTicks > 480) {
+                    techErr = 'Technique "grace" durTicks must be a finite number in 30..480.';
+                  } else {
+                    durTicks = Math.round(v.durTicks);
+                  }
+                }
+                if (!techErr && v.placement !== undefined) {
+                  if (typeof v.placement !== 'string' || !['beforeBeat', 'onBeat'].includes(v.placement)) {
+                    techErr = 'Technique "grace" placement must be "beforeBeat" or "onBeat".';
+                  } else {
+                    placement = v.placement;
+                  }
+                }
               } else {
-                const kind = (v && typeof v === 'object' && ['hp', 'slide', 'pluck'].includes(v.kind)) ? v.kind : 'hp';
-                const durTicks = (v && typeof v === 'object' && Number.isFinite(Number(v.durTicks)))
-                  ? core.clamp(Math.round(Number(v.durTicks)), 30, 480)
-                  : 120;
-                c.fx[ts].grace = { fret: rawFret, kind, durTicks };
+                techErr = 'Technique "grace" value must be an integer fret or { fret, kind, durTicks }.';
+              }
+              if (!techErr && (!Number.isInteger(rawFret) || rawFret < 0 || rawFret > 36)) {
+                techErr = `Technique "grace" requires integer fret 0..36.`;
+              }
+              if (!techErr) {
+                const curNode = getNoteNode(bars, br.barIdx, tick, ts);
+                if (curNode) {
+                  const prevNode = findNearbyNote(bars, curNode, -1);
+                  if (prevNode && !prevNode.fx.exit) dropLinkBetween(prevNode, curNode);
+                }
+                delete c.fx[ts].glideIn;
+                if (c.fx[ts].link === 'hammer' || c.fx[ts].link === 'pull') {
+                  delete c.fx[ts].link;
+                  delete c.fx[ts].legato;
+                }
+                c.fx[ts].grace = { fret: rawFret, kind, durTicks, ...(placement ? { placement } : {}) };
               }
             }
           }
@@ -1574,8 +1651,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
           } else {
             c.fx ??= {}; c.fx[ts] ??= {};
             if (!enabled) {
-              delete c.fx[ts][tech];
-              if (tech === 'neckVib') delete c.neckVib;
+              if (tech === 'wideVib') {
+                delete c.fx[ts].wideVib;
+                delete c.fx[ts].vib;
+              } else {
+                delete c.neckVib;
+                for (const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
+              }
             } else if (tech === 'wideVib') {
               c.fx[ts].wideVib = true;
               c.fx[ts].vib = true;
@@ -1599,7 +1681,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 if (tech === 'staccato') {
                   if (enabled) c.fx[j].short = true; else delete c.fx[j].short;
                 } else if (!enabled) {
-                  delete c.fx[j].accent;
+                  const curA = c.fx[j].accent || 0;
+                  if (tech === 'ghost') {
+                    if (curA < -5) delete c.fx[j].accent;
+                  } else if (tech === 'heavyAccent') {
+                    if (curA >= 20) delete c.fx[j].accent;
+                  } else {
+                    if (curA > 5) delete c.fx[j].accent;
+                  }
                 } else if (tech === 'heavyAccent') {
                   c.fx[j].accent = 24;
                 } else if (tech === 'accent') {
@@ -1623,12 +1712,27 @@ function patchBars(project, ops, { trackIndex } = {}) {
           const c = b.cols[tick];
           const dir = tech === 'arpeggioUp' ? 'up' : 'down';
           if (!enabled) {
-            if (c && c.arpeggio === dir) delete c.arpeggio;
-          } else if (!c || !core.hasPitch(c)) {
-            techErr = `Technique "${tech}" requires a note at bar ${op.bar} tick ${tick}.`;
+            if (c && c.arpeggio === dir) {
+              delete c.arpeggio;
+              delete c.spread;
+              delete c.brushTicks;
+              if (c.mode === dir) c.mode = 'pick';
+            }
           } else {
-            c.arpeggio = dir;
-            delete c.roll;
+            const pitched = c ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
+            if (!c || pitched < 2) {
+              techErr = `Technique "${tech}" requires at least 2 pitched strings in the beat.`;
+            } else {
+              c.arpeggio = dir;
+              c.mode = 'pick';
+              c.am = false;
+              delete c.glance;
+              delete c.nearBridge;
+              delete c.muteHigh;
+              delete c.roll;
+              delete c.spread;
+              delete c.brushTicks;
+            }
           }
         } else if (tech === 'ta') {
           if (!enabled) {
