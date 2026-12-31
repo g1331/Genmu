@@ -7,6 +7,7 @@
 //   3. IndexedDB open & write failure handling (no silent fallback, preserves dirty + draft)
 //   4. Async save versioning & target-tab binding (continued edit, tab switch, FSA, Desktop mock)
 //   5. Per-tab auto-draft isolation, legacy 'latest' migration & real page reload recovery
+//   6. Concurrent save serialization (FSA, IndexedDB, Desktop, shared handle, error chaining)
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -816,7 +817,504 @@ async function enterEditor(page) {
       }
     }
 
-    console.log('tests/save-recovery.cjs PASSED (all 5 suites)!');
+    // =========================================================================
+    // 6. Concurrent save serialization (FSA, IDB, Desktop, shared handle, errors)
+    // =========================================================================
+    {
+      const { ctx, page, errors } = await openIsolatedPage(browser, srv.url);
+      try {
+        await enterEditor(page);
+        const res = await page.evaluate(async () => {
+          await PracticeKit.recent.clear();
+          await CommandKit.autoDraft.clear();
+
+          // --- 6A: Same-tab concurrent FSA race (A blocked, edit to B, B queued & gated) ---
+          const events6A = [];
+          let file6A = null;
+          let call6A = 0;
+          let release6A_A = null;
+          let release6A_B = null;
+          let reached6A_B = null;
+          const wait6A_B = new Promise(r => { reached6A_B = r; });
+
+          const handle6A = {
+            name: 'race-6a.genmu.json',
+            async queryPermission() { return 'granted'; },
+            async createWritable() {
+              const id = ++call6A;
+              let staged = null;
+              events6A.push(`createWritable#${id}`);
+              return {
+                async write(txt) {
+                  const title = JSON.parse(txt).title;
+                  events6A.push(`write-start#${id}(${title})`);
+                  staged = txt;
+                  if (id === 1) {
+                    await new Promise(r => { release6A_A = r; });
+                  } else if (id === 2) {
+                    reached6A_B();
+                    await new Promise(r => { release6A_B = r; });
+                  }
+                  events6A.push(`write-end#${id}(${title})`);
+                },
+                async close() {
+                  const title = JSON.parse(staged).title;
+                  file6A = staged;
+                  events6A.push(`close#${id}(${title})`);
+                },
+                async abort() {
+                  events6A.push(`abort#${id}`);
+                },
+              };
+            },
+          };
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'A'; });
+          const tabKey6A = window.__gtpHost.getTabId();
+          const scoreId6A = project.scoreId;
+          CommandKit.setTabFileHandle(tabKey6A, handle6A);
+
+          const p6A_A = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+
+          change(() => { project.title = 'B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6A });
+          const p6A_B = window.__v2Save();
+          await new Promise(r => setTimeout(r, 30));
+
+          const midWhileABlocked = {
+            fileTitle: file6A ? JSON.parse(file6A).title : null,
+            dirty,
+            draftTitle: (await CommandKit.autoDraft.load(tabKey6A))?.title ?? null,
+          };
+
+          release6A_A();
+          const res6A_A = await p6A_A;
+          await wait6A_B;
+
+          const midAfterABeforeB = {
+            fileTitle: file6A ? JSON.parse(file6A).title : null,
+            dirty,
+            draftTitle: (await CommandKit.autoDraft.load(tabKey6A))?.title ?? null,
+          };
+
+          release6A_B();
+          const res6A_B = await p6A_B;
+          const case6A = {
+            events: events6A,
+            midWhileABlocked,
+            midAfterABeforeB,
+            resA: { saved: res6A_A.saved, clean: res6A_A.clean, method: res6A_A.method },
+            resB: { saved: res6A_B.saved, clean: res6A_B.clean, method: res6A_B.method },
+            finalFileTitle: file6A ? JSON.parse(file6A).title : null,
+            finalRecentTitle: (await PracticeKit.recent.load(scoreId6A))?.title ?? null,
+            finalDirty: dirty,
+            finalDraft: await CommandKit.autoDraft.load(tabKey6A),
+          };
+
+          // --- 6B: Same-tab concurrent FSA race: A succeeds, B fails, then retry C succeeds ---
+          let file6B = null;
+          let call6B = 0;
+          let release6B_A = null;
+          let abort6BCount = 0;
+          const handle6B = {
+            name: 'race-6b.genmu.json',
+            async queryPermission() { return 'granted'; },
+            async createWritable() {
+              const id = ++call6B;
+              let staged = null;
+              return {
+                async write(txt) {
+                  staged = txt;
+                  if (id === 1) {
+                    await new Promise(r => { release6B_A = r; });
+                  } else if (id === 2) {
+                    throw new DOMException('Simulated disk full on save B', 'QuotaExceededError');
+                  }
+                },
+                async close() { file6B = staged; },
+                async abort() { abort6BCount += 1; },
+              };
+            },
+          };
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'A'; });
+          const tabKey6B = window.__gtpHost.getTabId();
+          const scoreId6B = project.scoreId;
+          CommandKit.setTabFileHandle(tabKey6B, handle6B);
+
+          const p6B_A = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          change(() => { project.title = 'B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6B });
+          const p6B_B = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+
+          release6B_A();
+          const [res6B_A, res6B_B] = await Promise.all([p6B_A, p6B_B]);
+          const after6BFail = {
+            resA: { saved: res6B_A.saved, clean: res6B_A.clean },
+            resB: { saved: res6B_B.saved, hasError: !!res6B_B.error },
+            fileTitle: file6B ? JSON.parse(file6B).title : null,
+            recentTitle: (await PracticeKit.recent.load(scoreId6B))?.title ?? null,
+            dirty,
+            draftTitle: (await CommandKit.autoDraft.load(tabKey6B))?.title ?? null,
+            abort6BCount,
+          };
+          // Retry save after B failure must not be stalled
+          const res6B_Retry = await window.__v2Save();
+          const after6BRetry = {
+            saved: res6B_Retry.saved,
+            clean: res6B_Retry.clean,
+            fileTitle: file6B ? JSON.parse(file6B).title : null,
+            dirty,
+            draft: await CommandKit.autoDraft.load(tabKey6B),
+          };
+
+          // --- 6C: Same-tab concurrent FSA race: A fails, B queued behind A must still succeed ---
+          let file6C = null;
+          let call6C = 0;
+          let release6C_A = null;
+          const handle6C = {
+            name: 'race-6c.genmu.json',
+            async queryPermission() { return 'granted'; },
+            async createWritable() {
+              const id = ++call6C;
+              let staged = null;
+              return {
+                async write(txt) {
+                  staged = txt;
+                  if (id === 1) {
+                    await new Promise(r => { release6C_A = r; });
+                    throw new DOMException('Transient error on save A', 'UnknownError');
+                  }
+                },
+                async close() { file6C = staged; },
+              };
+            },
+          };
+          scoreTabs.open(blank());
+          change(() => { project.title = 'A'; });
+          const tabKey6C = window.__gtpHost.getTabId();
+          CommandKit.setTabFileHandle(tabKey6C, handle6C);
+          const p6C_A = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          change(() => { project.title = 'B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6C });
+          const p6C_B = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          release6C_A();
+          const [res6C_A, res6C_B] = await Promise.all([p6C_A, p6C_B]);
+          const case6C = {
+            resA: { saved: res6C_A.saved, hasError: !!res6C_A.error },
+            resB: { saved: res6C_B.saved, clean: res6C_B.clean },
+            fileTitle: file6C ? JSON.parse(file6C).title : null,
+            dirty,
+            draft: await CommandKit.autoDraft.load(tabKey6C),
+          };
+
+          // --- 6D: Concurrent library/IndexedDB save race (saveScoreSmart without FSA handle) ---
+          const origRecentSave = PracticeKit.recent.save;
+          const idbOrder = [];
+          let idbCall = 0;
+          let releaseIdbA = null;
+          let releaseIdbB = null;
+          let reachedIdbB = null;
+          const waitIdbB = new Promise(r => { reachedIdbB = r; });
+          PracticeKit.recent.save = async (p, opts) => {
+            const n = ++idbCall;
+            idbOrder.push(`start#${n}(${p.title})`);
+            if (n === 1) {
+              await new Promise(r => { releaseIdbA = r; });
+            } else if (n === 2) {
+              reachedIdbB();
+              await new Promise(r => { releaseIdbB = r; });
+            }
+            const out = await origRecentSave(p, opts);
+            idbOrder.push(`end#${n}(${p.title})`);
+            return out;
+          };
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'IDB-A'; });
+          const tabKey6D = window.__gtpHost.getTabId();
+          const scoreId6D = project.scoreId;
+          const p6D_A = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          change(() => { project.title = 'IDB-B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6D });
+          const p6D_B = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+
+          releaseIdbA();
+          const res6D_A = await p6D_A;
+          await waitIdbB;
+          const idbMidAfterA = {
+            dirty,
+            draftTitle: (await CommandKit.autoDraft.load(tabKey6D))?.title ?? null,
+            storedTitle: (await PracticeKit.recent.load(scoreId6D))?.title ?? null,
+          };
+
+          releaseIdbB();
+          const res6D_B = await p6D_B;
+          PracticeKit.recent.save = origRecentSave;
+
+          // Also exercise PracticeKit.recent.save direct per-scoreId serialization (bypassing saveScoreSmart)
+          const directProj = blank();
+          directProj.title = 'Direct-A';
+          const directId = PracticeKit.recent.ensureScoreId(directProj);
+          const d1 = PracticeKit.recent.save(directProj, { forceBrowser: true });
+          directProj.title = 'Direct-B';
+          const d2 = PracticeKit.recent.save(directProj, { forceBrowser: true });
+          await Promise.all([d1, d2]);
+          const directLoaded = await PracticeKit.recent.load(directId);
+
+          const case6D = {
+            idbOrder,
+            idbMidAfterA,
+            resA: { saved: res6D_A.saved, clean: res6D_A.clean, method: res6D_A.method },
+            resB: { saved: res6D_B.saved, clean: res6D_B.clean, method: res6D_B.method },
+            finalStoredTitle: (await PracticeKit.recent.load(scoreId6D))?.title ?? null,
+            finalDirty: dirty,
+            finalDraft: await CommandKit.autoDraft.load(tabKey6D),
+            directFinalTitle: directLoaded?.title ?? null,
+          };
+
+          // --- 6E: Concurrent Desktop mock save race (A slow + B queued, then A ok + B fail) ---
+          const origDesktop = window.GenmuDesktop;
+          const deskOrder = [];
+          let deskFile = null;
+          let deskCall = 0;
+          let releaseDesk1 = null;
+          let releaseDesk3 = null;
+          window.GenmuDesktop = {
+            isDesktop: true,
+            getProjectPath: () => 'C:/mock/desk-race.genmu.json',
+            async saveInPlace(name, text) {
+              const id = ++deskCall;
+              const title = JSON.parse(text).title;
+              deskOrder.push(`start#${id}(${title})`);
+              if (id === 1) await new Promise(r => { releaseDesk1 = r; });
+              if (id === 3) await new Promise(r => { releaseDesk3 = r; });
+              if (id === 4) {
+                deskOrder.push(`fail#${id}(${title})`);
+                return { saved: false, error: 'Simulated desktop write error' };
+              }
+              deskFile = text;
+              deskOrder.push(`end#${id}(${title})`);
+              return { saved: true, location: 'inplace', path: 'C:/mock/desk-race.genmu.json', fileName: name };
+            },
+          };
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'Desk-A'; });
+          const tabKey6E = window.__gtpHost.getTabId();
+          const p6E_A = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          change(() => { project.title = 'Desk-B'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6E });
+          const p6E_B = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          releaseDesk1();
+          const [res6E_A, res6E_B] = await Promise.all([p6E_A, p6E_B]);
+          const deskAfterAB = {
+            resA: { saved: res6E_A.saved, clean: res6E_A.clean },
+            resB: { saved: res6E_B.saved, clean: res6E_B.clean },
+            fileTitle: deskFile ? JSON.parse(deskFile).title : null,
+            dirty,
+            draft: await CommandKit.autoDraft.load(tabKey6E),
+          };
+
+          // Now Desktop save C succeeds while Desktop save D fails
+          change(() => { project.title = 'Desk-C'; });
+          const p6E_C = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          change(() => { project.title = 'Desk-D'; });
+          await CommandKit.autoDraft.saveNow(project, { tabKey: tabKey6E });
+          const p6E_D = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          releaseDesk3();
+          const [res6E_C, res6E_D] = await Promise.all([p6E_C, p6E_D]);
+          const deskAfterCD = {
+            resC: { saved: res6E_C.saved, clean: res6E_C.clean },
+            resD: { saved: res6E_D.saved, hasError: !!res6E_D.error },
+            fileTitle: deskFile ? JSON.parse(deskFile).title : null,
+            dirty,
+            draftTitle: (await CommandKit.autoDraft.load(tabKey6E))?.title ?? null,
+          };
+
+          if (origDesktop === undefined) delete window.GenmuDesktop;
+          else window.GenmuDesktop = origDesktop;
+
+          // --- 6F: Cross-tab shared FileSystemFileHandle WeakMap serialization ---
+          const sharedEvents = [];
+          let sharedFile = null;
+          let sharedCalls = 0;
+          let releaseShared1 = null;
+          const sharedHandle = {
+            name: 'shared.genmu.json',
+            async queryPermission() { return 'granted'; },
+            async createWritable() {
+              const id = ++sharedCalls;
+              let staged = null;
+              sharedEvents.push(`open#${id}`);
+              return {
+                async write(txt) {
+                  const title = JSON.parse(txt).title;
+                  sharedEvents.push(`write#${id}(${title})`);
+                  staged = txt;
+                  if (id === 1) await new Promise(r => { releaseShared1 = r; });
+                },
+                async close() {
+                  sharedFile = staged;
+                  sharedEvents.push(`close#${id}(${JSON.parse(staged).title})`);
+                },
+              };
+            },
+          };
+          scoreTabs.open(blank());
+          change(() => { project.title = 'Tab1-X'; });
+          const tabKey6F_1 = window.__gtpHost.getTabId();
+          CommandKit.setTabFileHandle(tabKey6F_1, sharedHandle);
+
+          scoreTabs.open(blank());
+          change(() => { project.title = 'Tab2-Y'; });
+          const tabKey6F_2 = window.__gtpHost.getTabId();
+          CommandKit.setTabFileHandle(tabKey6F_2, sharedHandle);
+
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6F_1}"] [role=tab]`).click();
+          const p6F_1 = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          document.querySelector(`#scoreTabs .scoreTab[data-tab-id="${tabKey6F_2}"] [role=tab]`).click();
+          const p6F_2 = window.__v2Save();
+          await new Promise(r => setTimeout(r, 25));
+          releaseShared1();
+          await Promise.all([p6F_1, p6F_2]);
+
+          return {
+            case6A,
+            case6B: { after6BFail, after6BRetry },
+            case6C,
+            case6D,
+            case6E: { deskOrder, deskAfterAB, deskAfterCD },
+            case6F: { sharedEvents, sharedFinalTitle: sharedFile ? JSON.parse(sharedFile).title : null },
+          };
+        });
+
+        // Assertions for 6A
+        assert.deepEqual(res.case6A.events, [
+          'createWritable#1',
+          'write-start#1(A)',
+          'write-end#1(A)',
+          'close#1(A)',
+          'createWritable#2',
+          'write-start#2(B)',
+          'write-end#2(B)',
+          'close#2(B)',
+        ], '6A FSA writes must be strictly serialized A then B');
+        assert.equal(res.case6A.midWhileABlocked.fileTitle, null, '6A: B must NOT bypass blocked A');
+        assert.equal(res.case6A.midWhileABlocked.dirty, true);
+        assert.equal(res.case6A.midWhileABlocked.draftTitle, 'B');
+        assert.equal(res.case6A.resA.saved, true);
+        assert.equal(res.case6A.resA.clean, false, '6A: superseded save A must report clean=false');
+        assert.equal(res.case6A.midAfterABeforeB.fileTitle, 'A');
+        assert.equal(res.case6A.midAfterABeforeB.dirty, true, '6A: dirty must remain true after A lands until B lands');
+        assert.equal(res.case6A.midAfterABeforeB.draftTitle, 'B', '6A: draft B must NOT be cleared when A lands');
+        assert.equal(res.case6A.resB.saved, true);
+        assert.equal(res.case6A.resB.clean, true);
+        assert.equal(res.case6A.finalFileTitle, 'B', '6A: final persisted file must be B');
+        assert.equal(res.case6A.finalRecentTitle, 'B', '6A: final IndexedDB recent store must be B');
+        assert.equal(res.case6A.finalDirty, false, '6A: dirty must become false once B lands');
+        assert.equal(res.case6A.finalDraft, null, '6A: draft must be cleared once B lands');
+
+        // Assertions for 6B
+        assert.equal(res.case6B.after6BFail.resA.saved, true);
+        assert.equal(res.case6B.after6BFail.resA.clean, false);
+        assert.equal(res.case6B.after6BFail.resB.saved, false, '6B: failing save B must return saved=false');
+        assert.equal(res.case6B.after6BFail.resB.hasError, true);
+        assert.equal(res.case6B.after6BFail.fileTitle, 'A', '6B: final persisted file must remain A');
+        assert.equal(res.case6B.after6BFail.recentTitle, 'A');
+        assert.equal(res.case6B.after6BFail.dirty, true, '6B: dirty must remain true when B fails');
+        assert.equal(res.case6B.after6BFail.draftTitle, 'B', '6B: recovery draft must still hold B');
+        assert.equal(res.case6B.after6BFail.abort6BCount, 1, '6B: failed writable should be aborted');
+        assert.equal(res.case6B.after6BRetry.saved, true, '6B: retry after failed save B must not stall');
+        assert.equal(res.case6B.after6BRetry.clean, true);
+        assert.equal(res.case6B.after6BRetry.fileTitle, 'B');
+        assert.equal(res.case6B.after6BRetry.dirty, false);
+        assert.equal(res.case6B.after6BRetry.draft, null);
+
+        // Assertions for 6C
+        assert.equal(res.case6C.resA.saved, false);
+        assert.equal(res.case6C.resA.hasError, true);
+        assert.equal(res.case6C.resB.saved, true, '6C: error in save A must never block save B');
+        assert.equal(res.case6C.resB.clean, true);
+        assert.equal(res.case6C.fileTitle, 'B');
+        assert.equal(res.case6C.dirty, false);
+        assert.equal(res.case6C.draft, null);
+
+        // Assertions for 6D
+        assert.deepEqual(res.case6D.idbOrder, [
+          'start#1(IDB-A)',
+          'end#1(IDB-A)',
+          'start#2(IDB-B)',
+          'end#2(IDB-B)',
+        ], '6D: IndexedDB saves on same tab must serialize strictly A then B');
+        assert.equal(res.case6D.idbMidAfterA.dirty, true, '6D: dirty must stay true after IDB-A until IDB-B lands');
+        assert.equal(res.case6D.idbMidAfterA.draftTitle, 'IDB-B');
+        assert.equal(res.case6D.idbMidAfterA.storedTitle, 'IDB-A');
+        assert.equal(res.case6D.resA.saved, true);
+        assert.equal(res.case6D.resA.clean, false);
+        assert.equal(res.case6D.resB.saved, true);
+        assert.equal(res.case6D.resB.clean, true);
+        assert.equal(res.case6D.finalStoredTitle, 'IDB-B', '6D: final IndexedDB record must be IDB-B');
+        assert.equal(res.case6D.finalDirty, false);
+        assert.equal(res.case6D.finalDraft, null);
+        assert.equal(res.case6D.directFinalTitle, 'Direct-B', '6D: direct PracticeKit.recent.save must serialize per scoreId');
+
+        // Assertions for 6E
+        assert.deepEqual(res.case6E.deskOrder, [
+          'start#1(Desk-A)',
+          'end#1(Desk-A)',
+          'start#2(Desk-B)',
+          'end#2(Desk-B)',
+          'start#3(Desk-C)',
+          'end#3(Desk-C)',
+          'start#4(Desk-D)',
+          'fail#4(Desk-D)',
+        ]);
+        assert.equal(res.case6E.deskAfterAB.resA.clean, false);
+        assert.equal(res.case6E.deskAfterAB.resB.clean, true);
+        assert.equal(res.case6E.deskAfterAB.fileTitle, 'Desk-B');
+        assert.equal(res.case6E.deskAfterAB.dirty, false);
+        assert.equal(res.case6E.deskAfterAB.draft, null);
+        assert.equal(res.case6E.deskAfterCD.resC.saved, true);
+        assert.equal(res.case6E.deskAfterCD.resC.clean, false);
+        assert.equal(res.case6E.deskAfterCD.resD.saved, false);
+        assert.equal(res.case6E.deskAfterCD.fileTitle, 'Desk-C');
+        assert.equal(res.case6E.deskAfterCD.dirty, true);
+        assert.equal(res.case6E.deskAfterCD.draftTitle, 'Desk-D');
+
+        // Assertions for 6F
+        assert.deepEqual(res.case6F.sharedEvents, [
+          'open#1',
+          'write#1(Tab1-X)',
+          'close#1(Tab1-X)',
+          'open#2',
+          'write#2(Tab2-Y)',
+          'close#2(Tab2-Y)',
+        ], '6F: shared FileSystemFileHandle writes across tabs must serialize via WeakMap');
+        assert.equal(res.case6F.sharedFinalTitle, 'Tab2-Y');
+
+        assert.deepEqual(errors, [], 'Test 6 page errors: ' + errors.join('; '));
+        console.log('PASS 6: Concurrent save serialization (FSA, IDB, Desktop, shared handle & error chaining)');
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    console.log('tests/save-recovery.cjs PASSED (all 6 suites)!');
   } finally {
     await browser.close();
     await srv.close();

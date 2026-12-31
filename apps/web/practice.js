@@ -506,6 +506,19 @@ let _dbPromise = null;
 let _lastRecentTs = 0;
 let _scoreIdSeq = 0;
 const _desktopEntriesById = new Map();
+const _recentSaveQueues = new Map();
+
+function enqueueRecentSave(key, task){
+ const k = key == null || key === '' ? '__default__' : String(key);
+ const prev = _recentSaveQueues.get(k) || Promise.resolve();
+ const next = prev.catch(() => {}).then(task);
+ const tail = next.then(() => {}, () => {});
+ _recentSaveQueues.set(k, tail);
+ tail.finally(() => {
+  if(_recentSaveQueues.get(k) === tail) _recentSaveQueues.delete(k);
+ });
+ return next;
+}
 
 function isDesktopLibraryAvailable(){
  return !!(global.GenmuDesktop && global.GenmuDesktop.isDesktop);
@@ -657,68 +670,71 @@ async function readBrowserRecentRows(){
 async function recentSave(p, opts = {}){
  if(!p || typeof p !== 'object') throw makeStorageError('Invalid score project');
  const id = ensureScoreId(p, opts.id);
- const title = String(p.title || '未命名曲谱');
- const barsCount = Array.isArray(p.bars) ? p.bars.length : 0;
- const tracksCount = Array.isArray(p.tracks) && p.tracks.length ? p.tracks.length : 1;
- const updatedAt = Math.max(Date.now(), _lastRecentTs + 1);
- _lastRecentTs = updatedAt;
-
- // On Desktop, transparent managed files on disk are the source of truth
- if(isDesktopLibraryAvailable() && !opts.forceBrowser){
-  const desktop = global.GenmuDesktop;
-  const boundPath = typeof desktop.getProjectPath === 'function' ? desktop.getProjectPath(p) : null;
-  if(boundPath){
-   return { id: boundPath, scoreId: id, path: boundPath, title, barsCount, tracksCount, updatedAt, source: 'desktop' };
-  }
-  if(opts.persistToLibrary && typeof desktop.importToLibrary === 'function'){
-   const res = await desktop.importToLibrary(p, opts);
-   if(res?.saved && res.path){
-    return {
-     id: res.path,
-     scoreId: id,
-     path: res.path,
-     fileName: res.fileName || '',
-     title,
-     barsCount,
-     tracksCount,
-     updatedAt,
-     source: 'desktop',
-    };
-   }
-   throw makeStorageError(res?.error || 'Desktop library did not confirm score write');
-  }
-  return {
-   id,
-   scoreId: id,
-   title,
-   barsCount,
-   tracksCount,
-   updatedAt,
-   source: 'desktop',
-   unsaved: true,
-  };
- }
-
  const snapshot = uClone(p);
  snapshot.scoreId = id;
- const record = { id, title, barsCount, tracksCount, updatedAt, data: snapshot };
+ const title = String(snapshot.title || '未命名曲谱');
+ const barsCount = Array.isArray(snapshot.bars) ? snapshot.bars.length : 0;
+ const tracksCount = Array.isArray(snapshot.tracks) && snapshot.tracks.length ? snapshot.tracks.length : 1;
 
- const db = await openRecentDB();
- try{
-  const tx = db.transaction(RECENT_STORE, 'readwrite');
-  const store = tx.objectStore(RECENT_STORE);
-  const putReq = store.put(record);
-  const done = idbTxDone(tx);
-  await new Promise((resolve, reject) => {
-   putReq.onerror = () => reject(makeStorageError(putReq.error?.message || 'IndexedDB write failed', putReq.error));
-   done.then(resolve, reject);
-  });
-  // Never silently auto-delete user scores!
-  return { id, scoreId: id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
- }catch(err){
-  if(err?.name === 'InvalidStateError') _dbPromise = null;
-  throw (err?.code === 'IDB_STORAGE_ERROR' ? err : makeStorageError(err?.message || 'IndexedDB write failed', err));
- }
+ return enqueueRecentSave(id, async () => {
+  const updatedAt = Math.max(Date.now(), _lastRecentTs + 1);
+  _lastRecentTs = updatedAt;
+
+  // On Desktop, transparent managed files on disk are the source of truth
+  if(isDesktopLibraryAvailable() && !opts.forceBrowser){
+   const desktop = global.GenmuDesktop;
+   const boundPath = typeof desktop.getProjectPath === 'function' ? desktop.getProjectPath(p) : null;
+   if(boundPath){
+    return { id: boundPath, scoreId: id, path: boundPath, title, barsCount, tracksCount, updatedAt, source: 'desktop' };
+   }
+   if(opts.persistToLibrary && typeof desktop.importToLibrary === 'function'){
+    const res = await desktop.importToLibrary(p, { ...opts, content: JSON.stringify(snapshot) });
+    if(res?.saved && res.path){
+     return {
+      id: res.path,
+      scoreId: id,
+      path: res.path,
+      fileName: res.fileName || '',
+      title,
+      barsCount,
+      tracksCount,
+      updatedAt,
+      source: 'desktop',
+     };
+    }
+    throw makeStorageError(res?.error || 'Desktop library did not confirm score write');
+   }
+   return {
+    id,
+    scoreId: id,
+    title,
+    barsCount,
+    tracksCount,
+    updatedAt,
+    source: 'desktop',
+    unsaved: true,
+   };
+  }
+
+  const record = { id, title, barsCount, tracksCount, updatedAt, data: snapshot };
+
+  const db = await openRecentDB();
+  try{
+   const tx = db.transaction(RECENT_STORE, 'readwrite');
+   const store = tx.objectStore(RECENT_STORE);
+   const putReq = store.put(record);
+   const done = idbTxDone(tx);
+   await new Promise((resolve, reject) => {
+    putReq.onerror = () => reject(makeStorageError(putReq.error?.message || 'IndexedDB write failed', putReq.error));
+    done.then(resolve, reject);
+   });
+   // Never silently auto-delete user scores!
+   return { id, scoreId: id, title, barsCount, tracksCount, updatedAt, source: 'browser' };
+  }catch(err){
+   if(err?.name === 'InvalidStateError') _dbPromise = null;
+   throw (err?.code === 'IDB_STORAGE_ERROR' ? err : makeStorageError(err?.message || 'IndexedDB write failed', err));
+  }
+ });
 }
 
 async function recentList(opts = {}){
@@ -830,11 +846,13 @@ async function recentRemove(idOrPath){
   }
  }
 
- const db = await openRecentDB();
- const tx = db.transaction(RECENT_STORE, 'readwrite');
- tx.objectStore(RECENT_STORE).delete(key);
- await idbTxDone(tx);
- return true;
+ return enqueueRecentSave(key, async () => {
+  const db = await openRecentDB();
+  const tx = db.transaction(RECENT_STORE, 'readwrite');
+  tx.objectStore(RECENT_STORE).delete(key);
+  await idbTxDone(tx);
+  return true;
+ });
 }
 
 async function recentClear(){

@@ -462,10 +462,12 @@
       if (!tok) return;
       const jsonText = typeof opts.jsonText === 'string' ? opts.jsonText : tok.jsonText;
       const committed = scoreTabs?.commitSave?.(tok, jsonText);
-      if (committed?.clean && window.CommandKit?.autoDraft) {
+      const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+      const isClean = Boolean(isCommitted && committed.clean);
+      if (isClean && window.CommandKit?.autoDraft) {
         CommandKit.autoDraft.clear(tok.tabId).catch(() => {});
       }
-      if (window.PracticeKit?.recent) {
+      if (isCommitted && window.PracticeKit?.recent) {
         PracticeKit.recent.save(JSON.parse(jsonText), { id: tok.project?.scoreId }).catch(() => {});
       }
     },
@@ -1039,6 +1041,40 @@
     }
   }
 
+  const _fallbackTabSaveQueues = new Map();
+  const _desktopPathSaveQueues = new Map();
+
+  function enqueueSaveMap(map, key, task) {
+    const k = key == null || key === '' ? '__default__' : String(key);
+    const prev = map.get(k) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    const tail = next.then(() => {}, () => {});
+    map.set(k, tail);
+    tail.finally(() => {
+      if (map.get(k) === tail) map.delete(k);
+    });
+    return next;
+  }
+
+  function serializeTabSave(tabKey, task) {
+    if (typeof window.CommandKit?.serializeTabSave === 'function') {
+      return window.CommandKit.serializeTabSave(tabKey, task);
+    }
+    return enqueueSaveMap(_fallbackTabSaveQueues, tabKey, task);
+  }
+
+  function normalizeDesktopPathKey(rawPath) {
+    const s = String(rawPath || '').trim().replace(/\\/g, '/');
+    if (!s) return '';
+    return /^[a-zA-Z]:\//.test(s) ? s.toLowerCase() : s;
+  }
+
+  function serializeDesktopPath(pathKey, task) {
+    const norm = normalizeDesktopPathKey(pathKey);
+    if (!norm) return task();
+    return enqueueSaveMap(_desktopPathSaveQueues, norm, task);
+  }
+
   async function saveScoreSmart() {
     const saveToken = scoreTabs?.beginSave?.();
     const targetProject = saveToken?.project || project;
@@ -1051,121 +1087,152 @@
       window.PracticeKit?.recent?.ensureScoreId?.(targetProject);
     }
     const jsonText = saveToken?.jsonText || JSON.stringify(targetProject);
+    const scoreId = targetProject.scoreId || window.PracticeKit?.recent?.getScoreId?.(targetProject) || '';
     const tabKey = saveToken?.tabId || host.getTabId();
     const en = window.GenmuI18n?.getLang?.() === 'en';
     const fileName = (targetProject.title || '未命名曲谱') + '.genmu.json';
 
-    // 1. Desktop (Tauri): strict in-place overwrite for external/bound files, else transparent local Scores library!
-    if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveInPlace === 'function') {
-      try {
-        const res = await window.GenmuDesktop.saveInPlace(fileName, jsonText, targetProject);
-        if (res?.cancelled) {
+    return await serializeTabSave(tabKey, async () => {
+      // 1. Desktop (Tauri): strict in-place overwrite for external/bound files, else transparent local Scores library!
+      if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveInPlace === 'function') {
+        try {
+          const boundPath = typeof window.GenmuDesktop.getProjectPath === 'function'
+            ? window.GenmuDesktop.getProjectPath(targetProject)
+            : null;
+          const res = await serializeDesktopPath(boundPath, () =>
+            window.GenmuDesktop.saveInPlace(fileName, jsonText, targetProject)
+          );
+          if (res?.cancelled) {
+            scoreTabs?.abortSave?.(saveToken);
+            return { saved: false, cancelled: true, method: 'desktop' };
+          }
+          if (!res?.saved) {
+            scoreTabs?.abortSave?.(saveToken);
+            const msg = res?.error || (en ? 'Desktop storage did not confirm write.' : '桌面端存储未确认写入成功。');
+            notify((en ? 'Desktop save failed: ' : '保存失败：') + msg);
+            return { saved: false, error: msg, method: 'desktop' };
+          }
+          const committed = saveToken
+            ? scoreTabs?.commitSave?.(saveToken, jsonText)
+            : { committed: true, stale: false, clean: true };
+          const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+          const isClean = Boolean(isCommitted && committed.clean);
+          if (isClean && window.CommandKit?.autoDraft) {
+            try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+          }
+          notify(res.location === 'inplace'
+            ? (en ? ('Saved in place: ' + (res.fileName || fileName)) : ('已原地保存：' + (res.fileName || fileName)))
+            : (en ? ('Saved to Library: ' + (res.fileName || fileName)) : ('已保存到曲谱库：' + (res.fileName || fileName))));
+          return {
+            saved: true,
+            method: 'desktop',
+            location: res.location,
+            path: res.path || '',
+            fileName: res.fileName || fileName,
+            clean: isClean
+          };
+        } catch (err) {
           scoreTabs?.abortSave?.(saveToken);
-          return { saved: false, cancelled: true, method: 'desktop' };
-        }
-        if (!res?.saved) {
-          scoreTabs?.abortSave?.(saveToken);
-          const msg = res?.error || (en ? 'Desktop storage did not confirm write.' : '桌面端存储未确认写入成功。');
+          const msg = err?.message || String(err);
           notify((en ? 'Desktop save failed: ' : '保存失败：') + msg);
           return { saved: false, error: msg, method: 'desktop' };
         }
-        const committed = saveToken ? scoreTabs?.commitSave?.(saveToken, jsonText) : null;
-        if (committed?.clean !== false && window.CommandKit?.autoDraft) {
-          CommandKit.autoDraft.clear(tabKey).catch(() => {});
-        }
-        notify(res.location === 'inplace'
-          ? (en ? ('Saved in place: ' + (res.fileName || fileName)) : ('已原地保存：' + (res.fileName || fileName)))
-          : (en ? ('Saved to Library: ' + (res.fileName || fileName)) : ('已保存到曲谱库：' + (res.fileName || fileName))));
-        return {
-          saved: true,
-          method: 'desktop',
-          location: res.location,
-          path: res.path || '',
-          fileName: res.fileName || fileName,
-          clean: committed?.clean !== false
-        };
-      } catch (err) {
-        scoreTabs?.abortSave?.(saveToken);
-        const msg = err?.message || String(err);
-        notify((en ? 'Desktop save failed: ' : '保存失败：') + msg);
-        return { saved: false, error: msg, method: 'desktop' };
       }
-    }
 
-    // 2. Web HTTPS with an ALREADY-bound File System Access handle -> silent in-place overwrite (no picker popup)
-    if (window.CommandKit?.getTabFileHandle?.(tabKey) && window.CommandKit?.saveProjectInPlace) {
-      return await CommandKit.saveProjectInPlace(targetProject, host, { tabKey, saveToken, jsonText });
-    }
-
-    // 3. Web / Standalone HTML default: silent save into uncapped local IndexedDB library (zero download spam!)
-    if (window.PracticeKit?.recent?.save) {
-      try {
-        const snapshotToSave = JSON.parse(jsonText);
-        const savedRec = await PracticeKit.recent.save(snapshotToSave, { forceBrowser: true, id: targetProject.scoreId });
-        if (!savedRec || !savedRec.id) {
-          throw new Error(en ? 'Local library did not confirm write.' : '本地曲谱库未确认写入成功。');
-        }
-        const committed = saveToken ? scoreTabs?.commitSave?.(saveToken, jsonText) : null;
-        if (committed?.clean !== false && window.CommandKit?.autoDraft) {
-          CommandKit.autoDraft.clear(tabKey).catch(() => {});
-        }
-        notify(en
-          ? ('Saved to Local Library: "' + (targetProject.title || 'Untitled') + '" (use File → Export Project for a file copy)')
-          : ('已保存到本地曲谱库：「' + (targetProject.title || '未命名曲谱') + '」（导出文件请点「文件 → 导出工程」）'));
-        return { saved: true, method: 'idb', id: savedRec.id, clean: committed?.clean !== false };
-      } catch (err) {
-        scoreTabs?.abortSave?.(saveToken);
-        const msg = err?.message || String(err);
-        notify((en
-          ? 'Save failed (local storage unavailable; unsaved changes & draft preserved — use File → Export Project): '
-          : '保存失败（本地存储不可用，已保留未保存状态与草稿，请使用「文件 → 导出工程」备份）：') + msg);
-        return { saved: false, error: msg, method: 'idb' };
+      // 2. Web HTTPS with an ALREADY-bound File System Access handle -> silent in-place overwrite (no picker popup)
+      if (window.CommandKit?.getTabFileHandle?.(tabKey) && window.CommandKit?.saveProjectInPlace) {
+        return await CommandKit.saveProjectInPlace(targetProject, host, {
+          tabKey,
+          saveToken,
+          jsonText,
+          _tabSerialized: true
+        });
       }
-    }
 
-    // Fallback if library unavailable
-    if (saveToken) scoreTabs?.abortSave?.(saveToken);
-    return doExportProject();
+      // 3. Web / Standalone HTML default: silent save into uncapped local IndexedDB library (zero download spam!)
+      if (window.PracticeKit?.recent?.save) {
+        try {
+          const snapshotToSave = JSON.parse(jsonText);
+          const savedRec = await PracticeKit.recent.save(snapshotToSave, { forceBrowser: true, id: scoreId || targetProject.scoreId });
+          if (!savedRec || !savedRec.id) {
+            throw new Error(en ? 'Local library did not confirm write.' : '本地曲谱库未确认写入成功。');
+          }
+          const committed = saveToken
+            ? scoreTabs?.commitSave?.(saveToken, jsonText)
+            : { committed: true, stale: false, clean: true };
+          const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+          const isClean = Boolean(isCommitted && committed.clean);
+          if (isClean && window.CommandKit?.autoDraft) {
+            try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+          }
+          notify(en
+            ? ('Saved to Local Library: "' + (targetProject.title || 'Untitled') + '" (use File → Export Project for a file copy)')
+            : ('已保存到本地曲谱库：「' + (targetProject.title || '未命名曲谱') + '」（导出文件请点「文件 → 导出工程」）'));
+          return { saved: true, method: 'idb', id: savedRec.id, clean: isClean };
+        } catch (err) {
+          scoreTabs?.abortSave?.(saveToken);
+          const msg = err?.message || String(err);
+          notify((en
+            ? 'Save failed (local storage unavailable; unsaved changes & draft preserved — use File → Export Project): '
+            : '保存失败（本地存储不可用，已保留未保存状态与草稿，请使用「文件 → 导出工程」备份）：') + msg);
+          return { saved: false, error: msg, method: 'idb' };
+        }
+      }
+
+      // Fallback if library unavailable
+      return await doExportProject({ saveToken, jsonText, tabKey, _tabSerialized: true });
+    });
   }
 
-  async function doExportProject() {
-    const saveToken = scoreTabs?.beginSave?.();
+  async function doExportProject(opts = {}) {
+    const saveToken = opts.saveToken || scoreTabs?.beginSave?.();
     const targetProject = saveToken?.project || project;
     if (!saveToken) {
       if (typeof syncActiveTrack === 'function') syncActiveTrack(targetProject);
       window.PracticeKit?.recent?.ensureScoreId?.(targetProject);
     }
-    const jsonText = saveToken?.jsonText || JSON.stringify(targetProject);
-    const tabKey = saveToken?.tabId || host.getTabId();
+    const jsonText = opts.jsonText || saveToken?.jsonText || JSON.stringify(targetProject);
+    const scoreId = targetProject?.scoreId || window.PracticeKit?.recent?.getScoreId?.(targetProject) || '';
+    const tabKey = opts.tabKey || saveToken?.tabId || host.getTabId();
     const en = window.GenmuI18n?.getLang?.() === 'en';
     const fname = (targetProject.title || '未命名曲谱') + '.genmu.json';
-    try {
-      const blob = new Blob([jsonText], { type: 'application/json' });
-      const res = typeof saveExportFile === 'function'
-        ? await saveExportFile(blob, fname)
-        : (saveFile(blob, fname), { saved: true, cancelled: false, method: 'download', fileName: fname });
-      if (res?.cancelled) {
+
+    const runExport = async () => {
+      try {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const res = typeof saveExportFile === 'function'
+          ? await saveExportFile(blob, fname)
+          : (saveFile(blob, fname), { saved: true, cancelled: false, method: 'download', fileName: fname });
+        if (res?.cancelled) {
+          scoreTabs?.abortSave?.(saveToken);
+          notify(en ? 'Project export cancelled' : '已取消导出工程');
+          return { saved: false, cancelled: true, method: res.method || 'export' };
+        }
+        const committed = saveToken
+          ? scoreTabs?.commitSave?.(saveToken, jsonText)
+          : { committed: true, stale: false, clean: true };
+        const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+        const isClean = Boolean(isCommitted && committed.clean);
+        if (isClean && window.CommandKit?.autoDraft) {
+          try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+        }
+        if (isCommitted && window.PracticeKit?.recent?.save && !window.GenmuDesktop?.isDesktop) {
+          try { await PracticeKit.recent.save(JSON.parse(jsonText), { forceBrowser: true, id: scoreId || targetProject.scoreId }); } catch (_) {}
+        }
+        notify(en
+          ? ('Exported project file: ' + (res?.path || res?.fileName || fname))
+          : ('已导出工程文件：' + (res?.path || res?.fileName || fname)));
+        return { saved: true, method: res?.method || 'blob', path: res?.path || '', fileName: res?.fileName || fname, clean: isClean };
+      } catch (err) {
         scoreTabs?.abortSave?.(saveToken);
-        notify(en ? 'Project export cancelled' : '已取消导出工程');
-        return { saved: false, cancelled: true, method: res.method || 'export' };
+        const msg = err?.message || String(err);
+        notify((en ? 'Export failed: ' : '导出失败：') + msg);
+        return { saved: false, error: msg, method: 'blob' };
       }
-      const committed = saveToken ? scoreTabs?.commitSave?.(saveToken, jsonText) : null;
-      if (committed?.clean !== false && window.CommandKit?.autoDraft) {
-        CommandKit.autoDraft.clear(tabKey).catch(() => {});
-      }
-      if (window.PracticeKit?.recent?.save && !window.GenmuDesktop?.isDesktop) {
-        PracticeKit.recent.save(JSON.parse(jsonText), { forceBrowser: true, id: targetProject.scoreId }).catch(() => {});
-      }
-      notify(en
-        ? ('Exported project file: ' + (res?.path || res?.fileName || fname))
-        : ('已导出工程文件：' + (res?.path || res?.fileName || fname)));
-      return { saved: true, method: res?.method || 'blob', path: res?.path || '', fileName: res?.fileName || fname, clean: committed?.clean !== false };
-    } catch (err) {
-      scoreTabs?.abortSave?.(saveToken);
-      const msg = err?.message || String(err);
-      notify((en ? 'Export failed: ' : '导出失败：') + msg);
-      return { saved: false, error: msg, method: 'blob' };
-    }
+    };
+
+    if (opts._tabSerialized) return await runExport();
+    return await serializeTabSave(tabKey, runExport);
   }
 
   async function doSaveAsProject() {
@@ -1179,36 +1246,48 @@
     const tabKey = saveToken?.tabId || host.getTabId();
     const en = window.GenmuI18n?.getLang?.() === 'en';
     const fname = (targetProject.title || '未命名曲谱') + '.genmu.json';
-    if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveAs === 'function') {
-      try {
-        const res = await window.GenmuDesktop.saveAs(fname, jsonText, targetProject);
-        if (res?.saved) {
-          const committed = saveToken ? scoreTabs?.commitSave?.(saveToken, jsonText) : null;
-          if (committed?.clean !== false && window.CommandKit?.autoDraft) {
-            CommandKit.autoDraft.clear(tabKey).catch(() => {});
+
+    return await serializeTabSave(tabKey, async () => {
+      if (window.GenmuDesktop?.isDesktop && typeof window.GenmuDesktop.saveAs === 'function') {
+        try {
+          const res = await window.GenmuDesktop.saveAs(fname, jsonText, targetProject);
+          if (res?.saved) {
+            const committed = saveToken
+              ? scoreTabs?.commitSave?.(saveToken, jsonText)
+              : { committed: true, stale: false, clean: true };
+            const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+            const isClean = Boolean(isCommitted && committed.clean);
+            if (isClean && window.CommandKit?.autoDraft) {
+              try { await CommandKit.autoDraft.clear(tabKey); } catch (_) {}
+            }
+            notify(en ? ('Saved as: ' + (res.fileName || fname)) : ('已另存工程：' + (res.fileName || fname)));
+            return { saved: true, method: 'desktop', fileName: res.fileName || fname, path: res.path || '', clean: isClean };
           }
-          notify(en ? ('Saved as: ' + (res.fileName || fname)) : ('已另存工程：' + (res.fileName || fname)));
-          return { saved: true, method: 'desktop', fileName: res.fileName || fname, path: res.path || '', clean: committed?.clean !== false };
-        }
-        scoreTabs?.abortSave?.(saveToken);
-        if (!res?.cancelled) {
-          const msg = res?.error || (en ? 'Save As did not complete.' : '另存为未能完成。');
+          scoreTabs?.abortSave?.(saveToken);
+          if (!res?.cancelled) {
+            const msg = res?.error || (en ? 'Save As did not complete.' : '另存为未能完成。');
+            notify((en ? 'Save As failed: ' : '另存为失败：') + msg);
+            return { saved: false, error: msg, method: 'desktop' };
+          }
+          return { saved: false, cancelled: true, method: 'desktop' };
+        } catch (err) {
+          scoreTabs?.abortSave?.(saveToken);
+          const msg = err?.message || String(err);
           notify((en ? 'Save As failed: ' : '另存为失败：') + msg);
           return { saved: false, error: msg, method: 'desktop' };
         }
-        return { saved: false, cancelled: true, method: 'desktop' };
-      } catch (err) {
-        scoreTabs?.abortSave?.(saveToken);
-        const msg = err?.message || String(err);
-        notify((en ? 'Save As failed: ' : '另存为失败：') + msg);
-        return { saved: false, error: msg, method: 'desktop' };
       }
-    }
-    if (window.CommandKit?.saveProjectInPlace) {
-      return await CommandKit.saveProjectInPlace(targetProject, host, { saveAs: true, tabKey, saveToken, jsonText });
-    }
-    if (saveToken) scoreTabs?.abortSave?.(saveToken);
-    return doExportProject();
+      if (window.CommandKit?.saveProjectInPlace) {
+        return await CommandKit.saveProjectInPlace(targetProject, host, {
+          saveAs: true,
+          tabKey,
+          saveToken,
+          jsonText,
+          _tabSerialized: true
+        });
+      }
+      return await doExportProject({ saveToken, jsonText, tabKey, _tabSerialized: true });
+    });
   }
 
   // ---- Unified Multi-Track GP / MusicXML / JSON File Importer ----

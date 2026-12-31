@@ -1125,7 +1125,34 @@ let _draftDbPromise = null;
 const _draftMemMap = new Map();
 const _draftTimers = new Map();
 const _pendingDrafts = new Map();
+const _draftOpQueues = new Map();
 let _autoSaveBound = false;
+
+function enqueueKeyed(map, key, task){
+ const k = key == null || key === '' ? '__default__' : String(key);
+ const prev = map.get(k) || Promise.resolve();
+ const next = prev.catch(() => {}).then(task);
+ const tail = next.then(() => {}, () => {});
+ map.set(k, tail);
+ tail.finally(() => {
+  if(map.get(k) === tail) map.delete(k);
+ });
+ return next;
+}
+
+function enqueueWeak(weakMap, objKey, task){
+ if(!objKey || (typeof objKey !== 'object' && typeof objKey !== 'function')){
+  return Promise.resolve().then(task);
+ }
+ const prev = weakMap.get(objKey) || Promise.resolve();
+ const next = prev.catch(() => {}).then(task);
+ const tail = next.then(() => {}, () => {});
+ weakMap.set(objKey, tail);
+ tail.finally(() => {
+  if(weakMap.get(objKey) === tail) weakMap.delete(objKey);
+ });
+ return next;
+}
 
 function resolveDraftTabKey(p, opts = {}){
  const explicit = opts?.tabKey ?? opts?.tabId;
@@ -1299,30 +1326,32 @@ async function saveDraftNow(p, opts = {}){
   setFallbackDraft(storageKey, record);
  }
 
- const db = await openDraftDB();
- if(!db){
-  setFallbackDraft(storageKey, record);
-  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
- }
-
- try{
-  const tx = db.transaction(DRAFT_STORE, 'readwrite');
-  tx.objectStore(DRAFT_STORE).put(record);
-  await draftTxDone(tx);
-  _draftMemMap.set(storageKey, uClone(record));
-  if(!opts.syncFallback){
-   // Keep localStorage clean once IDB durably stores this tab's draft
-   const lsMap = readLocalStorageDraftMap();
-   if(lsMap.delete(storageKey)){
-    persistDraftFallbackMap(lsMap);
-   }
+ return enqueueKeyed(_draftOpQueues, storageKey, async () => {
+  const db = await openDraftDB();
+  if(!db){
+   setFallbackDraft(storageKey, record);
+   return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
   }
-  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'idb' };
- }catch{
-  _draftDbPromise = null;
-  setFallbackDraft(storageKey, record);
-  return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
- }
+
+  try{
+   const tx = db.transaction(DRAFT_STORE, 'readwrite');
+   tx.objectStore(DRAFT_STORE).put(record);
+   await draftTxDone(tx);
+   _draftMemMap.set(storageKey, uClone(record));
+   if(!opts.syncFallback){
+    // Keep localStorage clean once IDB durably stores this tab's draft
+    const lsMap = readLocalStorageDraftMap();
+    if(lsMap.delete(storageKey)){
+     persistDraftFallbackMap(lsMap);
+    }
+   }
+   return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'idb' };
+  }catch{
+   _draftDbPromise = null;
+   setFallbackDraft(storageKey, record);
+   return { id: storageKey, tabKey: record.tabKey, title: record.title, savedAt: record.savedAt, storage: 'fallback' };
+  }
+ });
 }
 
 function scheduleDraft(p, opts = {}){
@@ -1408,6 +1437,9 @@ async function clearDraft(tabKeyOrOpts){
   _draftTimers.clear();
   _pendingDrafts.clear();
   clearAllFallbackDrafts();
+  const pendingOps = [..._draftOpQueues.values()];
+  if(pendingOps.length) await Promise.allSettled(pendingOps);
+  clearAllFallbackDrafts();
   const db = await openDraftDB();
   if(!db) return true;
   try{
@@ -1434,18 +1466,21 @@ async function clearDraft(tabKeyOrOpts){
   deleteFallbackDraft(storageKey);
  }
 
- const db = await openDraftDB();
- if(!db) return true;
- try{
-  const tx = db.transaction(DRAFT_STORE, 'readwrite');
-  const store = tx.objectStore(DRAFT_STORE);
-  for(const storageKey of keys) store.delete(storageKey);
-  await draftTxDone(tx);
-  return true;
- }catch{
-  _draftDbPromise = null;
-  return true;
- }
+ await Promise.all(keys.map(storageKey => enqueueKeyed(_draftOpQueues, storageKey, async () => {
+  deleteFallbackDraft(storageKey);
+  const db = await openDraftDB();
+  if(!db) return true;
+  try{
+   const tx = db.transaction(DRAFT_STORE, 'readwrite');
+   tx.objectStore(DRAFT_STORE).delete(storageKey);
+   await draftTxDone(tx);
+   return true;
+  }catch{
+   _draftDbPromise = null;
+   return true;
+  }
+ })));
+ return true;
 }
 
 async function checkRecovery(rawHost, opts = {}){
@@ -1609,6 +1644,16 @@ const autoDraft = {
 // 3. File System Access API In-Place Save (`CommandKit.saveProjectInPlace`)
 // ============================================================================
 const _tabHandles = new Map();
+const _tabSaveQueues = new Map();
+const _handleWriteQueues = new WeakMap();
+
+function serializeTabSave(tabKey, task){
+ return enqueueKeyed(_tabSaveQueues, tabKey, task);
+}
+
+function serializeHandleWrite(handle, task){
+ return enqueueWeak(_handleWriteQueues, handle, task);
+}
 
 function setTabFileHandle(tabKey, handle){
  if(tabKey == null) return;
@@ -1643,88 +1688,115 @@ async function saveProjectInPlace(projArg, rawHost, opts = {}){
   global.PracticeKit?.recent?.ensureScoreId?.(p);
  }
  const jsonText = opts.jsonText || saveToken?.jsonText || JSON.stringify(p);
+ const scoreId = p.scoreId || global.PracticeKit?.recent?.getScoreId?.(p) || '';
  const suggestedName = safeFilename(p.title || (en ? 'Untitled' : '未命名曲谱')) + '.genmu.json';
  const tabKey = opts.tabKey ?? saveToken?.tabId ?? host.getActiveTabKey(p);
 
- let handle = opts.saveAs ? null : getTabFileHandle(tabKey);
- const hasExistingHandle = !!(handle && typeof handle.createWritable === 'function');
- const hasPickerFn = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
- const pickerIsCustom = hasPickerFn && !/\[native code\]/.test(Function.prototype.toString.call(window.showSaveFilePicker));
- const canUsePicker = hasPickerFn && (
-  pickerIsCustom
-  || (window.isSecureContext && /^https?:$/i.test(window.location?.protocol || '') && !navigator.webdriver)
- );
+ const runSave = async () => {
+  let handle = opts.saveAs ? null : getTabFileHandle(tabKey);
+  const hasExistingHandle = !!(handle && typeof handle.createWritable === 'function');
+  const hasPickerFn = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+  const pickerIsCustom = hasPickerFn && !/\[native code\]/.test(Function.prototype.toString.call(window.showSaveFilePicker));
+  const canUsePicker = hasPickerFn && (
+   pickerIsCustom
+   || (window.isSecureContext && /^https?:$/i.test(window.location?.protocol || '') && !navigator.webdriver)
+  );
 
- if(hasExistingHandle || canUsePicker){
-  let acquiredHandle = handle;
-  try{
-   if(!acquiredHandle){
-    acquiredHandle = await window.showSaveFilePicker({
-     suggestedName,
-     types: [{
-      description: en ? 'Genmu Score Project (.genmu.json)' : '弦木曲谱工程 (.genmu.json)',
-      accept: { 'application/json': ['.genmu.json', '.json'] },
-     }],
-    });
-    const tabStillOpen = typeof scoreTabs === 'undefined' || typeof scoreTabs?.hasTab !== 'function' || scoreTabs.hasTab(tabKey);
-    if(tabStillOpen) setTabFileHandle(tabKey, acquiredHandle);
-   }
-
-   // Ensure readwrite permission if handle was kept across saves
-   if(typeof acquiredHandle.queryPermission === 'function'){
-    let perm = await acquiredHandle.queryPermission({ mode: 'readwrite' });
-    if(perm !== 'granted' && typeof acquiredHandle.requestPermission === 'function'){
-     perm = await acquiredHandle.requestPermission({ mode: 'readwrite' });
+  if(hasExistingHandle || canUsePicker){
+   let acquiredHandle = handle;
+   try{
+    if(!acquiredHandle){
+     acquiredHandle = await window.showSaveFilePicker({
+      suggestedName,
+      types: [{
+       description: en ? 'Genmu Score Project (.genmu.json)' : '弦木曲谱工程 (.genmu.json)',
+       accept: { 'application/json': ['.genmu.json', '.json'] },
+      }],
+     });
+     const tabStillOpen = typeof scoreTabs === 'undefined' || typeof scoreTabs?.hasTab !== 'function' || scoreTabs.hasTab(tabKey);
+     if(tabStillOpen) setTabFileHandle(tabKey, acquiredHandle);
     }
-    if(perm !== 'granted') throw new Error(en ? 'File write permission denied' : '未获得文件写入权限');
-   }
 
-   const writable = await acquiredHandle.createWritable();
-   await writable.write(jsonText);
-   await writable.close();
+    return await serializeHandleWrite(acquiredHandle, async () => {
+     // Ensure readwrite permission if handle was kept across saves
+     if(typeof acquiredHandle.queryPermission === 'function'){
+      let perm = await acquiredHandle.queryPermission({ mode: 'readwrite' });
+      if(perm !== 'granted' && typeof acquiredHandle.requestPermission === 'function'){
+       perm = await acquiredHandle.requestPermission({ mode: 'readwrite' });
+      }
+      if(perm !== 'granted') throw new Error(en ? 'File write permission denied' : '未获得文件写入权限');
+     }
 
-   const committed = saveToken ? host.commitSave(saveToken, jsonText) : (host.markClean(jsonText), { committed: true, clean: true });
-   if(committed?.clean !== false){
-    autoDraft.clear(tabKey).catch(() => {});
+     const writable = await acquiredHandle.createWritable();
+     try{
+      await writable.write(jsonText);
+      await writable.close();
+     }catch(writeErr){
+      if(typeof writable?.abort === 'function'){
+       try{ await writable.abort(); }catch{}
+      }
+      throw writeErr;
+     }
+
+     const committed = saveToken
+      ? host.commitSave(saveToken, jsonText)
+      : (host.markClean(jsonText), { committed: true, stale: false, clean: true });
+     const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+     const isClean = Boolean(isCommitted && committed.clean);
+     if(isClean){
+      try{ await autoDraft.clear(tabKey); }catch{}
+     }
+     if(isCommitted && global.PracticeKit?.recent?.save){
+      try{ await global.PracticeKit.recent.save(JSON.parse(jsonText), { id: scoreId || p.scoreId }); }catch{}
+     }
+     const savedName = acquiredHandle.name || suggestedName;
+     host.notify(en ? `Saved in place: ${savedName}` : `已原位保存：${savedName}`);
+     return { saved: true, method: 'fsa', fileName: savedName, handle: acquiredHandle, clean: isClean };
+    });
+   }catch(err){
+    if(err?.name === 'AbortError'){
+     if(saveToken) host.abortSave(saveToken);
+     return { saved: false, cancelled: true, method: 'fsa' };
+    }
+    // If picker itself failed due to browser context restriction before acquiring a handle, allow Blob fallback
+    const pickerBlockedBeforeHandle = !acquiredHandle && (err?.name === 'SecurityError' || err?.name === 'NotAllowedError' || err?.name === 'TypeError');
+    if(!pickerBlockedBeforeHandle){
+     if(err?.name === 'NotFoundError') clearTabFileHandle(tabKey);
+     if(saveToken) host.abortSave(saveToken);
+     const msg = err?.message || String(err);
+     host.notify((en ? 'Failed to write file: ' : '写入文件失败：') + msg);
+     return { saved: false, error: msg, method: 'fsa' };
+    }
    }
-   global.PracticeKit?.recent?.save?.(JSON.parse(jsonText), { id: p.scoreId }).catch(() => {});
-   const savedName = acquiredHandle.name || suggestedName;
-   host.notify(en ? `Saved in place: ${savedName}` : `已原位保存：${savedName}`);
-   return { saved: true, method: 'fsa', fileName: savedName, handle: acquiredHandle, clean: committed?.clean !== false };
+  }
+
+  // Graceful fallback: Blob download (when FSA picker is unavailable)
+  try{
+   const blob = new Blob([jsonText], { type: 'application/json' });
+   host.saveFile(blob, suggestedName);
+   const committed = saveToken
+    ? host.commitSave(saveToken, jsonText)
+    : (host.markClean(jsonText), { committed: true, stale: false, clean: true });
+   const isCommitted = Boolean(committed && committed.committed && !committed.stale);
+   const isClean = Boolean(isCommitted && committed.clean);
+   if(isClean){
+    try{ await autoDraft.clear(tabKey); }catch{}
+   }
+   if(isCommitted && global.PracticeKit?.recent?.save){
+    try{ await global.PracticeKit.recent.save(JSON.parse(jsonText), { id: scoreId || p.scoreId }); }catch{}
+   }
+   host.notify(en ? `Saved project file: ${suggestedName}` : `已保存工程文件：${suggestedName}`);
+   return { saved: true, method: 'blob', fileName: suggestedName, clean: isClean };
   }catch(err){
-   if(err?.name === 'AbortError'){
-    if(saveToken) host.abortSave(saveToken);
-    return { saved: false, cancelled: true, method: 'fsa' };
-   }
-   // If picker itself failed due to browser context restriction before acquiring a handle, allow Blob fallback
-   const pickerBlockedBeforeHandle = !acquiredHandle && (err?.name === 'SecurityError' || err?.name === 'NotAllowedError' || err?.name === 'TypeError');
-   if(!pickerBlockedBeforeHandle){
-    if(err?.name === 'NotFoundError') clearTabFileHandle(tabKey);
-    if(saveToken) host.abortSave(saveToken);
-    const msg = err?.message || String(err);
-    host.notify((en ? 'Failed to write file: ' : '写入文件失败：') + msg);
-    return { saved: false, error: msg, method: 'fsa' };
-   }
+   if(saveToken) host.abortSave(saveToken);
+   const msg = err?.message || String(err);
+   host.notify((en ? 'Save failed: ' : '保存失败：') + msg);
+   return { saved: false, error: msg, method: 'blob' };
   }
- }
+ };
 
- // Graceful fallback: Blob download (when FSA picker is unavailable)
- try{
-  const blob = new Blob([jsonText], { type: 'application/json' });
-  host.saveFile(blob, suggestedName);
-  const committed = saveToken ? host.commitSave(saveToken, jsonText) : (host.markClean(jsonText), { committed: true, clean: true });
-  if(committed?.clean !== false){
-   autoDraft.clear(tabKey).catch(() => {});
-  }
-  global.PracticeKit?.recent?.save?.(JSON.parse(jsonText), { id: p.scoreId }).catch(() => {});
-  host.notify(en ? `Saved project file: ${suggestedName}` : `已保存工程文件：${suggestedName}`);
-  return { saved: true, method: 'blob', fileName: suggestedName, clean: committed?.clean !== false };
- }catch(err){
-  if(saveToken) host.abortSave(saveToken);
-  const msg = err?.message || String(err);
-  host.notify((en ? 'Save failed: ' : '保存失败：') + msg);
-  return { saved: false, error: msg, method: 'blob' };
- }
+ if(opts._tabSerialized) return await runSave();
+ return await serializeTabSave(tabKey, runSave);
 }
 
 // ============================================================================
@@ -2511,6 +2583,8 @@ const CommandKit = {
  fuzzyMatch,
  autoDraft,
  saveProjectInPlace,
+ serializeTabSave,
+ serializeHandleWrite,
  setTabFileHandle,
  getTabFileHandle,
  clearTabFileHandle,

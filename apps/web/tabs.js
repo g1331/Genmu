@@ -256,6 +256,9 @@ function bindScoreTabs(){
   if(typeof syncActiveTrack==='function')syncActiveTrack(targetProj)
   ensureTabScoreId(targetProj)
   const jsonText=JSON.stringify(targetProj)
+  if(tab.inFlightSaves>0&&jsonText!==tab.lastSeenJson){
+   tab.editRev+=1
+  }
   tab.inFlightSaves+=1
   tab.saveSeq+=1
   tab.lastSeenJson=jsonText
@@ -264,13 +267,16 @@ function bindScoreTabs(){
    editRev:tab.editRev,
    saveSeq:tab.saveSeq,
    project:targetProj,
-   jsonText
+   jsonText,
+   settled:false
   }
  }
  function commitSave(token,savedJsonOverride){
-  if(!token||!token.tabId)return {committed:false,clean:false}
+  if(!token||!token.tabId)return {committed:false,stale:false,clean:false}
+  if(token.settled)return {committed:false,stale:true,tabId:token.tabId,clean:false}
+  token.settled=true
   const tab=tabs.find(t=>t.id===token.tabId)||null
-  if(!tab)return {committed:false,closed:true,clean:false}
+  if(!tab)return {committed:false,closed:true,stale:false,clean:false}
   tab.inFlightSaves=Math.max(0,tab.inFlightSaves-1)
   if(token.saveSeq<tab.lastCommittedSaveSeq){
    return {committed:false,stale:true,tabId:tab.id,clean:false}
@@ -280,7 +286,8 @@ function bindScoreTabs(){
   const curProj=isActive?project:tab.state?.project
   if(isActive&&typeof syncActiveTrack==='function'&&curProj)syncActiveTrack(curProj)
   const curJson=curProj?JSON.stringify(curProj):''
-  const unchanged=tab.editRev===token.editRev&&curJson===savedJson
+  const superseded=token.saveSeq<tab.saveSeq
+  const unchanged=!superseded&&tab.editRev===token.editRev&&curJson===savedJson
   tab.lastCommittedSaveSeq=token.saveSeq
   if(isActive){
    savedScore=savedJson
@@ -298,14 +305,16 @@ function bindScoreTabs(){
     tab.state.savedScore=savedJson
     tab.state.dirty=!unchanged
    }
+   tab.lastSeenJson=curJson
    tab.dirty=!unchanged
    tab.node.classList.toggle('unsaved',tab.dirty)
    syncTabLabels(tab,tab.state?.project,tab.dirty)
   }
-  return {committed:true,tabId:tab.id,isActive,clean:unchanged,dirty:!unchanged}
+  return {committed:true,stale:false,superseded,tabId:tab.id,isActive,clean:unchanged,dirty:!unchanged}
  }
  function abortSave(token){
-  if(!token||!token.tabId)return
+  if(!token||!token.tabId||token.settled)return
+  token.settled=true
   const tab=tabs.find(t=>t.id===token.tabId)||null
   if(tab)tab.inFlightSaves=Math.max(0,tab.inFlightSaves-1)
  }
