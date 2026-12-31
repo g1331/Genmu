@@ -407,8 +407,10 @@ function wood228DeadVoice(ctx,v,env,e,start,dur){
  bite.gain.setValueAtTime(isSlap?4.6:2.6,start)
  bite.gain.setTargetAtTime(0,start+.003,isSlap?.016:.012)
  v.connect(lp);lp.connect(warm);warm.connect(bite);bite.connect(env)
- env.gain.setValueAtTime(e.gain,start+Math.min(.005,dur*.16))
- env.gain.exponentialRampToValueAtTime(e.gain*(isSlap?.015:.022),start+dur)
+ // The mu recording already decays. Keep the wire audible through a light backswing.
+ const back=e.nailReturn
+ env.gain.setValueAtTime(e.gain,start+(back?Math.min(.016,dur*.35):Math.min(.005,dur*.16)))
+ env.gain.exponentialRampToValueAtTime(e.gain*(isSlap?.015:back?.30:.022),start+dur)
 }
 
 // Vertical single-finger / flat-hand slap-struck real steel string voice (`R.H.T.` & `tapH` bass companion).
@@ -526,8 +528,7 @@ function wood228CleanEvent(e,prevId=null,opts=null){
  const take=wood228PickCleanString(s,note,open,seed,!!opts?.preferFirm,e.velocity??80,prevId)
  if(!take||!bank[take.id])return false
  const rec=bank[take.id]
- const nominal=v=>Math.max(.011,Math.pow(v,.85)*Math.pow(.049,.15))
- e.gain*=nominal(old[2])/nominal(rec[2])
+ e.gain*=steelNominalRms(old[2])/steelNominalRms(rec[2])
  e.id=take.id
  e.delay=Math.max(0,rec[0]*.001-.003)
  e.detune=100*(note-take.base)-rec[3]+playCents
@@ -850,6 +851,10 @@ function wood228PolishStrokes(events,p){
      const target=.052*Math.pow(clamp(e.velocity,24,127)/84,1.15)*(s>=4?1.08:.94)/Math.sqrt(Math.max(1,deadCount))
      e.gain=target/Math.max(.015,rec[2])
      e.end=Math.max(e.at+.026,Math.min(e.end,e.at+.044))
+    }else if(e.nailReturn){
+     // Preserve quietReturn's gate and use the recovery as an energy ratio.
+     const target=.054*Math.pow(e.velocity/84,1.15)*Math.sqrt((e.fx.ghostBrush??1)/deadCount)
+     e.gain=target/Math.max(.015,rec[2])
     }else{
      const ghost=e.fx.ghostBrush!=null?clamp(e.fx.ghostBrush,.35,1):1
      const dirScale=e.fx.up?.90:1.12
@@ -975,6 +980,7 @@ function wood228PolishStrokes(events,p){
    const prev=lastClean[e.s]
    if(!e.fx.dead&&e.fx.pitch==null){
     wood228CleanEvent(e,prev?.id,{setWood228:false})
+    if(e.fx.rake&&e.fx.nailSweep&&!e.path&&bank[e.id])e.wood228Nail=true
     if(e.fx.leftVoice&&prev&&WOOD228_QUARANTINED.has(e.fx.leftVoice.old)&&!WOOD228_QUARANTINED.has(prev.id)){
      e.fx.leftVoice.old=prev.id
      e.fx.leftVoice.rate=2**(prev.detune/1200)

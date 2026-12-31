@@ -8,17 +8,21 @@ function boardStroke(c){
  return !!(c?.boardSlap&&c.slap&&isDeadStroke(c))
 }
 function isBrush(c){return c.mode==='up'||c.mode==='down'}
-function returnScale(prev,c,ticks,seconds,p){
+function quickReturn(ticks,seconds){return ticks>0&&ticks<=360&&seconds<=.48}
+function returnScale(prev,c,ticks,seconds,p,nailReturn=false){
  if(!isDeadStroke(c)||!isBrush(c)||c.slap||c.returnStyle==='normal')return 1
  let explicit=c.returnStyle==='light'
  let afterHit=(prev?.slap&&isDeadStroke(prev))||prev?.am
  let pair=prev&&isDeadStroke(prev)&&isBrush(prev)&&prev.mode!==c.mode
- if(!explicit&&(!(afterHit||pair)||ticks>360||seconds>.48||ticks<=0))return 1
+ if(!explicit&&(!(afterHit||pair)||!quickReturn(ticks,seconds)))return 1
  if(!explicit&&pair&&!afterHit&&c.mode!=='up')return 1
- if(!explicit&&(c.v>=94||Object.values(c.fx||{}).some(f=>f.accent>0||f.force)))return 1
+ if(!explicit&&((!nailReturn&&c.v>=94)||Object.values(c.fx||{}).some(f=>f.accent>0||f.force)))return 1
  const tight=clamp((.246-seconds)/.135,0,1)
  const intent=(explicit||prev?.slap) ? .69 : prev?.am ? .79 : .87
- return clamp(intent*(1-.43*tight)*(p.backMute??50)/50,.0,1)
+ let scale=intent*(1-.43*tight)
+ // Fade out automatic softening from mf to the existing full-strength threshold.
+ if(nailReturn)scale+=(1-scale)*clamp((c.v-80)/14,0,1)
+ return clamp(scale*(p.backMute??50)/50,0,1)
 }
 function jointStrike(events,notes,at,beat,t,level,human){
  let seed=Math.round(t/120)+Math.round(t/3840)*7,idx=Math.abs((seed*5+Math.floor(seed/8))%6)
