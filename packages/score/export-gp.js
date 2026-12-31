@@ -113,6 +113,188 @@
   }
 
   // --------------------------------------------------------------------------
+  // Complex Bend Curve Fitting for alphaTab GpifWriter (<= 4 pts, shared middle)
+  // --------------------------------------------------------------------------
+  function evalBendPts(pts, t) {
+    if (!pts.length) return 0;
+    if (t <= pts[0][0]) {
+      let val = pts[0][1];
+      for (let i = 1; i < pts.length && pts[i][0] <= pts[0][0] + 1e-9; i++) val = pts[i][1];
+      return val;
+    }
+    const last = pts[pts.length - 1];
+    if (t >= last[0]) return last[1];
+    for (let i = 1; i < pts.length; i++) {
+      const x0 = pts[i - 1][0], y0 = pts[i - 1][1];
+      const x1 = pts[i][0], y1 = pts[i][1];
+      if (t <= x1) {
+        if (x1 <= x0 + 1e-9) {
+          let val = y1;
+          while (i + 1 < pts.length && pts[i + 1][0] <= x1 + 1e-9) val = pts[++i][1];
+          return val;
+        }
+        return y0 + (y1 - y0) * ((t - x0) / (x1 - x0));
+      }
+    }
+    return last[1];
+  }
+
+  function buildBendGrid(pts) {
+    const ts = new Set();
+    for (let i = 0; i <= 60; i++) ts.add(i / 60);
+    for (let i = 0; i < pts.length; i++) ts.add(pts[i][0]);
+    return [...ts].sort((a, b) => a - b);
+  }
+
+  function measureBendErr(pts, gpPts, grid) {
+    const norm = gpPts.map(([o, v]) => [o / 60, v * 50]);
+    let maxErr = 0;
+    let sq = 0;
+    for (let i = 0; i < grid.length; i++) {
+      const t = grid[i];
+      const d = Math.abs(evalBendPts(pts, t) - evalBendPts(norm, t));
+      if (d > maxErr) maxErr = d;
+      sq += d * d;
+    }
+    return { maxErr, rmsErr: Math.sqrt(sq / Math.max(1, grid.length)) };
+  }
+
+  function fitGpBend(rawBend) {
+    if (!Array.isArray(rawBend) || rawBend.length < 2) {
+      return { points: [], downgraded: false, maxErr: 0, rmsErr: 0 };
+    }
+    const pts = [];
+    for (const pt of rawBend) {
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const x = Number(pt[0]), c = Number(pt[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(c)) continue;
+      pts.push([uClamp(x, 0, 1), c]);
+    }
+    if (pts.length < 2) {
+      return { points: [], downgraded: false, maxErr: 0, rmsErr: 0 };
+    }
+    pts.sort((a, b) => a[0] - b[0]);
+
+    const rawStartC = evalBendPts(pts, pts[0][0]);
+    const rawEndC = pts[pts.length - 1][1];
+    let rawMinC = Infinity, rawMaxC = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const c = pts[i][1];
+      if (c < rawMinC) rawMinC = c;
+      if (c > rawMaxC) rawMaxC = c;
+    }
+
+    const toVal = c => uClamp(Math.round(c / 50), 0, 12);
+    const v0 = toVal(rawStartC);
+    const vEnd = toVal(rawEndC);
+    const vPeak = toVal(rawMaxC);
+    const outOfRange = rawMinC < -5 || rawMaxC > 605;
+
+    if (vPeak === 0) {
+      const mag = Math.max(Math.abs(rawMaxC), Math.abs(rawMinC));
+      return { points: [], downgraded: outOfRange || rawMaxC > 5, maxErr: mag, rmsErr: mag };
+    }
+
+    const grid = buildBendGrid(pts);
+
+    // Case A: Pre-bend flat hold (v0 === vEnd === vPeak > 0)
+    if (v0 === vPeak && vEnd === vPeak) {
+      const gpPts = [[0, v0], [60, v0]];
+      const err = measureBendErr(pts, gpPts, grid);
+      return { points: gpPts, downgraded: outOfRange || err.maxErr > 12, ...err };
+    }
+
+    // Case B: Bend & Release (peak strictly higher than both ends, vEnd >= v0).
+    // alphaTab Note.finish() preserves 3/4 points (shared BendMiddleValue = vPeak)
+    // and GpifParser requires BendMiddleOffset1 > 0 so m1 is kept in [1, 59].
+    if (vPeak > v0 && vPeak > vEnd && vEnd >= v0) {
+      const peakXs = pts.filter(([, c]) => c >= rawMaxC - 10).map(([x]) => x);
+      const peakOffLo = uClamp(Math.round(Math.min(...peakXs) * 60), 1, 59);
+      const peakOffHi = uClamp(Math.round(Math.max(...peakXs) * 60), peakOffLo, 59);
+
+      let depOff = 0;
+      for (let i = 0; i < pts.length; i++) {
+        if (Math.abs(pts[i][1] - rawStartC) <= 5) depOff = uClamp(Math.round(pts[i][0] * 60), 0, peakOffLo);
+        else break;
+      }
+      let arrOff = 60;
+      for (let i = pts.length - 1; i >= 0; i--) {
+        if (pts[i][0] * 60 >= peakOffHi && Math.abs(pts[i][1] - rawEndC) <= 5) {
+          arrOff = uClamp(Math.round(pts[i][0] * 60), Math.min(60, peakOffHi + 1), 60);
+        } else break;
+      }
+
+      let best = [depOff, Math.max(1, peakOffLo), Math.max(1, peakOffHi), Math.max(Math.min(60, Math.max(1, peakOffHi) + 1), arrOff)];
+      const score = (cand) => {
+        const gp = [[cand[0], v0], [cand[1], vPeak], [cand[2], vPeak], [cand[3], vEnd]];
+        const { maxErr, rmsErr } = measureBendErr(pts, gp, grid);
+        const peakBias = (Math.abs(cand[1] - peakOffLo) + Math.abs(cand[2] - peakOffHi)) * 0.08;
+        return rmsErr + maxErr * 0.12 + peakBias;
+      };
+      let bestScore = score(best);
+      for (let pass = 0; pass < 2; pass++) {
+        for (let o0 = 0; o0 <= best[1]; o0++) {
+          const c = [o0, best[1], best[2], best[3]];
+          const s = score(c);
+          if (s < bestScore - 1e-6) { best = c; bestScore = s; }
+        }
+        for (let m1 = Math.max(1, best[0]); m1 <= best[2]; m1++) {
+          const c = [best[0], m1, best[2], best[3]];
+          const s = score(c);
+          if (s < bestScore - 1e-6) { best = c; bestScore = s; }
+        }
+        const maxM2 = Math.min(59, best[3] - 1);
+        for (let m2 = best[1]; m2 <= maxM2; m2++) {
+          const c = [best[0], best[1], m2, best[3]];
+          const s = score(c);
+          if (s < bestScore - 1e-6) { best = c; bestScore = s; }
+        }
+        for (let o3 = Math.min(60, best[2] + 1); o3 <= 60; o3++) {
+          const c = [best[0], best[1], best[2], o3];
+          const s = score(c);
+          if (s < bestScore - 1e-6) { best = c; bestScore = s; }
+        }
+      }
+      const gpPts = best[1] === best[2]
+        ? [[best[0], v0], [best[1], vPeak], [best[3], vEnd]]
+        : [[best[0], v0], [best[1], vPeak], [best[2], vPeak], [best[3], vEnd]];
+      const err = measureBendErr(pts, gpPts, grid);
+      return { points: gpPts, downgraded: outOfRange || err.maxErr > 12, ...err };
+    }
+
+    // Case C: 2-point monotone GPIF bend (Bend, PrebendBend, PrebendRelease).
+    // Origin/destination offsets encode delayed start and plateau hold losslessly;
+    // Note.finish() splices middle points whenever vEnd < v0 or vPeak <= vEnd.
+    const valuePairs = [[v0, vEnd]];
+    if (vPeak > v0 && vEnd < v0) valuePairs.push([vPeak, vEnd]);
+
+    let bestPts = [[0, v0], [60, vEnd]];
+    let bestScore = Infinity;
+    let bestErr = null;
+    for (const [va, vb] of valuePairs) {
+      if (va === vb) continue;
+      for (let o0 = 0; o0 <= 59; o0++) {
+        for (let o3 = o0 + 1; o3 <= 60; o3++) {
+          const gp = [[o0, va], [o3, vb]];
+          const err = measureBendErr(pts, gp, grid);
+          const sc = err.rmsErr + err.maxErr * 0.12;
+          if (sc < bestScore - 1e-6) {
+            bestScore = sc;
+            bestPts = gp;
+            bestErr = err;
+          }
+        }
+      }
+    }
+    const err = bestErr || measureBendErr(pts, bestPts, grid);
+    return {
+      points: bestPts,
+      downgraded: outOfRange || (vPeak > v0 && vEnd < v0) || err.maxErr > 12,
+      ...err
+    };
+  }
+
+  // --------------------------------------------------------------------------
   // Honest Feature-Downgrade Inspector for Guitar Pro (.gp) Export
   // --------------------------------------------------------------------------
   function inspectGpExportWarnings(project) {
@@ -129,6 +311,9 @@
     const fxBars = new Set();
     const fxKindsZh = new Set();
     const fxKindsEn = new Set();
+    const complexBendBars = new Set();
+    let complexBendCount = 0;
+    const multiVoiceBars = new Set();
     let customAcousticCount = 0;
 
     for (const tr of tracks) {
@@ -178,12 +363,31 @@
           if (c.returnStyle === 'light') { fxBars.add(i + 1); fxKindsZh.add('轻闷扫'); fxKindsEn.add('Light Muted Brush'); }
           if (c.roll) { fxBars.add(i + 1); fxKindsZh.add('小轮扫 (Ras.)'); fxKindsEn.add('Rasgueado Roll'); }
           if (c.rightTap) { fxBars.add(i + 1); fxKindsZh.add('右手点弦 (R.H.T.)'); fxKindsEn.add('R.H.T.'); }
+          if (c.catchBrush) { fxBars.add(i + 1); fxKindsZh.add('轻扫收弦'); fxKindsEn.add('Catch Brush'); }
+          if (c.clearTop) { fxBars.add(i + 1); fxKindsZh.add('短扫留低音'); fxKindsEn.add('Clear Top Bass'); }
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
-          for (const fx of Object.values(c.fx || {})) {
-            if (!fx) continue;
-            if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto') || fx.travelMs || fx.nail != null) {
+          if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
+          const finiteLens = [];
+          for (const [sk, fx] of Object.entries(c.fx || {})) {
+            if (!fx || c.f?.[Number(sk)] == null) continue;
+            if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
+            if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
+              fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
+            }
+            if (Array.isArray(fx.bend) && fx.bend.length >= 2) {
+              const fittedBend = fitGpBend(fx.bend);
+              if (fittedBend.downgraded) {
+                complexBendBars.add(i + 1);
+                complexBendCount++;
+              }
+            }
+            if (fx.len > 0 && !fx.writtenRing) finiteLens.push(fx.len);
+            if ((fx.buzzMode && fx.buzzMode !== 'off') || (fx.motion && fx.motion !== 'auto' && fx.motion !== 'pickup') || fx.travelMs || fx.nail != null) {
               customAcousticCount++;
             }
+          }
+          if (finiteLens.length >= 2 && (Math.max(...finiteLens) - Math.min(...finiteLens)) >= 60) {
+            multiVoiceBars.add(i + 1);
           }
         }
       }
@@ -242,6 +446,33 @@
       });
     }
 
+    if (complexBendCount > 0) {
+      const barsArr = uniqueSortedBars(complexBendBars);
+      items.push({
+        code: 'COMPLEX_BEND_SIMPLIFIED',
+        severity: 'warn',
+        count: complexBendCount,
+        bars: barsArr,
+        titleZh: '复杂推弦曲线拟合为 GP 标准推弦',
+        titleEn: 'Complex Bend Curves Fitted to Standard GP Bends',
+        detailZh: `检测到 ${complexBendCount} 处超过 4 个控制点、中间点音高不等或含细微微分音变化的推弦曲线（${formatBarPreview(barsArr, false)}）。导出至 .gp 时已拟合为 Guitar Pro 可表达的标准推弦，保留起止音高、峰值与主要推放时机，原工程曲线保持不变。`,
+        detailEn: `Detected ${complexBendCount} complex bend curve(s) with >4 control points, unequal middle pitches, or microtonal curvature (${formatBarPreview(barsArr, true)}). Exported .gp fits them into standard Guitar Pro bends preserving start/end pitch, peak, and main timing while leaving the original project untouched.`
+      });
+    }
+
+    if (multiVoiceBars.size > 0) {
+      const barsArr = uniqueSortedBars(multiVoiceBars);
+      items.push({
+        code: 'MULTI_VOICE_SUSTAIN',
+        severity: 'info',
+        bars: barsArr,
+        titleZh: '同拍异时值独立延音将合并为单声部拍长',
+        titleEn: 'Per-String Independent Finite Sustain Flattened to Single Voice',
+        detailZh: `检测到同一时刻不同琴弦具有独立有限时值（${formatBarPreview(barsArr, false)}）。单声部 .gp 导出按拍长记谱（标记 Let Ring 的音符仍保持自然延音）。`,
+        detailEn: `Detected simultaneous strings with different finite durations (${formatBarPreview(barsArr, true)}). Single-voice .gp export quantizes to beat duration (Let Ring notes still sustain).`
+      });
+    }
+
     const toneDiff = Object.keys(TONE_DEFAULTS).some(k => project?.[k] != null && Math.round(project[k]) !== TONE_DEFAULTS[k]);
     if (customAcousticCount > 0 || toneDiff) {
       items.push({
@@ -269,15 +500,15 @@
   // --------------------------------------------------------------------------
   function beatDurationToGP(len, DurationEnum) {
     const dur = Math.max(15, Math.round(len || 480));
-    const triplet = [80, 160, 320, 640, 1280].includes(dur);
+    const triplet = [40, 80, 160, 320, 640, 1280].includes(dur);
     const base = triplet ? Math.round(dur * 1.5) : dur;
     const dens = [1, 2, 4, 8, 16, 32, 64];
-    let best = { den: 8, dots: 0, err: Infinity };
+    let best = { den: 8, dots: 0, ticks: 480, err: Infinity };
     for (const den of dens) {
       for (let dots = 0; dots < 3; dots++) {
         const target = (3840 / den) * (2 - Math.pow(2, -dots));
         const err = Math.abs(target - base);
-        if (err < best.err) best = { den, dots, err };
+        if (err < best.err) best = { den, dots, ticks: triplet ? dur : Math.round(target), err };
       }
     }
     const durMap = {
@@ -293,36 +524,139 @@
       duration: durMap[best.den] ?? DurationEnum.Eighth,
       dots: best.dots,
       tupletNumerator: triplet ? 3 : 1,
-      tupletDenominator: triplet ? 2 : 1
+      tupletDenominator: triplet ? 2 : 1,
+      ticks: best.ticks,
+      err: best.err
     };
+  }
+
+  function splitDurationToGP(totalLen, DurationEnum) {
+    const dur = Math.max(15, Math.round(totalLen || 480));
+    const single = beatDurationToGP(dur, DurationEnum);
+    if (single.err <= 15) return [single];
+
+    const durMap = {
+      1: DurationEnum.Whole,
+      2: DurationEnum.Half,
+      4: DurationEnum.Quarter,
+      8: DurationEnum.Eighth,
+      16: DurationEnum.Sixteenth,
+      32: DurationEnum.ThirtySecond,
+      64: DurationEnum.SixtyFourth
+    };
+    const candidates = [];
+    for (const den of [1, 2, 4, 8, 16, 32, 64]) {
+      for (let dots = 0; dots < 3; dots++) {
+        candidates.push({
+          duration: durMap[den],
+          dots,
+          tupletNumerator: 1,
+          tupletDenominator: 1,
+          ticks: Math.round((3840 / den) * (2 - Math.pow(2, -dots))),
+          err: 0
+        });
+      }
+    }
+    candidates.sort((a, b) => b.ticks - a.ticks);
+
+    const out = [];
+    let rem = dur;
+    while (rem >= 30 && out.length < 4) {
+      const exact = beatDurationToGP(rem, DurationEnum);
+      if (exact.err <= 15) {
+        out.push(exact);
+        rem = 0;
+        break;
+      }
+      const pick = candidates.find(c => c.ticks <= rem);
+      if (!pick) break;
+      out.push(pick);
+      rem -= pick.ticks;
+    }
+    if (!out.length) return [single];
+    if (rem >= 30 && out.length < 4) out.push(beatDurationToGP(rem, DurationEnum));
+    return out;
   }
 
   function velToDynamic(v, DynamicEnum) {
     const vel = Number.isFinite(v) ? v : 76;
-    if (vel < 32) return DynamicEnum.PPP;
-    if (vel < 46) return DynamicEnum.PP;
-    if (vel < 60) return DynamicEnum.P;
-    if (vel < 74) return DynamicEnum.MP;
-    if (vel < 88) return DynamicEnum.MF;
-    if (vel < 104) return DynamicEnum.F;
-    if (vel < 118) return DynamicEnum.FF;
+    if (vel < 36) return DynamicEnum.PPP;
+    if (vel < 48) return DynamicEnum.PP;
+    if (vel < 58) return DynamicEnum.P;
+    if (vel < 70) return DynamicEnum.MP;
+    if (vel < 82) return DynamicEnum.MF;
+    if (vel < 95) return DynamicEnum.F;
+    if (vel < 109) return DynamicEnum.FF;
     return DynamicEnum.FFF;
   }
 
-  function barBeatTimeline(b) {
+  function percVelToDynamic(v, kind, DynamicEnum) {
+    const vel = Number.isFinite(v) ? v : 76;
+    const offset = { pm: 10, slap: -4, tap: -18, body: 0 }[kind] ?? 0;
+    const idx = uClamp(Math.round((vel - 26 - offset) / 7), 0, 7);
+    const scale = [
+      DynamicEnum.PPP, DynamicEnum.PP, DynamicEnum.P, DynamicEnum.MP,
+      DynamicEnum.MF, DynamicEnum.F, DynamicEnum.FF, DynamicEnum.FFF
+    ];
+    return scale[idx] ?? DynamicEnum.MF;
+  }
+
+  const OPEN_HARM_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 };
+  function isOpenHarmonicPartial(semiDelta, fret) {
+    const expected = OPEN_HARM_SEMI[Math.round(fret)];
+    return expected != null && Math.abs(semiDelta - expected) < 0.6;
+  }
+
+  function harmonicOffsetForPitch(pitchMidi, baseMidi, touchFret, baseFret) {
+    if (Number.isFinite(pitchMidi) && Number.isFinite(baseMidi)) {
+      const semi = Math.round(pitchMidi - baseMidi);
+      if (semi === 12) return 12;
+      if (semi === 19) return 7;
+      if (semi === 24) return 5;
+      if (semi === 28) return 4;
+      if (semi === 31) return 3.2;
+      if (semi === 34) return 2.7;
+      if (semi === 36) return 2.4;
+    }
+    if (Number.isFinite(touchFret) && Number.isFinite(baseFret) && touchFret > baseFret) {
+      return touchFret - baseFret;
+    }
+    return 12;
+  }
+
+  function barBeatTimeline(b, opts = {}) {
+    const {
+      includeCols = true,
+      includeRhythm = true,
+      includeHits = false,
+      includeCapoChanges = false,
+      includeAnnotations = false
+    } = opts;
     const ticks = new Set([0]);
-    for (const k of Object.keys(b.cols || {})) ticks.add(Number(k));
-    for (const r of b.rhythm || []) if (r.x >= 0 && r.x < b.len) ticks.add(r.x);
-    for (const h of b.hits || []) if (h[0] >= 0 && h[0] < b.len) ticks.add(h[0]);
+    if (includeCols) {
+      for (const k of Object.keys(b.cols || {})) ticks.add(Number(k));
+    }
+    if (includeRhythm) {
+      for (const r of b.rhythm || []) if (r.x >= 0 && r.x < b.len) ticks.add(r.x);
+    }
+    if (includeHits) {
+      for (const h of b.hits || []) if (h[0] >= 0 && h[0] < b.len) ticks.add(h[0]);
+    }
+    if (includeCapoChanges && Array.isArray(b.capoChanges)) {
+      for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
+    }
+    if (includeAnnotations) {
+      for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
+    }
     const sorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
     const out = [];
     for (let j = 0; j < sorted.length; j++) {
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
-      const r = b.rhythm?.find(k => k.x === x);
+      const r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
       const len = Math.max(15, Math.min(next - x, r?.len || (next - x)));
       const hitsAt = (b.hits || []).filter(h => h[0] === x);
-      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: b.cols?.[x] || null, hits: hitsAt });
+      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: includeCols ? (b.cols?.[x] || null) : null, hits: hitsAt });
     }
     return out;
   }
@@ -343,23 +677,38 @@
     return mask;
   }
 
-  function makeBeatText(b, x, c, capoLabel) {
+  function makeBeatText(b, x, c, capoLabel, extra = {}) {
+    const hasPickupSlide = !!(c && Object.values(c.fx || {}).some(fx => fx?.slide && fx?.slideLegato && fx?.motion === 'pickup'));
+    if (typeof formatGpBeatText === 'function') {
+      return formatGpBeatText({
+        userText: b.annotations?.[x] || '',
+        capoLabel: capoLabel || '',
+        col: c || null,
+        hasPickupSlide,
+        singleString: !!extra.singleString
+      });
+    }
     const labels = [];
     if (capoLabel) labels.push(capoLabel);
     if (b.annotations?.[x]) labels.push(String(b.annotations[x]));
-    if (c?.am && !labels.some(t => /AM/i.test(t))) {
-      labels.push(c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM');
-    }
-    if (c?.thumb && !labels.some(t => /\bTA\b|T\.A\.|拇指/i.test(t))) labels.push('T.A.');
-    if (c?.boardSlap && !labels.some(t => /板拍|指板|Slap/i.test(t))) labels.push('拍指板与面板');
-    if (c?.roll && !labels.some(t => /轮扫|Ras\./i.test(t))) labels.push('小轮扫' + c.roll);
-    if (c?.rightTap && !labels.some(t => /R\.H\.T\./i.test(t))) labels.push('R.H.T.');
-    if (c?.returnStyle === 'light' && !labels.some(t => /轻闷扫/i.test(t))) labels.push('轻闷扫');
-    if (c?.neckVib && !labels.some(t => /琴颈揉弦/i.test(t))) labels.push('琴颈揉弦');
+    if (c?.am) labels.push(c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM');
+    if (c?.am && c?.glance) labels.push('轻触');
+    if (c?.am && c?.nearBridge) labels.push('琴桥');
+    if (c?.am && c?.muteHigh) labels.push('闷住高音');
+    if (c?.thumb) labels.push('T.A.');
+    if (c?.boardSlap) labels.push('拍指板与面板');
+    if (c?.roll) labels.push('小轮扫' + c.roll);
+    if (c?.rightTap) labels.push('R.H.T.');
+    if (c?.catchBrush) labels.push('轻扫收弦');
+    if (c?.clearTop) labels.push('短扫留低音');
+    if (c?.returnStyle === 'light') labels.push('轻闷扫');
+    if (c?.neckVib || (c?.fx && Object.values(c.fx).some(fx => fx?.neckVib))) labels.push('琴颈揉弦');
+    if (c?.graceSlide) labels.push('倚滑');
+    if (hasPickupSlide) labels.push('起音即滑');
     return labels.join(' · ');
   }
 
-  function buildPercussionTrack(at, m, name, bars, masterBars, pmBass, volume, pan, isMute) {
+  function buildPercussionTrack(at, m, name, bars, masterBars, pmBass, volume, pan, isMute, isInlineBody = false) {
     const tr = new m.Track();
     tr.name = name || 'Guitar Body Percussion';
     tr.shortName = 'Body';
@@ -399,7 +748,12 @@
       const b = bars[i] || masterBars[i];
       const bar = new m.Bar();
       const voice = new m.Voice();
-      const timeline = barBeatTimeline(b);
+      const timeline = barBeatTimeline(b, {
+        includeCols: false,
+        includeRhythm: !isInlineBody,
+        includeHits: true,
+        includeAnnotations: !isInlineBody
+      });
 
       if (!timeline.length) {
         const rest = new m.Beat();
@@ -408,16 +762,21 @@
         voice.addBeat(rest);
       } else {
         for (const item of timeline) {
-          const spec = beatDurationToGP(item.len, m.Duration);
+          const specs = splitDurationToGP(item.len, m.Duration);
           const bt = new m.Beat();
-          bt.duration = spec.duration;
-          bt.dots = spec.dots;
-          bt.tupletNumerator = spec.tupletNumerator;
-          bt.tupletDenominator = spec.tupletDenominator;
+          bt.duration = specs[0].duration;
+          bt.dots = specs[0].dots;
+          bt.tupletNumerator = specs[0].tupletNumerator;
+          bt.tupletDenominator = specs[0].tupletDenominator;
           bt.isEmpty = false;
+          if (!isInlineBody && b.annotations?.[item.x]) {
+            bt.text = String(b.annotations[item.x]);
+          }
 
           if (item.hits && item.hits.length) {
-            bt.dynamics = velToDynamic(item.hits[0][1] || 78, m.DynamicValue);
+            let primaryKind = item.hits[0][2] || 'body';
+            if (primaryKind === 'body' && pmBass && item.hits[0][3] == null) primaryKind = 'pm';
+            bt.dynamics = percVelToDynamic(item.hits[0][1] || 78, primaryKind, m.DynamicValue);
             const usedArts = new Set();
             for (const hit of item.hits) {
               let kind = hit[2] || 'body';
@@ -432,15 +791,26 @@
           }
           voice.addBeat(bt);
 
-          if (item.gap >= 15) {
-            const gs = beatDurationToGP(item.gap, m.Duration);
+          for (let si = 1; si < specs.length; si++) {
             const rb = new m.Beat();
-            rb.duration = gs.duration;
-            rb.dots = gs.dots;
-            rb.tupletNumerator = gs.tupletNumerator;
-            rb.tupletDenominator = gs.tupletDenominator;
+            rb.duration = specs[si].duration;
+            rb.dots = specs[si].dots;
+            rb.tupletNumerator = specs[si].tupletNumerator;
+            rb.tupletDenominator = specs[si].tupletDenominator;
             rb.isEmpty = false;
             voice.addBeat(rb);
+          }
+
+          if (item.gap >= 15) {
+            for (const gs of splitDurationToGP(item.gap, m.Duration)) {
+              const rb = new m.Beat();
+              rb.duration = gs.duration;
+              rb.dots = gs.dots;
+              rb.tupletNumerator = gs.tupletNumerator;
+              rb.tupletDenominator = gs.tupletDenominator;
+              rb.isEmpty = false;
+              voice.addBeat(rb);
+            }
           }
         }
       }
@@ -462,15 +832,54 @@
 
     const baseBpm = Math.round(uClamp(Number(project?.bpm || project?.base || 86), 20, 400));
 
+    // Guard against exponential repeat unfolding (2 -> 4 -> 8 -> 16 bars) when
+    // exporting bars already linearly unfolded by alphaTab MidiFileGenerator,
+    // while still preserving repeat marks on newly authored non-unfolded sections.
+    const suppressedRepeatBars = new Set();
+    const sourceCounts = new Map();
+    for (const mbSrc of masterBars) {
+      if (Number.isInteger(mbSrc?.source) && mbSrc.source > 0) {
+        sourceCounts.set(mbSrc.source, (sourceCounts.get(mbSrc.source) || 0) + 1);
+      }
+    }
+    for (let i = 0; i < masterBars.length; i++) {
+      const src = masterBars[i]?.source;
+      if (Number.isInteger(src) && sourceCounts.get(src) > 1) suppressedRepeatBars.add(i);
+    }
+    for (let i = 0; i < masterBars.length - 1; i++) {
+      const cur = masterBars[i]?.source, nxt = masterBars[i + 1]?.source;
+      if (Number.isInteger(cur) && Number.isInteger(nxt) && nxt <= cur) {
+        suppressedRepeatBars.add(i);
+        suppressedRepeatBars.add(i + 1);
+        for (let j = i; j >= 0; j--) {
+          suppressedRepeatBars.add(j);
+          if (masterBars[j]?.source === nxt) break;
+        }
+      }
+    }
+    let inUnfoldedGroup = false;
+    for (let i = 0; i < masterBars.length; i++) {
+      const mbSrc = masterBars[i];
+      if (suppressedRepeatBars.has(i)) {
+        inUnfoldedGroup = true;
+      } else if (inUnfoldedGroup && mbSrc?.ending && Number.isInteger(mbSrc?.source)) {
+        suppressedRepeatBars.add(i);
+      } else {
+        inUnfoldedGroup = false;
+      }
+    }
+
     // 1. Build MasterBars
     for (let i = 0; i < masterBars.length; i++) {
       const mbSrc = masterBars[i];
       const mb = new m.MasterBar();
       mb.timeSignatureNumerator = mbSrc?.n || 4;
       mb.timeSignatureDenominator = mbSrc?.d || 4;
-      if (mbSrc?.repeatStart) mb.isRepeatStart = true;
-      if (mbSrc?.repeatEnd && mbSrc.repeatEnd > 0) mb.repeatCount = Math.max(2, Math.round(mbSrc.repeatEnd));
-      if (mbSrc?.ending) mb.alternateEndings = parseAlternateEndingsBitmask(mbSrc.ending);
+      if (!suppressedRepeatBars.has(i)) {
+        if (mbSrc?.repeatStart) mb.isRepeatStart = true;
+        if (mbSrc?.repeatEnd && mbSrc.repeatEnd > 0) mb.repeatCount = Math.max(2, Math.round(mbSrc.repeatEnd));
+        if (mbSrc?.ending) mb.alternateEndings = parseAlternateEndingsBitmask(mbSrc.ending);
+      }
       if (mbSrc?.section) {
         const sec = new m.Section();
         sec.marker = String(mbSrc.section).slice(0, 8);
@@ -503,16 +912,61 @@
 
     // 2. Build Guitar & Percussion Tracks
     let midiChannel = 0;
-    const hasDedicatedPerc = tracks.some(t => t.kind === 'percussion');
+    const dedicatedPercTracks = tracks.filter(t => t.kind === 'percussion');
+    const hasDedicatedPerc = dedicatedPercTracks.length > 0;
     const inlineBodyTracksToAdd = [];
+
+    // When a dedicated percussion track exists alongside guitar tracks that also carry
+    // inline b.hits (withBody=true), merge non-duplicate guitar inline hits into the
+    // first dedicated percussion track so they are never silently dropped.
+    const extraHitsForFirstPerc = hasDedicatedPerc ? masterBars.map(() => []) : null;
+    if (hasDedicatedPerc) {
+      const normHitKind = (h, pmBass) => {
+        let k = h[2] || 'body';
+        if (k === 'body' && pmBass && h[3] == null) k = 'pm';
+        return k;
+      };
+      for (const trSrc of tracks) {
+        if (trSrc.kind === 'percussion' || !trSrc.withBody) continue;
+        const gBars = trSrc.bars || [];
+        for (let i = 0; i < masterBars.length; i++) {
+          const hits = gBars[i]?.hits;
+          if (!Array.isArray(hits) || !hits.length) continue;
+          for (const h of hits) {
+            const kind = normHitKind(h, !!trSrc.pmBass);
+            const alreadyInDedicated = dedicatedPercTracks.some(pt =>
+              (pt.bars?.[i]?.hits || []).some(ph => Math.abs(ph[0] - h[0]) <= 15 && normHitKind(ph, pt.pmBass !== false) === kind)
+            );
+            const alreadyQueued = extraHitsForFirstPerc[i].some(qh => Math.abs(qh[0] - h[0]) <= 15 && qh[2] === kind);
+            if (!alreadyInDedicated && !alreadyQueued) {
+              extraHitsForFirstPerc[i].push([h[0], h[1], kind, h[3] ?? 0, h[4] ?? 1]);
+            }
+          }
+        }
+      }
+    }
+    let mergedInlineIntoFirstPerc = false;
 
     for (let ti = 0; ti < tracks.length; ti++) {
       const trSrc = tracks[ti];
       const bars = trSrc.bars || masterBars;
 
       if (trSrc.kind === 'percussion') {
+        let percBars = bars;
+        if (!mergedInlineIntoFirstPerc && extraHitsForFirstPerc && extraHitsForFirstPerc.some(arr => arr.length)) {
+          mergedInlineIntoFirstPerc = true;
+          percBars = masterBars.map((mb, idx) => {
+            const baseBar = bars[idx] || mb;
+            const extras = extraHitsForFirstPerc[idx];
+            if (!extras || !extras.length) return baseBar;
+            return {
+              ...baseBar,
+              hits: [...(baseBar.hits || []), ...extras].sort((x, y) => x[0] - y[0])
+            };
+          });
+        }
         score.addTrack(buildPercussionTrack(
-          at, m, trSrc.name || '吉他琴箱打击', bars, masterBars,
+          at, m, trSrc.name || '吉他琴箱打击', percBars, masterBars,
           trSrc.pmBass !== false, trSrc.volume, trSrc.pan, trSrc.mute
         ));
         continue;
@@ -551,8 +1005,12 @@
         st.capo = 0;
       }
 
-      // Track last note per string across bars to set isHammerPullOrigin cleanly on the origin note
+      // Track last note per string across bars for H/P origins and cross-beat/cross-bar ties
       const prevNoteByString = Array(6).fill(null);
+      const heldByString = Array(6).fill(null);
+      let lastBeatTies = [];
+      let absBarStart = 0;
+      let curBpm = baseBpm;
       let prevEffCapos = baseC;
       let hasInlineHits = false;
 
@@ -575,17 +1033,30 @@
           }
         }
 
-        const timeline = barBeatTimeline(b);
+        const timeline = barBeatTimeline(b, {
+          includeCols: true,
+          includeRhythm: true,
+          includeHits: false,
+          includeCapoChanges: true
+        });
         if (!timeline.length) {
           const rest = new m.Beat();
           rest.duration = m.Duration.Whole;
           rest.isEmpty = false;
           if (barChordId) rest.chordId = barChordId;
           voice.addBeat(rest);
+          heldByString.fill(null);
+          lastBeatTies = [];
         } else {
           let chordApplied = false;
           for (const item of timeline) {
-            const { x, len, gap, c } = item;
+            const { x, len, gap, r, c } = item;
+            const absTick = absBarStart + x;
+            if (Array.isArray(masterBars[i]?.tempo)) {
+              for (const [tx, tv] of masterBars[i].tempo) {
+                if (tx <= x && Number.isFinite(tv) && tv > 0) curBpm = tv;
+              }
+            }
             const curCapos = effCapoAtLocal(trSrc, i, x);
             let capoAnno = '';
             if (i === 0 && x === 0 && !uniformBase) {
@@ -595,39 +1066,59 @@
             }
             prevEffCapos = curCapos;
 
-            const spec = beatDurationToGP(len, m.Duration);
+            const specs = splitDurationToGP(len, m.Duration);
             const bt = new m.Beat();
-            bt.duration = spec.duration;
-            bt.dots = spec.dots;
-            bt.tupletNumerator = spec.tupletNumerator;
-            bt.tupletDenominator = spec.tupletDenominator;
+            bt.duration = specs[0].duration;
+            bt.dots = specs[0].dots;
+            bt.tupletNumerator = specs[0].tupletNumerator;
+            bt.tupletDenominator = specs[0].tupletDenominator;
             bt.isEmpty = false;
             if (barChordId && !chordApplied) {
               bt.chordId = barChordId;
               chordApplied = true;
             }
 
-            const textStr = makeBeatText(b, x, c, capoAnno);
-            if (textStr) bt.text = textStr;
-
             const activeStrings = c && Array.isArray(c.f)
               ? c.f.map((f, s) => (f != null ? s : -1)).filter(s => s >= 0)
               : [];
 
+            const textStr = makeBeatText(b, x, c, capoAnno, { singleString: activeStrings.length === 1 });
+            if (textStr) bt.text = textStr;
+
             if (activeStrings.length) {
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
-              if (c.mode === 'down' && activeStrings.length > 1) bt.brushType = m.BrushType.BrushDown;
-              else if (c.mode === 'up' && activeStrings.length > 1) bt.brushType = m.BrushType.BrushUp;
-              if (c.brushTicks > 0 && bt.brushType) bt.brushDuration = Math.round(c.brushTicks);
+              if (activeStrings.length > 1 && (c.mode === 'down' || c.mode === 'up')) {
+                if (c.brushTicks > 0) {
+                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+                  bt.brushDuration = Math.round(c.brushTicks);
+                } else if (c.spread > 0) {
+                  bt.brushType = c.mode === 'up' ? m.BrushType.ArpeggioUp : m.BrushType.ArpeggioDown;
+                  if (Math.abs(c.spread - 0.098) > 0.015) {
+                    bt.brushDuration = uClamp(Math.round(c.spread * (curBpm / 60) * 960), 66, 960);
+                  }
+                } else {
+                  bt.brushType = c.mode === 'up' ? m.BrushType.BrushUp : m.BrushType.BrushDown;
+                }
+              }
               if (c.slap || c.boardSlap) bt.slap = true;
               if (c.mode === 'mute') bt.isPalmMute = true;
+
+              const someExplicitTapH = activeStrings.some(str => c.fx?.[str]?.tapH);
+              const colHasNeckVib = !!(c.neckVib || activeStrings.some(str => c.fx?.[str]?.neckVib));
+              const curBeatTies = [];
 
               for (const s of activeStrings) {
                 const rawFret = c.f[s];
                 const fx = c.fx?.[s] || {};
+                const openMidiAtBeat = rawTuning[s] + curCapos[s];
+                const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
+                const isFrettedTapAH = isTapHarm && (
+                  fx.harmonicType === 2 ||
+                  (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret))
+                );
                 // Offset fret by mid-song capo delta relative to track header capo so pitch stays accurate
                 const capoDelta = curCapos[s] - headerCapos[s];
-                const keepNode = capoDelta !== 0 && (fx.harmonicType === 1 || (fx.tapH && rawFret === 0));
+                const keepNode = capoDelta !== 0 && (fx.harmonicType === 1 || (isTapHarm && !isFrettedTapAH));
                 const exportFret = keepNode ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
 
                 const note = new m.Note();
@@ -638,21 +1129,35 @@
                 if (fx.short) note.isStaccato = true;
                 if (fx.writtenRing || fx.len === 0) note.isLetRing = true;
                 if (fx.wideVib) note.vibrato = m.VibratoType.Wide;
-                else if (fx.vib || fx.neckVib) note.vibrato = m.VibratoType.Slight;
+                else if (fx.vib || fx.neckVib || colHasNeckVib) note.vibrato = m.VibratoType.Slight;
                 if (fx.accent < -5) note.isGhost = true;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
-                if (fx.finger > 0) note.leftHandFinger = fx.finger;
+                if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 
-                // Harmonics
-                if (fx.tapH || c.tapH) {
+                // Harmonics (Natural, Artificial, Open-String Tap, Fretted Tap Artificial)
+                if (isTapHarm) {
                   note.harmonicType = m.HarmonicType.Tap;
-                  note.harmonicValue = fx.harmonicType === 2 ? 12 : (fx.touch || exportFret || 12);
+                  if (isFrettedTapAH) {
+                    note.fret = exportFret;
+                    note.harmonicValue = harmonicOffsetForPitch(fx.pitch, openMidiAtBeat + rawFret, fx.touch, rawFret);
+                  } else {
+                    note.fret = 0;
+                    note.harmonicValue = fx.touch || rawFret || 12;
+                  }
                 } else if (fx.harmonicType === 2) {
                   note.harmonicType = m.HarmonicType.Artificial;
-                  note.harmonicValue = 12;
+                  note.harmonicValue = harmonicOffsetForPitch(fx.pitch, openMidiAtBeat + rawFret, fx.touch, rawFret);
                 } else if (fx.harmonicType === 1 || fx.pitch != null) {
                   note.harmonicType = m.HarmonicType.Natural;
                   note.harmonicValue = fx.touch ?? exportFret;
+                }
+
+                // Bends (fit arbitrary Genmu curves to alphaTab <=4-point standard GPIF bends)
+                if (Array.isArray(fx.bend) && fx.bend.length >= 2 && m.BendPoint) {
+                  const fittedBend = fitGpBend(fx.bend);
+                  for (const [off, val] of fittedBend.points) {
+                    note.addBendPoint(new m.BendPoint(off, val));
+                  }
                 }
 
                 // Slides
@@ -674,26 +1179,107 @@
 
                 bt.addNote(note);
                 prevNoteByString[s] = note;
+                const noteLen = fx.len != null ? fx.len : len;
+                const tieInfo = {
+                  s,
+                  fret: note.fret,
+                  endAbsTick: noteLen > 0 ? absTick + noteLen : Infinity
+                };
+                heldByString[s] = tieInfo;
+                curBeatTies.push(tieInfo);
+              }
+              lastBeatTies = curBeatTies;
+            } else if (r?.tie) {
+              // Native GP tie continuation (intra-bar or cross-bar)
+              const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
+              const tieTargets = finiteHeld.length ? finiteHeld : lastBeatTies;
+              for (const h of tieTargets) {
+                const note = new m.Note();
+                note.string = 6 - h.s;
+                note.fret = h.fret;
+                note.isTieDestination = true;
+                const prevN = prevNoteByString[h.s];
+                if (prevN && prevN.slideOutType && prevN.slideOutType !== m.SlideOutType.None) {
+                  note.slideOutType = prevN.slideOutType;
+                  prevN.slideOutType = m.SlideOutType.None;
+                }
+                bt.addNote(note);
+                prevNoteByString[h.s] = note;
+                if (heldByString[h.s] && Number.isFinite(heldByString[h.s].endAbsTick)) {
+                  heldByString[h.s].endAbsTick = Math.max(heldByString[h.s].endAbsTick, absTick + len);
+                }
+              }
+            } else {
+              // Rest beat
+              lastBeatTies = [];
+              for (let s = 0; s < 6; s++) {
+                if (heldByString[s] && heldByString[s].endAbsTick <= absTick) heldByString[s] = null;
               }
             }
 
             voice.addBeat(bt);
 
+            if (specs.length > 1) {
+              if (bt.notes.length) {
+                const deferredSlides = new Map();
+                for (const origN of bt.notes) {
+                  if (origN.slideOutType && origN.slideOutType !== m.SlideOutType.None) {
+                    deferredSlides.set(origN.string, origN.slideOutType);
+                    origN.slideOutType = m.SlideOutType.None;
+                  }
+                }
+                for (let si = 1; si < specs.length; si++) {
+                  const tb = new m.Beat();
+                  tb.duration = specs[si].duration;
+                  tb.dots = specs[si].dots;
+                  tb.tupletNumerator = specs[si].tupletNumerator;
+                  tb.tupletDenominator = specs[si].tupletDenominator;
+                  tb.isEmpty = false;
+                  for (const origN of bt.notes) {
+                    const tn = new m.Note();
+                    tn.string = origN.string;
+                    tn.fret = origN.fret;
+                    tn.isTieDestination = true;
+                    if (si === specs.length - 1 && deferredSlides.has(origN.string)) {
+                      tn.slideOutType = deferredSlides.get(origN.string);
+                    }
+                    tb.addNote(tn);
+                    prevNoteByString[6 - origN.string] = tn;
+                  }
+                  voice.addBeat(tb);
+                }
+              } else {
+                for (let si = 1; si < specs.length; si++) {
+                  const rb = new m.Beat();
+                  rb.duration = specs[si].duration;
+                  rb.dots = specs[si].dots;
+                  rb.tupletNumerator = specs[si].tupletNumerator;
+                  rb.tupletDenominator = specs[si].tupletDenominator;
+                  rb.isEmpty = false;
+                  voice.addBeat(rb);
+                }
+                lastBeatTies = [];
+              }
+            }
+
             if (gap >= 15) {
-              const gs = beatDurationToGP(gap, m.Duration);
-              const rb = new m.Beat();
-              rb.duration = gs.duration;
-              rb.dots = gs.dots;
-              rb.tupletNumerator = gs.tupletNumerator;
-              rb.tupletDenominator = gs.tupletDenominator;
-              rb.isEmpty = false;
-              voice.addBeat(rb);
+              for (const gs of splitDurationToGP(gap, m.Duration)) {
+                const rb = new m.Beat();
+                rb.duration = gs.duration;
+                rb.dots = gs.dots;
+                rb.tupletNumerator = gs.tupletNumerator;
+                rb.tupletDenominator = gs.tupletDenominator;
+                rb.isEmpty = false;
+                voice.addBeat(rb);
+              }
+              lastBeatTies = [];
             }
           }
         }
 
         bar.addVoice(voice);
         st.addBar(bar);
+        absBarStart += (b.len || 3840);
       }
 
       score.addTrack(tr);
@@ -714,7 +1300,7 @@
     for (const extra of inlineBodyTracksToAdd) {
       score.addTrack(buildPercussionTrack(
         at, m, extra.name, extra.bars, masterBars,
-        extra.pmBass, extra.volume, extra.pan, extra.mute
+        extra.pmBass, extra.volume, extra.pan, extra.mute, true
       ));
     }
 
@@ -749,18 +1335,20 @@
   }
 
   if (typeof window !== 'undefined') {
+    window.fitGpBend = fitGpBend;
     window.inspectGpExportWarnings = inspectGpExportWarnings;
     window.exportGP = exportGP;
     window.exportGPBytes = exportGPBytes;
     window.exportGPBlob = exportGPBlob;
   }
   if (typeof globalThis !== 'undefined') {
+    globalThis.fitGpBend = fitGpBend;
     globalThis.inspectGpExportWarnings = inspectGpExportWarnings;
     globalThis.exportGP = exportGP;
     globalThis.exportGPBytes = exportGPBytes;
     globalThis.exportGPBlob = exportGPBlob;
   }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { inspectGpExportWarnings, exportGP, exportGPBytes, exportGPBlob };
+    module.exports = { fitGpBend, inspectGpExportWarnings, exportGP, exportGPBytes, exportGPBlob };
   }
 })();

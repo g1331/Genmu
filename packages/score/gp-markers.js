@@ -1,0 +1,307 @@
+// Shared Guitar Pro beat-text technique marker protocol for Genmu.
+// Single source of truth used by both packages/score/import-gp.js and
+// packages/score/export-gp.js so human-readable fingerstyle markers round-trip
+// symmetrically with strict token boundaries and zero annotation accumulation.
+
+;(function () {
+  'use strict';
+
+  const SEP = ' · ';
+  // Explicit Chinese fingerstyle slap/tap markers starting with '拍' (e.g. 拍泛音,
+  // 拍弦, 拍板, 拍打, 拍击, standalone 拍 + separator/end), avoiding ordinary prose
+  // such as 拍号变化 / 拍子 / 拍速变化 / 拍点.
+  const SLAP_PREFIX_RE = /^拍(?:$|[\s+，,/·\-—(（]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/;
+
+  function splitSegments(rawText) {
+    if (!rawText) return [];
+    return String(rawText)
+      .split(/\s*·\s*/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  }
+
+  function isTimePrecededPm(sub) {
+    // Guard ordinary clock/prose times such as "5 PM", "12:30 PM", "at PM", "by PM".
+    return /(?:^|\s)(?:\d+(?::\d+)?|at|by|after|before|until|till)\s+PM$/i.test(sub);
+  }
+
+  /**
+   * Parse Guitar Pro beat text into Genmu fingerstyle technique flags and
+   * genuine user text. Canonical Genmu auto-tokens are separated from userText
+   * only when applied to actual notes/techniques, guaranteeing idempotent
+   * multi-round-trip stability without stripping legacy 3rd-party annotations.
+   */
+  function parseGpBeatText(rawText, opts = {}) {
+    const thumbKey = !!opts.thumbKey;
+    const hasNotes = opts.hasNotes !== false;
+    const hasSlideLegato = !!opts.hasSlideLegato;
+    const thumbEligible = opts.thumbEligible !== false;
+
+    const res = {
+      am: false,
+      amDir: null, // 'down' | 'up' | null
+      glance: false,
+      nearBridge: false,
+      muteHigh: false,
+      thumb: false,
+      boardSlap: false,
+      roll: 0,
+      rightTap: false,
+      catchBrush: false,
+      clearTop: false,
+      returnStyle: null,
+      neckVib: false,
+      graceSlide: false,
+      pickupSlide: false,
+      pm: false,
+      hitBoard: false,
+      slapPrefix: false,
+      userText: '',
+      segments: [],
+    };
+
+    const segments = splitSegments(rawText);
+    res.segments = segments;
+    if (!segments.length) return res;
+
+    // Classify each top-level ' · ' segment so canonical auto-tokens can be
+    // cleanly separated from free user text while legacy phrases stay intact.
+    const entries = segments.map(seg => ({ seg, kind: 'user', amMod: null }));
+    let maybeGlance = false;
+    let maybeNearBridge = false;
+    let maybeMuteHigh = false;
+
+    for (const entry of entries) {
+      const seg = entry.seg;
+      let m;
+
+      // 1. Pure canonical Genmu auto-tokens (exact segment match)
+      if ((m = seg.match(/^AM([↓↑])?(?:\s+轻触)?$/))) {
+        res.am = true;
+        if (m[1] === '↓') res.amDir = 'down';
+        else if (m[1] === '↑') res.amDir = 'up';
+        if (seg.includes('轻触')) res.glance = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '轻触') {
+        maybeGlance = true;
+        entry.kind = 'amMod';
+        entry.amMod = 'glance';
+        continue;
+      }
+      if (seg === '琴桥' || seg === '靠近琴桥') {
+        maybeNearBridge = true;
+        entry.kind = 'amMod';
+        entry.amMod = 'nearBridge';
+        continue;
+      }
+      if (seg === '闷住高音') {
+        maybeMuteHigh = true;
+        entry.kind = 'amMod';
+        entry.amMod = 'muteHigh';
+        continue;
+      }
+      if (seg === 'T.A.' || seg === 'TA') {
+        res.thumb = true;
+        entry.kind = 'thumb';
+        continue;
+      }
+      if (seg === '拍指板与面板') {
+        res.boardSlap = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^小轮扫\s*([23])$/))) {
+        res.roll = +m[1];
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === 'R.H.T.') {
+        res.rightTap = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '轻扫收弦') {
+        res.catchBrush = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '短扫留低音') {
+        res.clearTop = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '轻闷扫') {
+        res.returnStyle = 'light';
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '琴颈揉弦') {
+        res.neckVib = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '倚滑') {
+        res.graceSlide = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if (seg === '起音即滑') {
+        res.pickupSlide = true;
+        entry.kind = 'pickupSlide';
+        continue;
+      }
+
+      // 2. Non-canonical segment: preserved in userText, scanned with strict
+      // token boundaries for legacy 3rd-party GP / compound fingerstyle markers.
+      if (seg.includes('Hit 击板')) res.hitBoard = true;
+      if (/底\s*\+\s*M/.test(seg) || (thumbKey && /(?:^M$|拇指击[ -]*M)/.test(seg))) res.thumb = true;
+
+      const subs = seg.split(/\s*[+，,\n/]\s*/).map(s => s.trim()).filter(Boolean);
+      for (const sub of subs) {
+        if ((m = sub.match(/^AM([↓↑])?(?:$|[\s(（]|(?=[轻琴闷]))/))) {
+          res.am = true;
+          if (m[1] === '↓') res.amDir = 'down';
+          else if (m[1] === '↑') res.amDir = 'up';
+        } else if ((m = sub.match(/此处AM([↓↑])?/))) {
+          res.am = true;
+          if (m[1] === '↓') res.amDir = 'down';
+          else if (m[1] === '↑') res.amDir = 'up';
+        } else if ((m = sub.match(/(?:^|\s)AM([↓↑])(?:$|\s)/))) {
+          // Arrowed AM↓ / AM↑ is unambiguously a Genmu nail-sweep mark.
+          res.am = true;
+          res.amDir = m[1] === '↓' ? 'down' : 'up';
+        }
+
+        if (sub.includes('轻触')) maybeGlance = true;
+        if (sub.includes('琴桥')) maybeNearBridge = true;
+        if (sub.includes('闷住高音')) maybeMuteHigh = true;
+
+        if (/^(?:T\.A\.|TA|拇指击(?:[ -]*M)?)$/.test(sub)) {
+          res.thumb = true;
+        }
+        if (/拍指板与面板|指板拍|拍板止弦/.test(sub)) {
+          res.boardSlap = true;
+        }
+        if ((m = sub.match(/小轮扫\s*([23])|(?:\bRas\.?\s*[×x]?\s*([23])\b)/))) {
+          res.roll = +(m[1] || m[2]);
+        }
+        if (/(?:^|\s)R\.H\.T\.(?:$|\s)/.test(sub) || sub === 'RHT') {
+          res.rightTap = true;
+        }
+        if (sub.includes('轻扫收弦')) res.catchBrush = true;
+        if (sub.includes('短扫留低音')) res.clearTop = true;
+        if (sub.includes('轻闷扫')) res.returnStyle = 'light';
+        if (sub.includes('琴颈揉弦')) res.neckVib = true;
+        if (sub.includes('倚滑')) res.graceSlide = true;
+        if (sub.includes('起音即滑')) res.pickupSlide = true;
+
+        if (SLAP_PREFIX_RE.test(sub)) {
+          res.slapPrefix = true;
+        }
+        if (sub.includes('Hit 击板')) {
+          res.hitBoard = true;
+        } else if (
+          sub === 'PM' ||
+          sub.includes('掌根敲音孔') ||
+          /^PM\s*(?:[(（]|[\u4e00-\u9fff])/.test(sub) ||
+          (/\sPM$/.test(sub) && !isTimePrecededPm(sub))
+        ) {
+          res.pm = true;
+        }
+      }
+    }
+
+    if (res.am) {
+      if (maybeGlance) res.glance = true;
+      if (maybeNearBridge) res.nearBridge = true;
+      if (maybeMuteHigh) res.muteHigh = true;
+    }
+
+    // Reassemble clean userText: strip canonical tokens only when they were
+    // actually materialized into structured beat/note fields.
+    const kept = [];
+    for (const entry of entries) {
+      if (entry.kind === 'user') {
+        kept.push(entry.seg);
+      } else if (!hasNotes) {
+        kept.push(entry.seg);
+      } else if (entry.kind === 'amMod' && !res.am) {
+        kept.push(entry.seg);
+      } else if (entry.kind === 'thumb' && !thumbEligible) {
+        kept.push(entry.seg);
+      } else if (entry.kind === 'pickupSlide' && !hasSlideLegato) {
+        kept.push(entry.seg);
+      }
+    }
+
+    res.userText = kept.join(SEP);
+    return res;
+  }
+
+  /**
+   * Build canonical, human-readable Guitar Pro beat text from optional capo
+   * change label, user free text, and structured Genmu column/note techniques.
+   */
+  function formatGpBeatText(opts = {}) {
+    const {
+      userText = '',
+      capoLabel = '',
+      col = null,
+      hasPickupSlide = false,
+      singleString = false,
+    } = opts;
+
+    const cleanUser = String(userText || '').trim();
+    const existing = parseGpBeatText(cleanUser, { hasNotes: true, hasSlideLegato: true });
+    const labels = [];
+
+    if (capoLabel && !existing.segments.includes(capoLabel)) {
+      labels.push(capoLabel);
+    }
+    if (cleanUser) {
+      labels.push(cleanUser);
+    }
+
+    if (col) {
+      if (col.am) {
+        const wantDir = col.mode === 'down' ? 'down' : col.mode === 'up' ? 'up' : null;
+        const amTok = wantDir === 'down' ? 'AM↓' : wantDir === 'up' ? 'AM↑' : 'AM';
+        const needAm = !existing.am || (singleString && wantDir && existing.amDir !== wantDir);
+        if (needAm) labels.push(amTok);
+        if (col.glance && !existing.glance) labels.push('轻触');
+        if (col.nearBridge && !existing.nearBridge) labels.push('琴桥');
+        if (col.muteHigh && !existing.muteHigh) labels.push('闷住高音');
+      }
+      if (col.thumb && !existing.thumb) labels.push('T.A.');
+      if (col.boardSlap && !existing.boardSlap) labels.push('拍指板与面板');
+      if ((col.roll === 2 || col.roll === 3) && existing.roll !== col.roll) labels.push('小轮扫' + col.roll);
+      if (col.rightTap && !existing.rightTap) labels.push('R.H.T.');
+      if (col.catchBrush && !existing.catchBrush) labels.push('轻扫收弦');
+      if (col.clearTop && !existing.clearTop) labels.push('短扫留低音');
+      if (col.returnStyle === 'light' && existing.returnStyle !== 'light') labels.push('轻闷扫');
+      const hasNeckVib = !!(col.neckVib || (col.fx && Object.values(col.fx).some(fx => fx?.neckVib)));
+      if (hasNeckVib && !existing.neckVib) labels.push('琴颈揉弦');
+      if (col.graceSlide && !existing.graceSlide) labels.push('倚滑');
+    }
+
+    if (hasPickupSlide && !existing.pickupSlide) {
+      labels.push('起音即滑');
+    }
+
+    return labels.join(SEP);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.parseGpBeatText = parseGpBeatText;
+    window.formatGpBeatText = formatGpBeatText;
+  }
+  if (typeof globalThis !== 'undefined') {
+    globalThis.parseGpBeatText = parseGpBeatText;
+    globalThis.formatGpBeatText = formatGpBeatText;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { parseGpBeatText, formatGpBeatText };
+  }
+})();
