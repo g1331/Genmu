@@ -2,13 +2,14 @@
 
 # Genmu · 弦木
 
-**Open-source acoustic steel-string fingerstyle guitar tablature studio & real-time Web Audio engine (`v0.2.0` · `wood228`).**
+**Open-source acoustic steel-string fingerstyle guitar tablature studio & real-time Web Audio engine (`v0.2.3` · `wood228`).**
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [**Open Web / PWA Studio →**](https://g1331.github.io/Genmu/)
 
+[![Web App](https://img.shields.io/badge/Web%20%2F%20PWA-Try%20Online-orange.svg)](https://g1331.github.io/Genmu/)
 [![CI](https://github.com/g1331/Genmu/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 [![License: MIT + CC0/CC-BY](https://img.shields.io/badge/License-MIT%20(Code)%20%2B%20CC0%2FCC--BY%20(Audio)-amber.svg)](LICENSE)
-[![Version: v0.2.0](https://img.shields.io/badge/version-v0.2.0%20(wood228)-teal.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/github/v/release/g1331/Genmu?label=version&color=teal)](https://github.com/g1331/Genmu/releases/latest)
 
 </div>
 
