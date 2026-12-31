@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.3] — Percussion Beat Durations & Auto-Shift Rhythm Editing
+
+### Added
+- **Auto-Shift Beat Duration Editing (`自动顺延`) (#31)**:
+  - Changing written durations (duration palette buttons, keyboard shortcuts, dots, triplets, and inspector) now shifts subsequent beats in the active track's bar automatically by default, keeping chords, hits, rests, stops, annotations, and capo changes aligned together.
+  - Added a locally persisted **Auto shift / 自动顺延** toggle under Duration to switch between auto-shifting and fixed-position editing, with upfront confirmation before adding an overflow bar across tracks and full single-step undo support.
+- **Delete Auto-Shift Integration (#32)**:
+  - `Delete`, `Backspace`, and the erase action now close the remaining gap within the current bar when removing the last note or percussion hit on a beat (respecting the Auto shift toggle), while leaving multi-note beats, neighboring bars, explicit stops, tie continuations, and overlapping secondary voices intact.
+
+### Fixed
+- **Standalone Percussion Beat Durations & Natural String Sustain (#30)**:
+  - Percussion-only beats now carry explicit written durations with TAB stems/flags/beams and staff cross noteheads so standalone kicks/hits no longer trigger false missing-beat warnings or damp previously ringing guitar strings (add an explicit rest when silence is desired).
+  - Preserved inferred beat lengths in legacy chords/hits up to the next onset without damping remaining ringing strings, aligned percussion lane selection with on-screen display (including legacy PM kicks), and corrected 32nd-note triplet spelling.
+
+---
+
 ## [0.2.2] — Wood228 Pitch & Physics Fidelity, GP/MusicXML/AI Interop, Video Strip, Save Safety & Native Export Pickers
 
 ### Added
