@@ -76,7 +76,7 @@ Commands:
                                                       Atomically patch a score (dry-run if neither --out nor --in-place)
   validate <score> [--from 1] [--to N] [--track 0]    Validate fingering playability, spans, techniques & meter
   infer-tuning <score-or-wav> [--no-spider] [--top 5] Infer candidate tunings & capos from a score or reference WAV
-  optimize --beats <file-or-json> [--tuning DADGAD] [--capo 0] [--capos 0,0,2,2,2,0] [--max-span 5] [--no-prefer-open]
+  optimize --beats <file-or-json> [--tuning DADGAD] [--capo 0] [--capos 0,0,2,2,2,0] [--capo-changes <json>] [--max-span 5] [--no-prefer-open]
                                                       Optimize 6-string fingerings via Viterbi DP solver
   analyze-audio <wav> [--bpm 120] [--min-midi 36] [--max-midi 96] [--hop-ms 20]
                                                       Analyze reference WAV (BPM, onsets, pitchEvents, percussion)
@@ -104,7 +104,7 @@ const SUBCOMMAND_HELP = {
   'infer-tuning':
     'Usage: genmu-cli infer-tuning <score-or-wav> [--no-spider] [--top 5] [--json]\nRank candidate tunings and uniform/spider capos from a score file or reference WAV.',
   optimize:
-    'Usage: genmu-cli optimize --beats <file-or-json> [--tuning DADGAD] [--capo 0] [--capos 0,0,2,2,2,0] [--max-span 5] [--no-prefer-open] [--json]\nSolve optimal 6-string fingerings for pitch-only beats.',
+    'Usage: genmu-cli optimize --beats <file-or-json> [--tuning DADGAD] [--capo 0] [--capos 0,0,2,2,2,0] [--capo-changes <json>] [--max-span 5] [--no-prefer-open] [--json]\nSolve optimal 6-string fingerings for pitch-only beats.',
   'analyze-audio':
     'Usage: genmu-cli analyze-audio <wav> [--bpm 120] [--min-midi 36] [--max-midi 96] [--hop-ms 20] [--json]\nExtract estimated BPM, beats, onsets, polyphonic pitchEvents, and percussion candidates.',
   render:
@@ -127,6 +127,7 @@ const VALUE_FLAGS = new Set([
   'tuning',
   'capo',
   'capos',
+  'capo-changes',
   'max-span',
   'bpm',
   'min-midi',
@@ -337,10 +338,21 @@ function formatHumanOutput(cmd, data) {
 
     case 'optimize': {
       const beats = Array.isArray(data.beats) ? data.beats : [];
-      lines.push(`Optimized ${beats.length} beat(s)${data.totalCost !== undefined ? ` | totalCost=${Number(data.totalCost).toFixed(2)}` : ''}`);
+      const status = data.playable === false ? ' | PLAYABLE=false' : '';
+      lines.push(`Optimized ${beats.length} beat(s)${data.totalCost !== undefined ? ` | totalCost=${Number(data.totalCost).toFixed(2)}` : ''}${status}`);
       for (const b of beats) {
-        const notes = (b.notes || []).map((n) => `midi ${n.midi}->s${(n.s ?? 0) + 1}f${n.f ?? 0}`).join(', ');
+        const notes = (b.notes || [])
+          .map((n) => (n.unplayable || n.s == null
+            ? `midi ${n.midi}->UNPLAYABLE${n.conflictReason ? `(${n.conflictReason})` : ''}`
+            : `midi ${n.midi}->s${n.s + 1}f${n.f ?? 0}`))
+          .join(', ');
         lines.push(`  tick=${b.tick ?? 0}: ${notes}`);
+      }
+      if (Array.isArray(data.conflicts) && data.conflicts.length) {
+        lines.push(`Conflicts (${data.conflicts.length}):`);
+        for (const c of data.conflicts) {
+          lines.push(`  - [tick ${c.tick}] ${c.code}: ${c.message}`);
+        }
       }
       return lines.join('\n');
     }
@@ -556,6 +568,9 @@ async function runCli(argv, opts = {}) {
         if (flags.tuning !== undefined) solverOpts.tuning = resolveTuningInput(flags.tuning);
         const capos = normalizeCaposInput(flags.capos, flags.capo);
         if (capos) solverOpts.capos = capos;
+        if (flags['capo-changes'] !== undefined) {
+          solverOpts.capoChanges = parseJsonOrFile(flags['capo-changes'], 'capo-changes');
+        }
         if (flags['max-span'] !== undefined) solverOpts.maxSpan = parseIntOpt(flags['max-span'], 'max-span');
         if (flags['no-prefer-open']) solverOpts.preferOpenStrings = false;
 

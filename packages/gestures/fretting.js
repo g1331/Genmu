@@ -2,6 +2,7 @@
 // A written rest, explicit release and same-string replacement outrank inference.
 function resolveFingers(p,events,cuts,final){
  const held=Array(6),groups=new Map()
+ const hasFinger=v=>Number.isInteger(v)&&v>=0
  
  for(let e of events)if(e.s<6){
   if(!groups.has(e.beat))groups.set(e.beat,[])
@@ -31,7 +32,7 @@ function resolveFingers(p,events,cuts,final){
    if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
    if(n.fx.len&&t<n.notatedEnd-.015){if(n.f>0)fingers.push(n.f);continue}
    if(n.f>0){
-    const reassign=n.fx.finger>0&&chord.some(e=>e.fx.finger===n.fx.finger&&e.f!==n.f)
+    const reassign=hasFinger(n.fx.finger)&&chord.some(e=>e.fx.finger===n.fx.finger&&e.f!==n.f)
     if(reassign||!canReach([...fingers,n.f]))stop(n,t-.018,'lift')
     else if(chord.length>=3&&!chord.some(e=>e.fx.thumb)&&chord.some(e=>e.fx.dead||e.sweep))stop(n,t-.014,'grip')
     else fingers.push(n.f)
@@ -76,7 +77,7 @@ function resolveFingers(p,events,cuts,final){
     if(!a||!a.f||!e.f||a.mute||e.mute||a.fx.strict||a.fx.short||
        a.fx.pitch!=null||e.fx.pitch!=null||a.fx.slide||e.fx.link||e.fx.glideIn||
        a.fx.dead||e.fx.dead||a.fx.hold&&a.fx.hold!=='auto'||a.damp==='rest'||
-       a.fx.finger&&e.fx.finger&&a.fx.finger!==e.fx.finger)continue
+       hasFinger(a.fx.finger)&&hasFinger(e.fx.finger)&&a.fx.finger!==e.fx.finger)continue
     const delta=e.f-a.f
     if(Math.abs(delta)<2||e.at-a.at>4.4)continue
     if(!movements.has(delta))movements.set(delta,[])
@@ -120,7 +121,7 @@ function resolveFingers(p,events,cuts,final){
    !a.fx.short&&!a.fx.strict&&(!a.fx.hold||a.fx.hold==='auto')&&
    !a.damp?.match(/lift|rest|damp|grip|bass/)&&e.at-a.end<.035&&e.at-a.at<.85&&
    a.fx.pitch==null&&e.fx.pitch==null&&Math.abs(e.f-a.f)>=3&&
-   !(e.fx.finger&&a.fx.finger&&e.fx.finger!==a.fx.finger)){
+   !(hasFinger(e.fx.finger)&&hasFinger(a.fx.finger)&&e.fx.finger!==a.fx.finger)){
     let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)
     if(!a.shift&&dt>.014)a.shift={to:e.f,dt,until:e.at}
   }

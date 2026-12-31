@@ -5,6 +5,7 @@
   "sha256": "",
   "scripts": [
     "packages/score/model.js",
+    "packages/score/gp-markers.js",
     "packages/score/import-gp.js",
     "packages/score/musicxml.js",
     "packages/score/export-gp.js",
