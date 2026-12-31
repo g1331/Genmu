@@ -218,8 +218,17 @@ const SHOTS=process.argv.includes('--screenshots')
     window.__gtpHost.setStep(480);selectCell(0,480,4);redraw()
    })
    await action(tech)
-   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,inspectRhythm(current()).collisions]),[true,[]])
+   assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,beatAt(current(),0)?.len,inspectRhythm(current()).collisions]),[true,960,[]])
   }
+  await ev(()=>{
+   const score=blank(),b=bar(4,4)
+   score.bars=[b];b.cols[0]=column('pick',76);b.cols[0].f[0]=3;b.cols[0].fx={0:{len:960}}
+   b.hits=[[480,70,'body']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,480,4);redraw()
+  })
+  await ev(()=>$('boardSlap').click())
+  assert.deepEqual(await ev(()=>[rhythmEvents(current()).find(r=>r.x===480)?.secondary,beatAt(current(),0)?.len,inspectRhythm(current()).collisions]),[true,960,[]])
   // Regression M3: Clear FX cleans orphaned b.rhythm so next note takes current step (960, not stale 240).
   for(const tech of ['boardSlap','lightMute','ta']){
    await ev(()=>{
@@ -264,7 +273,40 @@ const SHOTS=process.argv.includes('--screenshots')
   await action('dead')
   await action('clearFx')
   assert.deepEqual(await ev(()=>[current().cols[0]?.f,!!current().cols[0]?.fx?.[3]?.dead,beatAt(current(),0)?.len]),[[null,null,null,0,null,null],false,480])
-  // Regression M10: adding/removing PM preserves simultaneous body/slap/tap hits and keeps palette PM state accurate.
+  // Light Mute parity + legacy autoDeadStroke-only fallback cleanup
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,3);redraw()
+  })
+  await action('lightMute')
+  for(const s of [3,4,5]){
+   await p.evaluate(s=>{selectCell(0,0,s);put(2);redraw()},s)
+   await action('dead')
+  }
+  await action('lightMute')
+  assert.deepEqual(await ev(()=>[current().cols[0]?.f,beatAt(current(),0)?.len]),[[null,null,null,2,2,2],480])
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b]
+   b.cols[0]=column('pick',82);b.cols[0].f=[null,null,null,0,0,0];b.cols[0].slap=true;b.cols[0].boardSlap=true;b.cols[0].autoDeadStroke=true
+   b.cols[0].fx={3:{len:480,dead:true},4:{len:480,dead:true},5:{len:480,dead:true}};writeBeat(b,0,480)
+   syncActiveTrack(score);window.__gtpHost.openProject(score);selectCell(0,0,3);redraw()
+  })
+  await action('boardSlap')
+  assert.deepEqual(await ev(()=>[!!current().cols[0],!!beatAt(current(),0)]),[false,false])
+  // Regression M10: adding/removing PM preserves simultaneous body/slap/tap hits and keeps palette PM state accurate (including tap-only).
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=true
+   b.hits=[[0,88,'tap']]
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   window.__gtpHost.setStep(480);selectCell(0,0,4);redraw()
+  })
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'true')
+  await action('pm')
+  assert.equal(await p.locator('[data-gtp-act="pm"]').getAttribute('aria-pressed'),'false')
+  assert.deepEqual(await ev(()=>current().hits.map(h=>h[2])),['tap'])
   await ev(()=>{
    const score=blank(),b=bar(4,4);score.bars=[b];score.pmBass=false
    b.hits=[[0,70,'body'],[0,80,'slap']]

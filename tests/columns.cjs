@@ -359,6 +359,32 @@ const SHOTS=process.argv.includes('--screenshots')
   })
   await act('ta')
   assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[480].fx[1].len]),[960,480])
+  // Regression M5a: independent sustain ending right at tie chain end (960+960=1920) and short original sustain (240<480).
+  for(const repl of ['ta','boardSlap','lightMute','rest','clearFx','letRing']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=5;b.cols[0].f[1]=3;b.cols[0].f[2]=1
+    b.cols[0].fx={0:{len:960},1:{len:1920},2:{len:240}};writeBeat(b,0,960)
+    syncActiveTrack(p);replace(p);selectCell(0,960,0);window.__gtpHost.setStep(960);redraw()
+   })
+   await act('letRing')
+   assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len,current().cols[0].fx[2].len]),[1920,1920,1920])
+   await act(repl)
+   assert.deepEqual(await ev(()=>[current().cols[0].fx[0].len,current().cols[0].fx[1].len,current().cols[0].fx[2].len]),[960,1920,240])
+  }
+  // Regression: replacing a 1-tick tie must terminate immediately (no tieChainEndAbs infinite loop).
+  for(const repl of ['ta','boardSlap','lightMute','rest']){
+   await ev(()=>{
+    const p=blank(),b=p.bars[0]=bar(4,4)
+    b.cols[0]=column();b.cols[0].f[0]=3;b.cols[0].fx={0:{len:480}};writeBeat(b,0,480)
+    writeBeat(b,481,480,true)
+    syncActiveTrack(p);replace(p);selectCell(0,480,0);window.__gtpHost.setStep(480);redraw()
+   })
+   await act('letRing')
+   assert.equal(await ev(()=>beatAt(current(),480)?.len),1)
+   await act(repl)
+   assert.equal(await ev(()=>current().cols[0].fx[0].len),480)
+  }
   // Regression m4: '+' shortening shortcut must never lengthen 60/80/90-tick beats (including tied beat with Auto shift OFF)
   // and must not desync step on an empty slot at 120.
   for(const [startLen,expectedLen] of [[60,60],[80,80],[90,90]]){

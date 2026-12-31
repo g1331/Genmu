@@ -310,9 +310,14 @@ function tieChainEndAbs(p, barIdx, x, tieLen){
   if(curEnd < barStart - 1) break;
   if(curEnd >= barEnd - 1) continue;
   const rel = curEnd - barStart;
-  const nextTie = (b.rhythm || []).find(r => r.tie && Math.abs(r.x - rel) <= 1 && r.len > 0);
+  const nextTie = (b.rhythm || []).find(r =>
+   r.tie && r.len > 0 && !(bi === barIdx && r.x === x)
+   && Math.abs(r.x - rel) <= 1 && barStart + r.x + r.len > curEnd
+  );
   if(!nextTie) break;
-  curEnd = barStart + nextTie.x + nextTie.len;
+  const nextEnd = barStart + nextTie.x + nextTie.len;
+  if(nextEnd <= curEnd) break;
+  curEnd = nextEnd;
   bi--; // check same bar again for another consecutive tie
  }
  return curEnd;
@@ -324,21 +329,22 @@ function reconcileRemovedTie(p, barIdx, x, tieLen = 0){
  const tieStartAbs = barStartTick(p, barIdx) + x;
  const chainEndAbs = tieLen > 0 ? tieChainEndAbs(p, barIdx, x, tieLen) : 0;
  const stillTied = hasTieBetween(p, prev, barIdx, x);
+ const hasTrackedTie = Object.values(prev.col.fx || {}).some(f => f?.tieOrigLen != null);
  for(let j = 0; j < 6; j++){
   const fxj = prev.col.fx?.[j];
   if(!fxj) continue;
   if(fxj.tieOrigLen != null){
-   const baseTarget = Math.max(1, tieStartAbs - prev.absTick);
-   if(fxj.tieOrigLen === 0 && !stillTied){
-    delete fxj.len;
+   if(!stillTied){
+    if(fxj.tieOrigLen === 0) delete fxj.len;
+    else fxj.len = fxj.tieOrigLen;
     delete fxj.tieOrigLen;
    }else{
+    const baseTarget = Math.max(1, tieStartAbs - prev.absTick);
     const target = fxj.tieOrigLen > 0 ? Math.max(fxj.tieOrigLen, baseTarget) : baseTarget;
     if(fxj.len > target) fxj.len = target;
-    if(!stillTied || (fxj.tieOrigLen > 0 && fxj.len <= fxj.tieOrigLen)) delete fxj.tieOrigLen;
    }
-  }else if(fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
-   // For imported/legacy ties without tieOrigLen, only trim strings whose sustain
+  }else if(!hasTrackedTie && fxj.len > 0 && prev.absTick + fxj.len > tieStartAbs){
+   // Legacy/imported tie without tieOrigLen tracking: only trim strings whose sustain
    // ended within this tie chain (do not truncate independent longer voices).
    if(!chainEndAbs || prev.absTick + fxj.len <= chainEndAbs + 1){
     fxj.len = Math.max(1, tieStartAbs - prev.absTick);
@@ -1982,9 +1988,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    for(let j = 0; j < 6; j++){
     if(prev.col.f[j] == null || prev.col.fx?.[j]?.dead) continue;
     const fxj = prev.col.fx[j] ??= {};
-    if(fxj.len !== 0 && !fxj.naturalLength && neededLen > (fxj.len || 0)){
+    if(fxj.len !== 0 && !fxj.naturalLength){
      if(fxj.tieOrigLen == null) fxj.tieOrigLen = fxj.len > 0 ? fxj.len : 0;
-     fxj.len = neededLen;
+     if(neededLen > (fxj.len || 0)) fxj.len = neededLen;
     }
    }
   }, false);
