@@ -315,6 +315,13 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
     }
     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
+    if(Array.isArray(parsed.offsetAnnotations)&&parsed.offsetAnnotations.length){
+     b.annotations??={}
+     for(const [oaTick,oaTxt] of parsed.offsetAnnotations){
+      const tk=clamp(Math.round(oaTick),0,Math.max(0,b.len-1))
+      if(oaTxt)b.annotations[tk]=oaTxt
+     }
+    }
     const hasSfxOnBeat=!!(Array.isArray(parsed.sfxList)&&parsed.sfxList.length)
     const isNonRestSfxSlot=bt.isRest&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
@@ -573,6 +580,13 @@ function _importPercussionTrackData(g,staff,isBody=false){
       b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
      }
      if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
+     if(Array.isArray(parsed.offsetAnnotations)&&parsed.offsetAnnotations.length){
+      b.annotations??={}
+      for(const [oaTick,oaTxt] of parsed.offsetAnnotations){
+       const tk=clamp(Math.round(oaTick),0,Math.max(0,b.len-1))
+       if(oaTxt)b.annotations[tk]=oaTxt
+      }
+     }
      if(voice===firstVoice&&beat.playbackDuration>0&&!beat.isEmpty){
       b.rhythm.push({x,len:Math.min(b.len-x,beat.playbackDuration),den:beat.duration>0?beat.duration:1,
        dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest,tie:false})

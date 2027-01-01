@@ -1001,6 +1001,75 @@ function parseMidiEvents(bytes) {
         const gpTieAnn = gpRtOnce(mxTieAnn);
         assert.equal(gpTieAnn.bars[0].annotations?.[480], 'hello', 'R5-P2-2: annotation on tied beat 480 must survive MusicXML -> GP7');
       }
+
+      // --- Codex Round 6 Regressions (R6-P1-1, R6-P1-2, R6-P2-1, R6-P2-2, R6-P2-3) ---
+      // R6-P1-1: Off-grid SFX inside an explicit written rest (137, 959) across MusicXML -> GP7 must NOT drift pitched note at 960
+      for (const restSfxT of [137, 480, 959]) {
+        const pRestOff = patchBars(createBlankScore({ title: `R6RestOff_${restSfxT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 0, rest: true, len: 960 },
+          { op: 'set_beat', bar: 1, tick: restSfxT, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const mxRestOff = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pRestOff), 'utf8'), new core.alphaTab.Settings()), { name: 'R6MxRestOff' });
+        const gpRestOff = gpRtOnce(gpRtOnce(mxRestOff));
+        assert.equal(gpRestOff.bars[0].sfx?.[0]?.[0], restSfxT, `R6-P1-1 (${restSfxT}): golpe tick preserved`);
+        assert(gpRestOff.bars[0].cols[960] && gpRestOff.bars[0].cols[960].f[0] === 3, `R6-P1-1 (${restSfxT}): note at 960 drifted! cols=${Object.keys(gpRestOff.bars[0].cols)}`);
+        assert((gpRestOff.bars[0].stops || []).includes(0), `R6-P1-1 (${restSfxT}): explicit written rest stop at 0 preserved`);
+      }
+
+      // R6-P1-2 & R6-P2-2: Non-representable / one-sided annotations on tied beats (90, 137, 930, 959, with & without golpe) must preserve BOTH text AND exact timing (0 drift)
+      for (const [annT, withGolpe] of [[90, false], [137, false], [137, true], [930, false], [959, false]]) {
+        const ops = [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          withGolpe
+            ? { op: 'set_beat', bar: 1, tick: annT, sfx: ['golpe'], annotation: 'hello' }
+            : { op: 'set_beat', bar: 1, tick: annT, annotation: 'hello' },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ];
+        const pOffAnn = patchBars(createBlankScore({ title: `R6OffAnn_${annT}_${withGolpe}`, bars: 1, bpm: 100 }), ops).project;
+        const mxOffAnn = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pOffAnn), 'utf8'), new core.alphaTab.Settings()), { name: 'R6MxOffAnn' });
+        const gpOffAnn = gpRtOnce(gpRtOnce(mxOffAnn));
+        assert.equal(gpOffAnn.bars[0].cols[0].fx[0].len, 960, `R6-P1-2 (${annT}): first note len stays 960`);
+        assert(gpOffAnn.bars[0].cols[960] && gpOffAnn.bars[0].cols[960].f[0] === 3, `R6-P1-2 (${annT}): second note stays at 960 (cols=${Object.keys(gpOffAnn.bars[0].cols)})`);
+        assert.equal(gpOffAnn.bars[0].annotations?.[annT], 'hello', `R6-P2-2 (${annT}): annotation preserved at exact tick ${annT}`);
+        if (withGolpe) assert.equal(gpOffAnn.bars[0].sfx?.[0]?.[0], annT, `R6-P2-2 (${annT}+golpe): golpe also preserved`);
+      }
+
+      // R6-P2-1: Choked legato slide destination must clear fx.glideIn and keep full non-glideIn attack gain
+      for (const chTick of [480, 950, 959, 960]) {
+        const pChGlide = patchBars(createBlankScore({ title: `R6ChGlide_${chTick}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'slide', value: 2 },
+          { op: 'set_technique', bar: 1, tick: chTick, technique: 'choke' },
+        ]).project;
+        const pChShift = patchBars(createBlankScore({ title: `R6ChShift_${chTick}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'shift', value: 2 },
+          { op: 'set_technique', bar: 1, tick: chTick, technique: 'choke' },
+        ]).project;
+        const evSlide = core.arrangeAll(pChGlide, core.timing(pChGlide), 0).filter(e => e.s === 0);
+        const evShift = core.arrangeAll(pChShift, core.timing(pChShift), 0).filter(e => e.s === 0);
+        assert.equal(evSlide.length, 2, `R6-P2-1 (tick ${chTick}): slide destination must stay independent`);
+        assert(!evSlide[1].fx?.glideIn, `R6-P2-1 (tick ${chTick}): choked slide destination must have fx.glideIn=false`);
+        assert(Math.abs(evSlide[1].gain - evShift[1].gain) < 0.05, `R6-P2-1 (tick ${chTick}): choked slide destination gain (${evSlide[1].gain.toFixed(4)}) must match independent shift gain (${evShift[1].gain.toFixed(4)})`);
+      }
+
+      // R6-P2-3: Mid-bar off-grid SFX after short <240-tick gap (960..1097) must NOT add damping stop at 960 across MusicXML -> GP7
+      {
+        const pMidSustain = patchBars(createBlankScore({ title: 'R6MidSustain', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 1097, len: 480, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 1920, s: 0, f: 5, len: 960 },
+        ]).project;
+        const evOrig = core.arrangeAll(pMidSustain, core.timing(pMidSustain), 0).find(e => e.s === 0);
+        const mxMidS = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMidSustain), 'utf8'), new core.alphaTab.Settings()), { name: 'R6MxMidS' });
+        const gpMidS = gpRtOnce(gpRtOnce(mxMidS));
+        const evGpMidS = core.arrangeAll(gpMidS, core.timing(gpMidS), 0).find(e => e.s === 0);
+        assert(!(gpMidS.bars[0].stops || []).includes(960), `R6-P2-3: short <240-tick gap before off-grid golpe must not add stop at 960, stops=${JSON.stringify(gpMidS.bars[0].stops)}`);
+        assert(evGpMidS && Math.abs(evGpMidS.end - evOrig.end) < 0.05 && evGpMidS.damp === 'replace', `R6-P2-3: first note sustain must match native (${evGpMidS?.end?.toFixed(3)} ${evGpMidS?.damp} vs ${evOrig?.end?.toFixed(3)} ${evOrig?.damp})`);
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)

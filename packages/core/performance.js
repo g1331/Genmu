@@ -289,7 +289,8 @@ function performanceNotes(p,tm,from=0){
     if(c.clearTop&&s<4&&!fx.writtenRing){fx.short=true;fx.hold??='lift'}
     if(fx.glideIn||last[s]?.fx.slide){
      const a=last[s]
-     fx.glideIn=slideJoins(a,{fx,f,mute,beat,midiOpen:strBaseMidi+strCapo})&&a.beat>=from-.00001
+     const chokeBlocked=!!(a&&chokeTimes.some(ct=>ct>a.beat+.001&&ct<=beat+.0001))
+     fx.glideIn=!chokeBlocked&&slideJoins(a,{fx,f,mute,beat,midiOpen:strBaseMidi+strCapo})&&a.beat>=from-.00001
     }
     if(!mute&&!c.am&&!fx.tapH&&!fx.legato&&!fx.link&&!fx.glideIn&&!c.slap){
      // Contact duration, release edge and partial mix vary independently of velocity.

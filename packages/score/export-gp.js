@@ -783,12 +783,11 @@
           (includeCols && colHasNotes(b.cols?.[rk.x])) ||
           (includeHits && (b.hits || []).some(h => h[0] === rk.x)) ||
           (includeCapoChanges && (b.capoChanges || []).some(cc => cc[0] === rk.x)) ||
-          (includeTuningChanges && (b.tuningChanges || []).some(tc => Math.round(tc[0]) === rk.x)) ||
-          (b.annotations?.[rk.x] && prev && exactGpSpan(rk.x - prev.x))
+          (includeTuningChanges && (b.tuningChanges || []).some(tc => Math.round(tc[0]) === rk.x))
         );
         const adjacent = !!(prev && Math.abs((prev.x + prev.len) - rk.x) <= 2);
         const canMergeTie = !!(prev && !prev.rest && rk.tie && !rk.rest && !hasEventAtRk && adjacent);
-        const canMergeRest = !!(prev && prev.rest && rk.rest && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
+        const canMergeRest = !!(prev && prev.rest && rk.rest && !hasEventAtRk && adjacent);
         const canMergeNonRestCont = !!(prev && !prev.rest && !rk.rest && !colHasNotes(b.cols?.[prev.x]) && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
         if (canMergeTie || canMergeRest || canMergeNonRestCont) {
           prev.len = Math.min(b.len - prev.x, (rk.x + rk.len) - prev.x);
@@ -922,9 +921,7 @@
         tryInjectTick(baseSorted, tx);
       }
     }
-    if (includeAnnotations) {
-      for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
-    } else if (b.annotations) {
+    if (includeAnnotations && b.annotations) {
       const annTicks = Object.keys(b.annotations).map(Number).filter(t => Number.isFinite(t) && t > 0 && t < b.len).sort((a, z) => a - z);
       for (const tx of annTicks) tryInjectTick(baseSorted, tx);
     }
@@ -989,6 +986,7 @@
         sfxList: extra.sfxList || null,
         sfxRest: !!extra.sfxRest,
         sfxKeepRing: !!extra.sfxKeepRing,
+        offsetAnnotations: extra.offsetAnnotations || null,
         tuningChanges: extra.tuningChanges || null,
         tuningCarry: extra.tuningCarry || null,
         prevTuning: extra.prevTuning || null
@@ -1101,8 +1099,15 @@
             if (golpeAtStart && m.GolpeType) {
               bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
             }
+            const percOffsetAnns = b.annotations
+              ? Object.entries(b.annotations)
+                  .map(([k, v]) => [Number(k), String(v || '').trim()])
+                  .filter(([tx, v]) => Number.isFinite(tx) && tx > item.x && tx < nextItemX && v)
+                  .sort((a, z) => a[0] - z[0])
+              : [];
             const percText = makeBeatText(b, item.x, null, '', {
-              sfxList: sfxAtBeat.length ? sfxAtBeat : null
+              sfxList: sfxAtBeat.length ? sfxAtBeat : null,
+              offsetAnnotations: percOffsetAnns.length ? percOffsetAnns : null
             });
             if (percText) bt.text = percText;
           }
@@ -1377,7 +1382,8 @@
           includeHits: false,
           includeCapoChanges: true,
           includeTuningChanges: true,
-          includeSfx: true
+          includeSfx: true,
+          includeAnnotations: true
         });
         if (!timeline.length) {
           const rest = new m.Beat();
@@ -1527,10 +1533,27 @@
               }
             }
 
-            const isWrittenRestAt = (barObj, tickX) => !!(
-              (Array.isArray(barObj.rhythm) && barObj.rhythm.some(rk => rk.rest && rk.x <= tickX && rk.x + rk.len > tickX)) ||
-              (Array.isArray(barObj.stops) && barObj.stops.includes(tickX))
-            );
+            const isWrittenRestAt = (barObj, tickX) => {
+              if (Array.isArray(barObj.stops) && barObj.stops.includes(tickX)) return true;
+              if (!Array.isArray(barObj.rhythm)) return false;
+              const sortedR = [...barObj.rhythm].filter(rk => rk && rk.rest && rk.len > 0).sort((a, z) => a.x - z.x);
+              for (let ri = 0; ri < sortedR.length; ri++) {
+                const rk = sortedR[ri];
+                if (!(rk.x <= tickX && rk.x + rk.len > tickX)) continue;
+                let spanStart = rk.x;
+                let spanEnd = rk.x + rk.len;
+                for (let j = ri - 1; j >= 0; j--) {
+                  if (Math.abs((sortedR[j].x + sortedR[j].len) - spanStart) <= 2) spanStart = sortedR[j].x;
+                  else break;
+                }
+                for (let j = ri + 1; j < sortedR.length; j++) {
+                  if (Math.abs(sortedR[j].x - spanEnd) <= 2) spanEnd = sortedR[j].x + sortedR[j].len;
+                  else break;
+                }
+                if ((spanEnd - spanStart) >= 240) return true;
+              }
+              return false;
+            };
             const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick));
             const isWrittenRestBeat = !hasNoteOrTie && isWrittenRestAt(b, x);
             if (hasNoteOrTie || isWrittenRestBeat) {
@@ -1539,6 +1562,12 @@
               seenNonRestSfxInBar = true;
             }
             const needKeepRingOnMainBeat = !hasNoteOrTie && !sfxAtBeat.length && !isWrittenRestBeat && ((r && !r.rest) || seenNonRestSfxInBar);
+            const offsetAnnotations = b.annotations
+              ? Object.entries(b.annotations)
+                  .map(([k, v]) => [Number(k), String(v || '').trim()])
+                  .filter(([tx, v]) => Number.isFinite(tx) && tx > x && tx < nextTlTick && v)
+                  .sort((a, z) => a[0] - z[0])
+              : [];
 
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
@@ -1550,6 +1579,7 @@
               sfxList: sfxAtBeat.length ? sfxAtBeat : null,
               sfxRest: !!(sfxAtBeat.length && isWrittenRestBeat),
               sfxKeepRing: needKeepRingOnMainBeat,
+              offsetAnnotations: offsetAnnotations.length ? offsetAnnotations : null,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick

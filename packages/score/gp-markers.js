@@ -71,6 +71,7 @@
       sfxList: [],
       sfxRest: false,
       sfxKeepRing: false,
+      offsetAnnotations: [],
       tuningChanges: [],
       tuningCarry: [],
       openTapStrings: null,
@@ -284,6 +285,14 @@
         entry.kind = 'barSfx';
         continue;
       }
+      if ((m = seg.match(/^\[注@(\d+):([^\]]+)\]$/))) {
+        const tx = Math.max(0, Number(m[1]));
+        let txt = m[2];
+        try { txt = decodeURIComponent(m[2]); } catch (_) {}
+        if (txt) res.offsetAnnotations.push([tx, txt]);
+        entry.kind = 'barSfx';
+        continue;
+      }
       if (seg === 'R.H.T.') {
         res.rightTap = true;
         entry.kind = 'canonical';
@@ -432,6 +441,7 @@
       sfxList = null,
       sfxRest = false,
       sfxKeepRing = false,
+      offsetAnnotations = null,
       tuningChanges = null,
       tuningCarry = null,
       prevTuning = null,
@@ -567,6 +577,16 @@
 
     if (sfxKeepRing && !existing.sfxKeepRing && !labels.includes('[续响]')) {
       labels.push('[续响]');
+    }
+    if (Array.isArray(offsetAnnotations) && offsetAnnotations.length) {
+      for (const oa of offsetAnnotations) {
+        if (!Array.isArray(oa) || oa.length < 2) continue;
+        const tx = Math.max(0, Math.round(Number(oa[0]) || 0));
+        const raw = String(oa[1] || '').trim();
+        if (!raw) continue;
+        const tok = `[注@${tx}:${encodeURIComponent(raw)}]`;
+        if (!existing.segments.includes(tok) && !labels.includes(tok)) labels.push(tok);
+      }
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {
