@@ -1810,6 +1810,245 @@ test('legato slide into complex 5/6-pt bend round-trips through GP and preserves
 });
 
 // ---------------------------------------------------------------------------
+// 9d. Anacrusis (pickup measure) & per-string note duration fidelity
+// ---------------------------------------------------------------------------
+console.log('\n[9d] Anacrusis bar length & per-string note duration fidelity');
+
+test('4/4 Bar 1 anacrusis (1440 ticks) preserves bar length, 0-tick Bar 2 onset, mid-pickup tempo, cross-bar tie & 3x idempotency', () => {
+  const p = createBlankScore({ bars: 3, bpm: 120 });
+  p.title = 'Anacrusis Fidelity';
+  // Bar 1: 4/4 pickup measure of 1440 ticks (3 eighth notes) with mid-bar tempo change and cross-bar bass tie
+  p.bars[0].len = 1440;
+  p.bars[0].tempo = [[480, 100]];
+  p.bars[0].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 480 } } };
+  p.bars[0].cols[480] = { mode: 'pick', v: 80, f: [2, null, null, null, null, null], fx: { 0: { len: 480 } } };
+  p.bars[0].cols[960] = { mode: 'pick', v: 80, f: [3, null, null, null, null, 0], fx: { 0: { len: 480 }, 5: { len: 1440 } } };
+  // Bar 2: full 4/4 (3840 ticks), bass from Bar 1@960 finishes at Bar 2@960
+  p.bars[1].cols[0] = { mode: 'pick', v: 80, f: [5, 1, null, null, null, null], fx: { 0: { len: 1920 }, 1: { len: 480 } } };
+  p.bars[1].cols[1920] = { mode: 'pick', v: 80, f: [7, null, null, null, null, 3], fx: { 0: { len: 1920 }, 5: { len: 1920 } } };
+  // Bar 3: full 4/4 (3840 ticks)
+  p.bars[2].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, 0], fx: { 0: { len: 3840 }, 5: { len: 3840 } } };
+  core.syncActiveTrack(p);
+
+  // Add secondary guitar & percussion tracks that are silent in Bar 1 (must not inflate anacrusis bar)
+  core.addTrack(p, 'guitar', { name: 'Companion Guitar', select: false });
+  p.tracks[1].bars[1].cols[0] = { mode: 'pick', v: 76, f: [0, null, null, null, null, null], fx: { 0: { len: 3840 } } };
+  core.addTrack(p, 'percussion', { name: 'Body Percussion', select: false });
+  p.tracks[2].bars[1].hits = [[0, 85, 'pm', 2, 0]];
+  core.syncActiveTrack(p);
+  core.validate(p);
+
+  const origTm = core.timing(p);
+  const res = roundTrip(p, 3);
+  const [rt1, rt2, rt3] = res.projects;
+  const rt1Tm = core.timing(rt1);
+  const rt3Tm = core.timing(rt3);
+
+  assert.strictEqual(res.scores[0].masterBars[0].isAnacrusis, true, 'Bar 1 must serialize as GP7 Anacrusis');
+  assert.strictEqual(res.scores[0].masterBars[1].isAnacrusis, false, 'Full Bar 2 must not be marked anacrusis');
+  assert.strictEqual(res.scores[0].masterBars[2].isAnacrusis, false, 'Full Bar 3 must not be marked anacrusis');
+
+  assert.deepStrictEqual(rt3.bars.map(b => b.len), [1440, 3840, 3840], 'Anacrusis and full bar lengths must match');
+  assert.strictEqual(rt1Tm.bars[1].tick, 1440, 'Bar 2 must start at exact tick 1440 (0 tick drift)');
+  assert.strictEqual(rt3Tm.bars[1].tick, 1440);
+  assert(Math.abs(rt1Tm.bars[1].time - origTm.bars[1].time) < 1e-6, `Bar 2 start time drifted: orig=${origTm.bars[1].time}, rt1=${rt1Tm.bars[1].time}`);
+  assert(Math.abs(rt3Tm.bars[2].time - origTm.bars[2].time) < 1e-6, `Bar 3 start time drifted: orig=${origTm.bars[2].time}, rt3=${rt3Tm.bars[2].time}`);
+  assert.deepStrictEqual(rt3.bars[0].tempo, [[0, 120], [480, 100]], 'Mid-anacrusis tempo must stay at tick 480');
+
+  // Cross-bar tie from anacrusis Bar 1 into Bar 2 and Bar 2 mixed chord durations
+  assert.strictEqual(rt3.bars[0].cols[960].fx[0].len, 480);
+  assert.strictEqual(rt3.bars[0].cols[960].fx[5].len, 1440, 'Cross-bar tie from anacrusis must preserve 1440 ticks');
+  assert.strictEqual(rt3.bars[1].cols[0].fx[0].len, 1920);
+  assert.strictEqual(rt3.bars[1].cols[0].fx[1].len, 480);
+
+  // Legacy single-track fromGP() must also preserve Bar 1 len and Bar 2 timing
+  const single = core.fromGP(res.scores[0], res.scores[0].tracks[0].staves[0], 'anacrusis-single', false);
+  assert.deepStrictEqual(single.bars.map(b => b.len), [1440, 3840, 3840]);
+  assert(Math.abs(core.timing(single).bars[1].time - origTm.bars[1].time) < 1e-6);
+
+  // 3x idempotency across all tracks
+  const snap = proj => JSON.parse(JSON.stringify(proj.tracks));
+  assert.deepStrictEqual(snap(rt1), snap(rt2), 'Anacrusis RT1 === RT2');
+  assert.deepStrictEqual(snap(rt2), snap(rt3), 'Anacrusis RT2 === RT3');
+
+  // Also verify non-4/4 pickups (3/4 quarter pickup, 6/8 eighth pickup) and full-bar non-anacrusis
+  for (const [n, d, pickupLen, fullLen] of [[3, 4, 960, 2880], [6, 8, 480, 2880]]) {
+    const pm = createBlankScore({ bars: 2, bpm: 100, timeSig: [n, d] });
+    pm.bars[0].n = n; pm.bars[0].d = d; pm.bars[0].len = pickupLen;
+    pm.bars[1].n = n; pm.bars[1].d = d; pm.bars[1].len = fullLen;
+    pm.bars[0].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: pickupLen } } };
+    pm.bars[1].cols[0] = { mode: 'pick', v: 80, f: [2, null, null, null, null, 0], fx: { 0: { len: fullLen }, 5: { len: fullLen } } };
+    core.syncActiveTrack(pm);
+    core.validate(pm);
+    const rtm = roundTrip(pm, 3);
+    assert.strictEqual(rtm.scores[0].masterBars[0].isAnacrusis, true);
+    assert.strictEqual(rtm.scores[0].masterBars[1].isAnacrusis, false);
+    assert.deepStrictEqual(rtm.proj.bars.map(b => b.len), [pickupLen, fullLen]);
+    assert.strictEqual(core.timing(rtm.proj).bars[1].tick, pickupLen);
+    assert.deepStrictEqual(rtm.projects[0].bars, rtm.projects[2].bars);
+  }
+});
+
+test('per-string note durations preserve mixed finite/ringing chords, multi-voice GP rests, cross-bar sustains & post-anacrusis chords', () => {
+  // Part A: 2-voice GP7 import where Voice 0 has rests while Voice 1 bass sustains (and vice versa)
+  {
+    const m = a.model;
+    const sc = new m.Score();
+    sc.title = 'Two Voice Rests Over Sustain';
+    for (let i = 0; i < 2; i++) {
+      const mb = new m.MasterBar();
+      if (i === 0) {
+        const auto = new m.Automation();
+        auto.type = m.AutomationType.Tempo;
+        auto.value = 100;
+        mb.tempoAutomations.push(auto);
+      }
+      sc.addMasterBar(mb);
+    }
+    const tr = new m.Track();
+    tr.name = 'Steel Guitar';
+    tr.ensureStaveCount(1);
+    tr.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+    const mkBeat = (dur, notes) => {
+      const bt = new m.Beat();
+      bt.duration = dur;
+      bt.isEmpty = false;
+      for (const [s, f] of notes) {
+        const n = new m.Note();
+        n.string = 6 - s;
+        n.fret = f;
+        bt.addNote(n);
+      }
+      return bt;
+    };
+
+    // Bar 1: V0 = 8th, rest 8th, 8th, rest 8th, half; V1 = half bass (0..1920), half bass (1920..3840)
+    const b0 = new m.Bar();
+    const v00 = new m.Voice();
+    v00.addBeat(mkBeat(m.Duration.Eighth, [[0, 3]]));
+    v00.addBeat(mkBeat(m.Duration.Eighth, []));
+    v00.addBeat(mkBeat(m.Duration.Eighth, [[0, 5]]));
+    v00.addBeat(mkBeat(m.Duration.Eighth, []));
+    v00.addBeat(mkBeat(m.Duration.Half, [[0, 7]]));
+    const v01 = new m.Voice();
+    v01.addBeat(mkBeat(m.Duration.Half, [[5, 0]]));
+    v01.addBeat(mkBeat(m.Duration.Half, [[5, 3]]));
+    b0.addVoice(v00);
+    b0.addVoice(v01);
+    tr.staves[0].addBar(b0);
+
+    // Bar 2: V0 = half (0..1920), half (1920..3840); V1 = 8th rest, 8th note (480..960), quarter rest, half note
+    const b1 = new m.Bar();
+    const v10 = new m.Voice();
+    v10.addBeat(mkBeat(m.Duration.Half, [[0, 7]]));
+    v10.addBeat(mkBeat(m.Duration.Half, [[0, 5]]));
+    const v11 = new m.Voice();
+    v11.addBeat(mkBeat(m.Duration.Eighth, []));
+    v11.addBeat(mkBeat(m.Duration.Eighth, [[5, 0]]));
+    v11.addBeat(mkBeat(m.Duration.Quarter, []));
+    v11.addBeat(mkBeat(m.Duration.Half, [[5, 3]]));
+    b1.addVoice(v10);
+    b1.addVoice(v11);
+    tr.staves[0].addBar(b1);
+
+    sc.addTrack(tr);
+    sc.finish(new a.Settings());
+    const rawBytes = new a.exporter.Gp7Exporter().export(sc, new a.Settings());
+    const p0 = core.fromGPProject(a.importer.ScoreLoader.loadScoreFromBytes(rawBytes, new a.Settings()), { name: 'two-voice' });
+
+    assert.strictEqual(p0.bars[0].stops, undefined, 'Voice 0 rests covered by sustaining Voice 1 bass must not emit instrument-wide stops');
+    const res = roundTrip(p0, 3);
+    const rt3 = res.proj;
+    assert.strictEqual(rt3.bars[0].cols[0].fx[0].len, 480);
+    assert.strictEqual(rt3.bars[0].cols[0].fx[5].len, 1920, 'Voice 1 half-note bass must survive Voice 0 rests');
+    assert.strictEqual(rt3.bars[0].cols[960].fx[0].len, 480);
+    assert.strictEqual(rt3.bars[0].cols[1920].fx[0].len, 1920);
+    assert.strictEqual(rt3.bars[0].cols[1920].fx[5].len, 1920);
+    assert.strictEqual(rt3.bars[1].cols[0].fx[0].len, 1920);
+    assert.strictEqual(rt3.bars[1].cols[480].fx[5].len, 480, 'Voice 1 8th note inside Voice 0 half note must not stretch to 1440');
+    assert.strictEqual(rt3.bars[1].cols[1920].fx[0].len, 1920);
+    assert.strictEqual(rt3.bars[1].cols[1920].fx[5].len, 1920);
+    assert.deepStrictEqual(res.projects[0].bars, res.projects[2].bars, 'Two-voice duration RT1 === RT3');
+  }
+
+  // Part B: Sustained bass under moving melody + triplets, staccato/short + ringing notes, gap sustain, and multi-bar cross-bar sustain after anacrusis
+  {
+    const p = createBlankScore({ bars: 4, bpm: 108 });
+    p.title = 'Mixed Per-String Durations';
+    // Bar 1: 4/4 dotted-quarter anacrusis (1440 ticks)
+    p.bars[0].len = 1440;
+    p.bars[0].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 1440 } } };
+
+    // Bar 2: sustained bass (1920) under staccato 8th + rest + triplets, followed by Let Ring bass + finite melody
+    p.bars[1].cols[0] = {
+      mode: 'pick', v: 82,
+      f: [3, null, null, null, null, 0],
+      fx: { 0: { len: 480, short: true }, 5: { len: 1920 } },
+    };
+    p.bars[1].cols[960] = { mode: 'pick', v: 82, f: [5, null, null, null, null, null], fx: { 0: { len: 320 } } };
+    p.bars[1].cols[1280] = { mode: 'pick', v: 82, f: [7, null, null, null, null, null], fx: { 0: { len: 320 } } };
+    p.bars[1].cols[1600] = { mode: 'pick', v: 82, f: [8, null, null, null, null, null], fx: { 0: { len: 320 } } };
+    p.bars[1].cols[1920] = {
+      mode: 'pick', v: 82,
+      f: [5, null, null, null, null, 3],
+      fx: { 0: { len: 480 }, 5: { len: 0, writtenRing: true } },
+    };
+    p.bars[1].cols[2880] = {
+      mode: 'pick', v: 82,
+      f: [3, null, null, null, null, 2],
+      fx: { 0: { len: 960 }, 5: { len: 6720 } }, // 960 (bar 2 tail) + 3840 (all of bar 3) + 1920 (half of bar 4) = 6720!
+    };
+
+    // Bar 3: empty guitar bar while Bar 2@2880 bass rings all the way through
+    // Bar 4: melody at 0 (len 3840) while incoming bass from Bar 2 ends cleanly at tick 1920; plus rhythm gap sustain at Bar 4?
+    p.bars[3].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 3840 } } };
+    core.syncActiveTrack(p);
+    core.validate(p);
+
+    const origTm = core.timing(p);
+    const res = roundTrip(p, 3);
+    const rt3 = res.proj;
+    const rt3Tm = core.timing(rt3);
+
+    assert.deepStrictEqual(rt3.bars.map(b => b.len), [1440, 3840, 3840, 3840]);
+    assert(Math.abs(rt3Tm.bars[1].time - origTm.bars[1].time) < 1e-6);
+
+    assert.strictEqual(rt3.bars[1].cols[0].fx[0].len, 480);
+    assert.strictEqual(rt3.bars[1].cols[0].fx[0].short, true);
+    assert.strictEqual(rt3.bars[1].cols[0].fx[5].len, 1920);
+    assert.strictEqual(rt3.bars[1].cols[960].fx[0].len, 320);
+    assert.strictEqual(rt3.bars[1].cols[1280].fx[0].len, 320);
+    assert.strictEqual(rt3.bars[1].cols[1600].fx[0].len, 320);
+    assert.strictEqual(rt3.bars[1].cols[1920].fx[0].len, 480, 'Short finite note alongside Let Ring bass must stay 480 ticks');
+    assert.strictEqual(rt3.bars[1].cols[1920].fx[5].len, 0);
+    assert.strictEqual(rt3.bars[1].cols[1920].fx[5].writtenRing, true);
+    assert.strictEqual(rt3.bars[1].cols[2880].fx[0].len, 960);
+    assert.strictEqual(rt3.bars[1].cols[2880].fx[5].len, 6720, 'Multi-bar cross-bar sustain ending mid-bar 4 must keep exact 6720 ticks');
+    assert.strictEqual(rt3.bars[3].cols[0].fx[0].len, 3840);
+    assert.deepStrictEqual(res.projects[0].bars, res.projects[2].bars, 'Mixed duration RT1 === RT3');
+  }
+
+  // Part C: Bass sustaining into an explicit rhythm gap (ending mid-gap at tick 720)
+  {
+    const p = make1Bar((proj, b) => {
+      b.rhythm = [
+        { x: 0, len: 480, den: 8, dots: 0, tuplet: 0, rest: false, tie: false },
+        { x: 960, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+        { x: 1920, len: 1920, den: 2, dots: 0, tuplet: 0, rest: false, tie: false },
+      ];
+      b.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, 0], fx: { 0: { len: 480 }, 5: { len: 720 } } };
+      b.cols[960] = { mode: 'pick', v: 80, f: [2, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      b.cols[1920] = { mode: 'pick', v: 80, f: [3, null, null, null, null, 3], fx: { 0: { len: 1920 }, 5: { len: 1920 } } };
+    });
+    const res = roundTrip(p, 3);
+    assert.strictEqual(res.proj.bars[0].cols[0].fx[0].len, 480);
+    assert.strictEqual(res.proj.bars[0].cols[0].fx[5].len, 720, 'Bass ending mid-gap at 720 must preserve exact 720 ticks');
+    assert.strictEqual(res.proj.bars[0].cols[960].fx[0].len, 960);
+    assert.deepStrictEqual(res.projects[0].bars, res.projects[2].bars);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 10. Optional external 3rd-party GP fixture sanity check (opt-in via env var)
 // ---------------------------------------------------------------------------
 if (process.env.GENMU_GP_FIXTURE) {

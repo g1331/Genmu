@@ -785,7 +785,8 @@
       includeCapoChanges = false,
       includeTuningChanges = false,
       includeSfx = false,
-      includeAnnotations = false
+      includeAnnotations = false,
+      incomingHeldEnds = null
     } = opts;
     const colHasNotes = col => !!(col && Array.isArray(col.f) && col.f.some(v => v != null));
     const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
@@ -890,36 +891,40 @@
     };
 
     const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
-    // Preserve every string's finite fx[s].len endpoint (and overlapping companion-beat end boundaries)
-    // whenever multi-duration strings or mid-bar peg/capo changes require clean GP tie splitting.
+    // Preserve every string's finite fx[s].len endpoint (both intra-bar and carried
+    // across barlines, plus overlapping companion-beat end boundaries) so mixed
+    // per-string durations, multi-voice sustains, and mid-bar marker splits round-trip cleanly.
     if (includeCols) {
-      const hasBarChange = !!(b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length));
       const colTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
       const activeFiniteSpans = [];
+      if (Array.isArray(incomingHeldEnds) && incomingHeldEnds.length) {
+        const incEnds = new Set();
+        for (const endT of incomingHeldEnds) {
+          if (!Number.isFinite(endT) || endT <= 0) continue;
+          activeFiniteSpans.push({ start: -1, end: endT });
+          if (endT < b.len) incEnds.add(endT);
+        }
+        for (const endT of [...incEnds].sort((a, z) => a - z)) {
+          tryInjectTick(baseSorted, endT);
+        }
+      }
       for (const x0 of colTicks) {
         const c = b.cols[x0];
         if (!c?.fx) continue;
-        const rAt = includeRhythm ? effRhythm.find(r => r.x === x0) : undefined;
         const finEnds = new Set();
-        const finLens = new Set();
         for (let s = 0; s < 6; s++) {
           if (c.f?.[s] == null) continue;
           const fx = c.fx[s];
           if (fx && fx.len > 0 && !fx.writtenRing) {
-            finLens.add(fx.len);
             const endT = x0 + fx.len;
-            if (endT > x0 && endT < b.len) {
-              finEnds.add(endT);
+            if (endT > x0) {
               activeFiniteSpans.push({ start: x0, end: endT });
+              if (endT < b.len) finEnds.add(endT);
             }
           }
         }
-        const hasLaterColBeforeEnd = [...finEnds].some(endT => colTicks.some(tx => tx > x0 && tx < endT));
-        const hasDiffFromRhythm = !!(rAt && [...finEnds].some(endT => endT !== x0 + rAt.len));
-        if ((!rAt && (hasBarChange || finLens.size > 1 || hasLaterColBeforeEnd)) || (rAt && (finLens.size > 1 || hasLaterColBeforeEnd || hasDiffFromRhythm))) {
-          for (const endT of [...finEnds].sort((a, z) => a - z)) {
-            tryInjectTick(baseSorted, endT);
-          }
+        for (const endT of [...finEnds].sort((a, z) => a - z)) {
+          tryInjectTick(baseSorted, endT);
         }
       }
       if (includeRhythm && effRhythm.length && activeFiniteSpans.length) {
@@ -1089,7 +1094,12 @@
     const keyToArtIdx = { pm: 0, slap: 1, tap: 2, body: 3 };
 
     for (let i = 0; i < masterBars.length; i++) {
-      const b = bars[i] || masterBars[i];
+      const rawBar = bars[i] || masterBars[i];
+      const masterLen = masterBars[i]?.len;
+      const b = (i === 0 && Number.isFinite(masterLen) && masterLen > 0 && rawBar.len > masterLen &&
+        !(rawBar.hits || []).some(h => h[0] >= masterLen) && !(rawBar.sfx || []).some(se => se[0] >= masterLen))
+        ? { ...rawBar, len: masterLen }
+        : rawBar;
       const bar = new m.Bar();
       const voice = new m.Voice();
       const timeline = barBeatTimeline(b, {
@@ -1101,10 +1111,15 @@
       });
 
       if (!timeline.length) {
-        const rest = new m.Beat();
-        rest.duration = m.Duration.Whole;
-        rest.isEmpty = false;
-        voice.addBeat(rest);
+        for (const rs of splitDurationToGP(b.len || 3840, m.Duration)) {
+          const rest = new m.Beat();
+          rest.duration = rs.duration;
+          rest.dots = rs.dots;
+          rest.tupletNumerator = rs.tupletNumerator;
+          rest.tupletDenominator = rs.tupletDenominator;
+          rest.isEmpty = false;
+          voice.addBeat(rest);
+        }
       } else {
         let gpTick = 0;
         for (let tj = 0; tj < timeline.length; tj++) {
@@ -1250,6 +1265,10 @@
       const mb = new m.MasterBar();
       mb.timeSignatureNumerator = mbSrc?.n || 4;
       mb.timeSignatureDenominator = mbSrc?.d || 4;
+      const nominalBarLen = Math.round((mb.timeSignatureNumerator * 3840) / mb.timeSignatureDenominator);
+      if (i === 0 && Number.isFinite(mbSrc?.len) && mbSrc.len > 0 && mbSrc.len < nominalBarLen) {
+        mb.isAnacrusis = true;
+      }
       if (!suppressedRepeatBars.has(i)) {
         if (mbSrc?.repeatStart) mb.isRepeatStart = true;
         if (mbSrc?.repeatEnd && mbSrc.repeatEnd > 0) mb.repeatCount = Math.max(2, Math.round(mbSrc.repeatEnd));
@@ -1277,7 +1296,9 @@
           const auto = new m.Automation();
           auto.type = m.AutomationType.Tempo;
           auto.value = Math.round(uClamp(tv, 20, 400));
-          auto.ratioPosition = uClamp(tx / Math.max(1, mbSrc.len || 3840), 0, 0.999);
+          // Guitar Pro / alphaTab compute automation tick against nominal meter duration
+          // (calculateDuration(false)), including on anacrusis bars.
+          auto.ratioPosition = uClamp(tx / Math.max(1, nominalBarLen || mbSrc.len || 3840), 0, 0.999);
           auto.isLinear = false;
           mb.tempoAutomations.push(auto);
         }
@@ -1391,7 +1412,12 @@
       let hasInlineHits = false;
 
       for (let i = 0; i < masterBars.length; i++) {
-        const b = bars[i] || masterBars[i];
+        const rawBar = bars[i] || masterBars[i];
+        const masterLen = masterBars[i]?.len;
+        const b = (i === 0 && Number.isFinite(masterLen) && masterLen > 0 && rawBar.len > masterLen &&
+          !Object.keys(rawBar.cols || {}).some(k => Number(k) >= masterLen))
+          ? { ...rawBar, len: masterLen }
+          : rawBar;
         const bar = new m.Bar();
         const voice = new m.Voice();
 
@@ -1409,6 +1435,14 @@
           }
         }
 
+        const incomingHeldEnds = [];
+        for (let hs = 0; hs < 6; hs++) {
+          const h = heldByString[hs];
+          if (h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absBarStart) {
+            incomingHeldEnds.push(h.endAbsTick - absBarStart);
+          }
+        }
+
         const timeline = barBeatTimeline(b, {
           includeCols: true,
           includeRhythm: true,
@@ -1416,14 +1450,22 @@
           includeCapoChanges: true,
           includeTuningChanges: true,
           includeSfx: true,
-          includeAnnotations: true
+          includeAnnotations: true,
+          incomingHeldEnds
         });
         if (!timeline.length) {
-          const rest = new m.Beat();
-          rest.duration = m.Duration.Whole;
-          rest.isEmpty = false;
-          if (barChordId) rest.chordId = barChordId;
-          voice.addBeat(rest);
+          const restSpecs = splitDurationToGP(b.len || 3840, m.Duration);
+          for (let ri = 0; ri < restSpecs.length; ri++) {
+            const rs = restSpecs[ri];
+            const rest = new m.Beat();
+            rest.duration = rs.duration;
+            rest.dots = rs.dots;
+            rest.tupletNumerator = rs.tupletNumerator;
+            rest.tupletDenominator = rs.tupletDenominator;
+            rest.isEmpty = false;
+            if (ri === 0 && barChordId) rest.chordId = barChordId;
+            voice.addBeat(rest);
+          }
           heldByString.fill(null);
           lastBeatTies = [];
         } else {
@@ -1593,7 +1635,8 @@
               Array.isArray(barObj.rhythm) &&
               barObj.rhythm.some(rk => rk && rk.rest && rk.len > 0 && rk.x <= tickX && rk.x + rk.len > tickX)
             );
-            const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick));
+            const hasActiveFiniteHeld = heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
+            const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || hasActiveFiniteHeld;
             const isKeepRingRestBeat = !hasNoteOrTie && isKeepRingRestAt(b, x);
             const isWrittenRestBeat = !hasNoteOrTie && !isKeepRingRestBeat && isWrittenRestAt(b, x);
             if (hasNoteOrTie || isWrittenRestBeat) {
@@ -1821,11 +1864,11 @@
                 prevNoteByString[hs] = tieNote;
               }
               lastBeatTies = curBeatTies;
-            } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {
-              // Native GP tie continuation (intra-bar, cross-bar, or mid-beat peg/capo marker split)
+            } else if (r?.tie || hasActiveFiniteHeld) {
+              // Native GP tie continuation (intra-bar, cross-bar, multi-voice over rest, or mid-beat marker split)
               const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
-              const anyExpiredFinite = heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick <= absTick);
-              const tieTargets = finiteHeld.length ? finiteHeld : ((r?.tie && !anyExpiredFinite) ? lastBeatTies : []);
+              const anyLastBeatExpired = lastBeatTies.some(h => Number.isFinite(h.endAbsTick) && h.endAbsTick <= absTick);
+              const tieTargets = finiteHeld.length ? finiteHeld : ((r?.tie && !anyLastBeatExpired) ? lastBeatTies : []);
               for (const h of tieTargets) {
                 const note = new m.Note();
                 note.string = 6 - h.s;
@@ -1854,9 +1897,23 @@
 
             if (specs.length > 1) {
               if (bt.notes.length) {
+                const subBeatStarts = [absTick];
+                for (let si = 0; si < specs.length - 1; si++) {
+                  subBeatStarts.push(subBeatStarts[si] + specs[si].ticks);
+                }
+                const lastActiveSi = new Map();
                 const deferredSlides = new Map();
                 for (const origN of bt.notes) {
-                  if (origN.slideOutType && origN.slideOutType !== m.SlideOutType.None) {
+                  const hs = 6 - origN.string;
+                  const h = heldByString[hs];
+                  let lastSi = 0;
+                  for (let si = 1; si < specs.length; si++) {
+                    if (!h || !Number.isFinite(h.endAbsTick) || h.endAbsTick > subBeatStarts[si]) {
+                      lastSi = si;
+                    }
+                  }
+                  lastActiveSi.set(origN.string, lastSi);
+                  if (lastSi > 0 && origN.slideOutType && origN.slideOutType !== m.SlideOutType.None) {
                     deferredSlides.set(origN.string, origN.slideOutType);
                     origN.slideOutType = m.SlideOutType.None;
                   }
@@ -1869,11 +1926,12 @@
                   tb.tupletDenominator = specs[si].tupletDenominator;
                   tb.isEmpty = false;
                   for (const origN of bt.notes) {
+                    if ((lastActiveSi.get(origN.string) || 0) < si) continue;
                     const tn = new m.Note();
                     tn.string = origN.string;
                     tn.fret = origN.fret;
                     tn.isTieDestination = true;
-                    if (si === specs.length - 1 && deferredSlides.has(origN.string)) {
+                    if (si === lastActiveSi.get(origN.string) && deferredSlides.has(origN.string)) {
                       tn.slideOutType = deferredSlides.get(origN.string);
                     }
                     tb.addNote(tn);
@@ -1905,6 +1963,7 @@
               const keepRingGap = (!bt.notes.length && !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat)) || hasDisplacedStandaloneSfxInGap;
               const gapSpecs = splitDurationToGP(gap, m.Duration);
               let gapCursor = x + len;
+              let lastGapHadNotes = false;
               for (const gs of gapSpecs) {
                 const rb = new m.Beat();
                 rb.duration = gs.duration;
@@ -1912,13 +1971,33 @@
                 rb.tupletNumerator = gs.tupletNumerator;
                 rb.tupletDenominator = gs.tupletDenominator;
                 rb.isEmpty = false;
-                if (isKeepRingRestAt(b, gapCursor)) rb.text = '[续休]';
-                else if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
+                const gapAbsTick = absBarStart + gapCursor;
+                const gapHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > gapAbsTick);
+                if (gapHeld.length) {
+                  for (const h of gapHeld) {
+                    const tn = new m.Note();
+                    tn.string = 6 - h.s;
+                    tn.fret = h.fret;
+                    tn.isTieDestination = true;
+                    const prevN = prevNoteByString[h.s];
+                    if (prevN && prevN.slideOutType && prevN.slideOutType !== m.SlideOutType.None) {
+                      tn.slideOutType = prevN.slideOutType;
+                      prevN.slideOutType = m.SlideOutType.None;
+                    }
+                    rb.addNote(tn);
+                    prevNoteByString[h.s] = tn;
+                  }
+                  lastGapHadNotes = true;
+                } else {
+                  if (isKeepRingRestAt(b, gapCursor)) rb.text = '[续休]';
+                  else if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
+                  lastGapHadNotes = false;
+                }
                 voice.addBeat(rb);
                 gpTick += gs.ticks;
                 gapCursor += gs.ticks;
               }
-              lastBeatTies = [];
+              if (!lastGapHadNotes) lastBeatTies = [];
             }
             for (const sp of specs) gpTick += sp.ticks;
           }
