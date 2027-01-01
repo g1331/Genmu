@@ -1175,7 +1175,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
         }
 
         // 2. Reconcile neighbor-dependent slides, H/P links, and entry/exit bounds
+        if (op.mode === 'mute' && !(incomingFx && (incomingFx.zone === 'capo' || incomingFx.zone === 'nut'))) {
+          if (typeof core.clearColumnChimesForMute === 'function') core.clearColumnChimesForMute(c);
+        }
         if (curFx.zone === 'capo' || curFx.zone === 'nut') {
+          if (c.mode === 'mute' && typeof core.migrateColumnMuteForChimes === 'function') {
+            core.migrateColumnMuteForChimes(c, [s]);
+          }
           unlinkStringNote(bars, br.barIdx, tick, s);
         }
         if (typeof core.reconcileP2NoteFx === 'function') {
@@ -1554,6 +1560,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
               c.fx[ns] = fx;
             }
             if (beatSlideErr) { fail(idx, beatSlideErr); break; }
+            if (c.mode === 'mute' && Object.values(c.fx || {}).some(v => v?.zone === 'capo' || v?.zone === 'nut')) {
+              if (typeof core.migrateColumnMuteForChimes === 'function') core.migrateColumnMuteForChimes(c);
+            }
             for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
             b.cols[tick] = c;
             if (Object.values(c.fx || {}).some(v => v?.tapH)) c.tapH = true;
@@ -1586,20 +1595,32 @@ function patchBars(project, ops, { trackIndex } = {}) {
         } else {
           const c = b.cols[tick];
           if (c) {
-            if (op.mode !== undefined) c.mode = op.mode;
+            if (op.mode !== undefined) {
+              c.mode = op.mode;
+              if (op.mode === 'mute' && typeof core.clearColumnChimesForMute === 'function') {
+                core.clearColumnChimesForMute(c);
+              }
+            }
             if (op.velocity !== undefined) c.v = Math.round(op.velocity);
           }
           if (op.len !== undefined) {
             const roundedLen = Math.round(op.len);
             const existingR = core.beatAt(b, tick);
-            const isRest = !core.hasPitch(c) && !!existingR?.rest;
-            core.writeBeat(b, tick, roundedLen, isRest);
-            if (c && core.hasPitch(c)) {
-              c.fx ??= {};
-              for (let s = 0; s < 6; s++) {
-                if (c.f[s] != null) {
-                  c.fx[s] ??= {};
-                  if (!c.fx[s].writtenRing && !c.fx[s].naturalLength) c.fx[s].len = roundedLen;
+            const hasIncomingHits = Array.isArray(op.hits) && op.hits.some(h => {
+              const k = typeof h === 'string' ? h : (Array.isArray(h) ? (h[1] || 'body') : (h?.kind || 'body'));
+              return k !== 'none';
+            });
+            const deferToSfx = !core.hasPitch(c) && !existingR && !hasIncomingHits && op.sfx !== undefined;
+            if (!deferToSfx) {
+              const isRest = !core.hasPitch(c) && !!existingR?.rest;
+              core.writeBeat(b, tick, roundedLen, isRest);
+              if (c && core.hasPitch(c)) {
+                c.fx ??= {};
+                for (let s = 0; s < 6; s++) {
+                  if (c.f[s] != null) {
+                    c.fx[s] ??= {};
+                    if (!c.fx[s].writtenRing && !c.fx[s].naturalLength) c.fx[s].len = roundedLen;
+                  }
                 }
               }
             }
@@ -1877,6 +1898,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 const kind = dst.f > src.f ? 'hammer' : 'pull';
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
+                if (src.c.fx[ts].zone === 'capo' || src.c.fx[ts].zone === 'nut') delete src.c.fx[ts].zone;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
                 delete dst.c.fx[ts].grace;
                 dst.c.fx[ts].link = kind;
@@ -1895,6 +1917,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 dropLinkBetween(src, dst);
                 src.c.fx ??= {}; src.c.fx[ts] ??= {};
                 src.c.fx[ts].len = dst.t - src.t;
+                if (src.c.fx[ts].zone === 'capo' || src.c.fx[ts].zone === 'nut') delete src.c.fx[ts].zone;
                 dst.c.fx ??= {}; dst.c.fx[ts] ??= {};
                 delete dst.c.fx[ts].grace;
                 dst.c.fx[ts].link = tech;
@@ -2991,6 +3014,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   }
                 }
                 if (!techErr) {
+                  if (isChime && c.mode === 'mute' && typeof core.migrateColumnMuteForChimes === 'function') {
+                    core.migrateColumnMuteForChimes(c, targets);
+                  }
                   c.fx ??= {};
                   for (const j of targets) {
                     c.fx[j] ??= {};

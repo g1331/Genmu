@@ -152,11 +152,6 @@ function voice(ctx,b,e,buf,zero){
  if(b.isWood228&&fx.wood228Dead)onset=.0012
  if(b.isWood228&&fx.wood228TapBody)onset=fx.tapBodyKind==='tapAH'?.0022:.0014
  if(fx.tambora)onset=.0024
- if(fx.wood228SnapPizz)onset=.0008
- if(fx.wood228Ponticello)onset=.0010
- if(fx.wood228ChimeZone)onset=.0016
- if(fx.bodyBrush)onset=Math.min(.022,dur*.25)
- if(fx.woundScrape)onset=Math.min(.016,dur*.2)
  if(fx.pulseBass&&!moving&&!fx.bend&&!fx.vib&&!fx.neckVib&&!hasPegDetune){
   const attack=Math.min(6,.9+Math.max(0,e.velocity-48)*.095)
   v.detune.setValueAtTime(e.detune+attack,start)
@@ -171,6 +166,11 @@ function voice(ctx,b,e,buf,zero){
  if(fx.airTake&&!fx.leftVoice)onset=.003+.004*(1-(fx.edge??.47))
  if(fx.leftVoice)onset=fx.link==="hammer"?.00065:.00125
  if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004
+ if(fx.wood228SnapPizz)onset=.0008
+ if(fx.wood228Ponticello&&!fx.leftVoice)onset=.0010
+ if(fx.wood228ChimeZone)onset=.0016
+ if(fx.bodyBrush)onset=Math.min(.022,dur*.25)
+ if(fx.woundScrape)onset=Math.min(.016,dur*.2)
  let hard=!!e.damp
  if(hard){
   const isSingleWoodHarm=b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')

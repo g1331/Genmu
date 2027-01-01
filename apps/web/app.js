@@ -1130,7 +1130,7 @@ $('modes').onclick=e=>{
   if(getCol().f.some(f=>f!=null))audition(getCol(),true)
   return
  }
- defaultMode=mode;change(()=>{let c=current().cols[pos.x]??=column(mode,defaultV);c.am=false;c.slap=false;delete c.boardSlap;delete c.returnStyle;c.mode=mode;if(mode!=='up'&&mode!=='down')clearRoll(c);delete c.spread;delete c.brushTicks;for(let fx of Object.values(c.fx||{}))fx.mute=false})
+ defaultMode=mode;change(()=>{let c=current().cols[pos.x]??=column(mode,defaultV);c.am=false;c.slap=false;delete c.boardSlap;delete c.returnStyle;c.mode=mode;if(mode!=='up'&&mode!=='down')clearRoll(c);delete c.spread;delete c.brushTicks;for(let fx of Object.values(c.fx||{})){fx.mute=false;if(mode==='mute'&&(fx.zone==='capo'||fx.zone==='nut'))delete fx.zone}})
  if(getCol().f.some(f=>f!=null))audition(getCol())
 }
 $('velocity').oninput=()=>{range('velocity',+$('velocity').value)}

@@ -596,6 +596,107 @@ function parseMidiEvents(bytes) {
       assert.equal(gpRtOnce(pLongBr).bars[0].sfx[0][4], 5760, 'R1-P2-6: 5760-tick brush preserved through GP7 RT');
       const mxLongBr = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pLongBr), 'utf8'), new core.alphaTab.Settings()), { name: 'MxLongBr' });
       assert.equal(mxLongBr.bars[0].sfx[0][4], 5760, 'R1-P2-6: 5760-tick brush preserved through MusicXML RT');
+
+      // --- Codex Round 2 Regressions (R2-P1-1, R2-P1-2, R2-P2-1, R2-P2-2, R2-P2-3) ---
+      // R2-P1-1: set_beat with explicit len + sfx overlay inside a whole note must not collide or shorten GP7 note
+      const pR2Ov = patchBars(createBlankScore({ title: 'R2SetBeatOv', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 3840 },
+        { op: 'set_beat', bar: 1, tick: 480, len: 480, sfx: ['golpe'] },
+      ]).project;
+      assert.equal((core.inspectRhythm(pR2Ov.bars[0]).collisions || []).length, 0, 'R2-P1-1: set_beat len+sfx overlay must have 0 collisions');
+      const gR2Ov = gpRtOnce(pR2Ov);
+      assert.equal(gR2Ov.bars[0].cols[0].fx[0].len, 3840, 'R2-P1-1: GP7 RT must keep 3840-tick whole note under set_beat len+sfx');
+      assert.equal(gR2Ov.bars[0].sfx?.[0]?.[0], 480, 'R2-P1-1: GP7 RT must keep golpe at tick 480');
+      const mxR2Ov = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pR2Ov), 'utf8'), new core.alphaTab.Settings()), { name: 'MxR2Ov' });
+      assert.equal(mxR2Ov.bars[0].cols[0].fx[0].len, 3840, 'R2-P1-1: MusicXML RT must keep 3840-tick whole note');
+      assert.equal(mxR2Ov.bars[0].sfx?.[0]?.[0], 480, 'R2-P1-1: MusicXML RT must keep golpe at tick 480');
+      // Combined set_beat with hits + sfx + len on uncovered tick still writes explicit beat len
+      const pR2Combo = patchBars(createBlankScore({ title: 'R2HitSfxCombo', bars: 1, bpm: 100 }), [
+        { op: 'set_beat', bar: 1, tick: 480, len: 960, hits: ['pm'], sfx: ['golpe'] },
+      ]).project;
+      assert.equal(core.beatAt(pR2Combo.bars[0], 480)?.len, 960, 'R2-P1-1: set_beat with hits+sfx+len must still write explicit beat len');
+
+      // R2-P1-2: Column-level mode='mute' <-> behind-capo/nut chime mutual exclusion + migration + validation
+      const pR2Cm = patchBars(createBlankScore({ title: 'R2ColMuteChime', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 1920, mode: 'mute' },
+        { op: 'set_note', bar: 1, tick: 0, s: 1, f: 5, len: 1920 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'zone', value: 'nut' },
+      ]).project;
+      const cmCol = pR2Cm.bars[0].cols[0];
+      assert.equal(cmCol.mode, 'pick', 'R2-P1-2: setting chime on mode=mute column must migrate column mode to pick');
+      assert.equal(cmCol.fx[0].zone, 'nut', 'R2-P1-2: target string must receive nut chime');
+      assert(!cmCol.fx[0].mute, 'R2-P1-2: chime string must not be muted');
+      assert.equal(cmCol.fx[1].mute, true, 'R2-P1-2: sibling string in chord must preserve palm mute');
+      core.validate(JSON.parse(JSON.stringify(pR2Cm)));
+      const cmEvs = core.arrangeAll(pR2Cm, core.timing(pR2Cm), 0);
+      const cmS0 = cmEvs.find(e => e.s === 0);
+      const cmS1 = cmEvs.find(e => e.s === 1);
+      assert(cmS0 && /^rh_0_/.test(cmS0.id), `R2-P1-2: s0 chime must plan harmonic sample, got ${cmS0?.id}`);
+      assert(cmS1 && /^mu_/.test(cmS1.id), `R2-P1-2: s1 sibling must keep muted sample, got ${cmS1?.id}`);
+      const gR2Cm = gpRtOnce(pR2Cm);
+      assert.equal(gR2Cm.bars[0].cols[0].fx[0].zone, 'nut', 'R2-P1-2: GP7 RT must preserve nut chime after column mute migration');
+      assert.equal(gR2Cm.bars[0].cols[0].fx[1].mute, true, 'R2-P1-2: GP7 RT must preserve sibling palm mute');
+      const mxR2Cm = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pR2Cm), 'utf8'), new core.alphaTab.Settings()), { name: 'MxR2Cm' });
+      assert.equal(mxR2Cm.bars[0].cols[0].fx[0].zone, 'nut', 'R2-P1-2: MusicXML RT must preserve nut chime');
+      assert.equal(mxR2Cm.bars[0].cols[0].fx[1].mute, true, 'R2-P1-2: MusicXML RT must preserve sibling palm mute');
+      // Reverse transition: switching column mode to mute clears chime zone
+      const pR2Rev = patchBars(pR2Cm, [{ op: 'set_beat', bar: 1, tick: 0, mode: 'mute' }]).project;
+      assert.equal(pR2Rev.bars[0].cols[0].mode, 'mute');
+      assert.equal(pR2Rev.bars[0].cols[0].fx[0].zone, undefined, 'R2-P1-2: switching column mode to mute must clear nut chime');
+      // validate() must reject raw contradictory mode='mute' + zone='nut'
+      const badMuteChime = createBlankScore({ title: 'BadMuteChime', bars: 1, bpm: 100 });
+      badMuteChime.bars[0].cols[0] = { mode: 'mute', v: 80, f: [3, null, null, null, null, null], fx: { 0: { len: 960, zone: 'nut' } } };
+      let badMuteRejected = false;
+      try { core.validate(badMuteChime); } catch { badMuteRejected = true; }
+      assert(badMuteRejected, 'R2-P1-2: validate() must reject contradictory mode=mute + zone=nut');
+
+      // R2-P2-1: H/P clears incompatible chime zone on source note & resolveFingers never exceeds maxEnd
+      const pR2Hp = patchBars(createBlankScore({ title: 'R2HpChime', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960, fx: { zone: 'nut' } },
+        { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'hp' },
+      ]).project;
+      assert.equal(pR2Hp.bars[0].cols[0].fx[0].zone, undefined, 'R2-P2-1: hp must clear nut chime on source note');
+      assert.equal(pR2Hp.bars[0].cols[960].fx[0].link, 'hammer', 'R2-P2-1: hp must establish hammer link');
+      // Defense-in-depth: resolveFingers clamps even if a chime somehow precedes a linked note
+      const pR2Cap = createBlankScore({ title: 'R2ChimeCap', bars: 1, bpm: 100 });
+      pR2Cap.resonate = true;
+      pR2Cap.bars[0].cols[0] = { mode: 'pick', v: 80, f: [3, null, null, null, null, null], fx: { 0: { len: 960, zone: 'nut' } } };
+      pR2Cap.bars[0].cols[960] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, link: 'hammer', legato: true } } };
+      const capEv0 = core.arrangeAll(pR2Cap, core.timing(pR2Cap), 0).find(e => e.s === 0 && e.at < 0.2);
+      assert(capEv0 && (capEv0.end - capEv0.at) <= 0.425, `R2-P2-1: resolveFingers must enforce chime maxEnd <=0.425s, got ${capEv0 ? (capEv0.end - capEv0.at).toFixed(4) : 'none'}`);
+
+      // R2-P2-2: Adding SFX inside a written rest must not create rhythm collisions
+      const pR2Rest = patchBars(createBlankScore({ title: 'R2RestSfx', bars: 1, bpm: 100 }), [
+        { op: 'set_beat', bar: 1, tick: 0, rest: true, len: 3840 },
+        { op: 'set_technique', bar: 1, tick: 480, technique: 'golpe' },
+      ]).project;
+      assert.equal((core.inspectRhythm(pR2Rest.bars[0]).collisions || []).length, 0, 'R2-P2-2: SFX inside written rest must have 0 collisions');
+      const gR2Rest = gpRtOnce(pR2Rest);
+      assert.equal(gR2Rest.bars[0].sfx?.[0]?.[0], 480, 'R2-P2-2: GP7 RT must preserve golpe at tick 480 inside rest');
+      assert.equal((core.inspectRhythm(gR2Rest.bars[0]).collisions || []).length, 0, 'R2-P2-2: GP7 RT rest+SFX bar must have 0 collisions');
+
+      // R2-P2-3: Standalone SFX at non-representable ticks (1, 137, 479) on guitar & percussion tracks
+      for (const oddTick of [1, 137, 479]) {
+        const pOddG = createBlankScore({ title: `OddG_${oddTick}`, bars: 1, bpm: 100 });
+        pOddG.bars[0].sfx = [[oddTick, 'golpe', 84, 0, 0]];
+        pOddG.bars[0].rhythm = [{ x: oddTick, len: 480, den: 8, dots: 0, tuplet: 0, rest: false, tie: false }];
+        const gOddG = gpRtOnce(pOddG);
+        assert.equal(gOddG.bars[0].sfx?.[0]?.[0], oddTick, `R2-P2-3: guitar standalone golpe at tick ${oddTick} drifted to ${gOddG.bars[0].sfx?.[0]?.[0]}`);
+        assert.equal((gOddG.bars[0].hits || []).length, 0, `R2-P2-3: shifted guitar golpe at tick ${oddTick} must not spawn phantom tap hit`);
+      }
+      const pOddMulti = createBlankScore({ title: 'OddMultiTrack', bars: 1, bpm: 100 });
+      pOddMulti.bars[0].sfx = [[137, 'choke', 82, 0, 0], [479, 'scrape', 78, 1, 480]];
+      const oddPerc = core.makeTrack('percussion', { id: 'tr_odd_perc', name: 'Odd Perc', bars: [core.bar(4, 4)] });
+      oddPerc.bars[0].sfx = [[137, 'golpe', 86, 1, 0], [479, 'brush', 76, 0, 480]];
+      oddPerc.bars[0].rhythm = [{ x: 137, len: 480, den: 8, dots: 0, tuplet: 0, rest: false, tie: false }];
+      pOddMulti.tracks.push(oddPerc);
+      core.syncActiveTrack(pOddMulti);
+      const gOddMulti = gpRtOnce(pOddMulti);
+      assert(gOddMulti.tracks[0].bars[0].sfx?.some(e => e[0] === 137 && e[1] === 'choke'), 'R2-P2-3: guitar choke at tick 137 preserved');
+      assert(gOddMulti.tracks[0].bars[0].sfx?.some(e => e[0] === 479 && e[1] === 'scrape'), 'R2-P2-3: guitar scrape at tick 479 preserved');
+      assert(gOddMulti.tracks[1].bars[0].sfx?.some(e => e[0] === 137 && e[1] === 'golpe' && e[3] === 1), 'R2-P2-3: perc golpe at tick 137 preserved');
+      assert(gOddMulti.tracks[1].bars[0].sfx?.some(e => e[0] === 479 && e[1] === 'brush'), 'R2-P2-3: perc brush at tick 479 preserved');
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
@@ -976,6 +1077,10 @@ function parseMidiEvents(bytes) {
       const blMid = rms(aBL.mono, Math.floor(0.28 * aBL.sr), Math.floor(0.54 * aBL.sr));
       const bsMid = rms(aBS.mono, Math.floor(0.28 * aBS.sr), Math.floor(0.54 * aBS.sr));
       assert(blMid > 0.005 && blMid > bsMid * 3.0, `Sustained Body Brush (960 ticks) must sustain longer than 240 ticks (${blMid.toFixed(5)} vs ${bsMid.toFixed(5)})`);
+      // R2-P2-4: Verify gradual 22ms bodyBrush onset is not crushed by generic 0.4ms body onset
+      const blEarly = rms(aBL.mono, Math.floor(0.050 * aBL.sr), Math.floor(0.053 * aBL.sr));
+      const blBody = rms(aBL.mono, Math.floor(0.072 * aBL.sr), Math.floor(0.115 * aBL.sr));
+      assert(blBody > blEarly * 1.8, `R2-P2-4: Body Brush must ramp smoothly over ~22ms (early 0-3ms=${blEarly.toFixed(5)}, body 22-65ms=${blBody.toFixed(5)})`);
 
       const pScrDn = mkAudioScore(1, 100);
       pScrDn.bars[0].sfx = [[0, 'scrape', 88, 0, 960]];
@@ -983,6 +1088,9 @@ function parseMidiEvents(bytes) {
       pScrUp.bars[0].sfx = [[0, 'scrape', 88, 1, 960]];
       const aSD = await renderMono(pScrDn);
       const aSU = await renderMono(pScrUp);
+      const sdEarly = rms(aSD.mono, Math.floor(0.050 * aSD.sr), Math.floor(0.053 * aSD.sr));
+      const sdBody = rms(aSD.mono, Math.floor(0.068 * aSD.sr), Math.floor(0.110 * aSD.sr));
+      assert(sdBody > sdEarly * 1.8, `R2-P2-4: Wound Scrape must ramp smoothly over ~16ms (early 0-3ms=${sdEarly.toFixed(5)}, body 18-60ms=${sdBody.toFixed(5)})`);
       const sdFirst = spectralCentroidHz(aSD.mono, aSD.sr, 0.07, 0.24, 300, 9000);
       const sdSecond = spectralCentroidHz(aSD.mono, aSD.sr, 0.36, 0.56, 300, 9000);
       const suFirst = spectralCentroidHz(aSU.mono, aSU.sr, 0.07, 0.24, 300, 9000);

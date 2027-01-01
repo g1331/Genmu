@@ -1908,6 +1908,7 @@ function applyLinkTechnique(host, mode, opts = {}){
   r.c.fx ??= {}; const landing = r.c.fx[n.s] ??= {};
   delete landing.grace;
   if(targetKind === 'hammer' || targetKind === 'pull'){
+   if(f.zone === 'capo' || f.zone === 'nut') delete f.zone;
    landing.link = targetKind; landing.legato = true;
    if(landing.zone === 'capo' || landing.zone === 'nut') delete landing.zone;
   }else{
@@ -3439,6 +3440,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.fx[s].zone;
    }else{
     if(isChime){
+     if(c.mode === 'mute' && typeof migrateColumnMuteForChimes === 'function') migrateColumnMuteForChimes(c, [s]);
      if(c.fx[s].tapH) restoreTapFxAt(c, s, (barTuning[s] ?? STD_TUNING[s]) + barCapos[s]);
      doUnlinkAt(p, cur.i, x, s);
     }

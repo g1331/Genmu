@@ -308,7 +308,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      for(const entry of parsed.sfxList){
       const [sKind,sVel,sArg,sDur,explicitTick]=entry
       const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
-      if(sKind==='golpe'&&sTick===x)hasGolpeSfxAtX=true
+      if(sKind==='golpe')hasGolpeSfxAtX=true
       b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
       sfxCount++
      }
@@ -408,7 +408,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       if(parsed.nailClickStrings?.includes(s))fx.nailClick=true
       if(parsed.zoneMap?.[s]){
        const z=parsed.zoneMap[s]
-       if(z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
+       if(z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
         fx.zone=z
        }
       }

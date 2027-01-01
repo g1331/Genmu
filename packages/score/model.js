@@ -205,6 +205,31 @@ function reconcileP2NoteFx(fx){
  }
  return fx
 }
+function migrateColumnMuteForChimes(c,chimeStrings){
+ if(!c||c.mode!=='mute')return c
+ const skip=new Set(Array.isArray(chimeStrings)?chimeStrings:[])
+ c.mode='pick'
+ c.fx??={}
+ for(let j=0;j<6;j++){
+  if(c.f?.[j]==null)continue
+  const f=c.fx[j]
+  if(f?.dead||skip.has(j)||f?.zone==='capo'||f?.zone==='nut'){
+   if(f)delete f.mute
+  }else{
+   c.fx[j]??={}
+   c.fx[j].mute=true
+  }
+ }
+ return c
+}
+function clearColumnChimesForMute(c){
+ if(!c||!c.fx)return c
+ for(let j=0;j<6;j++){
+  const f=c.fx[j]
+  if(f&&(f.zone==='capo'||f.zone==='nut'))delete f.zone
+ }
+ return c
+}
 function stoppedHarmonic(fx,openMidi,f){
  if(!fx||f==null||fx.pitch==null)return false
  if(fx.harmonicType===2)return true

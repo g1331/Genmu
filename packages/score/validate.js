@@ -193,7 +193,7 @@ function validate(p){
      if(fx.zone!=null){
       check((fx.zone==='bridge'||fx.zone==='capo'||fx.zone==='nut')&&!fx.dead)
       if(fx.zone==='capo'||fx.zone==='nut'){
-       check(fx.pitch==null&&fx.harmonicType==null&&!fx.tapH&&!fx.bend&&!fx.slide&&!fx.glideIn&&!fx.link&&!fx.snap&&!fx.mute&&!fx.tremolo)
+       check(c.mode!=='mute'&&fx.pitch==null&&fx.harmonicType==null&&!fx.tapH&&!fx.bend&&!fx.slide&&!fx.glideIn&&!fx.link&&!fx.snap&&!fx.mute&&!fx.tremolo)
       }
      }
      if(fx.touch!=null)check(Number.isInteger(fx.touch)&&num(fx.touch,0,36))

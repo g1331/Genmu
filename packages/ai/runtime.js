@@ -243,6 +243,8 @@ function loadGenmuCore() {
     shortStringChimeMidi,
     normalizeBarSfx,
     reconcileP2NoteFx,
+    migrateColumnMuteForChimes,
+    clearColumnChimesForMute,
     hasSfxAt,
     replaceSfxAt,
     stoppedHarmonic,

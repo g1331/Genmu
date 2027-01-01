@@ -47,9 +47,13 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
      stop(prior,e.fx.nailPlantAt+.004,'damp')
     }else{
      if(e.fx.link||e.fx.glideIn){
-      if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5)prior.end=e.at
+      if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5){
+       prior.end=prior.fx.maxEnd!=null?Math.min(e.at,prior.fx.maxEnd):e.at
+      }
      }
-     if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08)prior.end=e.at
+     if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08){
+      prior.end=prior.fx.maxEnd!=null?Math.min(e.at,prior.fx.maxEnd):e.at
+     }
      stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
     }
    }
@@ -69,6 +73,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    held[e.s]=e
   }
  }
+ for(const e of events)if(e.s<6&&e.fx?.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
  // A fretted grip displaced as a unit is stronger evidence of sliding
  // contact than an isolated change of fret. Even two frets can span 4 cm.
  if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){

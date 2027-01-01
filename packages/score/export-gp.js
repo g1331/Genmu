@@ -1024,11 +1024,15 @@
         rest.isEmpty = false;
         voice.addBeat(rest);
       } else {
+        let gpTick = 0;
         for (let tj = 0; tj < timeline.length; tj++) {
           const item = timeline[tj];
           const nextItemX = tj + 1 < timeline.length ? timeline[tj + 1].x : b.len;
           const sfxAtBeat = !isInlineBody && Array.isArray(b.sfx)
-            ? b.sfx.filter(se => se[0] >= item.x && se[0] < nextItemX).map(se => (se[0] === item.x ? se : [se[0], se[1], se[2], se[3], se[4], true]))
+            ? b.sfx.filter(se => se[0] >= item.x && se[0] < nextItemX).map(se => {
+                const needAt = se[0] !== item.x || gpTick !== item.x;
+                return [se[0], se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, needAt];
+              })
             : [];
           const specs = splitDurationToGP(item.len, m.Duration);
           const bt = new m.Beat();
@@ -1038,7 +1042,7 @@
           bt.tupletDenominator = specs[0].tupletDenominator;
           bt.isEmpty = false;
           if (!isInlineBody) {
-            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && se[0] === item.x);
+            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && !se[5]);
             if (golpeAtStart && m.GolpeType) {
               bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
             }
@@ -1077,7 +1081,8 @@
           }
 
           if (item.gap >= 15) {
-            for (const gs of splitDurationToGP(item.gap, m.Duration)) {
+            const gapSpecs = splitDurationToGP(item.gap, m.Duration);
+            for (const gs of gapSpecs) {
               const rb = new m.Beat();
               rb.duration = gs.duration;
               rb.dots = gs.dots;
@@ -1085,8 +1090,10 @@
               rb.tupletDenominator = gs.tupletDenominator;
               rb.isEmpty = false;
               voice.addBeat(rb);
+              gpTick += gs.ticks;
             }
           }
+          for (const sp of specs) gpTick += sp.ticks;
         }
       }
       bar.addVoice(voice);
@@ -1327,6 +1334,7 @@
           lastBeatTies = [];
         } else {
           let chordApplied = false;
+          let gpTick = 0;
           for (let tlIdx = 0; tlIdx < timeline.length; tlIdx++) {
             const item = timeline[tlIdx];
             const { x, len, gap, r, c } = item;
@@ -1432,7 +1440,7 @@
               for (const se of b.sfx) {
                 const tx = Math.round(se[0]);
                 if (tx === x) {
-                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, false]);
+                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, gpTick !== x]);
                 } else if (tx > x && tx < nextTlTick) {
                   sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, true]);
                 }
@@ -1734,7 +1742,8 @@
             }
 
             if (gap >= 15) {
-              for (const gs of splitDurationToGP(gap, m.Duration)) {
+              const gapSpecs = splitDurationToGP(gap, m.Duration);
+              for (const gs of gapSpecs) {
                 const rb = new m.Beat();
                 rb.duration = gs.duration;
                 rb.dots = gs.dots;
@@ -1742,9 +1751,11 @@
                 rb.tupletDenominator = gs.tupletDenominator;
                 rb.isEmpty = false;
                 voice.addBeat(rb);
+                gpTick += gs.ticks;
               }
               lastBeatTies = [];
             }
+            for (const sp of specs) gpTick += sp.ticks;
           }
         }
 
