@@ -615,24 +615,39 @@ function wood228PonticelloChain(ctx,e,dst){
 // into the nickel fret crown (+8 cent impact tension kick, bright 2.6-6 kHz bronze-on-fret clang, full
 // uncompressed sustaining string body, zero muddy cardboard thud or horizontal brush scrape).
 function wood228RightTapVoice(ctx,v,env,e,start,dur){
- const s=e.s,vel=clamp((e.velocity||86)/92,.65,1.25)
- const baseDetune=e.path?0:e.detune,pitchKick=8.2*vel
+ const s=e.s,isTapHComp=e.fx.wood228RightTap==='tapH'
+ const vel=clamp((e.velocity||86)/92,.65,1.25)
+ const baseDetune=e.path?0:e.detune,pitchKick=(isTapHComp?8.2:7.8)*vel
  v.detune.setValueAtTime(baseDetune+pitchKick,start)
  v.detune.setTargetAtTime(baseDetune,start+.002,.020)
 
  let head=env
+ // Normalize per-take attack-window energy against whole-file RMS (matching plain-pluck
+ // `pluckGain` / `wood228Nail`) so fallback L3/high-fret takes stay consistent in loudness.
+ if(!isTapHComp&&!e.path&&v.buffer&&bank[e.id]&&typeof takeEnergy==='function'&&typeof measuredAttack==='function'){
+  const rate=2**(e.detune/1200)
+  const off=Math.max(0,measuredAttack(v.buffer)-.0028*rate)
+  const win=clamp(dur-.012,.06,.175)
+  const power=takeEnergy(v.buffer,off,rate,win,s>=4)
+  const nominal=steelNominalRms(bank[e.id][2])
+  const cal=ctx.createGain()
+  cal.gain.value=clamp(nominal/Math.max(.003,power),.55,1.45)
+  cal.connect(head);head=cal
+ }
  const add=(type,freq,q,gain)=>{
   const b=ctx.createBiquadFilter()
   b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
   b.connect(head);head=b;return b
  }
  // Crisp vertical steel-on-fret clang + open metallic shimmer fading smoothly into natural steel sustain.
- const clang=add('peaking',2750,1.0,4.8*vel)
- clang.gain.setValueAtTime(4.8*vel,start)
- clang.gain.setTargetAtTime(1.8,start+.006,.055)
- const sheen=add('highshelf',5200,.7,2.4*vel)
- sheen.gain.setValueAtTime(2.4*vel,start)
- sheen.gain.setTargetAtTime(.5,start+.004,.042)
+ const clangAtk=(isTapHComp?4.8:3.4)*vel,clangSus=isTapHComp?1.8:.8,clangTau=isTapHComp?.055:.032
+ const clang=add('peaking',2750,1.0,clangAtk)
+ clang.gain.setValueAtTime(clangAtk,start)
+ clang.gain.setTargetAtTime(clangSus,start+.006,clangTau)
+ const sheenAtk=(isTapHComp?2.4:1.8)*vel,sheenSus=isTapHComp?.5:.25,sheenTau=isTapHComp?.042:.028
+ const sheen=add('highshelf',5200,.7,sheenAtk)
+ sheen.gain.setValueAtTime(sheenAtk,start)
+ sheen.gain.setTargetAtTime(sheenSus,start+.004,sheenTau)
  add('peaking',195,1.2,-2.2)
  if(s===5&&/^b[of]_/.test(e.id)){
   add('peaking',78,1.0,1.1)
@@ -869,7 +884,7 @@ function wood228PolishStrokes(events,p){
   }
  }
 
- const lastDead=[],extra=[]
+ const lastDead=[],lastRht=[],extra=[]
  for(const [beatKey,g] of byBeat.entries()){
   const deadCount=g.deadStr.length
   const hasDeadSweep=g.deadStr.some(e=>e.sweep)
@@ -946,7 +961,7 @@ function wood228PolishStrokes(events,p){
     }
     if(!isTapAH){
      // On chordal power `tapH`, give the slapped bass strings true vertical-slap rebound!
-     e.fx.wood228RightTap=true
+     e.fx.wood228RightTap='tapH'
      e.gain*=1.26
     }else{
      e.fx.wood228=true
@@ -997,61 +1012,67 @@ function wood228PolishStrokes(events,p){
   }
 
   // 0c. Single-finger / flat-hand vertical slap-struck real notes (`c.rightTap` / `R.H.T.`):
-  //     Replace muffled cardboard thud + attack-chopped strings with native clean steel strings driven by
-  //     vertical fret-collision physics + crisp metallic wire-on-fret crack + subtle vertical-slap harmonic halo!
+  //     Calibrated to plain-pluck / L.H.-tap loudness parity across p/mf/f velocities and strings 1-6,
+  //     while keeping crisp vertical fret-collision rebound, subtle wire-on-fret snap, and clean sustain.
   if(isRightTap){
    const nTap=g.handTapStr.length
    const at0=g.handTapStr[0].at,beat0=g.handTapStr[0].beat
+   const strScale=[.040,.042,.044,.053,.067,.057]
    let avgVel=0
    for(const e of g.handTapStr){
     if(e.chokeSuppressed){e.gain=0;continue}
-    avgVel+=clamp(e.velocity||86,32,127)
+    const vel=clamp(e.velocity||86,32,127)
+    avgVel+=vel
     const baseMidi=e.midiOpen+e.f
     const isOpen=e.f===0
     if(!e.path){
-     const take=wood228PickCleanString(e.s,baseMidi,isOpen,beatKey*19+e.s*11,true)
+     const take=wood228PickCleanString(e.s,baseMidi,isOpen,beatKey*19+e.s*11,vel>=88,vel,lastRht[e.s])
      if(take&&bank[take.id]){
       const rec=bank[take.id]
+      lastRht[e.s]=take.id
       e.id=take.id;e.delay=0
       e.detune=100*(baseMidi-take.base)-rec[3]
-      const target=.092*Math.pow(clamp(e.velocity||86,32,127)/88,1.15)*(e.s>=4?1.08:1.0)/Math.sqrt(Math.max(1,nTap*.65))
-      e.gain=target/Math.max(.015,rec[2])
+      const singleTrim=nTap===1&&e.s<3?.90:1
+      const target=(strScale[e.s]??.044)*Math.pow(vel/80,1.36)*singleTrim
+      e.gain=target/steelNominalRms(rec[2])
       wood228Cleaned.add(e)
      }
     }
     e.fx.wood228RightTap=true
     // Whisper-subtle accidental 12th/19th fret harmonic shimmer naturally excited by vertical fretboard slap!
     if(isOpen&&bank.rh_0_2_2){
-     const rhId='rh_'+e.s+'_2_'+(e.velocity>86?3:2),rhRec=bank[rhId]
+     const rhId='rh_'+e.s+'_2_'+(vel>86?3:2),rhRec=bank[rhId]
      if(rhRec){
       const srcMidi=std[e.s]+12,hPitch=e.midiOpen+12
       extra.push({
-       id:rhId,beat:e.beat,at:e.at+.006,end:Math.min(e.end,e.at+.20),s:6,f:12,capo:e.capo,midiOpen:e.midiOpen,
+       id:rhId,beat:e.beat,at:e.at+.006,end:Math.min(e.end,e.at+.18),s:6,f:12,capo:e.capo,midiOpen:e.midiOpen,
        velocity:e.velocity,delay:0,detune:100*(hPitch-srcMidi)-rhRec[3],
-       gain:(.015*Math.pow(clamp(e.velocity||86,32,127)/88,1.1)/Math.sqrt(Math.max(1,nTap)))/Math.max(.03,rhRec[2]),
+       gain:(.0075*Math.pow(vel/80,1.25)/Math.sqrt(Math.max(1,nTap)))/Math.max(.03,rhRec[2]),
        fx:{wood228Harm:'tapH',wood228Pan:(2.5-e.s)*.135}
       })
      }
     }
    }
    avgVel/=nTap
-   const vScale=Math.pow(avgVel/88,1.15)
-   // Keep full tactile fretboard strike (`hand`/`wood` without premature wood228Snap cutoff!) + add crisp wire-on-fret crack!
-   for(const h of g.hand)h.gain*=.78
+   const vScale=Math.pow(avgVel/80,1.36)
+   // Balanced tactile fretboard strike (`hand`/`wood`) + crisp wire-on-fret crack without drowning string body!
+   for(const h of g.hand)h.gain*=.34
    for(const tx of g.tex){
     if(/^wood/.test(tx.id)){
-     tx.gain*=.72;tx.fx.low=120;tx.fx.high=3200
+     tx.gain*=.22*(.85+.15*Math.sqrt(nTap))
+     tx.fx.low=160;tx.fx.high=2800
+     tx.end=Math.min(tx.end,tx.at+.065)
     }else if(/^brush/.test(tx.id)){
-     tx.gain*=.45;tx.fx.low=1200;tx.fx.high=8600;tx.fx.wood228Snap=.014;tx.end=Math.min(tx.end,tx.at+.045)
+     tx.gain*=.35;tx.fx.low=1200;tx.fx.high=8600;tx.fx.wood228Snap=.014;tx.end=Math.min(tx.end,tx.at+.045)
     }
    }
-   // Crisp metallic steel-string-hitting-fret-wire impact ("KANG!", natural percussive envelope — no wood228Snap!)
+   // Crisp metallic steel-string-hitting-fret-wire snap (natural percussive envelope — no wood228Snap!)
    const slapId=BRIGHT_SLAPS[Math.abs(beatKey*7+nTap)%BRIGHT_SLAPS.length]
    if(bank[slapId]){
     extra.push({
-     id:slapId,beat:beat0,at:at0,end:at0+.078,s:6,delay:0,detune:120+Math.sin(beatKey*.13)*45,
-     gain:.92*vScale*(.85+.15*Math.sqrt(nTap/3)),
-     fx:{texture:true,low:560,high:13200}
+     id:slapId,beat:beat0,at:at0,end:at0+.056,s:6,delay:0,detune:120+Math.sin(beatKey*.13)*45,
+     gain:.25*vScale*(.85+.15*Math.sqrt(nTap/3)),
+     fx:{texture:true,low:880,high:11800}
     })
    }
   }

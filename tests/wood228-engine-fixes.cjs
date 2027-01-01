@@ -12,6 +12,26 @@ function rms(arr, i0 = 0, i1 = arr.length) {
   return Math.sqrt(s / n);
 }
 
+function hpRms(arr, sr, i0, i1, cutHz) {
+  const w0 = (2 * Math.PI * cutHz) / sr;
+  const c = Math.cos(w0), s = Math.sin(w0), alpha = s / Math.SQRT2;
+  const a0 = 1 + alpha;
+  const b0 = ((1 + c) / 2) / a0, b1 = (-(1 + c)) / a0, b2 = ((1 + c) / 2) / a0;
+  const a1 = (-2 * c) / a0, a2 = (1 - alpha) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0, sum = 0;
+  for (let i = i0; i < i1; i++) {
+    const x = arr[i];
+    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = x; y2 = y1; y1 = y;
+    sum += y * y;
+  }
+  return Math.sqrt(sum / Math.max(1, i1 - i0));
+}
+
+function toDbfs(v) {
+  return 20 * Math.log10(Math.max(1e-9, v));
+}
+
 function estimateHz(mono, sr, t0, t1, minHz, maxHz) {
   const i0 = Math.max(0, Math.floor(t0 * sr));
   const i1 = Math.min(mono.length, Math.floor(t1 * sr));
@@ -100,7 +120,10 @@ function mkBase(title, opts = {}) {
         for (let i = 0; i < bytes.length; i += chunk) {
           parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
         }
-        return { f32B64: btoa(parts.join('')), frames, sr, evCount: evs.filter(e => e.s < 6).length };
+        const qCount = typeof WOOD228_QUARANTINED !== 'undefined'
+          ? evs.filter(e => e.s < 6 && !e.fx?.model && WOOD228_QUARANTINED.has(e.id)).length
+          : 0;
+        return { f32B64: btoa(parts.join('')), frames, sr, evCount: evs.filter(e => e.s < 6).length, qCount };
       }, { rawProj: proj, tail: tailSec, resOnly: resonanceOnly });
 
       const buf = Buffer.from(res.f32B64, 'base64');
@@ -108,18 +131,20 @@ function mkBase(title, opts = {}) {
       const L = new Float32Array(res.frames);
       const R = new Float32Array(res.frames);
       const M = new Float32Array(res.frames);
+      let peak = 0;
       for (let i = 0; i < res.frames; i++) {
         L[i] = f32[i * 2];
         R[i] = f32[i * 2 + 1];
         M[i] = 0.5 * (L[i] + R[i]);
+        peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
       }
-      return { L, R, M, sr: res.sr, frames: res.frames, evCount: res.evCount };
+      return { L, R, M, sr: res.sr, frames: res.frames, evCount: res.evCount, peak, qCount: res.qCount };
     }
 
     // -----------------------------------------------------------------------
     // [1] Resonance track volume & stereo pan isolation
     // -----------------------------------------------------------------------
-    console.log('[1/6] Resonance track volume & stereo pan isolation');
+    console.log('[1/7] Resonance track volume & stereo pan isolation');
     const pVol85 = mkBase('Vol85', { bars: 1, bpm: 120 });
     pVol85.bars[0].cols[0] = { mode: 'down', v: 90, f: [0, 0, 0, 2, 2, 0], fx: { 0:{len:1920}, 1:{len:1920}, 2:{len:1920}, 3:{len:1920}, 4:{len:1920}, 5:{len:1920} } };
     const pVol1 = JSON.parse(JSON.stringify(pVol85));
@@ -153,7 +178,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [2] Dynamic capo sync in resonance layer (bar capo, mid-bar capo, Spider Capo)
     // -----------------------------------------------------------------------
-    console.log('[2/6] Dynamic capo sync in resonanceTrack (bar capo, mid-bar capo, Spider Capo)');
+    console.log('[2/7] Dynamic capo sync in resonanceTrack (bar capo, mid-bar capo, Spider Capo)');
     const pBarCapo = mkBase('BarCapo5', { bars: 2, bpm: 100, withBody: true });
     pBarCapo.bars[0].cols[0] = { mode: 'pick', v: 86, f: [0, null, null, null, null, 0], fx: { 0:{len:960}, 5:{len:960} } };
     pBarCapo.bars[0].hits = [[1920, 86, 'pm', 2, 0]];
@@ -191,7 +216,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [3] CLI renderSegment bleed elimination + legitimate tail preservation
     // -----------------------------------------------------------------------
-    console.log('[3/6] CLI renderSegment bleed elimination & legitimate tail preservation');
+    console.log('[3/7] CLI renderSegment bleed elimination & legitimate tail preservation');
     const renderer = createRenderer({ htmlPath: path.resolve(__dirname, '..', 'dist', 'genmu-standalone.html') });
     try {
       // 3a. Bar 1 = pure rest, Bar 2 = fortissimo chord + PM -> Bar 1 segment must be pure silence
@@ -234,7 +259,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [4] Bend action speed follows original notated duration (not auto-sustain)
     // -----------------------------------------------------------------------
-    console.log('[4/6] Bend action timing follows notated duration (not extended auto-sustain)');
+    console.log('[4/7] Bend action timing follows notated duration (not extended auto-sustain)');
     const pBendAuto = mkBase('BendAuto', { bars: 1, bpm: 120 });
     pBendAuto.bars[0].cols[0] = { mode: 'pick', v: 88, f: [5, null, null, null, null, null], fx: { 0: { len: 960, bend: [[0, 0], [0.5, 200], [1, 200]] } } };
     const rBendAuto = await renderRaw(pBendAuto, 0.4);
@@ -255,7 +280,7 @@ function mkBase(title, opts = {}) {
     // -----------------------------------------------------------------------
     // [5] Bend + Vibrato coexistence (standalone, bend-release, slide+bend+vib)
     // -----------------------------------------------------------------------
-    console.log('[5/6] Bend + Vibrato coexistence (hold, release, slide+bend)');
+    console.log('[5/7] Bend + Vibrato coexistence (hold, release, slide+bend)');
     function measureVibSpread(mono, sr, tStart, tEnd, minHz, maxHz) {
       const trace = [];
       for (let t = tStart; t <= tEnd; t += 0.025) {
@@ -296,7 +321,7 @@ function mkBase(title, opts = {}) {
     assert(Math.abs(vibTail.mean - 440.0) < 15, `Bend-Release+Vib must return to ~440 Hz (got ${vibTail.mean.toFixed(1)})`);
     assert(vibTail.p2pCents >= 14, `Bend-Release+Vib must retain vibrato after release (got ${vibTail.p2pCents.toFixed(1)}c)`);
 
-    console.log('[6/6] Muted upstrokes between short nail sweeps');
+    console.log('[6/7] Muted upstrokes between short nail sweeps');
     const strums = mkBase('Alternating strokes', { bars: 1, bpm: 120 });
     strums.human = 69;
     const cols = strums.bars[0].cols;
@@ -332,6 +357,110 @@ function mkBase(title, opts = {}) {
     strums.backMute = 0;
     const off = await strokeLevels();
     assert(above[1] > off[1] + 3 && levels[5] > off[5] + 3, 'Return control must work at both velocities');
+
+    // -----------------------------------------------------------------------
+    // [7] wood228 right-hand tap (R.H.T.) loudness parity, velocity scaling & vertical-strike character
+    // -----------------------------------------------------------------------
+    console.log('[7/7] wood228 right-hand tap (R.H.T.) loudness parity & vertical-strike character');
+    const rhtCases = [
+      { label: 'S1 f12', s: 0, f: 12, minHfDeltaDb: 2.0 },
+      { label: 'S3 f12', s: 2, f: 12, minHfDeltaDb: 6.0 },
+      { label: 'S6 f5', s: 5, f: 5, minHfDeltaDb: 6.0 },
+    ];
+    const rhtVels = [60, 76, 92];
+    for (const cs of rhtCases) {
+      const rhtByVel = [];
+      for (const v of rhtVels) {
+        const mkSingle = (noteFx, colExtra = {}) => {
+          const p = mkBase(`RHT_${cs.label}_${v}`, { bars: 1, bpm: 120 });
+          p.resonate = false;
+          const fArr = Array(6).fill(null);
+          fArr[cs.s] = cs.f;
+          p.bars[0].cols[0] = { mode: 'pick', v, f: fArr, fx: { [cs.s]: { len: 960, ...noteFx } }, ...colExtra };
+          return p;
+        };
+        const rPick = await renderRaw(mkSingle({}), 0.15);
+        const rLHTap = await renderRaw(mkSingle({ link: 'tap' }), 0.15);
+        const rRHT = await renderRaw(mkSingle({}, { rightTap: true }), 0.15);
+
+        const sr = rRHT.sr;
+        const i0 = Math.floor(0.02 * sr), i1 = Math.floor(0.42 * sr);
+        const b0 = Math.floor(0.05 * sr), b1 = Math.floor(0.35 * sr);
+        const a1 = Math.floor(0.06 * sr);
+        const pickFull = toDbfs(rms(rPick.M, i0, i1));
+        const pickBody = toDbfs(rms(rPick.M, b0, b1));
+        const lhTapFull = toDbfs(rms(rLHTap.M, i0, i1));
+        const rhtFull = toDbfs(rms(rRHT.M, i0, i1));
+        const rhtBody = toDbfs(rms(rRHT.M, b0, b1));
+        const dPick = rhtFull - pickFull;
+        const dBody = rhtBody - pickBody;
+        const dLHTap = rhtFull - lhTapFull;
+        const hfDelta = toDbfs(hpRms(rRHT.M, sr, i0, a1, 2500)) - toDbfs(hpRms(rLHTap.M, sr, i0, a1, 2500));
+
+        rhtByVel.push(rhtFull);
+        console.log(`  ${cs.label} v=${v}: Pick=${pickFull.toFixed(2)} LHTap=${lhTapFull.toFixed(2)} RHT=${rhtFull.toFixed(2)} dBFS (ΔPick=${dPick >= 0 ? '+' : ''}${dPick.toFixed(2)}, ΔBody=${dBody >= 0 ? '+' : ''}${dBody.toFixed(2)}, ΔHFvsLH=${hfDelta >= 0 ? '+' : ''}${hfDelta.toFixed(2)} dB)`);
+        assert(Math.abs(dPick) <= 2.0, `${cs.label} v=${v} R.H.T. full RMS must stay within ±2.0 dB of plain pluck (got ${dPick.toFixed(2)} dB)`);
+        assert(Math.abs(dBody) <= 2.0, `${cs.label} v=${v} R.H.T. body RMS must stay within ±2.0 dB of plain pluck (got ${dBody.toFixed(2)} dB)`);
+        assert(Math.abs(dLHTap) <= 2.5, `${cs.label} v=${v} R.H.T. must stay within ±2.5 dB of L.H. tap (got ${dLHTap.toFixed(2)} dB)`);
+        assert(hfDelta >= cs.minHfDeltaDb, `${cs.label} v=${v} R.H.T. must retain crisp >2.5 kHz vertical fret-strike attack over L.H. tap (got ${hfDelta.toFixed(2)} dB)`);
+        assert.equal(rRHT.qCount, 0, `${cs.label} v=${v} R.H.T. must use 0 quarantined takes`);
+      }
+      assert(rhtByVel[0] < rhtByVel[1] - 1.5 && rhtByVel[1] < rhtByVel[2] - 1.5,
+        `${cs.label} R.H.T. velocity scaling must be monotonic p < mf < f (got ${rhtByVel.map(x => x.toFixed(2)).join(', ')})`);
+    }
+
+    // Multi-note R.H.T. parity (2-note treble + 3-note open bass at v=76)
+    for (const mc of [
+      { label: '2-note treble', notes: [[0, 12], [1, 12]] },
+      { label: '3-note open bass', notes: [[3, 0], [4, 0], [5, 0]] },
+    ]) {
+      const mkMulti = (rightTap) => {
+        const p = mkBase(`RHT_Multi_${mc.label}`, { bars: 1, bpm: 120 });
+        p.resonate = false;
+        const fArr = Array(6).fill(null);
+        const fxObj = {};
+        for (const [s, f] of mc.notes) { fArr[s] = f; fxObj[s] = { len: 960 }; }
+        p.bars[0].cols[0] = { mode: 'pick', v: 76, f: fArr, fx: fxObj, ...(rightTap ? { rightTap: true } : {}) };
+        return p;
+      };
+      const rPickM = await renderRaw(mkMulti(false), 0.15);
+      const rRHTM = await renderRaw(mkMulti(true), 0.15);
+      const i0 = Math.floor(0.02 * rRHTM.sr), i1 = Math.floor(0.42 * rRHTM.sr);
+      const dMulti = toDbfs(rms(rRHTM.M, i0, i1)) - toDbfs(rms(rPickM.M, i0, i1));
+      console.log(`  Multi ${mc.label} v=76: ΔPick=${dMulti >= 0 ? '+' : ''}${dMulti.toFixed(2)} dB, peak=${rRHTM.peak.toFixed(3)}`);
+      assert(Math.abs(dMulti) <= 2.0, `Multi-note ${mc.label} R.H.T. must stay within ±2.0 dB of plain pluck (got ${dMulti.toFixed(2)} dB)`);
+      assert(rRHTM.peak < 0.85, `Multi-note ${mc.label} R.H.T. must not clip (peak=${rRHTM.peak.toFixed(3)})`);
+    }
+
+    // Rapid alternating two-hand tapping passage (L.H. tap <-> R.H.T. 16ths @ 120 BPM)
+    const altSeq = [
+      { s: 0, f: 5, rht: false }, { s: 0, f: 12, rht: true },
+      { s: 0, f: 7, rht: false }, { s: 0, f: 14, rht: true },
+      { s: 1, f: 5, rht: false }, { s: 1, f: 12, rht: true },
+      { s: 1, f: 7, rht: false }, { s: 1, f: 14, rht: true },
+    ];
+    for (const v of rhtVels) {
+      const pAlt = mkBase(`TwoHandTap_${v}`, { bars: 1, bpm: 120 });
+      altSeq.forEach((st, idx) => {
+        const fArr = Array(6).fill(null);
+        fArr[st.s] = st.f;
+        pAlt.bars[0].cols[idx * 240] = st.rht
+          ? { mode: 'pick', v, rightTap: true, f: fArr, fx: { [st.s]: { len: 240 } } }
+          : { mode: 'pick', v, f: fArr, fx: { [st.s]: { len: 240, link: 'tap' } } };
+      });
+      const rAlt = await renderRaw(pAlt, 0.25);
+      const noteDb = altSeq.map((_, idx) => {
+        const t0 = 0.02 + idx * 0.125;
+        return toDbfs(rms(rAlt.M, Math.floor(t0 * rAlt.sr), Math.floor((t0 + 0.120) * rAlt.sr)));
+      });
+      const lhAvg = (noteDb[0] + noteDb[2] + noteDb[4] + noteDb[6]) / 4;
+      const rhtAvg = (noteDb[1] + noteDb[3] + noteDb[5] + noteDb[7]) / 4;
+      const jump = rhtAvg - lhAvg;
+      console.log(`  Two-hand tap v=${v}: LH=${lhAvg.toFixed(2)} RHT=${rhtAvg.toFixed(2)} dBFS (jump=${jump >= 0 ? '+' : ''}${jump.toFixed(2)} dB), peak=${rAlt.peak.toFixed(3)}, Q=${rAlt.qCount}`);
+      assert(Math.abs(jump) <= 2.0, `Two-hand tapping v=${v} must stay cohesive within ±2.0 dB (got ${jump.toFixed(2)} dB)`);
+      assert(rAlt.peak < 0.85, `Two-hand tapping v=${v} must not clip (peak=${rAlt.peak.toFixed(3)})`);
+      assert.equal(rAlt.qCount, 0, `Two-hand tapping v=${v} must have 0 quarantined takes`);
+    }
 
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');
