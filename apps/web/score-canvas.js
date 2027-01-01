@@ -3090,8 +3090,127 @@
       listenerAbort = typeof AbortController === 'function' ? new AbortController() : null;
       const sig = listenerAbort ? { signal: listenerAbort.signal } : undefined;
 
+      const activeTouches = new Map();
+      let touchPending = null;
+      let touchLongTimer = null;
+      let lastTouchLongAt = 0;
+      let lastTouchActivityAt = 0;
+      let pinchState = null;
+
+      function clearTouchPending() {
+        if (touchLongTimer) {
+          clearTimeout(touchLongTimer);
+          touchLongTimer = null;
+        }
+        touchPending = null;
+      }
+
+      function cancelVelDrag() {
+        if (!dragVel) return;
+        if (dragVel.barEl) {
+          if (dragVel.origY != null) dragVel.barEl.setAttribute('y', dragVel.origY);
+          if (dragVel.origH != null) dragVel.barEl.setAttribute('height', dragVel.origH);
+        }
+        if (dragVel.lblEl && dragVel.origText != null) {
+          dragVel.lblEl.textContent = dragVel.origText;
+        }
+        dragVel = null;
+      }
+
+      function touchDistance() {
+        if (activeTouches.size < 2) return 0;
+        const pts = [...activeTouches.values()];
+        return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      }
+
+      function clearAllPointers() {
+        clearTouchPending();
+        activeTouches.clear();
+        pinchState = null;
+        cancelVelDrag();
+        dragSelAnchor = null;
+        dragSelActive = false;
+        dragSelLast = null;
+      }
+
       viewportEl.addEventListener('pointerdown', (ev) => {
-        // Velocity bar drag handling
+        if (ev.pointerType === 'touch') {
+          lastTouchActivityAt = Date.now();
+          activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+          if (activeTouches.size >= 2) {
+            clearTouchPending();
+            if (dragVel && dragVel.pointerType === 'touch') cancelVelDrag();
+            if (dragSelAnchor && dragSelAnchor.pointerType === 'touch') {
+              dragSelAnchor = null;
+              dragSelActive = false;
+              dragSelLast = null;
+            }
+            const d0 = touchDistance();
+            if (d0 > 12) {
+              pinchState = { startDist: d0, startZoom: view.zoom, lastZoom: view.zoom };
+            }
+            return;
+          }
+
+          // Velocity bar drag handling on single touch (skip if mouse/pen drag already owns dragVel)
+          const velHit = ev.target.closest?.('[data-sc-vel]');
+          if (velHit && !dragVel) {
+            ev.preventDefault();
+            const barIdx = Number(velHit.getAttribute('data-bar'));
+            const x = Number(velHit.getAttribute('data-x'));
+            const svg = velHit.closest('svg');
+            const velTop = Number(velHit.getAttribute('data-vtop'));
+            const velH = Number(velHit.getAttribute('data-vh'));
+            const barEl = velHit.parentElement?.querySelector?.('.scVelBar');
+            const lblEl = velHit.parentElement?.querySelector?.('.scVelVal');
+            dragVel = {
+              barIdx, x, svg, hitEl: velHit, velTop, velH, barEl, lblEl, lastV: -1,
+              pointerId: ev.pointerId, pointerType: 'touch',
+              origY: barEl?.getAttribute?.('y') ?? null,
+              origH: barEl?.getAttribute?.('height') ?? null,
+              origText: lblEl?.textContent ?? null,
+            };
+            updateVelDrag(ev.clientY, false);
+            return;
+          }
+
+          // Defer touch bar/beat selection until pointerup so 1-finger drag scrolls smoothly
+          const barHead = ev.target.closest?.('[data-sc-barhead]');
+          const barHeadIdx = barHead ? Number(barHead.getAttribute('data-sc-barhead')) : null;
+          const found = barHeadIdx == null ? hitTestBeat(ev.target, ev.clientX, ev.clientY) : null;
+          if (barHeadIdx == null && !found) return;
+
+          clearTouchPending();
+          touchPending = {
+            pointerId: ev.pointerId,
+            startX: ev.clientX,
+            startY: ev.clientY,
+            found,
+            barHeadIdx,
+            longFired: false,
+          };
+          if (found && typeof callbacks.onTouchContext === 'function') {
+            const pendingRef = touchPending;
+            touchLongTimer = setTimeout(() => {
+              touchLongTimer = null;
+              if (touchPending !== pendingRef || activeTouches.size !== 1) return;
+              pendingRef.longFired = true;
+              lastTouchLongAt = Date.now();
+              try { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(10); } catch (_) {}
+              callbacks.onTouchContext(
+                pendingRef.found.meta.trackIdx,
+                pendingRef.found.meta.barIdx,
+                pendingRef.found.meta.x,
+                pendingRef.found.s,
+                pendingRef.startX,
+                pendingRef.startY
+              );
+            }, 420);
+          }
+          return;
+        }
+
+        // Velocity bar drag handling (mouse / pen)
         const velHit = ev.target.closest?.('[data-sc-vel]');
         if (velHit && ev.button === 0) {
           ev.preventDefault();
@@ -3102,7 +3221,13 @@
           const velH = Number(velHit.getAttribute('data-vh'));
           const barEl = velHit.parentElement?.querySelector?.('.scVelBar');
           const lblEl = velHit.parentElement?.querySelector?.('.scVelVal');
-          dragVel = { barIdx, x, svg, hitEl: velHit, velTop, velH, barEl, lblEl, lastV: -1 };
+          dragVel = {
+            barIdx, x, svg, hitEl: velHit, velTop, velH, barEl, lblEl, lastV: -1,
+            pointerId: ev.pointerId, pointerType: ev.pointerType || 'mouse',
+            origY: barEl?.getAttribute?.('y') ?? null,
+            origH: barEl?.getAttribute?.('height') ?? null,
+            origText: lblEl?.textContent ?? null,
+          };
           updateVelDrag(ev.clientY, false);
           return;
         }
@@ -3135,8 +3260,8 @@
           return;
         }
 
-        // Begin potential drag selection
-        dragSelAnchor = { i: meta.barIdx, x: meta.x, s, trackIdx: meta.trackIdx };
+        // Begin potential drag selection (mouse / pen)
+        dragSelAnchor = { i: meta.barIdx, x: meta.x, s, trackIdx: meta.trackIdx, pointerId: ev.pointerId, pointerType: ev.pointerType || 'mouse' };
         dragSelActive = false;
         dragSelLast = null;
         if (typeof callbacks.onSelect === 'function') {
@@ -3145,11 +3270,40 @@
       }, sig);
 
       window.addEventListener('pointermove', (ev) => {
-        if (dragVel) {
+        if (ev.pointerType === 'touch') {
+          if (activeTouches.has(ev.pointerId)) {
+            activeTouches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+          }
+          if (pinchState && activeTouches.size >= 2) {
+            const dist = touchDistance();
+            if (dist > 12 && pinchState.startDist > 12) {
+              const nextZ = Math.round(_clamp(pinchState.startZoom * (dist / pinchState.startDist), 0.6, 1.8) * 20) / 20;
+              if (Math.abs(nextZ - pinchState.lastZoom) >= 0.05) {
+                pinchState.lastZoom = nextZ;
+                setView({ zoom: nextZ });
+                if (typeof callbacks.onZoomChange === 'function') callbacks.onZoomChange(view.zoom);
+              }
+            }
+            return;
+          }
+          if (dragVel && dragVel.pointerType === 'touch' && dragVel.pointerId === ev.pointerId) {
+            updateVelDrag(ev.clientY, false);
+            return;
+          }
+          if (touchPending && ev.pointerId === touchPending.pointerId) {
+            const dist = Math.hypot(ev.clientX - touchPending.startX, ev.clientY - touchPending.startY);
+            if (dist > 9) {
+              clearTouchPending();
+              detachFollowOnUserScroll();
+            }
+          }
+          return;
+        }
+        if (dragVel && dragVel.pointerType === (ev.pointerType || 'mouse') && dragVel.pointerId === ev.pointerId) {
           updateVelDrag(ev.clientY, false);
           return;
         }
-        if (!dragSelAnchor) return;
+        if (!dragSelAnchor || dragSelAnchor.pointerType !== (ev.pointerType || 'mouse') || dragSelAnchor.pointerId !== ev.pointerId) return;
         const el = document.elementFromPoint(ev.clientX, ev.clientY);
         const found = hitTestBeat(el, ev.clientX, ev.clientY);
         if (!found) return;
@@ -3165,12 +3319,50 @@
       }, sig);
 
       window.addEventListener('pointerup', (ev) => {
-        if (dragVel) {
+        if (ev.pointerType === 'touch') {
+          lastTouchActivityAt = Date.now();
+          activeTouches.delete(ev.pointerId);
+          if (activeTouches.size < 2) pinchState = null;
+          if (dragVel && dragVel.pointerType === 'touch' && dragVel.pointerId === ev.pointerId) {
+            updateVelDrag(ev.clientY, true);
+            dragVel = null;
+            return;
+          }
+          if (touchPending && ev.pointerId === touchPending.pointerId) {
+            const pending = touchPending;
+            clearTouchPending();
+            if (!pending.longFired) {
+              if (pending.barHeadIdx != null) {
+                if (typeof callbacks.onBarClick === 'function') callbacks.onBarClick(pending.barHeadIdx);
+                else if (typeof callbacks.onSelect === 'function') {
+                  const { activeIdx } = getProjectTracks(lastProject);
+                  callbacks.onSelect(activeIdx, pending.barHeadIdx, 0, lastState?.pos?.s ?? 0, ev);
+                }
+              } else if (pending.found) {
+                const { meta, s } = pending.found;
+                const rangeLatch = typeof callbacks.isTouchRangeMode === 'function' ? callbacks.isTouchRangeMode() : !!global.__genmuTouchRangeLatch;
+                if (rangeLatch && lastState?.pos) {
+                  const anchor = { i: lastState.pos.i, x: lastState.pos.x };
+                  const focus = { i: meta.barIdx, x: meta.x };
+                  const norm = normSelection({ anchor, focus });
+                  updateCursor({ i: meta.barIdx, x: meta.x, s }, norm);
+                  if (typeof callbacks.onRangeSelect === 'function') {
+                    callbacks.onRangeSelect({ ...norm, anchor, focus });
+                  }
+                } else if (typeof callbacks.onSelect === 'function') {
+                  callbacks.onSelect(meta.trackIdx, meta.barIdx, meta.x, s, ev);
+                }
+              }
+            }
+          }
+          return;
+        }
+        if (dragVel && dragVel.pointerType === (ev.pointerType || 'mouse') && dragVel.pointerId === ev.pointerId) {
           updateVelDrag(ev.clientY, true);
           dragVel = null;
           return;
         }
-        if (!dragSelAnchor) return;
+        if (!dragSelAnchor || dragSelAnchor.pointerType !== (ev.pointerType || 'mouse') || dragSelAnchor.pointerId !== ev.pointerId) return;
         if (dragSelActive) {
           const el = document.elementFromPoint(ev.clientX, ev.clientY);
           const found = hitTestBeat(el, ev.clientX, ev.clientY);
@@ -3193,7 +3385,30 @@
         dragSelLast = null;
       }, sig);
 
+      window.addEventListener('pointercancel', (ev) => {
+        if (ev.pointerType === 'touch') {
+          lastTouchActivityAt = Date.now();
+          activeTouches.delete(ev.pointerId);
+          if (activeTouches.size < 2) pinchState = null;
+          if (touchPending && ev.pointerId === touchPending.pointerId) clearTouchPending();
+          if (dragVel && dragVel.pointerType === 'touch' && dragVel.pointerId === ev.pointerId) cancelVelDrag();
+          return;
+        }
+        if (dragVel && dragVel.pointerType === (ev.pointerType || 'mouse') && dragVel.pointerId === ev.pointerId) cancelVelDrag();
+        if (dragSelAnchor && dragSelAnchor.pointerType === (ev.pointerType || 'mouse') && dragSelAnchor.pointerId === ev.pointerId) {
+          dragSelAnchor = null;
+          dragSelActive = false;
+          dragSelLast = null;
+        }
+      }, sig);
+
+      window.addEventListener('blur', clearAllPointers, sig);
+
       viewportEl.addEventListener('contextmenu', (ev) => {
+        if (ev.pointerType !== 'mouse' && (activeTouches.size > 0 || ev.pointerType === 'touch' || Date.now() - lastTouchActivityAt < 900 || Date.now() - lastTouchLongAt < 1200)) {
+          ev.preventDefault();
+          return;
+        }
         const found = hitTestBeat(ev.target, ev.clientX, ev.clientY);
         if (!found) return;
         ev.preventDefault();

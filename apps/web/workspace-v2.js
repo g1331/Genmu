@@ -185,14 +185,21 @@
 
   // ---- Pro Desktop Layout & Unified Collapsible Bottom Drawer Controller ----
   function loadLayoutPrefs() {
+    let hasSaved = false;
     try {
       const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
       if (raw && typeof raw === 'object') {
+        hasSaved = true;
         if (typeof raw.leftOpen === 'boolean') layoutState.leftOpen = raw.leftOpen;
         if (typeof raw.rightOpen === 'boolean') layoutState.rightOpen = raw.rightOpen;
         if (DRAWER_TABS.includes(raw.lastDrawerTab)) layoutState.lastDrawerTab = raw.lastDrawerTab;
       }
     } catch (_) {}
+    // On coarse-pointer tablets/phones with no explicit layout override, collapse the right
+    // inspector by default so the white-paper score gets maximum horizontal canvas space.
+    if (!hasSaved && window.matchMedia?.('(pointer: coarse)')?.matches && window.innerWidth <= 1280) {
+      layoutState.rightOpen = false;
+    }
     layoutState.drawerTab = null; // Always start collapsed on boot for canvas-first workspace
   }
 
@@ -503,7 +510,10 @@
     const wasRunning = running;
     selectTrack(project, nextIdx);
     selection = null;
-    pos = { i: clamp(pos.i, 0, project.bars.length - 1), x: pos.x, s: clamp(pos.s, 0, 5) };
+    window.genmuFretInput?.clearPending?.();
+    window.GTPEditor?.resetDigitBuffer?.();
+    const tr = typeof activeTrackOf === 'function' ? activeTrackOf(project) : null;
+    pos = { i: clamp(pos.i, 0, project.bars.length - 1), x: pos.x, s: clamp(pos.s, 0, tr?.kind === 'percussion' ? 3 : 5) };
     if (wasRunning && typeof makeMarkers === 'function') {
       makeMarkers();
       previous = -1;
@@ -911,6 +921,7 @@
       $('metronomeBtn').classList.toggle('on', next);
       $('metronomeBtn').setAttribute('aria-pressed', String(next));
     }
+    if (typeof window.__genmuSyncReadingHud === 'function') window.__genmuSyncReadingHud();
     notify(next ? '声学木节拍器已开启' : '节拍器已关闭');
   }
 
@@ -1850,10 +1861,108 @@
     } catch (_) {}
 
     // 3. Mount Unified White-Paper ScoreCanvas inside #scoreViewport
+    let touchMenuEl = null;
+    function isStandLocked() {
+      return document.body.classList.contains('standLocked');
+    }
+    function isScoreReadLocked() {
+      const cl = document.body.classList;
+      return cl.contains('scoreReading') || cl.contains('reading') || cl.contains('standLocked');
+    }
+    function closeTouchMenu() {
+      if (touchMenuEl) {
+        touchMenuEl.hidden = true;
+      }
+    }
+    function openTouchContextMenu(trackIdx, barIdx, x, s, clientX, clientY) {
+      if (isScoreReadLocked()) return;
+      if (typeof trackIdx === 'number' && project.tracks && trackIdx !== project.activeTrack) {
+        selectTrack(project, trackIdx);
+      }
+      const existingNorm = window.GTPEditor?.normSelection?.(selection);
+      if (existingNorm) {
+        const inside = (barIdx > existingNorm.fromBar || (barIdx === existingNorm.fromBar && x >= existingNorm.fromX))
+          && (barIdx < existingNorm.toBar || (barIdx === existingNorm.toBar && x <= existingNorm.toX));
+        if (!inside) selection = null;
+      }
+      const tr = typeof activeTrackOf === 'function' ? activeTrackOf(project) : null;
+      selectCell(barIdx, x, clamp(s, 0, tr?.kind === 'percussion' ? 3 : 5));
+
+      if (!touchMenuEl) {
+        touchMenuEl = document.createElement('div');
+        touchMenuEl.id = 'gtpTouchMenu';
+        touchMenuEl.className = 'gtpTouchMenu';
+        touchMenuEl.setAttribute('role', 'menu');
+        document.body.appendChild(touchMenuEl);
+        touchMenuEl.addEventListener('pointerdown', ev => ev.stopPropagation());
+        document.addEventListener('pointerdown', ev => {
+          if (touchMenuEl && !touchMenuEl.hidden && !touchMenuEl.contains(ev.target)) closeTouchMenu();
+        }, true);
+        window.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeTouchMenu(); }, true);
+        $('scoreViewport')?.addEventListener('scroll', closeTouchMenu, { passive: true });
+      }
+      const en = window.GenmuI18n?.getLang?.() === 'en';
+      const isPerc = tr?.kind === 'percussion';
+      touchMenuEl.innerHTML = `
+        <button type="button" role="menuitem" data-tm="erase">${en ? 'Erase' : '擦除'}</button>
+        <button type="button" role="menuitem" data-tm="range">${en ? 'Range Select' : '区间选择'}</button>
+        <button type="button" role="menuitem" data-tm="loop">${en ? 'Loop Here' : '循环此段'}</button>
+        ${isPerc ? '' : `<button type="button" role="menuitem" data-tm="dead">${en ? 'Dead ×' : '闷音 ×'}</button>`}
+        <button type="button" role="menuitem" data-tm="insp">${en ? 'Inspector' : '属性'}</button>
+      `;
+      touchMenuEl.onclick = ev => {
+        const btn = ev.target.closest('[data-tm]');
+        if (!btn) return;
+        const act = btn.dataset.tm;
+        closeTouchMenu();
+        if (isScoreReadLocked() && (act === 'erase' || act === 'dead' || act === 'range')) return;
+        if (act === 'erase') {
+          if (window.genmuFretInput?.erase) window.genmuFretInput.erase();
+          else put(null);
+        } else if (act === 'range') {
+          const next = !window.GTPEditor?.isTouchRangeMode?.();
+          window.GTPEditor?.setTouchRangeMode?.(next);
+          notify(en ? (next ? 'Range select active — tap end beat' : 'Range select off') : (next ? '已设区间起点 — 点击结束拍点完成框选' : '已关闭框选'));
+        } else if (act === 'loop') {
+          const norm = window.GTPEditor?.normSelection?.(selection);
+          const lo = norm ? Math.min(norm.fromBar, norm.toBar) : barIdx;
+          const hi = norm ? Math.max(norm.fromBar, norm.toBar) + 1 : barIdx + 1;
+          if (typeof setRegion === 'function') setRegion({ lo, hi });
+          if (typeof loop !== 'undefined' && !loop) $('loop')?.click();
+          notify(en ? `Looping Bar ${lo + 1}${hi - lo > 1 ? `–${hi}` : ''}` : `已循环第 ${lo + 1}${hi - lo > 1 ? `–${hi}` : ''} 小节`);
+        } else if (act === 'dead') {
+          if (window.GTPEditor?.toggleDeadAtCursor) {
+            GTPEditor.toggleDeadAtCursor(host);
+          } else if (window.GTPEditor?.applyTechnique) {
+            GTPEditor.applyTechnique(host, 'dead', {});
+          }
+        } else if (act === 'insp') {
+          GenmuLayout.toggleRight(true);
+        }
+      };
+
+      const vv = window.visualViewport;
+      const vx = vv?.offsetLeft || 0;
+      const vy = vv?.offsetTop || 0;
+      const vw = vv?.width || window.innerWidth;
+      const vh = vv?.height || window.innerHeight;
+      touchMenuEl.style.maxWidth = `${Math.max(160, Math.round(vw - 20))}px`;
+      touchMenuEl.hidden = false;
+      const rect = touchMenuEl.getBoundingClientRect();
+      const left = clamp(Math.round(clientX - rect.width / 2), Math.round(vx + 10), Math.max(Math.round(vx + 10), Math.round(vx + vw - rect.width - 10)));
+      const top = (clientY - vy) > rect.height + 56
+        ? Math.round(clientY - rect.height - 14)
+        : clamp(Math.round(clientY + 18), Math.round(vy + 10), Math.max(Math.round(vy + 10), Math.round(vy + vh - rect.height - 14)));
+      touchMenuEl.style.left = `${left}px`;
+      touchMenuEl.style.top = `${top}px`;
+    }
+
     const vp = $('scoreViewport');
     if (vp && window.ScoreCanvas) {
       ScoreCanvas.init(vp, {
         onSelect: (trackIdx, barIdx, x, s) => {
+          closeTouchMenu();
+          if (isStandLocked()) return;
           if (typeof trackIdx === 'number' && project.tracks && trackIdx !== project.activeTrack) {
             selectTrack(project, trackIdx);
           }
@@ -1861,7 +1970,7 @@
           selection = null;
           selectCell(barIdx, x, clamp(s, 0, tr?.kind === 'percussion' ? 3 : 5));
           if (tr?.kind === 'percussion') {
-            togglePercussionLane(barIdx, x, s);
+            if (!isScoreReadLocked()) togglePercussionLane(barIdx, x, s);
           } else {
             const c = project.bars[barIdx]?.cols?.[x];
             if (c?.f[s] != null) {
@@ -1874,6 +1983,8 @@
           vp.focus({ preventScroll: true });
         },
         onRightClick: (trackIdx, barIdx, x, s) => {
+          closeTouchMenu();
+          if (isScoreReadLocked()) return;
           if (typeof trackIdx === 'number' && project.tracks && trackIdx !== project.activeTrack) {
             selectTrack(project, trackIdx);
           }
@@ -1881,11 +1992,28 @@
           selectCell(barIdx, x, clamp(s, 0, tr?.kind === 'percussion' ? 3 : 5));
           put(null);
         },
+        onTouchContext: openTouchContextMenu,
+        isTouchRangeMode: () => !!window.GTPEditor?.isTouchRangeMode?.(),
+        onZoomChange: z => {
+          const sel = $('scoreZoom');
+          if (!sel) return;
+          const pct = String(Math.round(z * 100));
+          let opt = [...sel.options].find(o => o.value === pct);
+          if (!opt) {
+            opt = document.createElement('option');
+            opt.value = pct;
+            opt.textContent = `${pct}%`;
+            sel.appendChild(opt);
+          }
+          sel.value = pct;
+        },
         onRangeSelect: sel => {
+          if (isScoreReadLocked()) return;
           selection = sel;
           ScoreCanvas.updateCursor(pos, selection);
         },
         onVelocityChange: (barIdx, x, v) => {
+          if (isScoreReadLocked()) return;
           const b = project.bars[barIdx];
           if (!b?.cols?.[x]) return;
           selectCell(barIdx, x, pos.s);
@@ -1893,6 +2021,7 @@
           audition(b.cols[x], true);
         },
         onBarClick: barIdx => {
+          closeTouchMenu();
           navigateBar(barIdx);
         }
       });
@@ -1907,11 +2036,116 @@
       });
     }
 
-    // 4. Mount Left Fingerstyle Palette
+    // 4. Mount Left Fingerstyle Palette & Zero-IME Touch Fret Keypad
     const palEl = $('gtpPalette');
     if (palEl && window.GTPEditor) {
       GTPEditor.mountPalette(palEl, host);
     }
+    if (window.GTPEditor?.mountTouchPad) {
+      GTPEditor.mountTouchPad(host);
+    }
+    if ($('toggleTouchPad') && window.GTPEditor?.setTouchPadOpen) {
+      $('toggleTouchPad').onclick = () => {
+        const next = !GTPEditor.isTouchPadOpen();
+        GTPEditor.setTouchPadOpen(next, true);
+      };
+    }
+
+    // 4b. Guitar-in-Lap Reading & Practice Floating HUD (`#readingPracticeHud`)
+    let readHudEl = document.getElementById('readingPracticeHud');
+    if (!readHudEl) {
+      readHudEl = document.createElement('div');
+      readHudEl.id = 'readingPracticeHud';
+      readHudEl.className = 'readingPracticeHud';
+      readHudEl.setAttribute('role', 'toolbar');
+      readHudEl.setAttribute('aria-label', window.GenmuI18n?.getLang?.() === 'en' ? 'Reading Practice Controls' : '读谱练琴控制栏');
+      readHudEl.hidden = true;
+      readHudEl.innerHTML = `
+        <button type="button" class="rpBtn rpPrimary" data-rp="play" aria-label="播放/暂停">▶</button>
+        <button type="button" class="rpBtn" data-rp="home" aria-label="回到开头">⏮</button>
+        <button type="button" class="rpBtn" data-rp="loop" aria-pressed="false">🔁</button>
+        <div class="rpSpeedGroup" role="group" aria-label="速度">
+          <button type="button" class="rpBtn rpSpd" data-rp-spd="50">50%</button>
+          <button type="button" class="rpBtn rpSpd" data-rp-spd="75">75%</button>
+          <button type="button" class="rpBtn rpSpd" data-rp-spd="85">85%</button>
+          <button type="button" class="rpBtn rpSpd" data-rp-spd="100">100%</button>
+        </div>
+        <button type="button" class="rpBtn" data-rp="metro" aria-pressed="false">节拍器</button>
+        <button type="button" class="rpBtn" data-rp="stand">锁谱</button>
+        <button type="button" class="rpBtn rpExit" data-rp="exit">退出读谱</button>
+      `;
+      document.body.appendChild(readHudEl);
+      readHudEl.addEventListener('click', ev => {
+        const btn = ev.target.closest('button');
+        if (!btn) return;
+        const spd = btn.dataset.rpSpd;
+        if (spd) {
+          const pct = Number(spd) || 100;
+          if (window.PracticeKit?.speedTrainer) {
+            PracticeKit.speedTrainer.applyPreset(project, pct, bpm => tempo(bpm));
+          } else {
+            const baseBpm = project.base || project.bpm || 100;
+            tempo(clamp(Math.round(baseBpm * pct / 100), 20, 400));
+          }
+          syncReadingHud();
+          return;
+        }
+        const act = btn.dataset.rp;
+        if (act === 'play') $('play')?.click();
+        else if (act === 'home') $('home')?.click();
+        else if (act === 'loop') $('loop')?.click();
+        else if (act === 'metro') $('metronomeBtn')?.click();
+        else if (act === 'stand') $('toggleStandLock')?.click();
+        else if (act === 'exit') $('reading')?.click();
+        syncReadingHud();
+        setTimeout(syncReadingHud, 30);
+      });
+    }
+    function syncReadingHud() {
+      if (!readHudEl) return;
+      const cl = document.body.classList;
+      const show = cl.contains('scoreReading') && !cl.contains('standLocked') && !cl.contains('homing') && !cl.contains('showcasing');
+      readHudEl.hidden = !show;
+      if (!show) return;
+      const en = window.GenmuI18n?.getLang?.() === 'en';
+      readHudEl.setAttribute('aria-label', en ? 'Reading Practice Controls' : '读谱练琴控制栏');
+      const spdGrp = readHudEl.querySelector('.rpSpeedGroup');
+      if (spdGrp) spdGrp.setAttribute('aria-label', en ? 'Speed' : '速度');
+      const homeBtn = readHudEl.querySelector('[data-rp="home"]');
+      if (homeBtn) homeBtn.setAttribute('aria-label', en ? 'Back to Start' : '回到开头');
+      const playBtn = readHudEl.querySelector('[data-rp="play"]');
+      if (playBtn) {
+        const isPlay = typeof running === 'boolean' && running;
+        playBtn.textContent = isPlay ? '❚❚' : '▶';
+        playBtn.setAttribute('aria-label', isPlay ? (en ? 'Pause' : '暂停') : (en ? 'Play' : '播放'));
+      }
+      const loopBtn = readHudEl.querySelector('[data-rp="loop"]');
+      if (loopBtn) {
+        const isLoop = !!$('loop')?.classList.contains('on');
+        loopBtn.classList.toggle('on', isLoop);
+        loopBtn.setAttribute('aria-pressed', String(isLoop));
+        loopBtn.setAttribute('aria-label', en ? 'Loop' : '循环');
+      }
+      const metroBtn = readHudEl.querySelector('[data-rp="metro"]');
+      if (metroBtn) {
+        const isMetro = $('metronomeBtn')?.getAttribute('aria-pressed') === 'true';
+        metroBtn.textContent = en ? 'Metro' : '节拍器';
+        metroBtn.classList.toggle('on', isMetro);
+        metroBtn.setAttribute('aria-pressed', String(isMetro));
+      }
+      const standBtn = readHudEl.querySelector('[data-rp="stand"]');
+      if (standBtn) standBtn.textContent = en ? 'Stand Lock' : '锁谱';
+      const exitBtn = readHudEl.querySelector('[data-rp="exit"]');
+      if (exitBtn) exitBtn.textContent = en ? 'Exit Read' : '退出读谱';
+      const baseBpm = Math.max(20, project?.base || project?.bpm || 100);
+      const curPct = Math.round(((project?.bpm || baseBpm) / baseBpm) * 100);
+      readHudEl.querySelectorAll('[data-rp-spd]').forEach(sb => {
+        const target = Number(sb.dataset.rpSpd);
+        sb.classList.toggle('on', Math.abs(curPct - target) <= 2);
+      });
+    }
+    window.__genmuSyncReadingHud = syncReadingHud;
+    $('loop')?.addEventListener('click', () => setTimeout(syncReadingHud, 0));
 
     // 5. Wire Header Menu Bar, Theme, Tools, Export, Practice & Panel Controls
     if ($('uiThemeBtn')) {
@@ -2077,6 +2311,7 @@
       if (document.body.classList.contains('homing')) renderHomeLibrary();
       if (window.PracticeKit?.speedTrainer) PracticeKit.speedTrainer.updateBadge($('speedTrainerBadge'));
       updateStatusPillUI();
+      syncReadingHud();
     });
     if ($('scoreZoom')) $('scoreZoom').onchange = e => {
       setScoreView({ zoom: (+e.target.value || 100) / 100 });
@@ -2291,9 +2526,23 @@
         $('toggleStandLock').classList.toggle('on', locked);
         $('toggleStandLock').setAttribute('aria-pressed', String(locked));
       }
+      if (isScoreReadLocked() || homing || showcasing) closeTouchMenu();
+      window.GTPEditor?.applyTouchPadVisibility?.();
+      syncReadingHud();
     }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
-    // Register i18n language switch & OTA update commands in Ctrl+K Command Palette
+    // Register i18n language switch, touch keypad & OTA update commands in Ctrl+K Command Palette
+    if (window.CommandKit?.registerCommand && window.GTPEditor?.setTouchPadOpen) {
+      CommandKit.registerCommand({
+        id: 'touch-pad-toggle',
+        cat: '视图',
+        enCat: 'View',
+        label: '开关触屏品位数字键盘',
+        enLabel: 'Toggle Touch Fret Keypad',
+        keywords: 'touch pad keypad tablet mobile fret numpad 触屏 品位 键盘 平板 手机',
+        run: () => GTPEditor.setTouchPadOpen(!GTPEditor.isTouchPadOpen(), true)
+      });
+    }
     if (window.CommandKit?.registerCommand && window.GenmuI18n) {
       CommandKit.registerCommand({
         id: 'lang-toggle',

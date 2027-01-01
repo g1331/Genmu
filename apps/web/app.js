@@ -540,7 +540,8 @@ function move(dx,ds){
  if(idx<0&&i>0){i--;x=columns(i).at(-1)}
  else if(idx>=cols.length&&i+1<project.bars.length){i++;x=0}
  else x=cols[idx]??x
- selectCell(i,x,clamp(s+ds,0,5))
+ const maxS=(typeof activeTrackOf==='function'&&activeTrackOf(project)?.kind==='percussion')?3:5
+ selectCell(i,x,clamp(s+ds,0,maxS))
 }
 let running=false,serial=0,zero=0,paused=null,timer,markers=[],previewSerial=0,previous=-1
 function updateTone(){
@@ -1163,15 +1164,23 @@ $('amLevel').onchange=()=>{
  else if(getCol().am)audition(getCol(),true)
 }
 $('reset').onclick=()=>change(()=>Object.assign(project,toneDefaults))
-let digits='',digitAt=0,digitCell='',absDigitTimer
+let digits='',digitAt=0,digitCell='',absDigitTimer,digitClearTimer
 function handleDigitInput(key){
- clearTimeout(absDigitTimer)
+ clearTimeout(absDigitTimer);clearTimeout(digitClearTimer)
  const t=Date.now(),cell=JSON.stringify(pos)
  const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i)[pos.s]||0):0
  const maxFret=absMode?Math.min(36,Math.max(24,24+strCapo)):24
  const next=(cell===digitCell&&t-digitAt<740&&digits.length<2&&+(digits+key)<=maxFret)?digits+key:key
  digits=next;digitCell=cell;digitAt=t
  const num=+next
+ if(next.length===1&&num*10<=maxFret){
+  digitClearTimer=setTimeout(()=>{
+   if(digitCell===cell&&digits===next){
+    digits=''
+    window.GTPEditor?.syncTouchPad?.()
+   }
+  },760)
+ }
  if(absMode&&strCapo>0){
   if(num===0){putDisplayFret(0);return}
   if(num<strCapo){
@@ -1180,6 +1189,7 @@ function handleDigitInput(key){
      if(digitCell===cell&&digits===next){
       digits=''
       notify('该弦已夹在 '+strCapo+' 品，不可按夹子后方品位')
+      window.GTPEditor?.syncTouchPad?.()
      }
     },760)
     return
@@ -1192,6 +1202,25 @@ function handleDigitInput(key){
   return
  }
  put(num)
+}
+window.genmuFretInput={
+ digit:key=>{
+  const tr=typeof activeTrackOf==='function'?activeTrackOf(project):null
+  if(tr&&tr.kind==='percussion'){
+   digits='';clearTimeout(absDigitTimer);clearTimeout(digitClearTimer)
+   if(typeof togglePercussionLane==='function')togglePercussionLane(pos.i,pos.x,pos.s)
+   return
+  }
+  handleDigitInput(String(key))
+ },
+ erase:()=>{digits='';clearTimeout(absDigitTimer);clearTimeout(digitClearTimer);put(null)},
+ getPendingDigits:()=>{
+  if(!digits||digits.length!==1||(Date.now()-digitAt)>=740||JSON.stringify(pos)!==digitCell)return ''
+  const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i)[pos.s]||0):0
+  const maxFret=absMode?Math.min(36,Math.max(24,24+strCapo)):24
+  return Number(digits)*10<=maxFret?digits:''
+ },
+ clearPending:()=>{digits='';clearTimeout(absDigitTimer);clearTimeout(digitClearTimer)}
 }
 document.addEventListener('change',e=>{
  if(e.target?.id!=='fretValue'||!isAbsoluteFretMode())return
