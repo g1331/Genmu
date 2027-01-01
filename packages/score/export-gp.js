@@ -1461,11 +1461,10 @@
                     ? stoppedHarmonic(fx, openMidiAtBeat, rawFret)
                     : (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret)))
                 );
-                // Offset fret by mid-song capo delta relative to track header; preserve physical TAB frets across mid-song peg detuning
+                // Offset fret by mid-song capo delta relative to track header; preserve physical harmonic nodes & TAB frets across mid-song peg detuning
                 const capoDelta = curCapos[s] - headerCapos[s];
-                const effCapoShift = Math.round(capoDelta + (Number.isFinite(fx.capoShift) ? fx.capoShift : 0));
-                const keepNode = effCapoShift !== 0 && (fx.harmonicType === 1 || (!isTapHarm && fx.harmonicType !== 2 && fx.pitch != null) || (isTapHarm && !isFrettedTapAH));
-                const exportFret = keepNode ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
+                const isOpenNodeHarm = (isTapHarm && !isFrettedTapAH) || (!isTapHarm && fx.harmonicType !== 2 && (fx.harmonicType === 1 || fx.pitch != null));
+                const exportFret = isOpenNodeHarm ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
 
                 const note = new m.Note();
                 note.string = 6 - s;

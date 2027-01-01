@@ -373,8 +373,9 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(bt.brushDuration>0&&mode!=='pick')c.brushTicks=bt.brushDuration
      else if(bt.brushType>=3)c.spread=.098
      const tuneDelta=activeTuning[s]-baseTuning[s]
-     const harmCapoShift=(parsed.harmCapoShiftMap&&Number.isFinite(parsed.harmCapoShiftMap[s]))?Math.round(parsed.harmCapoShiftMap[s]):0
+     const rawHarmShift=parsed.harmCapoShiftMap?parsed.harmCapoShiftMap[s]:0
      const isOpenHarmImport=n.harmonicType===1||(n.harmonicType===4&&n.fret===0)
+     let harmCapoShift=(isOpenHarmImport&&Number.isInteger(rawHarmShift)&&rawHarmShift!==0&&rawHarmShift>=-14&&rawHarmShift<=14)?rawHarmShift:0
      const keepNodeFret=delta!==0&&isOpenHarmImport
      const dispFret=keepNodeFret?n.fret:(n.fret+delta)
      c.f[s]=clamp(Math.round(dispFret),0,36)
@@ -390,7 +391,15 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(pg?.byString?.has(s)){
       fx.grace={...pg.byString.get(s)}
      }
-     const totalCapoShift=(keepNodeFret?delta:0)+(isOpenHarmImport?harmCapoShift:0)
+     const baseShiftDelta=keepNodeFret?delta:0
+     let totalCapoShift=baseShiftDelta+harmCapoShift
+     if(harmCapoShift!==0){
+      const shiftedOpen=Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift
+      if(shiftedOpen<15||shiftedOpen>95){
+       harmCapoShift=0
+       totalCapoShift=baseShiftDelta
+      }
+     }
      if(totalCapoShift!==0)fx.capoShift=totalCapoShift
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
      if(c.clearTop&&s===5)fx.travelMs=226
@@ -437,12 +446,25 @@ function _importGuitarTrackData(score,g,staff,opts={}){
        fx.touch=openTapFret
        fx.beforeTH={kind:'open',fret:0}
        const nhSemi=(typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[openTapFret]!=null)?NH_FRET_SEMITONES[openTapFret]:null
-       fx.pitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi):(n.realValue+tuneDelta+totalCapoShift)
+       let candPitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi):(n.realValue+tuneDelta+totalCapoShift)
+       if(harmCapoShift!==0&&(candPitch<15||candPitch>127)){
+        harmCapoShift=0;totalCapoShift=baseShiftDelta
+        if(totalCapoShift!==0)fx.capoShift=totalCapoShift;else delete fx.capoShift
+        candPitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi):(n.realValue+tuneDelta+totalCapoShift)
+       }
+       fx.pitch=candPitch
       }else{
        if(n.harmonicType===1){
+        const isAmbiguousGp5=n.harmonicValue===12&&n.fret!==12
         const nhNodeFret=Math.round(c.f[s])
-        const nhSemi1=(typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[nhNodeFret]!=null)?NH_FRET_SEMITONES[nhNodeFret]:null
-        fx.pitch=nhSemi1!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi1):(n.realValue+tuneDelta+harmCapoShift)
+        const nhSemi1=(!isAmbiguousGp5&&typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[nhNodeFret]!=null)?NH_FRET_SEMITONES[nhNodeFret]:null
+        let candPitch=nhSemi1!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi1):(n.realValue+tuneDelta+harmCapoShift)
+        if(harmCapoShift!==0&&(candPitch<15||candPitch>127)){
+         harmCapoShift=0;totalCapoShift=baseShiftDelta
+         if(totalCapoShift!==0)fx.capoShift=totalCapoShift;else delete fx.capoShift
+         candPitch=nhSemi1!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi1):(n.realValue+tuneDelta)
+        }
+        fx.pitch=candPitch
        }else{
         fx.pitch=n.realValue+tuneDelta
        }

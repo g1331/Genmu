@@ -1442,9 +1442,198 @@ function parseMidiEvents(bytes) {
         assert(Math.abs(nThird.midiExact - expectedExact) < 1e-12, `readBars().midiExact must return exact ${expectedExact}, got ${nThird.midiExact} (R5-P2-02)`);
         assert.equal(nThird.midi, 39);
       }
+
+      // ---- Round 6 Node Regressions (R6-P1-01..03 & R6-P2-01..02) ----
+      {
+        const gpRtOnce = (proj) => {
+          const bts = core.exportGPBytes(proj);
+          const sc = core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(bts, new core.alphaTab.Settings());
+          return core.fromGPProject(sc, { name: proj.title || 'rt' });
+        };
+
+        // R6-P1-01: Switching an imported open harmonic with capoShift:+2 to A.H., tremolo, tambora, or ras preserves exact pitch across RT1 and RT3
+        let pCap2Base = createBlankScore({ title: 'R6P1_01', bars: 1, bpm: 100 });
+        pCap2Base = patchBars(pCap2Base, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 7 },
+          { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+        ]).project;
+        const impCap2 = gpRtOnce(pCap2Base);
+        assert.equal(impCap2.bars[0].cols[960].fx[5].capoShift, 2);
+
+        const transitions = [
+          { name: 'th->12', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 12 }], expectedMidi: 54, keepShift: true },
+          { name: 'th->off', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false }], expectedMidi: 42, keepShift: false },
+          { name: 'ah->12', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'ah', value: 12 }], expectedMidi: 61, keepShift: false },
+          { name: 'ah->7', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'ah', value: 7 }], expectedMidi: 68, keepShift: false },
+          { name: 'tremolo->3', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'tremolo', value: 3 }], expectedMidi: 42, keepShift: false },
+          { name: 'tambora', ops: [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'tambora' }], expectedMidi: 42, keepShift: false },
+        ];
+        for (const trCase of transitions) {
+          const resT = patchBars(impCap2, trCase.ops);
+          assert.equal(resT.ok, true, `${trCase.name} must succeed (got ${resT.errors})`);
+          const edited = resT.project;
+          if (!trCase.keepShift) {
+            assert.equal(edited.bars[0].cols[960].fx[5].capoShift, undefined, `${trCase.name} must fold & clear capoShift (R6-P1-01)`);
+          }
+          const midiBefore = readBars(edited, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes.find(n => n.s === 5).midi;
+          assert.equal(midiBefore, trCase.expectedMidi, `${trCase.name} pre-export MIDI must be ${trCase.expectedMidi} (got ${midiBefore}, R6-P1-01)`);
+          const rt1 = gpRtOnce(edited);
+          const rt3 = gpRtOnce(gpRtOnce(rt1));
+          for (const [tag, rtp] of [['RT1', rt1], ['RT3', rt3]]) {
+            const midiAfter = readBars(rtp, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes.find(n => n.s === 5).midi;
+            assert.equal(midiAfter, trCase.expectedMidi, `${trCase.name} ${tag} MIDI must stay ${trCase.expectedMidi} (got ${midiAfter}, R6-P1-01)`);
+          }
+        }
+        // Also test ras on 2-string beat where string 5 is imported open T.H. with capoShift:+2
+        {
+          let pRas = patchBars(impCap2, [
+            { op: 'set_note', bar: 1, tick: 960, s: 4, f: 2, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, technique: 'ras', value: 2 },
+          ]).project;
+          assert.equal(pRas.bars[0].cols[960].fx[5].capoShift, undefined, 'ras transition must clear capoShift (R6-P1-01)');
+          assert.equal(pRas.bars[0].cols[960].f[5], 2, 'ras transition must fold capoShift:+2 to fret 2 (R6-P1-01)');
+          const rtRas = gpRtOnce(gpRtOnce(gpRtOnce(pRas)));
+          const mRas = readBars(rtRas, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes.find(n => n.s === 5).midi;
+          assert.equal(mRas, 42, `ras RT3 MIDI must stay 42 (got ${mRas}, R6-P1-01)`);
+        }
+
+        // R6-P1-02: Cancelling capo delta (+2/-2 and -2/+2) must preserve N.H. physical node 7 and pitch across RT1..RT3
+        {
+          // Positive shift (+2) cancelled by Capo 2 -> Capo Off (capoDelta = -2)
+          let pCanPos = createBlankScore({ title: 'CancelPos', bars: 1, bpm: 100 });
+          pCanPos = patchBars(pCanPos, [
+            { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+            { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+          ]).project;
+          let p1 = gpRtOnce(pCanPos);
+          p1.capo = 2;
+          core.syncActiveTrack(p1);
+          p1 = patchBars(p1, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] }]).project;
+          assert.equal(p1.bars[0].cols[960].fx[5].pitch, 61);
+          const rtCan1 = gpRtOnce(p1);
+          const rtCan3 = gpRtOnce(gpRtOnce(rtCan1));
+          for (const [tag, rtp] of [['RT1', rtCan1], ['RT3', rtCan3]]) {
+            assert.equal(rtp.bars[0].cols[960].f[5], 7, `CancelPos ${tag} must preserve physical node 7, not 5 (got ${rtp.bars[0].cols[960].f[5]}, R6-P1-02)`);
+            assert.equal(rtp.bars[0].cols[960].fx[5].capoShift, undefined, `CancelPos ${tag} must clear cancelled capoShift (R6-P1-02)`);
+            assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 61, `CancelPos ${tag} must preserve pitch 61 (got ${rtp.bars[0].cols[960].fx[5].pitch}, R6-P1-02)`);
+          }
+
+          // Negative shift (-2) cancelled by Capo 0 -> Capo 2 (capoDelta = +2)
+          let pCanNeg = createBlankScore({ title: 'CancelNeg', bars: 1, bpm: 100 });
+          pCanNeg.capo = 2;
+          core.syncActiveTrack(pCanNeg);
+          pCanNeg = patchBars(pCanNeg, [
+            { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+            { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+          ]).project;
+          let p2 = gpRtOnce(pCanNeg);
+          p2.capo = 0;
+          core.syncActiveTrack(p2);
+          p2 = patchBars(p2, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] }]).project;
+          assert.equal(p2.bars[0].cols[960].fx[5].pitch, 59);
+          const rtNeg1 = gpRtOnce(p2);
+          const rtNeg3 = gpRtOnce(gpRtOnce(rtNeg1));
+          for (const [tag, rtp] of [['RT1', rtNeg1], ['RT3', rtNeg3]]) {
+            assert.equal(rtp.bars[0].cols[960].f[5], 7, `CancelNeg ${tag} must preserve physical node 7 (got ${rtp.bars[0].cols[960].f[5]}, R6-P1-02)`);
+            assert.equal(rtp.bars[0].cols[960].fx[5].capoShift, undefined);
+            assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 59, `CancelNeg ${tag} must preserve pitch 59 (got ${rtp.bars[0].cols[960].fx[5].pitch}, R6-P1-02)`);
+          }
+        }
+
+        // R6-P1-03: Disabling imported open T.H. with negative capoShift (-4 under Capo 4 header) rejects transactionally without silent +4 corruption
+        {
+          let pNegTh = createBlankScore({ title: 'NegCapoTH', bars: 1, bpm: 100 });
+          pNegTh.capo = 4;
+          core.syncActiveTrack(pNegTh);
+          pNegTh = patchBars(pNegTh, [
+            { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 0, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 7 },
+            { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+          ]).project;
+          const impNeg = gpRtOnce(pNegTh);
+          assert.equal(impNeg.bars[0].cols[960].fx[5].capoShift, -4);
+          for (const badOp of [
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'tremolo', value: 3 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'tambora' },
+          ]) {
+            const rej = patchBars(impNeg, [badOp]);
+            assert.equal(rej.ok, false, `Unrepresentable negative capoShift=-4 transition (${badOp.technique}) must fail transactionally (R6-P1-03)`);
+          }
+          assert.equal(impNeg.bars[0].cols[960].f[5], 7);
+          assert.equal(impNeg.bars[0].cols[960].fx[5].pitch, 59);
+          assert.equal(impNeg.bars[0].cols[960].fx[5].capoShift, -4);
+        }
+
+        // R6-P2-01: syncActiveTrack() reconciles replaced bar objects on the FIRST call when bars & capo change together
+        {
+          const pRep = patchBars(createBlankScore({ title: 'SyncReplaceBars', bars: 1, bpm: 100 }), [
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 0, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 7 },
+          ]).project;
+          pRep.bars = structuredClone(pRep.bars);
+          pRep.capo = 2;
+          core.syncActiveTrack(pRep);
+          assert.equal(pRep.bars[0].cols[960].fx[5].pitch, 61, 'First syncActiveTrack() after bars replacement + capo=2 must update pitch to 61 (R6-P2-01)');
+          core.syncActiveTrack(pRep);
+          assert.equal(pRep.bars[0].cols[960].fx[5].pitch, 61, 'Second syncActiveTrack() must leave pitch at 61 (R6-P2-01)');
+        }
+
+        // R6-P2-02: Unbounded 泛音夹 markers & invalid fx.capoShift are rejected; 3rd-party ambiguous GP5 N.H. keeps realValue=52
+        {
+          const pMal = createBlankScore({ title: 'MalShift', bars: 1, bpm: 100 });
+          pMal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 7], fx: { 5: { len: 960, harmonicType: 1, touch: 7, pitch: 59 } } };
+          for (const badTok of ['泛音夹6:+42', '泛音夹6:+999', '泛音夹6:-20', '泛音夹6:0']) {
+            const pCopy = structuredClone(pMal);
+            pCopy.bars[0].annotations = { 0: badTok };
+            const rtMal = gpRtOnce(pCopy);
+            assert.equal(rtMal.bars[0].cols[0].fx[5].pitch, 59, `Malformed ${badTok} must NOT override source pitch 59 (got ${rtMal.bars[0].cols[0].fx[5].pitch}, R6-P2-02)`);
+            assert.equal(rtMal.bars[0].cols[0].fx[5].capoShift, undefined, `Malformed ${badTok} must NOT set fx.capoShift (R6-P2-02)`);
+            assert.equal(rtMal.bars[0].annotations?.[0], badTok, `Malformed ${badTok} must be preserved as user text (R6-P2-02)`);
+          }
+          assert.equal(patchBars(createBlankScore({ bars: 1 }), [
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 2, len: 960, fx: { capoShift: 999 } },
+          ]).ok, false, 'set_note must reject fx.capoShift=999 (R6-P2-02)');
+          assert.equal(patchBars(createBlankScore({ bars: 1 }), [
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 2, len: 960, fx: { capoShift: 2 } },
+          ]).ok, false, 'set_note must reject fx.capoShift on ordinary non-harmonic note (R6-P2-02)');
+          assert.equal(patchBars(createBlankScore({ bars: 1 }), [
+            { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [{ s: 5, f: 2, fx: { capoShift: 2 } }] },
+          ]).ok, false, 'set_beat must reject fx.capoShift on ordinary non-harmonic note (R6-P2-02)');
+          assert.throws(() => {
+            const pBadVal = createBlankScore({ bars: 1 });
+            pBadVal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 2], fx: { 5: { len: 960, capoShift: 999 } } };
+            core.validate(pBadVal);
+          }, 'validate() must reject unbounded/non-open-harmonic fx.capoShift (R6-P2-02)');
+          // Ambiguous 3rd-party GP5 N.H. (fret=7, harmonicValue=12) retains alphaTab realValue=52 + verifyNode=true
+          {
+            const a = core.alphaTab, m = a.model;
+            const sc = new m.Score();
+            const mb = new m.MasterBar(); mb.timeSignatureNumerator = 4; mb.timeSignatureDenominator = 4; sc.addMasterBar(mb);
+            const trk = new m.Track(); trk.ensureStaveCount(1);
+            trk.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+            const b = new m.Bar(); const v = new m.Voice(); const bt = new m.Beat(); bt.duration = m.Duration.Quarter;
+            const nt = new m.Note(); nt.string = 1; nt.fret = 7; nt.harmonicType = m.HarmonicType.Natural; nt.harmonicValue = 12;
+            bt.addNote(nt); v.addBeat(bt); b.addVoice(v); trk.staves[0].addBar(b); sc.addTrack(trk);
+            sc.finish(new a.Settings());
+            const bytes = new a.exporter.Gp7Exporter().export(sc, new a.Settings());
+            const reloaded = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
+            const impAmb = core.fromGPProject(reloaded, { name: 'amb_nh' });
+            assert.equal(impAmb.bars[0].cols[0].fx[5].verifyNode, true);
+            assert.equal(impAmb.bars[0].cols[0].fx[5].pitch, 52);
+          }
+        }
+      }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6 regressions verified');
   }
 
   // =========================================================================

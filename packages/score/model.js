@@ -458,7 +458,7 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
     const fx=col.fx[s]
     const fret=col.f?.[s]
     if(!fx||fx.pitch==null||fret==null)continue
-    const isStructured=fx.harmonicType===1||fx.harmonicType===2||fx.harmonicType===4||(fx.tapH&&fret>0)
+    const isStructured=(fx.harmonicType===1&&!fx.verifyNode)||fx.harmonicType===2||fx.harmonicType===4||(fx.tapH&&fret>0)
     if(hasSnap&&!snap.has(fx)){
      if(!includeNewStructured||!isStructured)continue
     }
@@ -768,9 +768,9 @@ function syncActiveTrack(p){
   if(p.capo!=null)tr.capo=p.capo
   delete tr.capos
  }
- if(activeSnap&&activeSnap.size){
-  reconcileTrackHarmonics(tr,activeSnap)
- }else if(tr.kind!=='percussion'&&Array.isArray(tr.bars)&&tr.bars.some(b=>b?.cols&&Object.values(b.cols).some(c=>c?.fx&&Object.values(c.fx).some(fx=>fx&&fx.pitch!=null&&(fx.harmonicType===1||fx.harmonicType===2||fx.harmonicType===4||fx.tapH))))){
+ if(activePitchChanged){
+  reconcileTrackHarmonics(tr,activeSnap||new Map(),null,{includeNewStructured:true})
+ }else if(tr.kind!=='percussion'&&Array.isArray(tr.bars)&&tr.bars.some(b=>b?.cols&&Object.values(b.cols).some(c=>c?.fx&&Object.values(c.fx).some(fx=>fx&&fx.pitch!=null&&((fx.harmonicType===1&&!fx.verifyNode)||fx.harmonicType===2||fx.harmonicType===4||fx.tapH))))){
   reconcileTrackHarmonics(tr,new Map(),null,{includeNewStructured:true})
  }
  _trackBasePitch.set(tr,{tuning:nextTuning,capos:nextCapos})

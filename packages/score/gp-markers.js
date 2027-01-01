@@ -165,17 +165,25 @@
         continue;
       }
       if ((m = seg.match(/^泛音夹((?:[1-6]:[+-]?\d+)(?:,[1-6]:[+-]?\d+)*)$/))) {
+        const cand = {};
+        let allValid = true;
         for (const pair of m[1].split(',')) {
           const [sStr, dStr] = pair.split(':');
           const sIdx = Number(sStr) - 1;
           const delta = Number(dStr);
-          if (sIdx >= 0 && sIdx <= 5 && Number.isFinite(delta) && delta !== 0) {
-            res.harmCapoShiftMap ??= {};
-            res.harmCapoShiftMap[sIdx] = Math.round(delta);
+          if (sIdx >= 0 && sIdx <= 5 && Number.isInteger(delta) && delta !== 0 && delta >= -14 && delta <= 14) {
+            cand[sIdx] = delta;
+          } else {
+            allValid = false;
+            break;
           }
         }
-        entry.kind = 'canonical';
-        continue;
+        if (allValid && Object.keys(cand).length) {
+          res.harmCapoShiftMap ??= {};
+          Object.assign(res.harmCapoShiftMap, cand);
+          entry.kind = 'canonical';
+          continue;
+        }
       }
       if ((m = seg.match(/^拧弦([1-6])(?:→|↘|↗|↝)([A-Ga-g][#♯b♭]?-?\d)(?:\((\d+)\))?(?:@(\d+))?$/))) {
         const sIdx = Number(m[1]) - 1;

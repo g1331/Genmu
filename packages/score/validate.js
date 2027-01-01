@@ -137,7 +137,13 @@ function validate(p){
      const fx=c.fx[sk]
      check(fx&&typeof fx==='object'&&!Array.isArray(fx))
      checkNoBadKeys(fx)
-     for(let k of ['pitch','slide','accent','len'])check(fx[k]==null||num(fx[k],-100,10000000))
+     for(let k of ['slide','accent','len'])check(fx[k]==null||num(fx[k],-100,10000000))
+     if(fx.pitch!=null)check(num(fx.pitch,0,127))
+     if(fx.capoShift!=null){
+      check(Number.isInteger(fx.capoShift)&&fx.capoShift!==0&&num(fx.capoShift,-14,14))
+      const isOpenHarmShift=fx.pitch!=null&&!fx.dead&&fx.harmonicType!==2&&!(fx.tapH&&fx.beforeTH?.fret!==0&&fx.harmonicType!==1&&fx.harmonicType!==4)
+      check(isOpenHarmShift)
+     }
      if(fx.travelMs!=null)check(num(fx.travelMs,0,650))
      if(fx.entry!=null)check(Number.isInteger(fx.entry)&&num(fx.entry,-3,3))
      if(fx.entryMs!=null)check(num(fx.entryMs,0,650))
