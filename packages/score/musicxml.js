@@ -633,7 +633,8 @@
     }
     prevCapos=barCapos
     if(b.name&&!isPerc){
-     lines.push('      <direction placement="above"><direction-type><words font-weight="bold">'+escXml(b.name)+'</words></direction-type></direction>')
+     const safeBarName=typeof escapeLiteralGpUserText==='function'?escapeLiteralGpUserText(b.name):b.name
+     lines.push('      <direction placement="above"><direction-type><words font-weight="bold">'+escXml(safeBarName)+'</words></direction-type></direction>')
     }
 
     // Master tempo events for this bar (only emitted on part 1 / ti === 0)

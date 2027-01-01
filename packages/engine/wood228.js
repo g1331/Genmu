@@ -686,7 +686,7 @@ function wood228PolishStrokes(events,p){
  const BRIGHT_SLAPS=['slap5','slap1','slap2','slap6']
  const byBeat=new Map()
  for(const e of events){
-  if(e.fx.model)continue
+  if(e.fx.model||e.chokeSuppressed)continue
   const k=Math.round(e.beat*1000)
   let g=byBeat.get(k)
   if(!g){g={deadStr:[],normStr:[],normSweep:0,fan:0,tapH:0,tapHHarms:[],handTapStr:[],tex:[],wire:[],pad:[],hand:[],slapEv:[],isUp:false,ghost:1};byBeat.set(k,g)}

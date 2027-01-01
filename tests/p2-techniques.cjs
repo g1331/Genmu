@@ -1207,6 +1207,62 @@ function parseMidiEvents(bytes) {
           assert.equal(rt.bars[0].sfx[0][1], 'golpe');
         }
       }
+
+      // --- Codex Round 9 Regressions (R9-P2-2, R9-P2-3; R9-P2-1 resonanceTrack PCM diff runs in Part 4 browser) ---
+      // R9-P2-2: String-attack-derived s:6 transients (snapCrack, chime pick texture, nailPlant) must inherit chokeSuppressed,
+      // while independent bar-level SFX (golpeHit, chokeHit) remain intact and audible
+      {
+        const pAuxCh = patchBars(createBlankScore({ title: 'R9AuxChoke', bars: 1, bpm: 100 }), [
+          {
+            op: 'set_beat',
+            bar: 1,
+            tick: 0,
+            len: 960,
+            mode: 'down',
+            notes: [
+              { s: 0, f: 3, fx: { snap: true } },
+              { s: 1, f: 0, fx: { zone: 'nut' } },
+              { s: 2, f: 3, fx: { nailClick: true } },
+              { s: 3, f: 3 },
+              { s: 4, f: 3 },
+              { s: 5, f: 3 },
+            ],
+          },
+          { op: 'set_technique', bar: 1, tick: 0, technique: 'golpe' },
+          { op: 'set_technique', bar: 1, tick: 60, technique: 'choke' },
+        ]).project;
+        const auxEvs = core.arrangeAll(pAuxCh, core.timing(pAuxCh), 0);
+        const s0Main = auxEvs.find(e => e.s === 0);
+        const snapEv = auxEvs.find(e => e.s === 6 && e.fx?.snapCrack);
+        const s1Main = auxEvs.find(e => e.s === 1);
+        const chimeTex = auxEvs.find(e => e.s === 6 && e.sourceEvent === s1Main);
+        const s2Main = auxEvs.find(e => e.s === 2);
+        const nailEv = auxEvs.find(e => e.s === 6 && e.fx?.nailPlant);
+        const golpeEv = auxEvs.find(e => e.s === 6 && e.fx?.golpeHit);
+        const chokeEv = auxEvs.find(e => e.s === 6 && e.fx?.chokeHit);
+        assert(s0Main?.chokeSuppressed && s0Main.gain === 0, 'R9-P2-2: s=0 main note must be chokeSuppressed');
+        assert(snapEv && snapEv.chokeSuppressed === true && snapEv.gain === 0, `R9-P2-2: snapCrack must be chokeSuppressed with gain=0, got suppressed=${snapEv?.chokeSuppressed} gain=${snapEv?.gain}`);
+        assert(s1Main?.chokeSuppressed && chimeTex?.chokeSuppressed === true && chimeTex.gain === 0, `R9-P2-2: chime texture must be chokeSuppressed, got suppressed=${chimeTex?.chokeSuppressed} gain=${chimeTex?.gain}`);
+        assert(s2Main?.chokeSuppressed && nailEv?.chokeSuppressed === true && nailEv.gain === 0, `R9-P2-2: nailPlant for suppressed s=2 must be chokeSuppressed, got suppressed=${nailEv?.chokeSuppressed} gain=${nailEv?.gain}`);
+        assert(golpeEv && !golpeEv.chokeSuppressed && golpeEv.gain > 0, 'R9-P2-2: independent bar-level golpeHit must stay audible');
+        assert(chokeEv && !chokeEv.chokeSuppressed && chokeEv.gain > 0, 'R9-P2-2: independent bar-level chokeHit must stay audible');
+      }
+
+      // R9-P2-3: MusicXML bar.name matching literal SFX markers ('护板', '擦箱', '刮弦↑', '切音止弦') must NOT synthesize SFX
+      for (const barName of ['护板', '擦箱', '刮弦↑', '切音止弦', 'intro', 'Am7']) {
+        const pName = patchBars(createBlankScore({ title: `R9BarName_${barName}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+        ]).project;
+        pName.bars[0].name = barName;
+        pName.tracks[0].bars[0].name = barName;
+        const mxName = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pName), 'utf8'), new core.alphaTab.Settings()), { name: 'R9MxName' });
+        const gpName = gpRtOnce(mxName);
+        for (const [lbl, rt] of [['MusicXML', mxName], ['MusicXML->GP7', gpName]]) {
+          assert(!(rt.bars[0].sfx || []).length, `R9-P2-3 (${lbl}, bar.name="${barName}"): must not synthesize SFX, got ${JSON.stringify(rt.bars[0].sfx)}`);
+          const keptText = rt.bars[0].name || rt.bars[0].annotations?.[0] || '';
+          assert.equal(keptText, barName, `R9-P2-3 (${lbl}, bar.name="${barName}"): literal text corrupted to "${keptText}"`);
+        }
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
@@ -1642,6 +1698,59 @@ function parseMidiEvents(bytes) {
       const pmChTail = rms(aPmCh.mono, Math.floor(0.145 * aPmCh.sr), Math.floor(0.280 * aPmCh.sr));
       const pmFreeTail = rms(aPmFree.mono, Math.floor(0.145 * aPmFree.sr), Math.floor(0.280 * aPmFree.sr));
       assert(pmChTail < pmFreeTail * 0.18, `R8-P2-1 audio: choked palm-muted strum must suppress delayed post-choke strings (choked=${pmChTail.toFixed(5)} vs free=${pmFreeTail.toFixed(5)})`);
+
+      // R9-P2-1: Direct resonanceTrack() 16 kHz PCM diff (raw vs pre-filtered !chokeSuppressed) across dead, palmMute, normal
+      for (const [rLabel, noteFx] of [['dead', { dead: true }], ['palmMute', { mute: true }], ['normal', {}]]) {
+        const pResCh = mkAudioScore(1, 100);
+        pResCh.resonate = true;
+        pResCh.bars[0].cols[0] = {
+          mode: 'down', v: 90, f: [3, 3, 3, 3, 3, 3],
+          fx: { 0: { len: 960, ...noteFx }, 1: { len: 960, ...noteFx }, 2: { len: 960, ...noteFx }, 3: { len: 960, ...noteFx }, 4: { len: 960, ...noteFx }, 5: { len: 960, ...noteFx } },
+        };
+        pResCh.bars[0].sfx = [[60, 'choke', 84, 0, 0]];
+        const resDiff = await apage.evaluate(po => {
+          const proj = validate(clone(po));
+          const tmR = timing(proj);
+          const evsAll = arrangeAll(proj, tmR, 0).filter(e => !e.fx?.model);
+          const suppressedCount = evsAll.filter(e => e.s < 6 && e.chokeSuppressed).length;
+          const resRaw = resonanceTrack(proj, evsAll, 0, tmR.time + 0.42, null, tmR);
+          const resFilt = resonanceTrack(proj, evsAll.filter(e => !e.chokeSuppressed), 0, tmR.time + 0.42, null, tmR);
+          let maxDiff = 0;
+          if (resRaw.length !== resFilt.length) return { suppressedCount, maxDiff: 999, lenMismatch: true };
+          for (let ri = 0; ri < resRaw.length; ri++) {
+            const a = resRaw[ri].id.create().getChannelData(0), b = resFilt[ri].id.create().getChannelData(0);
+            if (!a || !b || a.length !== b.length) return { suppressedCount, maxDiff: 999, lenMismatch: true };
+            for (let k = 0; k < a.length; k++) {
+              const d = Math.abs(a[k] - b[k]);
+              if (d > maxDiff) maxDiff = d;
+            }
+          }
+          return { suppressedCount, maxDiff, lenMismatch: false };
+        }, pResCh);
+        assert(resDiff.suppressedCount >= 1, `R9-P2-1 (${rLabel}): expected >=1 delayed chokeSuppressed strings`);
+        assert(!resDiff.lenMismatch && resDiff.maxDiff === 0, `R9-P2-1 (${rLabel}): resonanceTrack leaked suppressed strings! maxAbsDiff=${resDiff.maxDiff}`);
+      }
+
+      // R9-P2-1 & R9-P2-2 audio: With resonate=true, delayed s=0 Bartok snap + choke at tick 60 must produce
+      // bit-identical post-choke output (0.105..0.220s) to the same choked strum without snap on s=0
+      const pSnapCh = mkAudioScore(1, 100);
+      pSnapCh.resonate = true;
+      pSnapCh.bars[0].cols[0] = {
+        mode: 'down', v: 90, f: [3, 3, 3, 3, 3, 3],
+        fx: { 0: { len: 960, snap: true }, 1: { len: 960 }, 2: { len: 960 }, 3: { len: 960 }, 4: { len: 960 }, 5: { len: 960 } },
+      };
+      pSnapCh.bars[0].sfx = [[60, 'choke', 84, 0, 0]];
+      const pBaseCh = JSON.parse(JSON.stringify(pSnapCh));
+      delete pBaseCh.bars[0].cols[0].fx[0].snap;
+      const aSnapCh = await renderMono(pSnapCh);
+      const aBaseCh = await renderMono(pBaseCh);
+      let snapPostDiff = 0;
+      const sStart = Math.floor(0.105 * aSnapCh.sr), sEnd = Math.floor(0.220 * aSnapCh.sr);
+      for (let i = sStart; i < sEnd; i++) {
+        const d = Math.abs(aSnapCh.mono[i] - aBaseCh.mono[i]);
+        if (d > snapPostDiff) snapPostDiff = d;
+      }
+      assert(snapPostDiff < 1e-4, `R9-P2-1/2 audio: choked delayed snap s=0 leaked into post-choke audio! maxDiff=${snapPostDiff}`);
     }
 
     await apage.close();

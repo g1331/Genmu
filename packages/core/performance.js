@@ -449,6 +449,7 @@ function performanceNotes(p,tm,from=0){
      let backing=last[s]&&last[s].f===f&&beat-last[s].beat<.29
      gain*=amPalm?.84:mute?.46:(sweep?(order.length>3?1:.88):.86)*(backing?.75:1)
     }
+    const strAuxStart=events.length
     const isChimeZone=!fx.dead&&(fx.zone==='capo'||fx.zone==='nut')
     if(isChimeZone&&typeof shortStringChimeMidi==='function'){
      const cMidi=shortStringChimeMidi(s,strBaseMidi,strCapo,fx.zone)
@@ -614,6 +615,7 @@ function performanceNotes(p,tm,from=0){
      fx.palmSpace=true
     }
     let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
+    for(let ak=strAuxStart;ak<events.length;ak++)if(events[ak].s>=6)events[ak].sourceEvent=event
     if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0
     last[s]=event
@@ -714,6 +716,7 @@ function performanceNotes(p,tm,from=0){
      }
     }else if(!plan&&!c.tambora)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBeat)
    }
+   for(let ck=first;ck<events.length;ck++)if(events[ck].s>=6)events[ck].stringDerived=true
   }
  }
  events.sort((a,b)=>a.at-b.at)

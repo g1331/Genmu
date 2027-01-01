@@ -159,12 +159,26 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
  if(chokes.length){
   for(const ct of chokes){
    for(const e of events){
-    if(e.s>=6||!(e.beat<ct-.0001))continue
-    if(e.at>=ct-.001){
-     e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true;e.damp='damp'
-     if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}
-    }else if(e.end>ct+.0001){
-     e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end;e.damp='damp'
+    if(!(e.beat<ct-.0001))continue
+    if(e.s<6){
+     if(e.at>=ct-.001){
+      e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true;e.damp='damp'
+      if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}
+     }else if(e.end>ct+.0001){
+      e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end;e.damp='damp'
+     }
+     if(e.chokedAt!=null&&e.shift&&e.shift.until>e.chokedAt+.001)delete e.shift
+    }else if(e.stringDerived){
+     if(e.at>=ct-.001){
+      e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true
+     }else if(e.fx?.node&&e.end>ct+.0001){
+      e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end
+     }
+    }
+   }
+   for(const e of events){
+    if(e.s>=6&&e.sourceEvent?.chokeSuppressed&&!e.chokeSuppressed){
+     e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true
     }
    }
   }

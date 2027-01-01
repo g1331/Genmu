@@ -6,12 +6,12 @@ function planNodeContact(p,events){
  // to the same stopped position is evidence that the left hand stayed.
  for(let i=events.length-1;i>=0;i--){
   const e=events[i]
-  if(e.s>=6)continue
+  if(e.s>=6||e.chokeSuppressed)continue
   if(e.fx.octaveNode&&next[e.s])following.set(e,next[e.s])
   next[e.s]=e
  }
  for(const n of events){
-  if(n.s>=6)continue
+  if(n.s>=6||n.chokeSuppressed)continue
   const f=n.fx
   for(const a of ringing){
    if(a.end<=n.at||a.s===n.s){ringing.delete(a);continue}
@@ -78,10 +78,10 @@ function planNodeContact(p,events){
 // current position on the speaking length. The filter follows the string,
 // not the absolute pitch of any particular accompaniment.
 function planThumbContact(notes){
- const nodes=notes.filter(n=>n.s<4&&!n.sweep&&(n.fx.natural||n.fx.octaveNode))
+ const nodes=notes.filter(n=>n.s<4&&!n.chokeSuppressed&&!n.sweep&&(n.fx.natural||n.fx.octaveNode))
  let i=0,until=-1
  for(const e of notes){
-  if(e.s<3||e.s>=6||!e.fx.voiced||e.sweep)continue
+  if(e.s<3||e.s>=6||e.chokeSuppressed||!e.fx.voiced||e.sweep)continue
   const f=e.fx,hz=440*2**((e.midiOpen+e.f-69)/12)
   if(hz>=185)continue
   while(i<nodes.length&&nodes[i].at<=e.at+.052){

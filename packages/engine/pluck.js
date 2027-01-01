@@ -8,7 +8,7 @@ function planPlucks(events,p,from){
  const wood=typeof isWood228==='function'&&isWood228(p)
  const lanes=Array.from({length:6},()=>({last:null,sequence:[],n:0}))
  for(const e of events){
-  if(!(e.s<6))continue
+  if(!(e.s<6)||e.chokeSuppressed)continue
   const lane=lanes[e.s],a=lane.last,f=e.fx
   lane.last=e
   if(!plainString(e))continue
