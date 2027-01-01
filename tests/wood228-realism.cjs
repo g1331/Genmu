@@ -1,0 +1,436 @@
+'use strict';
+
+/**
+ * Wood228 Acoustic Realism Regression Suite.
+ *
+ * Verifies via real 48 kHz OfflineAudioContext rendering:
+ *  1. Calibrated dynamic pluck touch (nail:0 flesh vs nail:100 nail brightness delta >= 2.0 dB).
+ *  2. Partial-dependent upper-harmonic decay on sustained fretted high steel notes.
+ *  3. Monotonic pp < mp < mf < f < ff dynamic range on stopped treble notes (no soft-note trebleRatio inflation).
+ *  4. Altered tuning (S1 E4 -> C4 Open C & DADGAD): 0 quarantined takes & fundamental pitch within +-10 cents.
+ *  5. Cross-fret anti-repetition on alternating 2-fret ostinato (0-2-0-2 uses >= 3 distinct takes).
+ *  6. Body-hit sympathetic open-string coupling (unmuted > muted/choked) & wound-string chord-grip shifts.
+ *  7. Repeat-render determinism (maxAbsDiff < 1e-4) & zero clipping (peak < 0.98).
+ *  8. Adversarial continuity & state guards (16x same-note HF stability, 5s history reset,
+ *     down-tuned repluck lead parity, pre-bend modal resonance pitch, damped-string hit isolation,
+ *     unified single-rub chord-grip shift & DADGAD pitch accuracy).
+ */
+
+const assert = require('node:assert/strict');
+const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
+
+(async () => {
+  console.log('=== Wood228 Acoustic Realism Regression Suite ===');
+  const browser = await launchBrowser();
+  const pageErrors = [];
+  try {
+    const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 720 } });
+    page.on('pageerror', e => pageErrors.push(String(e)));
+    await page.goto(standaloneUrl(), { waitUntil: 'load', timeout: 120000 });
+
+    const res = await page.evaluate(async () => {
+      context();
+      const sr = 48000;
+      const col = (mode, v, notes, extra = {}) => {
+        const c = { ...column(mode, v), ...extra };
+        for (const [s, f, fx] of notes) {
+          c.f[s] = f;
+          if (fx) { c.fx ??= {}; c.fx[s] = { ...fx }; }
+        }
+        return c;
+      };
+      const mk = (opts, barsArr) => {
+        const p = blank();
+        Object.assign(p, {
+          title: 'RealismTest',
+          bpm: opts.bpm ?? 100,
+          base: opts.bpm ?? 100,
+          tuning: opts.tuning ? [...opts.tuning] : [...std],
+          capo: opts.capo ?? 0,
+          room: opts.room ?? 0,
+          tone: opts.tone ?? 62,
+          human: opts.human ?? 40,
+          buzz: 0,
+          rub: opts.rub ?? 48,
+          resonate: opts.resonate ?? true,
+          withBody: opts.withBody ?? false,
+          hitVolume: opts.hitVolume ?? 74,
+          firstString: 'wood228',
+          bars: barsArr,
+        });
+        p.tracks[0].tuning = [...p.tuning];
+        p.tracks[0].capo = p.capo;
+        p.tracks[0].withBody = p.withBody;
+        p.tracks[0].hitVolume = p.hitVolume;
+        p.tracks[0].firstString = 'wood228';
+        p.tracks[0].bars = barsArr;
+        return validate(clone(p));
+      };
+
+      async function render(p, tail = 0.5, filterFn = null, fromSec = 0) {
+        const proj = validate(clone(p));
+        const clock = timing(proj);
+        let evs = arrangeAll(proj, clock, fromSec);
+        const allEvs = evs;
+        if (filterFn) evs = evs.filter(filterFn);
+        const frames = Math.ceil((Math.max(0.1, clock.time - fromSec) + tail) * sr);
+        const octx = new OfflineAudioContext(2, frames, sr);
+        const b = bus(octx, proj);
+        if (typeof phraseGain === 'function') phraseGain(proj, clock, b, 0.02, fromSec);
+        const bufs = await Promise.all(evs.map(eventAudio));
+        evs.forEach((e, i) => voice(octx, b, e, bufs[i], 0.02 - fromSec));
+        const buf = await octx.startRendering();
+        const L = buf.getChannelData(0), R = buf.getChannelData(1);
+        const M = new Float32Array(frames);
+        let peak = 0;
+        for (let i = 0; i < frames; i++) {
+          M[i] = 0.5 * (L[i] + R[i]);
+          peak = Math.max(peak, Math.abs(L[i]), Math.abs(R[i]));
+        }
+        return { L, R, M, evs: allEvs, peak };
+      }
+
+      const rms = (arr, t0, t1) => {
+        const a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(arr.length, Math.floor(t1 * sr));
+        let s = 0;
+        for (let i = a; i < b; i++) s += arr[i] * arr[i];
+        return Math.sqrt(s / Math.max(1, b - a));
+      };
+      const goertzel = (arr, t0, t1, hz) => {
+        const a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(arr.length, Math.floor(t1 * sr));
+        const n = Math.max(1, b - a);
+        const w = (2 * Math.PI * hz) / sr, cw = Math.cos(w), sw = Math.sin(w), c = 2 * cw;
+        let s0 = 0, s1 = 0, s2 = 0;
+        for (let i = 0; i < n; i++) {
+          const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / Math.max(1, n - 1));
+          s0 = arr[a + i] * win + c * s1 - s2;
+          s2 = s1; s1 = s0;
+        }
+        const re = s1 - s2 * cw, im = s2 * sw;
+        return Math.sqrt(re * re + im * im) / n;
+      };
+      const hpRms = (arr, t0, t1, cutHz) => {
+        const a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(arr.length, Math.floor(t1 * sr));
+        const alpha = Math.exp((-2 * Math.PI * cutHz) / sr);
+        let y = 0, prev = 0, s = 0;
+        for (let i = a; i < b; i++) {
+          y = alpha * (y + arr[i] - prev);
+          prev = arr[i];
+          s += y * y;
+        }
+        return Math.sqrt(s / Math.max(1, b - a));
+      };
+      const bandEnergy = (arr, t0, t1, loHz, hiHz) => {
+        const step = Math.max(40, (hiHz - loHz) / 24);
+        let sum = 0;
+        for (let f = loHz; f <= hiHz; f += step) {
+          const m = goertzel(arr, t0, t1, f);
+          sum += m * m;
+        }
+        return sum;
+      };
+      const detectHz = (mono, t0, dur, targetHz) => {
+        const lo = targetHz * 0.88, hi = targetHz * 1.12;
+        let bestHz = targetHz, bestSc = -1;
+        for (let f = lo; f <= hi; f += Math.max(0.25, targetHz * 0.004)) {
+          const p1 = goertzel(mono, t0, t0 + dur, f);
+          const p2 = f * 2 < sr * 0.45 ? goertzel(mono, t0, t0 + dur, f * 2) : 0;
+          const sc = p1 + 0.5 * p2;
+          if (sc > bestSc) { bestSc = sc; bestHz = f; }
+        }
+        let fineHz = bestHz, fineSc = -1;
+        for (let f = Math.max(lo, bestHz - 2); f <= Math.min(hi, bestHz + 2); f += 0.05) {
+          const p1 = goertzel(mono, t0, t0 + dur, f);
+          const p2 = f * 2 < sr * 0.45 ? goertzel(mono, t0, t0 + dur, f * 2) : 0;
+          const sc = p1 + 0.5 * p2;
+          if (sc > fineSc) { fineSc = sc; fineHz = f; }
+        }
+        return fineHz;
+      };
+
+      // 1. Dynamic Flesh (nail:0) vs Nail (nail:100) spectral tilt in wood228
+      const bFlesh = bar(4, 4), bNail = bar(4, 4);
+      bFlesh.cols[0] = col('pick', 84, [[0, 5, { len: 1920, nail: 0 }]]);
+      bNail.cols[0] = col('pick', 84, [[0, 5, { len: 1920, nail: 100 }]]);
+      const rFlesh = await render(mk({ bpm: 120, human: 0, resonate: false }, [bFlesh]), 0.3);
+      const rNail = await render(mk({ bpm: 120, human: 0, resonate: false }, [bNail]), 0.3);
+      const fleshTilt = bandEnergy(rFlesh.M, 0.02, 0.22, 2300, 7500) / Math.max(1e-14, bandEnergy(rFlesh.M, 0.02, 0.22, 350, 1400));
+      const nailTilt = bandEnergy(rNail.M, 0.02, 0.22, 2300, 7500) / Math.max(1e-14, bandEnergy(rNail.M, 0.02, 0.22, 350, 1400));
+      const fleshVsNailDb = +(10 * Math.log10(nailTilt / Math.max(1e-14, fleshTilt))).toFixed(2);
+
+      // 2. Partial-dependent upper-harmonic decay on sustained fretted high note (S1 fret 12 = E5 659.25 Hz)
+      const bHigh = bar(4, 4);
+      bHigh.cols[0] = col('pick', 80, [[0, 12, { len: 3840 }]]);
+      const rHigh = await render(mk({ bpm: 90, human: 0, resonate: false }, [bHigh]), 0.3);
+      const harmRatio = (t0, t1) => {
+        const f0 = 659.255;
+        let lo = 0, hi = 0;
+        for (const k of [1, 2]) { const m = goertzel(rHigh.M, t0, t1, f0 * k); lo += m * m; }
+        for (const k of [4, 5, 6, 7, 8]) { const m = goertzel(rHigh.M, t0, t1, f0 * k); hi += m * m; }
+        return hi / Math.max(1e-14, lo);
+      };
+      const earlyRatio = harmRatio(0.02, 0.08);
+      const lateRatio = harmRatio(0.24, 0.56);
+      const hfDecayDropDb = +(10 * Math.log10(earlyRatio / Math.max(1e-14, lateRatio))).toFixed(2);
+
+      // 3. Monotonic velocity hierarchy pp -> ff on stopped high note (no legacy trebleRatio soft inflation)
+      const velRms = [];
+      for (const v of [36, 56, 76, 96, 114]) {
+        const bv = bar(4, 4);
+        bv.cols[0] = col('pick', v, [[0, 7, { len: 960 }]]);
+        const rv = await render(mk({ bpm: 120, human: 0, resonate: false }, [bv]), 0.2);
+        velRms.push(rms(rv.M, 0.02, 0.32));
+      }
+      const velRangeDb = +(20 * Math.log10(velRms[4] / Math.max(1e-9, velRms[0]))).toFixed(2);
+
+      // 4. Altered tuning (Open C: S1 E4 -> C4 [60,55,50,45,43,36]) pitch accuracy & 0 quarantined takes
+      const OPEN_C = [60, 55, 50, 45, 43, 36];
+      const bOC = bar(4, 4);
+      bOC.cols[0] = col('pick', 84, [[0, 0, { len: 1920 }]]);
+      bOC.cols[1920] = col('pick', 84, [[0, 2, { len: 1920 }]]);
+      const rOC = await render(mk({ bpm: 120, tuning: OPEN_C, human: 0, resonate: false }, [bOC]), 0.3);
+      const ocQ = rOC.evs.filter(e => e.s < 6 && !e.fx.model && WOOD228_QUARANTINED.has(e.id)).map(e => e.id);
+      const c4Hz = detectHz(rOC.M, 0.08, 0.35, 261.63);
+      const d4Hz = detectHz(rOC.M, 1.08, 0.35, 293.66);
+      const c4Err = +(1200 * Math.log2(c4Hz / 261.63)).toFixed(1);
+      const d4Err = +(1200 * Math.log2(d4Hz / 293.66)).toFixed(1);
+
+      // 4b. DADGAD pitch check (open D4=293.66 Hz on S1, open D2=73.42 Hz on S6)
+      const DADGAD = [62, 57, 55, 50, 45, 38];
+      const bDad = bar(4, 4);
+      bDad.cols[0] = col('pick', 84, [[0, 0, { len: 1920 }]]);
+      bDad.cols[1920] = col('pick', 84, [[5, 0, { len: 1920 }]]);
+      const rDad = await render(mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: false }, [bDad]), 0.3);
+      const dadD4Hz = detectHz(rDad.M, 0.08, 0.35, 293.66);
+      const dadD2Hz = detectHz(rDad.M, 1.08, 0.35, 73.42);
+      const dadD4Err = +(1200 * Math.log2(dadD4Hz / 293.66)).toFixed(1);
+      const dadD2Err = +(1200 * Math.log2(dadD2Hz / 73.42)).toFixed(1);
+
+      // 5. Cross-fret anti-repetition + 16x same-note timbre continuity + 5s history expiration
+      const bOst1 = bar(4, 4), bOst2 = bar(4, 4);
+      for (let k = 0; k < 8; k++) {
+        bOst1.cols[k * 480] = col('pick', 82, [[0, k % 2 === 0 ? 0 : 2, { len: 480 }]]);
+        bOst2.cols[k * 480] = col('pick', 82, [[0, k % 2 === 0 ? 0 : 2, { len: 480 }]]);
+      }
+      const pOst = mk({ bpm: 112, human: 50, resonate: false }, [bOst1, bOst2]);
+      const ostEvs = arrangeAll(pOst, timing(pOst), 0).filter(e => e.s === 0 && !e.fx.model);
+      const ostUniqueIds = [...new Set(ostEvs.map(e => e.id))];
+
+      // 5b. 16 consecutive same-string, same-fret (S1 fret 3), same-velocity plucks: true 2nd-order 3 kHz Butterworth HPF ratio continuity
+      const hpf2RatioDb = (arr, t0, t1, fc) => {
+        const i0 = Math.max(0, Math.floor(t0 * sr)), i1 = Math.min(arr.length, Math.floor(t1 * sr));
+        const w0 = (2 * Math.PI * fc) / sr, c = Math.cos(w0), s = Math.sin(w0), alpha = s / Math.SQRT2;
+        const a0 = 1 + alpha;
+        const b0 = ((1 + c) / 2) / a0, b1 = (-(1 + c)) / a0, b2 = ((1 + c) / 2) / a0;
+        const a1 = (-2 * c) / a0, a2 = (1 - alpha) / a0;
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0, sum = 0, tot = 0;
+        for (let i = i0; i < i1; i++) {
+          const x = arr[i];
+          const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+          x2 = x1; x1 = x; y2 = y1; y1 = y;
+          sum += y * y; tot += x * x;
+        }
+        const n = Math.max(1, i1 - i0);
+        return 20 * Math.log10((Math.sqrt(sum / n) + 1e-12) / (Math.sqrt(tot / n) + 1e-12));
+      };
+      const bRep1 = bar(4, 4), bRep2 = bar(4, 4);
+      for (let k = 0; k < 8; k++) {
+        bRep1.cols[k * 480] = col('pick', 80, [[0, 3, { len: 480 }]]);
+        bRep2.cols[k * 480] = col('pick', 80, [[0, 3, { len: 480 }]]);
+      }
+      const rRep = await render(mk({ bpm: 112, human: 40, resonate: false }, [bRep1, bRep2]), 0.3);
+      const repEvs = rRep.evs.filter(e => e.s === 0 && !e.fx.model);
+      const repUniqueIds = [...new Set(repEvs.map(e => e.id))];
+      const repHf = repEvs.map(e => hpf2RatioDb(rRep.M, e.at + 0.025, e.at + 0.165, 3000));
+      let maxAdjHfJumpDb = 0;
+      for (let k = 1; k < repHf.length; k++) maxAdjHfJumpDb = Math.max(maxAdjHfJumpDb, Math.abs(repHf[k] - repHf[k - 1]));
+
+      // 5c. Same note spaced 5 seconds apart must stay on identical optimal take at both human=0 and human=50
+      const bSp1 = bar(4, 4), bSp2 = bar(4, 4), bSp3 = bar(4, 4);
+      bSp1.cols[0] = col('pick', 80, [[0, 7, { len: 960 }]]);
+      bSp3.cols[0] = col('pick', 80, [[0, 7, { len: 960 }]]);
+      const pSp0 = mk({ bpm: 96, human: 0, resonate: false }, [bSp1, bSp2, bSp3]); // 2 bars @ 96 BPM = 5.0 s
+      const spIds0 = arrangeAll(pSp0, timing(pSp0), 0).filter(e => e.s === 0 && !e.fx.model).map(e => e.id);
+      const pSp50 = mk({ bpm: 96, human: 50, resonate: false }, [bSp1, bSp2, bSp3]);
+      const spIds50 = arrangeAll(pSp50, timing(pSp50), 0).filter(e => e.s === 0 && !e.fx.model).map(e => e.id);
+
+      // 5d. Down-tuned S1 E4->C4 rapid re-pluck: f.repluck.lead matches effectivePluckLead(prev, true)
+      const bRpC = bar(4, 4);
+      bRpC.cols[0] = col('pick', 82, [[0, 0, { len: 480 }]]);
+      bRpC.cols[480] = col('pick', 82, [[0, 0, { len: 480 }]]);
+      const pRpC = mk({ bpm: 120, tuning: OPEN_C, human: 0, resonate: false }, [bRpC]);
+      const rpCEvs = arrangeAll(pRpC, timing(pRpC), 0).filter(e => e.s === 0 && !e.fx.model);
+      const repluckLeadErr = rpCEvs[1]?.fx?.repluck
+        ? Math.abs(rpCEvs[1].fx.repluck.lead - effectivePluckLead(rpCEvs[0], true))
+        : 999;
+
+      // 5e. Codex R2 P1-01 regression: S2 fret 3, v=50, human=0, 16x repeated plucks must NOT cross > 4.2 dB brightness layer!
+      const bS2a = bar(4, 4), bS2b = bar(4, 4);
+      for (let k = 0; k < 8; k++) {
+        bS2a.cols[k * 480] = col('pick', 50, [[1, 3, { len: 480 }]]);
+        bS2b.cols[k * 480] = col('pick', 50, [[1, 3, { len: 480 }]]);
+      }
+      const rS2Soft = await render(mk({ bpm: 120, human: 0, resonate: false }, [bS2a, bS2b]), 0.3);
+      const s2Evs = rS2Soft.evs.filter(e => e.s === 1 && !e.fx.model);
+      let s2SoftCalJumpDb = 0, s2SoftPcmJumpDb = 0;
+      const s2PcmHf = s2Evs.map(e => hpf2RatioDb(rS2Soft.M, e.at + 0.025, e.at + 0.165, 3000));
+      for (let k = 1; k < s2Evs.length; k++) {
+        if (s2Evs[k].fx.hfDb != null && s2Evs[k - 1].fx.hfDb != null) {
+          s2SoftCalJumpDb = Math.max(s2SoftCalJumpDb, Math.abs(s2Evs[k].fx.hfDb - s2Evs[k - 1].fx.hfDb));
+        }
+        s2SoftPcmJumpDb = Math.max(s2SoftPcmJumpDb, Math.abs(s2PcmHf[k] - s2PcmHf[k - 1]));
+      }
+
+      // 5f. Codex R2 P2-01 regression: 5s-spaced boundary notes (S1 open v=70 & S1 fret 2 v=80, human=50) stay within 4.2 dB HF
+      const gapJump = (fret, vel) => {
+        const g1 = bar(4, 4), g2 = bar(4, 4), g3 = bar(4, 4);
+        g1.cols[0] = col('pick', vel, [[0, fret, { len: 960 }]]);
+        g3.cols[0] = col('pick', vel, [[0, fret, { len: 960 }]]);
+        const pg = mk({ bpm: 96, human: 50, resonate: false }, [g1, g2, g3]);
+        const ge = arrangeAll(pg, timing(pg), 0).filter(e => e.s === 0 && !e.fx.model);
+        return Math.abs((ge[1]?.fx?.hfDb ?? 0) - (ge[0]?.fx?.hfDb ?? 0));
+      };
+      const gapOpenJumpDb = +gapJump(0, 70).toFixed(2);
+      const gapFret2JumpDb = +gapJump(2, 80).toFixed(2);
+
+      // 6a. Body-hit sympathetic coupling into unmuted strings vs damped chord & post-damp body hit
+      const bHitOpen = bar(4, 4);
+      bHitOpen.hits = [[0, 95, 'body', 1, 1]]; // near-bridge strike
+      const rHitOpenRes = await render(mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bHitOpen]), 0.6, e => e.fx && e.fx.model);
+      const openE2 = goertzel(rHitOpenRes.M, 0.06, 0.55, 82.41);
+      const openA2 = goertzel(rHitOpenRes.M, 0.06, 0.55, 110.0);
+
+      const bHitMuted = bar(4, 4);
+      bHitMuted.cols[0] = col('mute', 80, [[5, 0, { len: 960, dead: true }], [4, 0, { len: 960, dead: true }]]);
+      bHitMuted.hits = [[0, 95, 'body', 1, 1]];
+      const rHitMutedRes = await render(mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bHitMuted]), 0.6, e => e.fx && e.fx.model);
+      const mutedE2 = goertzel(rHitMutedRes.M, 0.06, 0.55, 82.41);
+
+      // Post-damp isolation: S6 fret 3 (G2 98.00 Hz, distinct from open A2 110 Hz on S5!) damped at 0.25s,
+      // then near-bridge hit at 0.75s -> S6 must NOT ring at G2 (98 Hz) or E2 (82.41 Hz), while untouched S5 (A2 110 Hz) still rings!
+      const bDampHit = bar(4, 4);
+      bDampHit.cols[0] = col('pick', 88, [[5, 3, { len: 480, hold: 'damp' }]]);
+      bDampHit.hits = [[1440, 95, 'body', 1, 1]];
+      const pDampHit = mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bDampHit]);
+      const rDampHitRes = await render(pDampHit, 0.5, e => e.fx && e.fx.model, 0);
+      const dampedS6G2 = goertzel(rDampHitRes.M, 0.80, 1.25, 98.00);
+      const dampedS6E2 = goertzel(rDampHitRes.M, 0.80, 1.25, 82.41);
+      const freeS5A2 = goertzel(rDampHitRes.M, 0.80, 1.25, 110.0);
+
+      // 6c. Codex R2 P1-02 regression: Mid-song seek from=0.50s (after 0.25s damp) must preserve S6 damped state!
+      const rSeekDampRes = await render(pDampHit, 0.5, e => e.fx && e.fx.model, 0.50);
+      const seekDampedS6E2 = goertzel(rSeekDampRes.M, 0.30, 0.75, 82.41);
+      const seekFreeS5A2 = goertzel(rSeekDampRes.M, 0.30, 0.75, 110.0);
+
+      // 6d. Codex R2 P2-02 regression: Single dead string (S6 dead, mode:'pick') + near-bridge hit must NOT silence untouched open S5!
+      const bPartialDead = bar(4, 4);
+      bPartialDead.cols[0] = col('pick', 80, [[5, 0, { len: 960, dead: true }]]);
+      bPartialDead.hits = [[0, 95, 'body', 1, 1]];
+      const rPartialDeadRes = await render(mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bPartialDead]), 0.6, e => e.fx && e.fx.model);
+      const partialDeadS6E2 = goertzel(rPartialDeadRes.M, 0.06, 0.55, 82.41);
+      const partialDeadS5A2 = goertzel(rPartialDeadRes.M, 0.06, 0.55, 110.0);
+
+      // Pre-bend modal pitch: S1 open with [[0, 200], [1, 200]] -> resonance layer must ring at F#4 (369.99 Hz), NOT E4 (329.63 Hz)!
+      const bPreBend = bar(4, 4);
+      bPreBend.cols[0] = col('pick', 90, [[0, 0, { len: 1920, bend: [[0, 200], [1, 200]] }]]);
+      const rPreBendRes = await render(mk({ bpm: 120, human: 0, resonate: true, withBody: false }, [bPreBend]), 0.3, e => e.fx && e.fx.model);
+      const preBendFs4 = goertzel(rPreBendRes.M, 0.08, 0.75, 369.99);
+      const preBendE4 = goertzel(rPreBendRes.M, 0.08, 0.75, 329.63);
+
+      // 6b. Multi-finger wound-string chord-grip shift generates exactly 1 unified grip shift (no triple rub stack!)
+      const bShift = bar(4, 4);
+      bShift.cols[0] = col('pick', 84, [[5, 3, { len: 960 }], [4, 5, { len: 960 }], [3, 5, { len: 960 }]]);
+      bShift.cols[960] = col('pick', 84, [[5, 7, { len: 960 }], [4, 9, { len: 960 }], [3, 9, { len: 960 }]]);
+      const pShiftOn = mk({ bpm: 110, human: 0, rub: 70, resonate: true }, [bShift]);
+      const pShiftOff = mk({ bpm: 110, human: 0, rub: 0, resonate: true }, [bShift]);
+      const shiftEvs = arrangeAll(pShiftOn, timing(pShiftOn), 0);
+      const shiftList = shiftEvs.filter(e => e.shift);
+      const hasGripShift = shiftList.some(e => e.shift.grip);
+      const shiftCount = shiftList.length;
+      const rShiftOn = await render(pShiftOn, 0.3, e => e.fx && e.fx.model);
+      const rShiftOff = await render(pShiftOff, 0.3, e => e.fx && e.fx.model);
+      const shiftHfOn = hpRms(rShiftOn.M, 0.45, 0.58, 1200);
+      const shiftHfOff = hpRms(rShiftOff.M, 0.45, 0.58, 1200);
+
+      // 7. Determinism & zero clipping on full example excerpt
+      const ex = validate(clone(example()));
+      ex.bars = ex.bars.slice(0, 4);
+      ex.tracks.forEach(tr => { tr.bars = tr.bars.slice(0, 4); });
+      const rDet1 = await render(ex, 0.4);
+      const rDet2 = await render(ex, 0.4);
+      let maxAbsDiff = 0;
+      const nDet = Math.min(rDet1.M.length, rDet2.M.length);
+      for (let i = 0; i < nDet; i++) maxAbsDiff = Math.max(maxAbsDiff, Math.abs(rDet1.M[i] - rDet2.M[i]));
+
+      return {
+        fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
+        ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
+        dadD4Hz: +dadD4Hz.toFixed(2), dadD2Hz: +dadD2Hz.toFixed(2), dadD4Err, dadD2Err,
+        ostUniqueCount: ostUniqueIds.length, ostUniqueIds,
+        repUniqueCount: repUniqueIds.length, repUniqueIds,
+        maxAdjHfJumpDb: +maxAdjHfJumpDb.toFixed(2), spIds0, spIds50, repluckLeadErr,
+        s2SoftCalJumpDb: +s2SoftCalJumpDb.toFixed(2), s2SoftPcmJumpDb: +s2SoftPcmJumpDb.toFixed(2),
+        gapOpenJumpDb, gapFret2JumpDb,
+        openE2, openA2, mutedE2, dampedS6G2, dampedS6E2, freeS5A2,
+        seekDampedS6E2, seekFreeS5A2, partialDeadS6E2, partialDeadS5A2, preBendFs4, preBendE4,
+        hasGripShift, shiftCount, shiftHfOn, shiftHfOff,
+        detMaxAbsDiff: maxAbsDiff, exPeak: rDet1.peak,
+      };
+    });
+
+    console.log('  [1] Flesh vs Nail HF tilt delta:', res.fleshVsNailDb, 'dB');
+    assert(res.fleshVsNailDb >= 2.0, `Expected flesh vs nail HF tilt delta >= 2.0 dB, got ${res.fleshVsNailDb} dB`);
+
+    console.log('  [2] Sustained high-fret upper-harmonic decay drop:', res.hfDecayDropDb, 'dB');
+    assert(res.hfDecayDropDb >= 1.5, `Expected upper-harmonic decay drop >= 1.5 dB, got ${res.hfDecayDropDb} dB`);
+
+    console.log('  [3] Velocity RMS pp->ff:', res.velRms.map(v => v.toFixed(5)).join(' < '), `(${res.velRangeDb} dB)`);
+    for (let i = 1; i < res.velRms.length; i++) {
+      assert(res.velRms[i] > res.velRms[i - 1] * 1.05, `Velocity step ${i} must increase monotonically: ${JSON.stringify(res.velRms)}`);
+    }
+    assert(res.velRangeDb >= 10.0, `Expected pp->ff range >= 10 dB, got ${res.velRangeDb} dB`);
+
+    console.log(`  [4] Open C (C4=${res.c4Hz}Hz ${res.c4Err}c, D4=${res.d4Hz}Hz ${res.d4Err}c) & DADGAD (D4=${res.dadD4Hz}Hz ${res.dadD4Err}c, D2=${res.dadD2Hz}Hz ${res.dadD2Err}c), Q=${res.ocQ.length}`);
+    assert.equal(res.ocQ.length, 0, `Quarantined takes used in Open C: ${res.ocQ}`);
+    assert(Math.abs(res.c4Err) <= 10, `Open C4 pitch error ${res.c4Err}c exceeds +-10c`);
+    assert(Math.abs(res.d4Err) <= 10, `Fret-2 D4 pitch error ${res.d4Err}c exceeds +-10c`);
+    assert(Math.abs(res.dadD4Err) <= 10, `DADGAD D4 pitch error ${res.dadD4Err}c exceeds +-10c`);
+    assert(Math.abs(res.dadD2Err) <= 10, `DADGAD D2 pitch error ${res.dadD2Err}c exceeds +-10c`);
+
+    console.log(`  [5] Ostinato takes=${res.ostUniqueCount} (${res.ostUniqueIds.join(',')}) | 16x takes=${res.repUniqueCount} (${res.repUniqueIds.join(',')}) maxAdjHfJump=${res.maxAdjHfJumpDb} dB | S2v50 calJump=${res.s2SoftCalJumpDb}dB pcmJump=${res.s2SoftPcmJumpDb}dB | 5s h0=${res.spIds0.join('==')} h50=${res.spIds50.join('==')} openGap=${res.gapOpenJumpDb}dB f2Gap=${res.gapFret2JumpDb}dB | repluckLeadErr=${res.repluckLeadErr}`);
+    assert(res.ostUniqueCount >= 3, `Expected >= 3 distinct takes across 0-2-0-2 ostinato, got ${res.ostUniqueCount}`);
+    assert(res.repUniqueCount >= 2, `Expected >= 2 distinct takes across 16x repeat, got ${res.repUniqueCount}`);
+    assert(res.maxAdjHfJumpDb <= 4.2, `16x repeated pluck 3kHz Butterworth HF cliff too large: ${res.maxAdjHfJumpDb} dB`);
+    assert(res.s2SoftCalJumpDb <= 4.2 && res.s2SoftPcmJumpDb <= 4.2, `S2 fret 3 v=50 16x soft repeat jumped layers: cal=${res.s2SoftCalJumpDb}dB, pcm=${res.s2SoftPcmJumpDb}dB`);
+    assert(res.gapOpenJumpDb <= 4.2 && res.gapFret2JumpDb <= 4.2, `5s boundary gap jumped >4.2 dB: open=${res.gapOpenJumpDb}dB, f2=${res.gapFret2JumpDb}dB`);
+    assert.equal(res.spIds0.length, 2);
+    assert.equal(res.spIds0[0], res.spIds0[1], `Notes 5s apart (human=0) must stay on identical take: ${res.spIds0}`);
+    assert.equal(res.spIds50[0], res.spIds50[1], `Notes 5s apart (human=50) must stay on identical take: ${res.spIds50}`);
+    assert(res.repluckLeadErr < 1e-9, `Down-tuned repluck lead mismatch: ${res.repluckLeadErr}`);
+
+    console.log(`  [6] Body-hit E2 open=${res.openE2.toFixed(6)} A2=${res.openA2.toFixed(6)} muted=${res.mutedE2.toFixed(6)} postDamp(S6 G2=${res.dampedS6G2.toFixed(6)} E2=${res.dampedS6E2.toFixed(6)}, free S5 A2=${res.freeS5A2.toFixed(6)}) seekDamp(E2=${res.seekDampedS6E2.toFixed(6)}, A2=${res.seekFreeS5A2.toFixed(6)}) partialDead(E2=${res.partialDeadS6E2.toFixed(6)}, A2=${res.partialDeadS5A2.toFixed(6)}) | preBend F#4=${res.preBendFs4.toFixed(6)} vs E4=${res.preBendE4.toFixed(6)} | gripShift=${res.hasGripShift} count=${res.shiftCount}`);
+    assert(res.openE2 > 0.0001 && res.openA2 > 0.00008, 'Near-bridge body hit must excite sympathetic open strings');
+    assert(res.openE2 > res.mutedE2 * 2.5, 'Muted chord must suppress sympathetic open-string ringing on body hit');
+    assert(res.dampedS6G2 < 0.00025 && res.dampedS6E2 < 0.00025, `Damped S6 must not be re-excited by later body hit (got G2=${res.dampedS6G2}, E2=${res.dampedS6E2})`);
+    assert(res.freeS5A2 > 0.0005, `Untouched open S5 should still ring sympathetically (got A2=${res.freeS5A2})`);
+    assert(res.seekDampedS6E2 < 0.00025 && res.seekFreeS5A2 > 0.0005, `Mid-song seek from=0.50s must preserve S6 damp and S5 open ring (got E2=${res.seekDampedS6E2}, A2=${res.seekFreeS5A2})`);
+    assert(res.partialDeadS5A2 > res.openA2 * 0.75 && res.partialDeadS6E2 < res.openE2 * 0.45, `Single dead S6 must not silence untouched S5 on body hit (got E2=${res.partialDeadS6E2} vs ${res.openE2}, A2=${res.partialDeadS5A2} vs ${res.openA2})`);
+    assert(res.preBendFs4 > res.preBendE4 * 4 && res.preBendFs4 > 0.0002, `Pre-bend modal resonance must track F#4 (got F#4=${res.preBendFs4}, E4=${res.preBendE4})`);
+    assert.equal(res.hasGripShift, true, 'wood228 must detect multi-finger wound-string chord-grip shifts');
+    assert.equal(res.shiftCount, 1, `3-string chord-grip shift must emit 1 unified shift, got ${res.shiftCount}`);
+    assert(res.shiftHfOn > res.shiftHfOff * 1.4, 'Chord-grip shift with rub>0 must produce measurable wrap-friction energy');
+
+    console.log(`  [7] Determinism maxAbsDiff=${res.detMaxAbsDiff.toExponential(2)}, peak=${res.exPeak.toFixed(4)}`);
+    assert(res.detMaxAbsDiff < 1e-4, `Repeat render non-deterministic: maxAbsDiff=${res.detMaxAbsDiff}`);
+    assert(res.exPeak < 0.98, `Clipping detected on example(): peak=${res.exPeak}`);
+
+    assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+  console.log('\nALL WOOD228 ACOUSTIC REALISM TESTS PASSED!');
+})().catch(err => {
+  console.error('WOOD228 REALISM TEST FAILED:', err);
+  process.exit(1);
+});

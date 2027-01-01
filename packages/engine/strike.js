@@ -18,7 +18,7 @@ function hitEvent(h,j,beat,human,from){
  let {spot,hand,v}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
  let id=slap?'slap'+(j*3%7):['hit',spot,hand,variant,v<55?0:v<93?1:2].join('_')
  let at=Math.max(from,beat+human*.003*Math.sin(j*2.27))
- return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx:{body:true}}
+ return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx:{body:true,hitSpot:spot,hitHand:hand}}
 }
 const impacts=new Map()
 async function impactBuffer(id){

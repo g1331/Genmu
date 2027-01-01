@@ -91,7 +91,9 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
  }
  // A fretted grip displaced as a unit is stronger evidence of sliding
  // contact than an isolated change of fret. Even two frets can span 4 cm.
- if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){
+ const isWood=(typeof isWood228==='function'&&isWood228(p))
+ const gripCovered=new Set()
+ if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'||isWood){
   const lane=[]
   for(const t of boundaries){
    if(rests.has(t)||chokeSet.has(t))lane.fill(null)
@@ -119,7 +121,8 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
      .sort(([a],[b])=>b.s-a.s)[0]
     if(!pair)continue
     const [a,e]=pair
-    const mm=648*Math.abs(2**(-(a.f+p.capo)/12)-2**(-(e.f+p.capo)/12))
+    const cap=a.capo??p.capo??0
+    const mm=648*Math.abs(2**(-(a.f+cap)/12)-2**(-(e.f+cap)/12))
     const dt=Math.min(.096,.026+mm*.00085,(e.at-a.at)*.38)
      // Open upper voices can ring through a released bass grip. Reduce
      // sliding pressure when no upper finger needs to travel with it.
@@ -130,8 +133,12 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
      // A pivot only brushes the last part of the winding on landing.
      // Shorten distance and time together to preserve travel speed.
      const fraction=anchored ? .65 : 1
-     if(dt>.018)a.shift={to:e.f,dt:dt*fraction,until:e.at-.005,grip:true,fraction,
-      pressure:freeTop ? .08+.6*loaded : 1.15}
+     if(dt>.018){
+      if(isWood)for(const [mFrom] of move)gripCovered.add(mFrom)
+      const multiScale=isWood?Math.min(1.22,1+.11*(move.length-2)):1
+      a.shift={to:e.f,dt:dt*fraction,until:e.at-.005,grip:true,fraction,
+       pressure:(freeTop ? .08+.6*loaded : 1.15)*multiScale}
+     }
    }
   }
  }
@@ -142,9 +149,9 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
   if(a)a.tailStop=e.at
   // A loose position change can brush a wound string. A detached lift or a
   // hammer/pull has no sustained longitudinal contact.
-  if(a&&a.f>0&&e.f>0&&!a.mute&&!e.mute&&!a.fx.slide&&!e.fx.link&&!e.fx.glideIn&&
+  if(a&&!(isWood&&gripCovered.has(a))&&a.f>0&&e.f>0&&!a.mute&&!e.mute&&!a.fx.slide&&!e.fx.link&&!e.fx.glideIn&&
    !a.fx.short&&!a.fx.strict&&(!a.fx.hold||a.fx.hold==='auto')&&
-   !a.damp?.match(/lift|rest|damp|grip|bass/)&&e.at-a.end<.035&&e.at-a.at<.85&&
+   !a.damp?.match(/lift|rest|damp|grip|bass/)&&e.at-a.end<(isWood&&a.s>=3?.055:.035)&&e.at-a.at<.85&&
    a.fx.pitch==null&&e.fx.pitch==null&&Math.abs(e.f-a.f)>=3&&
    !(hasFinger(e.fx.finger)&&hasFinger(a.fx.finger)&&e.fx.finger!==a.fx.finger)){
     let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)

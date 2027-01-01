@@ -20,7 +20,7 @@ function modalPluck(e){
 function modalRelease(e,h){
  const s=e.s,[second,third,,,position]=sixProfiles[s]
  const edge=e.fx.edge??(s>=3?.09:.49)
- const x=Math.min(.43,position*2**(e.f/15)+.012*Math.sin(e.beat*21+s))
+ const x=e.fx.wood228&&e.fx.pluckPoint?clamp(e.fx.pluckPoint,.08,.43):Math.min(.43,position*2**(e.f/15)+.012*Math.sin(e.beat*21+s))
  const shape=Math.sin(Math.PI*h*x)
  const db=h===1?0:h===2?second:h===3?third:third-13*Math.log10(h/3)
  const width=(s>=3?.137:.081)*(1.26-edge*.75)

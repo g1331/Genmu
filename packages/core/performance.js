@@ -101,6 +101,11 @@ function performanceNotes(p,tm,from=0){
     }
     if(type==='tap'&&!pm&&h[4]===1)body.gain*=1.48
     const chord=b.cols[x],damped=chord&&chord.f.every((f,s)=>f==null||chord.fx?.[s]?.dead)
+    let deadMask=0
+    if(chord){
+     if(chord.mode==='mute'||chord.mode==='choke'||chord.choke)deadMask=63
+     else for(let s=0;s<6;s++)if(chord.f[s]!=null&&chord.fx?.[s]?.dead)deadMask|=1<<s
+    }
     if(!pm&&h[4]===4)body.gain*=1.52
     // 68 is the original unity gain. Keep saved slider values acoustically stable.
     const palm=(p.pmLevel??toneDefaults.pmLevel)/68
@@ -109,7 +114,10 @@ function performanceNotes(p,tm,from=0){
      body.id=body.id.replace('hit_','kick_')
      body.detune*=.42
      body.gain*=palm*(damped?1.01:1.12)
+     body.fx.hitSpot=2;body.fx.hitHand=0
     }
+    if(deadMask)body.fx.deadMask=deadMask
+    if(deadMask===63)body.fx.chordDamped=true
     if(pm){body.fx.pm=true;body.gain*=1.59*(x===0?1.06:x%1920===0?1:.94)}
     const hitStart=events.length;events.push(body)
     if(!pm&&h[4]===4)contactLayer(events,beat,body.at,'tap'+(j%2?4:2),.43*body.gain,580,.116,235,1930,true)
@@ -267,7 +275,7 @@ function performanceNotes(p,tm,from=0){
     const hitScale=Math.max(0,(p.hitVolume??74)/74)
     const bridgeHit=hitEvent([0,clamp(Math.round(c.v*.94),28,124),'body',1,0],seed,beat,human,from)
     bridgeHit.at=at;bridgeHit.end=at+.32;bridgeHit.gain*=.88
-    bridgeHit.fx={body:true,hit:true,tamboraHit:true,hitGain:hitScale}
+    bridgeHit.fx={...bridgeHit.fx,body:true,hit:true,tamboraHit:true,hitGain:hitScale}
     events.push(bridgeHit)
     contactLayer(events,beat,at,'wood'+(1+(Math.abs(seed)%5)),.24*(c.v/86),-65,.095,95,1850,true)
     events.at(-1).fx.hitGain=hitScale
@@ -412,7 +420,7 @@ function performanceNotes(p,tm,from=0){
     if(fx.strokeStress)velocity=clamp(velocity+5.4*fx.strokeStress,1,127)
     let base=clamp(fx.pitch!=null?Math.round(fx.pitch-std[s]):f,0,20);if(s===5&&base===7)base=6
     if(handNote&&fx.pitch==null){
-     let take=pluckTake(s,f,strBaseMidi+strCapo+f-std[s],layer,last[s],handNote)
+     let take=pluckTake(s,f,strBaseMidi+strCapo+f-std[s],layer,last[s],handNote,typeof isWood228==='function'&&isWood228(p))
      base=take.base;layer=take.layer
      fx.priorTake=last[s]?.id;fx.olderTake=last[s]?.fx.priorTake
     }

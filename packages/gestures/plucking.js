@@ -63,27 +63,33 @@ function pluckPlan(p,tm){
  }
  return plan
 }
-function pluckTake(s,f,target,level,previous,hand){
+function pluckTake(s,f,target,level,previous,hand,wood=false){
  // On dropped strings, use the nearest same-string recording before transposing.
  // On repeated notes choose among actual performances without cycling in a fixed order.
  let base=clamp(f,0,20)
  if(target-f<=-1.9||target-f>=1.9)base=clamp(Math.round(target),0,20)
- let candidates=[]
- for(let b of [base,base+1,base-1]){
-  if((b!==base&&!hand?.pattern&&!(s===5&&base===7))||b<0||b>20)continue
-  if(b!==base&&Math.abs(b-target)>Math.max(1.1,Math.abs(base-target)+(s>=4&&target>=-2?1.01:.1))&&!(s===5&&base===7))continue
-  for(let l of [1,2,3]){
-   let id=s+'_'+b+'_'+l
-   if(!bank[id])continue
-   let score=1.06*Math.abs(l-level)+.75*Math.abs(b-base)
-   if(hand?.pattern){
-    if(previous?.id===id)score+=3.9*hand.amount
-    if(previous?.fx?.priorTake===id)score+=1.7*hand.amount
-    if(previous?.fx?.olderTake===id)score+=.52*hand.amount
-    score+=hand.amount*(.6*Math.sin((hand.turn+1)*3.317+l*1.78+b*2.07)+(l===3&&level===1?.4:0))
+ const collect=skipQ=>{
+  let out=[]
+  for(let b of [base,base+1,base-1]){
+   if((b!==base&&!hand?.pattern&&!(s===5&&base===7))||b<0||b>20)continue
+   if(b!==base&&Math.abs(b-target)>Math.max(1.1,Math.abs(base-target)+(s>=4&&target>=-2?1.01:.1))&&!(s===5&&base===7))continue
+   for(let l of [1,2,3]){
+    let id=s+'_'+b+'_'+l
+    if(!bank[id])continue
+    if(skipQ&&typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(id))continue
+    let score=1.06*Math.abs(l-level)+.75*Math.abs(b-base)
+    if(hand?.pattern){
+     if(previous?.id===id)score+=3.9*hand.amount
+     if(previous?.fx?.priorTake===id)score+=1.7*hand.amount
+     if(previous?.fx?.olderTake===id)score+=.52*hand.amount
+     score+=hand.amount*(.6*Math.sin((hand.turn+1)*3.317+l*1.78+b*2.07)+(l===3&&level===1?.4:0))
+    }
+    out.push({base:b,layer:l,score})
    }
-   candidates.push({base:b,layer:l,score})
   }
+  return out
  }
+ let candidates=wood?collect(true):[]
+ if(!candidates.length)candidates=collect(false)
  return candidates.sort((a,b)=>a.score-b.score)[0]
 }

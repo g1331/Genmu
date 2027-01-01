@@ -72,12 +72,13 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
  // directly so AM attack snap and 40-85 Hz body-hit chest thump remain 100% intact.
- const cav=ctx.createBiquadFilter(),box=ctx.createBiquadFilter(),spruce=ctx.createBiquadFilter(),denasal=ctx.createBiquadFilter()
+ const cav=ctx.createBiquadFilter(),box=ctx.createBiquadFilter(),spruce=ctx.createBiquadFilter(),denasal=ctx.createBiquadFilter(),glare=ctx.createBiquadFilter()
  cav.type='peaking';cav.frequency.value=105;cav.Q.value=1.2;cav.gain.value=1.6
  box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=-1.5
  spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=1.5
- denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=-3.2
- stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(sum)
+ denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=-2.5
+ glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=-.5
+ stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(glare);glare.connect(sum)
  input.connect(sum)
 
  const dcHp=ctx.createBiquadFilter(),tone=ctx.createBiquadFilter()
@@ -126,9 +127,13 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
   try{node.connect(entry.sumNode)}catch{}
  }
 
- const hits=ctx.createGain()
+ const hits=ctx.createGain(),hitBox=ctx.createBiquadFilter(),hitWood=ctx.createBiquadFilter()
  hits.gain.value=1
- hits.connect(sum)
+ // Place body hits inside the same wooden soundbox as the strings (anti-cardboard cut + spruce wood warmth)
+ // while leaving 40-95 Hz chest punch and >2 kHz percussive snap completely intact.
+ hitBox.type='peaking';hitBox.frequency.value=235;hitBox.Q.value=1.3;hitBox.gain.value=-1.3
+ hitWood.type='peaking';hitWood.frequency.value=520;hitWood.Q.value=1.2;hitWood.gain.value=.8
+ hits.connect(hitBox);hitBox.connect(hitWood);hitWood.connect(sum)
  const trackHits=new Map()
  function hitInput(ti,initialGain=1){
   const key=ti??0
@@ -176,46 +181,142 @@ function wood228VoiceChain(ctx,e,output,start){
   b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;b.gain.value=gain
   b.connect(head);head=b;return b
  }
- // Native 7-layer bass.json String 6 (`bo_`/`bf_`): full 40-100 Hz fundamental + cohesive bronze attack.
+ const hz=440*2**(((e.midiOpen??std[s])+(e.f||0)-69)/12)
+ const vel=clamp(e.velocity??80,20,127),velNorm=clamp((vel-36)/78,0,1)
+ const soft=clamp((84-vel)/38,0,1)
+ const shortening=clamp(1-2**(-((e.f||0)+(e.capo||0))/12),0,.72)
+ const defaultEdge=s>=4?.27:s===3?.42:.56
+ const edge=f.edge??defaultEdge,edgeDelta=edge-defaultEdge
+ const tilt=f.tilt||0
+ const semiShift=bank[e.id]?clamp((e.detune+(bank[e.id][3]||0))/100,-6,6):0
+ const plainAttack=!f.link&&!f.legato&&!f.glideIn
+
+ // 1. Calibrated dynamic pluck touch & partial-dependent upper-mode decay (skips explicit ponticello).
+ if((f.voiced||f.edge!=null)&&!f.wood228Ponticello){
+  const shelfHz=s<=2?2250:1550
+  const atkGain=clamp(5.4*edgeDelta+.50*tilt-.95*soft,-6.0,4.8)
+  const susLoss=.85+1.40*soft+1.30*shortening+(e.f===0?-.45:0)
+  const susGain=clamp(3.4*edgeDelta+.32*tilt-susLoss,-6.5,3.2)
+  const tau=clamp(.095-.045*shortening-(s>=3?.018:0),.032,.105)
+  const sh=add('highshelf',shelfHz,.7,atkGain)
+  sh.gain.setValueAtTime(atkGain,start)
+  sh.gain.setTargetAtTime(susGain,start+.014,tau)
+  if(f.pluckPoint&&f.voiced){
+   const combHz=clamp(hz/f.pluckPoint,420,7600)
+   add('peaking',combHz,1.35,clamp(-1.20+.40*(f.variation||0),-1.8,-.6))
+  }
+  if(f.thumbFilter&&s>=3){
+   const tf=f.thumbFilter,depth=Math.min(.9,tf.depth||0)
+   if(depth>.05){
+    const th=add('highshelf',tf.roll,.7,-.6*depth)
+    th.gain.setValueAtTime(-.6*depth,start)
+    th.gain.setTargetAtTime(-2.0*depth,start+.008,tf.tau||.016)
+    if(tf.dip){
+     const dp=add('peaking',tf.dip,1.35,-.6*depth)
+     dp.gain.setValueAtTime(-.6*depth,start)
+     dp.gain.setTargetAtTime(-1.4*depth,start+.008,tf.tau||.018)
+    }
+   }
+  }
+ }
+
+ // 2. Altered-tuning / large-transposition formant & steel-air compensation.
+ if(semiShift<-1.25){
+  add('peaking',170,1.15,clamp(.42*(semiShift+1.0),-2.2,0))
+  const airRec=clamp(-.54*(semiShift+1.0),0,2.4)
+  const recSh=add('highshelf',3500,.7,airRec)
+  recSh.gain.setValueAtTime(airRec,start)
+  recSh.gain.setTargetAtTime(airRec*.55,start+.016,.080)
+ }else if(semiShift>1.5){
+  add('peaking',215,1.1,clamp(.32*(semiShift-1.2),0,1.4))
+  add('highshelf',4600,.7,clamp(-.45*(semiShift-1.2),-1.8,0))
+ }
+
+ // Native 7-layer bass.json String 6 (`bo_`/`bf_`): full 40-100 Hz fundamental + dynamic bronze onset.
  if(s===5&&/^b[of]_/.test(e.id)){
   add('peaking',78,1.0,.8)
   add('peaking',235,1.3,-1.5)
   add('peaking',520,1.2,1.0)
-  add('peaking',1150,1.2,-1.8)
-  add('peaking',2450,.9,2.4)
-  if(!f.link&&!f.legato&&!f.glideIn){
-   const atk=add('peaking',2200,1.1,2.2)
-   atk.gain.setValueAtTime(2.2,start)
-   atk.gain.setTargetAtTime(0,start+.002,.007)
+  add('peaking',1150,1.2,-1.6)
+  const brOnset=clamp(1.1+1.5*velNorm+1.2*edgeDelta,.4,2.8)
+  const br=add('peaking',2450,.95,brOnset)
+  br.gain.setValueAtTime(brOnset,start)
+  br.gain.setTargetAtTime(.55,start+.006,.048)
+  if(plainAttack){
+   const atkGain=clamp(.7+1.7*velNorm+1.0*edgeDelta,.2,2.4)
+   const atk=add('peaking',2200,1.1,atkGain)
+   atk.gain.setValueAtTime(atkGain,start)
+   atk.gain.setTargetAtTime(0,start+.002,.008)
   }
   return head
  }
  // Strings 1-5 (and high-fret String 6 fallback) enter `b.stringInput` which already carries
- // the shared spruce anti-nasal voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-3.2).
- if(e.sweep&&!f.am&&!f.link&&!f.legato&&!f.glideIn){
-  // Preserve clear staggered right-hand sweep definition across chord strings (wood228 skips legacy `fx.edge`).
-  const sw=add('peaking',2600,1.2,2.0)
-  sw.gain.setValueAtTime(2.0,start)
+ // the shared spruce anti-nasal & anti-glare voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-2.5, 2950/-0.9).
+ if(e.sweep&&!f.am&&plainAttack){
+  // Preserve clear staggered right-hand sweep definition across chord strings.
+  const swGain=clamp(.9+1.3*velNorm+.8*edgeDelta,.4,2.2)
+  const sw=add('peaking',2600,1.2,swGain)
+  sw.gain.setValueAtTime(swGain,start)
   sw.gain.setTargetAtTime(0,start+.003,.014)
  }
  if(s<=2){
-  add('highshelf',5800,.7,-1.0)
-  if(!f.link&&!f.legato&&!f.glideIn){
-   const sp=add('peaking',3800,1.4,1.8)
-   sp.gain.setValueAtTime(1.8,start)
-   sp.gain.setTargetAtTime(0,start+.002,.006)
+  add('highshelf',6200,.7,-.7)
+  if(plainAttack){
+   const spGain=clamp(-.4+2.2*velNorm+1.5*edgeDelta,-.8,2.4)
+   const sp=add('peaking',3650,1.35,spGain)
+   sp.gain.setValueAtTime(spGain,start)
+   sp.gain.setTargetAtTime(0,start+.002,.008+.003*velNorm)
   }
-  if(e.id.endsWith('_3'))add('highshelf',6400,.7,-2.2)
+  if(e.id.endsWith('_3'))add('highshelf',6400,.7,-1.8)
  }else if(s===3){
-  add('peaking',2800,.9,3.2)
+  const brOnset=clamp(1.2+1.6*velNorm+1.1*edgeDelta,.5,2.7)
+  const br=add('peaking',2750,.95,brOnset)
+  br.gain.setValueAtTime(brOnset,start)
+  br.gain.setTargetAtTime(.65,start+.006,.046)
  }else if(s===4){
-  add('peaking',105,1.1,2.2)
-  add('peaking',2650,.9,2.4)
+  add('peaking',105,1.1,2.0)
+  const brOnset=clamp(1.0+1.4*velNorm+1.0*edgeDelta,.4,2.4)
+  const br=add('peaking',2600,.95,brOnset)
+  br.gain.setValueAtTime(brOnset,start)
+  br.gain.setTargetAtTime(.50,start+.006,.050)
  }else{
-  add('peaking',105,1.1,1.6)
-  add('peaking',2650,.9,2.2)
+  add('peaking',105,1.1,1.5)
+  const brOnset=clamp(.9+1.3*velNorm+.9*edgeDelta,.3,2.2)
+  const br=add('peaking',2600,.95,brOnset)
+  br.gain.setValueAtTime(brOnset,start)
+  br.gain.setTargetAtTime(.45,start+.006,.052)
  }
  return head
+}
+
+// Pre-audited acoustic timbre calibration [trueColour, hfRatioDb] for all 183 non-quarantined
+// Meta Steel takes (2nd-order Butterworth 3 kHz / 1.8 kHz HPF-to-broadband ratio over 0-140 ms).
+// Exposes dark L1-duplicated-into-L2 slots (e.g. 0_2_2 at -18.0 dB vs peer 0_3_2 at -12.5 dB)
+// so wood228 sample rotation preserves timbre continuity instead of jumping across muffled cliffs.
+const WOOD228_STEEL_CAL={
+ "0_0_1":[0.19,-22],"0_0_2":[0.86,-10.4],"0_1_2":[0.73,-13.5],"0_1_3":[0.92,-11.4],"0_2_2":[0.52,-18],"0_2_3":[0.92,-11.1],"0_3_1":[0.16,-24.4],"0_3_2":[0.76,-12.5],
+ "0_3_3":[0.96,-10.1],"0_4_1":[0.16,-26.4],"0_4_2":[0.72,-13.4],"0_4_3":[0.97,-9.2],"0_5_1":[0.22,-23.6],"0_5_2":[0.66,-14.6],"0_5_3":[0.96,-9.4],"0_6_1":[0.28,-22],
+ "0_6_2":[0.63,-15.2],"0_6_3":[0.85,-12.1],"0_7_1":[0.16,-25.4],"0_7_2":[0.51,-16.2],"0_7_3":[0.77,-11],"0_8_1":[0.23,-20.8],"0_8_2":[0.63,-12],"0_8_3":[0.83,-8.8],
+ "0_9_1":[0.36,-16.3],"0_9_2":[0.51,-14.6],"0_9_3":[0.84,-8.3],"0_10_3":[0.96,-5.2],"0_12_2":[0.73,-7.8],"0_13_2":[0.49,-12.4],"0_15_2":[0.28,-16.4],"0_15_3":[0.73,-11.2],
+ "0_17_2":[0.59,-12.5],"0_17_3":[0.96,-9],"0_18_1":[0.16,-16.8],"0_18_2":[0.3,-16.1],"0_19_2":[0.86,-9],"0_19_3":[0.89,-9.8],"0_20_2":[0.51,-13.3],"0_20_3":[0.85,-10.3],
+ "1_0_1":[0.19,-24.7],"1_0_2":[0.68,-13.9],"1_0_3":[0.97,-7.5],"1_1_2":[0.61,-15.4],"1_1_3":[0.97,-5.1],"1_2_2":[0.4,-15.7],"1_2_3":[0.91,-9.2],"1_3_1":[0.16,-25.3],
+ "1_3_2":[0.39,-16],"1_3_3":[0.89,-9.5],"1_4_2":[0.29,-17.7],"1_4_3":[0.97,-8.4],"1_5_2":[0.47,-15.1],"1_5_3":[0.93,-10],"1_6_2":[0.28,-17.8],"1_6_3":[0.72,-13.1],
+ "1_7_2":[0.37,-16.4],"1_8_2":[0.48,-14.3],"1_8_3":[0.79,-10.5],"1_11_1":[0.19,-24.1],"1_11_3":[0.96,-7.7],"1_14_1":[0.19,-19.2],"1_16_2":[0.72,-8.7],"1_17_3":[0.96,-5.1],
+ "1_18_2":[0.62,-7.9],"1_19_2":[0.28,-11.8],"2_1_2":[0.32,-25.7],"2_1_3":[0.96,-16.4],"2_2_2":[0.32,-25.1],"2_2_3":[0.82,-18.6],"2_3_2":[0.36,-24.4],"2_3_3":[0.88,-17.3],
+ "2_4_2":[0.25,-26.5],"2_4_3":[0.97,-13.5],"2_5_2":[0.44,-21.9],"2_5_3":[0.84,-16.1],"2_6_2":[0.31,-23.7],"2_6_3":[0.85,-15.6],"2_7_2":[0.35,-22.5],"2_7_3":[0.93,-13.6],
+ "2_8_2":[0.31,-22],"2_8_3":[0.93,-13],"2_9_2":[0.43,-19.8],"2_9_3":[0.96,-12.5],"2_10_2":[0.43,-18.1],"2_10_3":[0.74,-12.5],"2_11_2":[0.59,-13],"2_11_3":[0.83,-9.7],
+ "2_12_2":[0.34,-16.9],"2_13_3":[0.96,-6.9],"2_14_2":[0.26,-17.3],"2_14_3":[0.8,-9.6],"2_16_2":[0.55,-11.7],"2_17_2":[0.28,-15.9],"2_18_3":[0.96,-8.5],"2_20_2":[0.75,-9.9],
+ "3_0_2":[0.86,-16],"3_0_3":[0.97,-12.5],"3_1_2":[0.65,-19.7],"3_1_3":[0.97,-13.4],"3_2_2":[0.55,-21.6],"3_2_3":[0.94,-16.3],"3_3_2":[0.44,-23.5],"3_3_3":[0.84,-18.2],
+ "3_5_2":[0.28,-26.4],"3_5_3":[0.73,-21.2],"3_6_2":[0.25,-28.2],"3_6_3":[0.78,-20.5],"3_7_2":[0.42,-23.9],"3_7_3":[0.87,-17.9],"3_8_2":[0.55,-20.9],"3_8_3":[0.96,-14.7],
+ "3_9_2":[0.28,-26.2],"3_9_3":[0.97,-13.6],"3_10_2":[0.28,-24.3],"3_10_3":[0.82,-16.4],"3_11_2":[0.59,-18.1],"3_11_3":[0.9,-13.9],"3_12_2":[0.54,-19.1],"3_12_3":[0.9,-14],
+ "3_13_2":[0.28,-22.6],"3_13_3":[0.92,-13.4],"3_14_3":[0.88,-12.8],"3_17_1":[0.16,-21.3],"3_17_2":[0.7,-11.4],"3_18_2":[0.64,-12],"3_18_3":[0.97,-5.4],"3_19_3":[0.96,-11.3],
+ "3_20_2":[0.28,-15.8],"3_20_3":[0.7,-12.5],"4_1_2":[0.36,-21.3],"4_2_2":[0.48,-19.4],"4_2_3":[0.9,-15.4],"4_3_3":[0.96,-14.6],"4_4_2":[0.46,-22.3],"4_4_3":[0.97,-13.3],
+ "4_5_2":[0.48,-21.9],"4_5_3":[0.91,-15.6],"4_6_2":[0.29,-25.8],"4_7_2":[0.56,-21.6],"4_7_3":[0.96,-17.1],"4_8_2":[0.28,-26],"4_8_3":[0.96,-18.3],"4_9_2":[0.25,-28.8],
+ "4_9_3":[0.95,-20.6],"4_11_3":[0.81,-21.1],"4_12_2":[0.28,-27.7],"4_12_3":[0.85,-20.5],"4_13_2":[0.28,-27.3],"4_13_3":[0.83,-18.8],"4_14_2":[0.65,-20.3],"4_14_3":[0.97,-14],
+ "4_16_2":[0.33,-24],"4_16_3":[0.84,-16.3],"4_17_2":[0.33,-23],"4_17_3":[0.89,-13.8],"4_18_2":[0.25,-25.1],"4_18_3":[0.83,-14.9],"4_19_2":[0.61,-17.7],"4_19_3":[0.92,-13.3],
+ "4_20_2":[0.86,-12.3],"4_20_3":[0.97,-9.7],"5_0_2":[0.88,-14.4],"5_0_3":[0.96,-15.3],"5_1_2":[0.28,-26.8],"5_4_3":[0.93,-21],"5_6_2":[0.28,-24.8],"5_8_3":[0.96,-13.7],
+ "5_9_2":[0.43,-21.9],"5_9_3":[0.78,-17.2],"5_10_2":[0.49,-24.3],"5_10_3":[0.84,-17.1],"5_11_2":[0.49,-24.3],"5_13_2":[0.29,-30.1],"5_13_3":[0.89,-24.8],"5_16_2":[0.28,-30.3],
+ "5_16_3":[0.61,-24.1],"5_17_2":[0.45,-25.7],"5_17_3":[0.82,-18.5],"5_18_2":[0.63,-21],"5_18_3":[0.93,-15.7],"5_19_3":[0.96,-14.8],"5_20_3":[0.79,-17.9]
 }
 
 // Pre-audited per-take calibration [onsetMs, bellRms(30-320ms), hfClickDb(0-18ms vs bell)] for all 54
@@ -559,19 +660,25 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
    return {id:prefix+v,base:note}
   }
  }
- const rel=note-std[s],base=open?0:clamp(Math.round(rel),1,20)
- const offsets=open?[0,1,2]:[base,base+1,base-1,base+2,base-2]
+ const rel=note-std[s],base=open?0:clamp(Math.round(rel),rel<=.5?0:1,20)
+ const offsets=open?[0,1,2,3]:[base,base+1,base-1,base+2,base-2,base+3,base-3]
+ if(!open&&rel<=.5&&!offsets.includes(0))offsets.push(0)
  const velLayer=velocity!=null?(preferFirm||velocity>=89?3:velocity<60?1:2):(preferFirm?3:2)
  const layerOrder=velLayer===3?[3,2,1]:velLayer===1?[1,2,3]:[2,3,1]
- const cands=[]
+ const cands=[],seenK=new Set()
  for(const k of offsets){
-  if(k<(open?0:1)||k>20)continue
+  if(k<0||k>20||seenK.has(k))continue
+  if(!open&&k===0&&!(rel<=.5))continue
+  seenK.add(k)
+  const shiftSemis=(std[s]+k)-note
+  const absShift=Math.abs(shiftSemis)
+  const pCost=absShift*1.6+Math.max(0,absShift-2)*.8+(shiftSemis>1.5?(shiftSemis-1.5)*.4:0)+(open!==(k===0)?.65:0)
   for(const l of layerOrder){
    const id=[s,k,l].join('_')
    if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
    const lCost=l===velLayer?0:Math.abs(l-velLayer)===1?.3:1.1
    const rCost=prevId&&id===prevId?.45:0
-   cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2+lCost+rCost})
+   cands.push({id,base:std[s]+k,cost:pCost+lCost+rCost})
   }
  }
  if(!cands.length){
