@@ -2631,8 +2631,9 @@ function applyTechniqueInternal(host, id, opts = {}){
      const prev = fx.beforeAH;
      delete fx.beforeAH;
      if(prev.kind === 'nh'){
-      const nf = prev.nodeFret !== undefined ? prev.nodeFret : effF;
-      const nhShift = prev.capoShift !== undefined ? Math.round(prev.capoShift) : 0;
+      const useFoldedOrigin = prev.nodeFret !== undefined && prev.foldedFret !== undefined && effF === prev.foldedFret;
+      const nf = useFoldedOrigin ? prev.nodeFret : effF;
+      const nhShift = useFoldedOrigin && prev.capoShift !== undefined ? Math.round(prev.capoShift) : 0;
       if(NH_OFFSETS[nf] != null){
        c.f[s] = nf;
        fx.harmonicType = 1; fx.touch = nf;
@@ -2658,7 +2659,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     }
    }else{
     if(!isAH && !fx.tapH && fx.pitch != null){
-     if(fx.harmonicType === 1) fx.beforeAH = { kind: 'nh', nodeFret: f, ...(shift !== 0 ? { capoShift: shift } : {}) };
+     if(fx.harmonicType === 1) fx.beforeAH = shift !== 0 ? { kind: 'nh', nodeFret: f, capoShift: shift, foldedFret: effF } : { kind: 'nh' };
      else if(fx.harmonicType === 2 && shift === 0) fx.beforeAH = { kind: 'ah', nodeOff: typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, f, open) : 12 };
      else if(shift === 0) fx.beforeAH = { kind: 'raw', semiAbove: fx.pitch - open, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
     }
@@ -2725,8 +2726,9 @@ function applyTechniqueInternal(host, id, opts = {}){
      }
      delete fx.capoShift;
     }else if(prev.kind === 'nh'){
-     const fv = prev.nodeFret !== undefined ? prev.nodeFret : col.f[j];
-     const nhShift = prev.capoShift !== undefined ? Math.round(prev.capoShift) : shift;
+     const useFoldedOrigin = prev.nodeFret !== undefined && prev.foldedFret !== undefined && col.f[j] === prev.foldedFret;
+     const fv = useFoldedOrigin ? prev.nodeFret : col.f[j];
+     const nhShift = useFoldedOrigin && prev.capoShift !== undefined ? Math.round(prev.capoShift) : shift;
      if(fv != null && NH_OFFSETS[fv] != null){
       col.f[j] = fv;
       fx.harmonicType = 1; fx.touch = fv;
@@ -2757,7 +2759,7 @@ function applyTechniqueInternal(host, id, opts = {}){
   delete fx.wasFrettedTH;
   delete fx.wasNatural;
  };
- const saveBeforeTHAt = (fx, fv, openJ) => {
+ const saveBeforeTHAt = (fx, fv, openJ, foldedFret = null) => {
   if(!fx.tapH && !Object.prototype.hasOwnProperty.call(fx, 'beforeTH')){
    if(fx.pitch != null){
     if(fx.harmonicType === 2){
@@ -2765,7 +2767,7 @@ function applyTechniqueInternal(host, id, opts = {}){
      fx.beforeTH = { kind: 'ah', nodeOff: off || 12 };
     }else if(fx.harmonicType === 1){
      const nhShift = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
-     fx.beforeTH = { kind: 'nh', nodeFret: fv, ...(nhShift !== 0 ? { capoShift: nhShift } : {}) };
+     fx.beforeTH = (nhShift !== 0 && foldedFret != null) ? { kind: 'nh', nodeFret: fv, capoShift: nhShift, foldedFret } : { kind: 'nh' };
     }else{
      fx.beforeTH = { kind: 'raw', semiAbove: fx.pitch - openJ, harmonicType: fx.harmonicType, touch: fx.touch };
     }
@@ -2790,10 +2792,11 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(shiftKey && !forceOff && c.f[s] != null && !c.fx?.[s]?.dead){
    const curFx = c.fx?.[s] || {};
    const isOpenCanonical = !!(curFx.tapH && curFx.beforeTH?.fret === 0);
+   const isActiveStoppedTH = !!(curFx.tapH && curFx.harmonicType === 2 && !isOpenCanonical);
    const rawBaseFret = isOpenCanonical ? 0 : c.f[s];
    const shift = Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0;
    const baseOpen = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
-   const willBeOpenTH = rawBaseFret === 0;
+   const willBeOpenTH = !isActiveStoppedTH && rawBaseFret === 0;
    const effBaseFret = willBeOpenTH ? 0 : Math.round(rawBaseFret + shift);
    if(!willBeOpenTH && (effBaseFret < 0 || effBaseFret > 36)){
     host.notify(isEn() ? `Cannot convert harmonic to fret ${effBaseFret} under current track capo; update capo first` : `当前轨头变调夹下无法转换至 ${effBaseFret} 品，请先调整变调夹`);
@@ -2826,7 +2829,7 @@ function applyTechniqueInternal(host, id, opts = {}){
      if(!Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
     }else{
      c.tapH = true; delete c.tambora; doClearRoll(b, x, c);
-     saveBeforeTHAt(fx, rawBaseFret, baseOpen);
+     saveBeforeTHAt(fx, rawBaseFret, baseOpen, willBeOpenTH ? null : effBaseFret);
      delete fx.tremolo;
      fx.tapH = true;
      if(willBeOpenTH){
@@ -2951,7 +2954,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       const destFv = Math.round(fv + shiftJ);
       if(destFv >= 0 && destFv + 12 <= 36){
        const fx = c.fx[j] ??= {};
-       saveBeforeTHAt(fx, fv, openJ);
+       saveBeforeTHAt(fx, fv, openJ, destFv);
        delete fx.tremolo;
        delete fx.capoShift;
        delete fx.verifyNode;
@@ -3667,6 +3670,7 @@ function transposeSelection(rawHost, semis){
      fx.touch = newF;
      fx.pitch = nhPlan.pitch;
      delete fx.verifyNode;
+     delete fx.capoShift;
     }else if(fx.pitch != null && isStoppedHarmAt(fx, open, oldF)){
      const rawOff = (fx.touch != null && fx.touch > oldF) ? Math.round(fx.touch - oldF) : null;
      const nodeOff = rawOff != null && AH_NODE_SEMITONES[rawOff] != null ? rawOff : 12;
@@ -3676,6 +3680,8 @@ function transposeSelection(rawHost, semis){
      fx.pitch = open + newF + (semi > 0 && semi <= 36 ? semi : 12);
      if(rawOff != null && rawOff !== 12) fx.touch = newF + rawOff;
      else if(nodeOff === 12) delete fx.touch;
+     if(fx.beforeTH?.kind === 'nh') fx.beforeTH = { kind: 'nh' };
+     if(fx.beforeAH?.kind === 'nh') fx.beforeAH = { kind: 'nh' };
     }
     // Keep slide delta consistent if destination wasn't also transposed
     if(fx.slide && !fx.exit){
@@ -3782,6 +3788,7 @@ function shiftString(rawHost, deltaS){
     srcFx.touch = newFret;
     srcFx.pitch = settledDst + NH_OFFSETS[newFret];
     delete srcFx.verifyNode;
+    delete srcFx.capoShift;
    }else if(isStoppedHarmSrc){
     const rawOff = (srcFx.touch != null && srcFx.touch > curFret) ? Math.round(srcFx.touch - curFret) : null;
     const semi = rawOff != null && AH_NODE_SEMITONES[rawOff] != null
@@ -3790,6 +3797,8 @@ function shiftString(rawHost, deltaS){
     srcFx.pitch = settledDst + newFret + (semi > 0 && semi <= 36 ? semi : 12);
     if(rawOff != null && rawOff !== 12) srcFx.touch = newFret + rawOff;
     else delete srcFx.touch;
+    if(srcFx.beforeTH?.kind === 'nh') srcFx.beforeTH = { kind: 'nh' };
+    if(srcFx.beforeAH?.kind === 'nh') srcFx.beforeAH = { kind: 'nh' };
    }
    c.fx ??= {};
    c.fx[targetS] = srcFx;

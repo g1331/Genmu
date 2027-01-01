@@ -1776,11 +1776,185 @@ function parseMidiEvents(bytes) {
             const pNeg15 = patchBars(impNeg2, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] }]).project; // delta=-13 + -2 = -15
             assert.throws(() => core.exportGPBytes(pNeg15), /representable -14\.\.\+14/i, 'exportGPBytes must throw on combined shift -15 (R7-P1-04)');
           }
+
+          // R8-P1-01a/b/c: set_note explicit harmonic removal with numeric pitch on shifted N.H.
+          {
+            let pR8Base = createBlankScore({ title: 'R8RemovePitch', bars: 1, bpm: 100 });
+            pR8Base = patchBars(pR8Base, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+            ]).project;
+            const impPos2 = gpRtOnce(pR8Base); // f: 7, harmonicType: 1, touch: 7, capoShift: +2, pitch: 61
+            assert.equal(impPos2.bars[0].cols[960].fx[5].capoShift, 2);
+
+            // R8-P1-01a: matching ordinary pitch 49 (40 + 7 + 2 = 49) folds to fret 9, clears harmonic metadata, survives RT1..RT3
+            const rRemOk = patchBars(impPos2, [
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960, fx: { harmonicType: null, tapH: false, touch: null, pitch: 49 } },
+            ]);
+            assert.equal(rRemOk.ok, true, `R8-P1-01a explicit removal with matching pitch 49 must succeed: ${JSON.stringify(rRemOk.errors)}`);
+            const pRem = rRemOk.project;
+            assert.equal(pRem.bars[0].cols[960].f[5], 9, 'R8-P1-01a must fold fret 7 + capoShift 2 -> 9');
+            assert.equal(pRem.bars[0].cols[960].fx[5].harmonicType, undefined);
+            assert.equal(pRem.bars[0].cols[960].fx[5].capoShift, undefined);
+            assert.equal(pRem.bars[0].cols[960].fx[5].pitch, undefined);
+            assert.equal(readBars(pRem, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0].midi, 49);
+            const remRt1 = gpRtOnce(pRem);
+            const remRt3 = gpRtOnce(gpRtOnce(remRt1));
+            for (const [tag, rtp] of [['RT1', remRt1], ['RT3', remRt3]]) {
+              assert.equal(rtp.bars[0].cols[960].f[5], 9, `R8-P1-01a ${tag} fret must stay 9`);
+              assert.equal(rtp.bars[0].cols[960].fx[5]?.harmonicType, undefined, `R8-P1-01a ${tag} must have no harmonicType`);
+              assert.equal(rtp.bars[0].cols[960].fx[5]?.capoShift, undefined, `R8-P1-01a ${tag} must have no capoShift`);
+              assert.equal(readBars(rtp, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0].midi, 49, `R8-P1-01a ${tag} MIDI must stay 49`);
+            }
+
+            // R8-P1-01b: inconsistent numeric pitch 61 when removing harmonic -> ok: false
+            const rRemBadPitch = patchBars(impPos2, [
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960, fx: { harmonicType: null, tapH: false, touch: null, pitch: 61 } },
+            ]);
+            assert.equal(rRemBadPitch.ok, false, 'R8-P1-01b explicit removal with inconsistent pitch 61 must fail');
+
+            // R8-P1-01c: negative destination (capo: 10, capoShift: -10, f: 7 -> dest -3) with numeric pitch 47 -> ok: false
+            let pNeg10Base = createBlankScore({ title: 'R8NegRem', bars: 1, bpm: 100 });
+            pNeg10Base.capo = 10; core.syncActiveTrack(pNeg10Base);
+            pNeg10Base = patchBars(pNeg10Base, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+            ]).project;
+            const impNeg10 = gpRtOnce(pNeg10Base); // capo: 10, f: 7, capoShift: -10
+            assert.equal(impNeg10.bars[0].cols[960].fx[5].capoShift, -10);
+            const rRemNeg = patchBars(impNeg10, [
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960, fx: { harmonicType: null, tapH: false, touch: null, pitch: 47 } },
+            ]);
+            assert.equal(rRemNeg.ok, false, 'R8-P1-01c explicit removal to negative folded fret with numeric pitch must fail');
+
+            // R8-P2-01: explicit resolved N.H. with inconsistent pitch 65 -> ok: false
+            const rBadNhPitch = patchBars(impPos2, [
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960, fx: { harmonicType: 1, touch: 7, pitch: 65 } },
+            ]);
+            assert.equal(rBadNhPitch.ok, false, 'R8-P2-01 explicit resolved N.H. with inconsistent pitch 65 must fail');
+
+            // R8-P2-02: N.H. 7 (capoShift: +2) -> A.H. via set_note with omitted touch ({ harmonicType: 2, pitch: 61 }) -> folds to fret 9, MIDI 61 through RT1..RT3
+            const rNhToAh = patchBars(impPos2, [
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960, fx: { harmonicType: 2, pitch: 61 } },
+            ]);
+            assert.equal(rNhToAh.ok, true, `R8-P2-02 N.H.->A.H. omitting touch must succeed: ${JSON.stringify(rNhToAh.errors)}`);
+            const pNhToAh = rNhToAh.project;
+            assert.equal(pNhToAh.bars[0].cols[960].f[5], 9, 'R8-P2-02 must fold fret to 9');
+            assert.equal(pNhToAh.bars[0].cols[960].fx[5].harmonicType, 2);
+            assert.equal(pNhToAh.bars[0].cols[960].fx[5].touch, undefined);
+            assert.equal(pNhToAh.bars[0].cols[960].fx[5].pitch, 61);
+            assert.equal(pNhToAh.bars[0].cols[960].fx[5].capoShift, undefined);
+            const ahRt1 = gpRtOnce(pNhToAh);
+            const ahRt3 = gpRtOnce(gpRtOnce(ahRt1));
+            for (const [tag, rtp] of [['RT1', ahRt1], ['RT3', ahRt3]]) {
+              assert.equal(rtp.bars[0].cols[960].f[5], 9, `R8-P2-02 ${tag} fret must stay 9`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].harmonicType, 2, `R8-P2-02 ${tag} ht must stay 2`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 61, `R8-P2-02 ${tag} pitch must stay 61`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].capoShift, undefined, `R8-P2-02 ${tag} must have no capoShift`);
+            }
+          }
+
+          // R8-P1-02: intervening fret edit while T.H. is active must NOT revert to stale prev.nodeFret on th:off
+          {
+            // Unshifted N.H. 7 -> th:12 -> set_note fret 12 -> th:off => fret 12, N.H. 12, MIDI 52 through RT1..RT3
+            let pUn = createBlankScore({ title: 'R8InterveneUnshifted', bars: 1, bpm: 100 });
+            const rUn = patchBars(pUn, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'nh' },
+              { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 12 },
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 12, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', enabled: false },
+            ]);
+            assert.equal(rUn.ok, true, `R8-P1-02 unshifted sequence must succeed: ${JSON.stringify(rUn.errors)}`);
+            pUn = rUn.project;
+            assert.equal(pUn.bars[0].cols[0].f[5], 12, 'R8-P1-02 unshifted must preserve fret 12');
+            assert.equal(pUn.bars[0].cols[0].fx[5].harmonicType, 1, 'R8-P1-02 unshifted must restore N.H. at fret 12');
+            assert.equal(pUn.bars[0].cols[0].fx[5].pitch, 52, 'R8-P1-02 unshifted MIDI must be 52');
+            const unRt1 = gpRtOnce(pUn);
+            const unRt3 = gpRtOnce(gpRtOnce(unRt1));
+            for (const [tag, rtp] of [['RT1', unRt1], ['RT3', unRt3]]) {
+              assert.equal(rtp.bars[0].cols[0].f[5], 12, `R8-P1-02 unshifted ${tag} fret must stay 12`);
+              assert.equal(rtp.bars[0].cols[0].fx[5].harmonicType, 1, `R8-P1-02 unshifted ${tag} ht must stay 1`);
+              assert.equal(rtp.bars[0].cols[0].fx[5].pitch, 52, `R8-P1-02 unshifted ${tag} pitch must stay 52`);
+            }
+
+            // Shifted (+2) N.H. 7 -> th:12 (folds to fret 9) -> set_note fret 12 -> th:off => fret 12, N.H. 12, MIDI 52, no stale capoShift
+            let pSh = createBlankScore({ title: 'R8InterveneShifted', bars: 1, bpm: 100 });
+            pSh = patchBars(pSh, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+            ]).project;
+            const impSh = gpRtOnce(pSh);
+            const rShDone = patchBars(impSh, [
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 12 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 12, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false },
+            ]);
+            assert.equal(rShDone.ok, true, `R8-P1-02 shifted sequence must succeed: ${JSON.stringify(rShDone.errors)}`);
+            const pShDone = rShDone.project;
+            assert.equal(pShDone.bars[0].cols[960].f[5], 12, 'R8-P1-02 shifted must preserve fret 12');
+            assert.equal(pShDone.bars[0].cols[960].fx[5].harmonicType, 1, 'R8-P1-02 shifted must restore N.H. at fret 12');
+            assert.equal(pShDone.bars[0].cols[960].fx[5].pitch, 52, 'R8-P1-02 shifted MIDI must be 52');
+            assert.equal(pShDone.bars[0].cols[960].fx[5].capoShift, undefined, 'R8-P1-02 shifted must have no stale capoShift');
+            const shRt1 = gpRtOnce(pShDone);
+            const shRt3 = gpRtOnce(gpRtOnce(shRt1));
+            for (const [tag, rtp] of [['RT1', shRt1], ['RT3', shRt3]]) {
+              assert.equal(rtp.bars[0].cols[960].f[5], 12, `R8-P1-02 shifted ${tag} fret must stay 12`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 52, `R8-P1-02 shifted ${tag} pitch must stay 52`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].capoShift, undefined, `R8-P1-02 shifted ${tag} must have no capoShift`);
+            }
+          }
+
+          // R8-P1-04: ambiguous GP5 N.H. (f:7, pitch:52, verifyNode:true) + redundant set_note { f:7, len:960, fx:{ tapH:false } } preserves MIDI 52 & verifyNode through RT1..RT3
+          {
+            const a = core.alphaTab, m = a.model;
+            const scAmb = new m.Score();
+            const mbAmb = new m.MasterBar();
+            mbAmb.timeSignatureNumerator = 4; mbAmb.timeSignatureDenominator = 4;
+            scAmb.addMasterBar(mbAmb);
+            const trAmb = new m.Track();
+            trAmb.ensureStaveCount(1);
+            trAmb.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+            const bAmb = new m.Bar();
+            const vAmb = new m.Voice();
+            const btAmb = new m.Beat();
+            btAmb.duration = m.Duration.Quarter;
+            const nAmb = new m.Note();
+            nAmb.string = 1; nAmb.fret = 7; nAmb.harmonicType = m.HarmonicType.Natural; nAmb.harmonicValue = 12;
+            btAmb.addNote(nAmb);
+            vAmb.addBeat(btAmb);
+            bAmb.addVoice(vAmb);
+            trAmb.staves[0].addBar(bAmb);
+            scAmb.addTrack(trAmb);
+            scAmb.finish(new a.Settings());
+            const pAmb0 = core.fromGPProject(scAmb, { name: 'R8AmbGp5' });
+            assert.equal(pAmb0.bars[0].cols[0].fx[5].verifyNode, true);
+            assert.equal(pAmb0.bars[0].cols[0].fx[5].pitch, 52);
+            const rAmb = patchBars(pAmb0, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960, fx: { tapH: false } },
+            ]);
+            assert.equal(rAmb.ok, true, `R8-P1-04 redundant tapH:false must succeed: ${rAmb.error}`);
+            const pAmb1 = rAmb.project;
+            assert.equal(pAmb1.bars[0].cols[0].fx[5].verifyNode, true, 'R8-P1-04 must retain verifyNode:true');
+            assert.equal(pAmb1.bars[0].cols[0].fx[5].pitch, 52, 'R8-P1-04 must retain MIDI 52');
+            const ambRt1 = gpRtOnce(pAmb1);
+            const ambRt3 = gpRtOnce(gpRtOnce(ambRt1));
+            for (const [tag, rtp] of [['RT1', ambRt1], ['RT3', ambRt3]]) {
+              assert.equal(rtp.bars[0].cols[0].fx[5].verifyNode, true, `R8-P1-04 ${tag} must retain verifyNode:true`);
+              assert.equal(rtp.bars[0].cols[0].fx[5].pitch, 52, `R8-P1-04 ${tag} must retain MIDI 52`);
+            }
+          }
         }
       }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6/R7 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6/R7/R8 regressions verified');
   }
 
   // =========================================================================
@@ -2471,6 +2645,30 @@ function parseMidiEvents(bytes) {
       };
       let edShiftNegValid = false;
       try { validate(clone(p)); edShiftNegValid = true; } catch (_) {}
+
+      // R8-P1-03 (editor): Capo 7 + N.H. 7 + capoShift:-7 (folded fret === 0, baseOpen === 47):
+      // 5 Shift+T.H. clicks must produce exact MIDI sequence [59, 66, 71, 66, 59], tapH true on 1..4 & false on 5,
+      // restoring { f:7, ht:1, capoShift:-7, pitch:59 } and passing validate() at every step.
+      p.capo = 7; syncActiveTrack(p);
+      bEdSh.cols[960] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 7], fx: { 5: { len: 960, harmonicType: 1, touch: 7, capoShift: -7, pitch: 59 } } };
+      pos.i = edShIdx; pos.x = 960; pos.s = 5; redraw();
+      const edZeroFoldSteps = [];
+      for (let step = 0; step < 5; step++) {
+        const ok = GTPEditor.applyTechnique(null, 'th', { shiftKey: true });
+        let valid = false;
+        try { validate(clone(p)); valid = true; } catch (_) {}
+        const fx = bEdSh.cols[960].fx[5];
+        edZeroFoldSteps.push({
+          ok,
+          valid,
+          f: bEdSh.cols[960].f[5],
+          ht: fx?.harmonicType,
+          tapH: !!fx?.tapH,
+          capoShift: fx?.capoShift,
+          pitch: fx?.pitch,
+        });
+      }
+
       p.bars.pop();
       p.capo = savedCapoEd;
       syncActiveTrack(p);
@@ -2493,6 +2691,7 @@ function parseMidiEvents(bytes) {
         highThNormalOk, highThRollKept, clearRollRestoredPick, capturedPreviewTuning,
         mixHarmHasAH7, mixHarmHasWrongTH7, canvasTlBuilds,
         edShiftPosOk, edShiftPosState, edShiftPosValid, edShiftRestored, edShiftNegOk, edShiftNegState, edShiftNegValid,
+        edZeroFoldSteps,
       };
     });
 
@@ -2591,7 +2790,16 @@ function parseMidiEvents(bytes) {
     assert.equal(uiRes.edShiftNegOk, false, 'Editor Shift+T.H. on unrepresentable shift -10 (dest=-3) must return false (R7-P1-01)');
     assert.deepEqual(uiRes.edShiftNegState, { f: 7, ht: 1, pitch: 59, capoShift: -10 }, 'Rejected editor Shift+T.H. must leave shifted N.H. untouched (R7-P1-01)');
     assert.equal(uiRes.edShiftNegValid, true, 'Rejected editor Shift+T.H. project must remain valid (R7-P1-01)');
-    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3/R7 regressions & zero overflow verified');
+    assert.deepEqual(uiRes.edZeroFoldSteps.map(s => s.ok), [true, true, true, true, true], 'R8-P1-03 all 5 Shift+T.H. clicks must succeed');
+    assert.deepEqual(uiRes.edZeroFoldSteps.map(s => s.valid), [true, true, true, true, true], 'R8-P1-03 every step must pass validate()');
+    assert.deepEqual(uiRes.edZeroFoldSteps.map(s => s.pitch), [59, 66, 71, 66, 59], 'R8-P1-03 5-click MIDI cycle must be [59, 66, 71, 66, 59]');
+    assert.deepEqual(uiRes.edZeroFoldSteps.map(s => s.tapH), [true, true, true, true, false], 'R8-P1-03 tapH must be active on clicks 1-4 and off on click 5');
+    assert.deepEqual(
+      { f: uiRes.edZeroFoldSteps[4].f, ht: uiRes.edZeroFoldSteps[4].ht, capoShift: uiRes.edZeroFoldSteps[4].capoShift, pitch: uiRes.edZeroFoldSteps[4].pitch },
+      { f: 7, ht: 1, capoShift: -7, pitch: 59 },
+      'R8-P1-03 click 5 must restore f:7, harmonicType:1, capoShift:-7, pitch:59'
+    );
+    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3/R7/R8 regressions & zero overflow verified');
 
     // =========================================================================
     // PART 4: Real OfflineAudioContext wood228 Acoustic Measurements
