@@ -1206,7 +1206,7 @@ function encodeMidiBytes(project, tm){
 
  // ---- Musical & Percussion Tracks ----
  const MELODIC_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
- const chPool = new Map(MELODIC_CHANNELS.map(ch => [ch, { spans: [], hasBend: false, bendMaxSemi: 0, ownerTrack: -1 }]));
+ const chPool = new Map(MELODIC_CHANNELS.map(ch => [ch, { spans: [], hasBend: false, bendMaxSemi: 0, ownerTrack: -1, notes: [] }]));
  const midiWarnings = [];
  encodeMidiBytes.lastWarnings = midiWarnings;
  const spansOverlap = (aList, bList) => {
@@ -1234,14 +1234,10 @@ function encodeMidiBytes(project, tm){
    if(!st.spans.length && !st.hasBend && st.ownerTrack < 0) return { ch, reused: false, conflict: false };
   }
   if(!wantsBend){
-   // 2a. Non-bending: prefer a non-bending channel with no time overlap, then any non-bending channel
+   // 2a. Non-bending: ONLY reuse a non-bending channel without time overlap (overlapping reuse is a lossy conflict)
    for(const ch of MELODIC_CHANNELS){
     const st = chPool.get(ch);
     if(!st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
-   }
-   for(const ch of MELODIC_CHANNELS){
-    const st = chPool.get(ch);
-    if(!st.hasBend) return { ch, reused: true, conflict: false };
    }
   }else{
    // 2b. Bending: prefer a channel with zero time overlap (existing bending channel first to spare non-bending pool)
@@ -1254,15 +1250,15 @@ function encodeMidiBytes(project, tm){
     if(!st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
    }
   }
-  // 3. Hard MIDI 1.0 15-channel ceiling reached: pick same-track / highest-index bending channel with minimum overlap (never blindly wrap to ch 0)
+  // 3. Hard MIDI 1.0 15-channel ceiling reached: pick minimum-overlap channel and report MIDI_CHANNEL_LIMIT
   let bestCh = MELODIC_CHANNELS[MELODIC_CHANNELS.length - 1];
   let bestScore = Infinity;
   for(const ch of MELODIC_CHANNELS){
    const st = chPool.get(ch);
    const ov = overlapTicks(st.spans, spans);
    const crossTrackPenalty = (preferSameTrack && st.ownerTrack !== trackIdx) ? 1e9 : 0;
-   const nonBendPenalty = (wantsBend && !st.hasBend) ? 5e8 : 0;
-   const sc = ov + crossTrackPenalty + nonBendPenalty;
+   const typePenalty = wantsBend ? (!st.hasBend ? 5e8 : 0) : (st.hasBend ? 5e8 : 0);
+   const sc = ov + crossTrackPenalty + typePenalty;
    if(sc < bestScore){ bestScore = sc; bestCh = ch; }
   }
   return { ch: bestCh, reused: true, conflict: true };
@@ -1273,18 +1269,15 @@ function encodeMidiBytes(project, tm){
  // avoiding duplicate same-tick same-note hits.
  const seenPercHits = new Set();
  const companionPercBars = [];
+ const trackPlans = [];
 
+ // Pass 1: Analyze every track & finalize global channel allocation BEFORE encoding any track
  for(let ti = 0; ti < tracks.length; ti++){
   const tr = tracks[ti];
   const bars = tr.bars || masterBars;
 
   if(tr.kind === 'percussion'){
-   const events = [
-    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || 'Guitar Percussion')) },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | DRUM_CHANNEL, 7, uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127)] },
-    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef, seenPercHits),
-   ];
-   chunks.push(buildMidiTrackChunk(events));
+   trackPlans.push({ kind: 'percussion', ti, tr, bars });
    continue;
   }
 
@@ -1292,10 +1285,6 @@ function encodeMidiBytes(project, tm){
   const tuning = tr.tuning || project.tuning || STD_TUNING;
   const volCC = uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127);
   const panCC = uClamp(Math.round(((tr.pan ?? 0) + 100) / 200 * 127), 0, 127);
-
-  const events = [
-   { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || `Guitar ${ti + 1}`)) },
-  ];
 
   // Gather per-string pitched notes in absolute Genmu ticks using canonical buildTuningTimeline
   const rawPerString = Array.from({ length: 6 }, () => []);
@@ -1440,7 +1429,7 @@ function encodeMidiBytes(project, tm){
       expanded.push({ startGenmu: subStart, endGenmu: subEnd, semiAboveOpen, beatCapo: cur.beatCapo, vel: subVel });
      }
     }else{
-     expanded.push({ startGenmu: cur.startGenmu, endGenmu, semiAboveOpen, beatCapo: cur.beatCapo, vel: cur.vel });
+     expanded.push({ startGenmu: cur.startGenmu, endGenmu: tremMarks ? tremEndGenmu : endGenmu, semiAboveOpen, beatCapo: cur.beatCapo, vel: cur.vel });
     }
    }
 
@@ -1525,53 +1514,147 @@ function encodeMidiBytes(project, tm){
    }
   }
 
-  const usedChannels = new Map();
-  if(hasNonBendingNotes || !hasAnyBending){
-   usedChannels.set(baseCh, { maxSemi: 0, hasBend: false });
-  }
   for(let s = 0; s < 6; s++){
-   if(!finalPerString[s].length && !strNeedsBend[s]) continue;
    const cCh = strChannel[s];
-   const prev = usedChannels.get(cCh) || { maxSemi: 0, hasBend: false };
-   usedChannels.set(cCh, {
-    maxSemi: Math.max(prev.maxSemi, strMaxSemi[s]),
-    hasBend: prev.hasBend || strNeedsBend[s],
-   });
-  }
-
-  const chPbRange = new Map();
-  for(const [cCh, info] of usedChannels.entries()){
-   const rangeSemis = info.hasBend ? uClamp(Math.ceil(Math.max(2, info.maxSemi)), 2, 96) : 2;
-   chPbRange.set(cCh, rangeSemis);
-   events.push(
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | cCh, GUITAR_PROGRAM_STEEL] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 7, volCC] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 10, panCC] }
-   );
-   if(info.hasBend){
-    if(rangeSemis > 12){
-     midiWarnings.push({ code: 'MIDI_WIDE_PITCH_BEND', trackIndex: ti, channel: cCh, semitones: rangeSemis, message: `Channel ${cCh} requires ±${rangeSemis} semitones pitch-bend sensitivity.` });
-    }
-    events.push(
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 101, 0] },
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 100, 0] },
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 6, rangeSemis] },
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 38, 0] },
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 101, 127] },
-     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 100, 127] }
-    );
+   const st = chPool.get(cCh);
+   for(const n of finalPerString[s]){
+    st.notes.push({
+     trackIdx: ti,
+     onTick: genmuToMidiTick(n.startGenmu),
+     volCC,
+     panCC,
+     hasPb: n.pbPoints.length > 0,
+    });
    }
   }
 
+  trackPlans.push({
+   kind: 'guitar',
+   ti,
+   tr,
+   bars,
+   volCC,
+   panCC,
+   hasHits,
+   finalPerString,
+   strChannel,
+   baseCh,
+   hasNonBendingNotes,
+   hasAnyBending,
+  });
+ }
+
+ // Pass 2: Finalize single global pitch-bend sensitivity & ownership-boundary controller state per channel
+ const globalChPbRange = new Map();
+ const trackBoundaryCCs = new Map(); // trackIdx -> array of { tick, ch, initProgram, initRpn, rangeSemis, volCC, panCC, resetPb }
+ const pushBoundary = (trackIdx, item) => {
+  if(!trackBoundaryCCs.has(trackIdx)) trackBoundaryCCs.set(trackIdx, []);
+  trackBoundaryCCs.get(trackIdx).push(item);
+ };
+
+ for(const ch of MELODIC_CHANNELS){
+  const st = chPool.get(ch);
+  if(st.ownerTrack < 0) continue;
+  const rangeSemis = st.hasBend ? uClamp(Math.ceil(Math.max(2, st.bendMaxSemi)), 2, 96) : 2;
+  globalChPbRange.set(ch, rangeSemis);
+  if(st.hasBend && rangeSemis > 12){
+   midiWarnings.push({ code: 'MIDI_WIDE_PITCH_BEND', trackIndex: st.ownerTrack, channel: ch, semitones: rangeSemis, message: `Channel ${ch} requires ±${rangeSemis} semitones pitch-bend sensitivity.` });
+  }
+  const ownerPlan = trackPlans.find(tp => tp.ti === st.ownerTrack);
+  st.notes.sort((a, z) => (a.onTick - z.onTick) || (a.trackIdx - z.trackIdx));
+  if(!st.notes.length){
+   pushBoundary(st.ownerTrack, {
+    tick: 0, ch, initProgram: true, initRpn: st.hasBend, rangeSemis,
+    volCC: ownerPlan ? ownerPlan.volCC : 108,
+    panCC: ownerPlan ? ownerPlan.panCC : 64,
+    resetPb: false,
+   });
+   continue;
+  }
+  let curOwner = -1;
+  let curVol = -1;
+  let curPan = -1;
+  let initialized = false;
+  for(const item of st.notes){
+   if(!initialized){
+    initialized = true;
+    curOwner = item.trackIdx;
+    curVol = item.volCC;
+    curPan = item.panCC;
+    pushBoundary(item.trackIdx, {
+     tick: 0, ch, initProgram: true, initRpn: st.hasBend, rangeSemis,
+     volCC: item.volCC, panCC: item.panCC, resetPb: false,
+    });
+   }else if(item.trackIdx !== curOwner){
+    const needCtrl = item.volCC !== curVol || item.panCC !== curPan;
+    const resetPb = st.hasBend && !item.hasPb;
+    if(needCtrl || resetPb){
+     pushBoundary(item.trackIdx, {
+      tick: item.onTick, ch, initProgram: false, initRpn: false, rangeSemis,
+      volCC: needCtrl ? item.volCC : null,
+      panCC: needCtrl ? item.panCC : null,
+      resetPb,
+     });
+    }
+    curOwner = item.trackIdx;
+    curVol = item.volCC;
+    curPan = item.panCC;
+   }
+  }
+ }
+
+ // Pass 3: Emit track chunks using finalized global channel sensitivity & boundary controllers
+ for(const plan of trackPlans){
+  const { ti, tr, bars } = plan;
+  if(plan.kind === 'percussion'){
+   const events = [
+    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || 'Guitar Percussion')) },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | DRUM_CHANNEL, 7, uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127)] },
+    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef, seenPercHits),
+   ];
+   chunks.push(buildMidiTrackChunk(events));
+   continue;
+  }
+
+  const events = [
+   { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || `Guitar ${ti + 1}`)) },
+  ];
+
   const emitPB = (cCh, tick, semis, prio) => {
-   const rangeSemis = chPbRange.get(cCh) || 2;
+   const rangeSemis = globalChPbRange.get(cCh) || 2;
    const v14 = uClamp(Math.round(8192 + (semis / rangeSemis) * 8191), 0, 16383);
    events.push({ tick, prio, order: orderRef.n++, bytes: [0xE0 | cCh, v14 & 0x7F, (v14 >> 7) & 0x7F] });
   };
 
+  for(const bd of (trackBoundaryCCs.get(ti) || [])){
+   const prio = bd.tick === 0 ? 1 : 1.5;
+   if(bd.initProgram){
+    events.push({ tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | bd.ch, GUITAR_PROGRAM_STEEL] });
+   }
+   if(bd.volCC != null){
+    events.push({ tick: bd.tick, prio, order: orderRef.n++, bytes: [0xB0 | bd.ch, 7, bd.volCC] });
+   }
+   if(bd.panCC != null){
+    events.push({ tick: bd.tick, prio, order: orderRef.n++, bytes: [0xB0 | bd.ch, 10, bd.panCC] });
+   }
+   if(bd.initRpn){
+    events.push(
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 101, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 100, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 6, bd.rangeSemis] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 38, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 101, 127] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 100, 127] }
+    );
+   }
+   if(bd.resetPb){
+    emitPB(bd.ch, bd.tick, 0, 2.4);
+   }
+  }
+
   for(let s = 0; s < 6; s++){
-   const cCh = strChannel[s];
-   const notes = finalPerString[s];
+   const cCh = plan.strChannel[s];
+   const notes = plan.finalPerString[s];
    for(let j = 0; j < notes.length; j++){
     const cur = notes[j];
     const onTick = genmuToMidiTick(cur.startGenmu);
@@ -1603,7 +1686,7 @@ function encodeMidiBytes(project, tm){
 
   chunks.push(buildMidiTrackChunk(events));
 
-  if(hasHits && (tr.withBody ?? project.withBody) !== false){
+  if(plan.hasHits && (tr.withBody ?? project.withBody) !== false){
    companionPercBars.push({ bars, pmBass: tr.pmBass ?? project.pmBass });
   }
  }

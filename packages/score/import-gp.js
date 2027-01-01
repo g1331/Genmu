@@ -150,6 +150,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   ?staff.stringTuning.tunings.slice()
   :[...std]
  const activeTuning=baseTuning.slice()
+ const importedTuningCarry=[]
  let activeCapo=capo
  let held=Array(6),absolute=0,notes=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
  const bars=[]
@@ -279,6 +280,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
      :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),tambora:/(?:^|\s)Tamb\.(?:$|\s)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([2345])/)?.[1]||0),tremoloMap:null,tuningChanges:[],rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
     flushPendingTuning(x)
+    if(bars.length===0&&x===0&&Array.isArray(parsed.tuningCarry)&&parsed.tuningCarry.length){
+     for(const tc of parsed.tuningCarry){
+      const [cs,cFrom,cTo,cRem]=tc
+      const idx=importedTuningCarry.findIndex(e=>e[0]===cs)
+      const entry=[cs,cFrom,cTo,cRem]
+      if(idx>=0)importedTuningCarry[idx]=entry
+      else importedTuningCarry.push(entry)
+      activeTuning[cs]=cRem>0?cTo:cFrom
+     }
+    }
     if(Array.isArray(parsed.tuningChanges)&&parsed.tuningChanges.length){
      b.tuningChanges??=[]
      for(const entry of parsed.tuningChanges){
@@ -416,15 +427,25 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }else if(n.slideTarget&&n.slideTarget.fret!==n.fret){fx.slide=n.slideTarget.fret-n.fret;fx.slideLegato=isLegatoSlide(n)}
      if(fx.slide&&fx.slideLegato&&parsed.pickupSlide)fx.motion='pickup'
      if(n.harmonicType){
-      fx.pitch=n.realValue+tuneDelta
-      if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
-      if(n.harmonicType===4&&n.fret>0){
-       fx.harmonicType=2
-       if(n.harmonicValue>0&&n.harmonicValue!==12)fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+      const openTapNode=n.harmonicType===4&&n.fret===0
+      const openTapFret=openTapNode?clamp(Math.round(n.harmonicValue+dispFret),0,36):0
+      if(openTapNode){
+       fx.harmonicType=4
+       fx.touch=openTapFret
+       fx.beforeTH={kind:'open',fret:0}
+       const nhSemi=(typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[openTapFret]!=null)?NH_FRET_SEMITONES[openTapFret]:null
+       fx.pitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+nhSemi):(n.realValue+tuneDelta)
       }else{
-       fx.harmonicType=n.harmonicType
-       if(n.harmonicType===2&&n.harmonicValue>0&&n.harmonicValue!==12){
-        fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+       fx.pitch=n.realValue+tuneDelta
+       if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
+       if(n.harmonicType===4&&n.fret>0){
+        fx.harmonicType=2
+        if(n.harmonicValue>0&&n.harmonicValue!==12)fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+       }else{
+        fx.harmonicType=n.harmonicType
+        if(n.harmonicType===2&&n.harmonicValue>0&&n.harmonicValue!==12){
+         fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)
+        }
        }
       }
       // Some GP5 node labels are outside the reader's mapping. Keep the raw
@@ -438,8 +459,10 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   flushPendingTuning(Infinity)
   bars.push(b);absolute+=b.len
  }
- if(bars.some(b=>b.tuningChanges?.length)&&typeof reconcileTrackHarmonics==='function'){
-  reconcileTrackHarmonics({tuning:baseTuning,capo:capo||0,bars})
+ if((bars.some(b=>b.tuningChanges?.length)||importedTuningCarry.length)&&typeof reconcileTrackHarmonics==='function'){
+  const tmpTr={tuning:baseTuning,capo:capo||0,bars}
+  if(importedTuningCarry.length)tmpTr.tuningCarry=importedTuningCarry
+  reconcileTrackHarmonics(tmpTr)
  }
  const pmBass=bars.some(b=>b.hits?.some(h=>!h[2]&&b.annotations?.[h[0]]?.startsWith('底')))
  if(/弦木 2\.(?:[6789]|1[012])/.test(score.instructions||'')&&bars.length===106){
@@ -454,7 +477,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    }
   }
  }
- return {bars,notes,withBody,pmBass,percussionSource,conts}
+ return {bars,notes,withBody,pmBass,percussionSource,conts,tuningCarry:importedTuningCarry}
 }
 function _importPercussionTrackData(g,staff,isBody=false){
  const bars=[]
@@ -514,6 +537,10 @@ function fromGP(score,staff,name,usePercussion=false){
  p.capo=staff.capo||0
  p.base=p.bpm=score.tempo||100
  p.bars=data.bars
+ if(data.tuningCarry?.length){
+  p.tuningCarry=data.tuningCarry
+  if(p.tracks?.[0])p.tracks[0].tuningCarry=data.tuningCarry
+ }
  p.withBody=data.withBody
  if(data.pmBass)p.pmBass=true
  if(data.percussionSource)p.percussionSource=data.percussionSource
@@ -581,6 +608,7 @@ function fromGPProject(score,opts={}){
    color:TRACK_COLORS[tracks.length%TRACK_COLORS.length],
    bars:data.bars
   })
+  if(data.tuningCarry?.length)tr.tuningCarry=data.tuningCarry
   tracks.push(tr)
   guitarTracks.push(tr)
  }
@@ -610,6 +638,7 @@ function fromGPProject(score,opts={}){
    color:TRACK_COLORS[tracks.length%TRACK_COLORS.length],
    bars:data.bars
   })
+  if(data.tuningCarry?.length)tr.tuningCarry=data.tuningCarry
   tracks.push(tr)
  }
  if(!tracks.length)throw Error('所选轨道没有可演奏的吉他音符或打击乐，请换一轨。')

@@ -126,6 +126,7 @@ const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
 function stoppedHarmonic(fx,openMidi,f){
  if(!fx||f==null||fx.pitch==null)return false
  if(fx.harmonicType===2)return true
+ if(fx.harmonicType===4&&(fx.beforeTH?.fret===0||(Number.isFinite(fx.touch)&&Math.abs(fx.touch-f)<1)))return false
  if(fx.tapH&&f>0&&fx.harmonicType!==1){
   const delta=Math.round(fx.pitch-(openMidi+f))
   return VALID_STOPPED_HARM_DELTAS.has(delta)
@@ -134,7 +135,8 @@ function stoppedHarmonic(fx,openMidi,f){
 }
 function harmonicNodeOffset(fx,fret,openMidiFallback=null){
  if(!fx||fret==null||fx.pitch==null)return null
- const isStopped=fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret))
+ const isOpenTap=fx.harmonicType===4&&(fx.beforeTH?.fret===0||(Number.isFinite(fx.touch)&&Math.abs(fx.touch-fret)<1))
+ const isStopped=!isOpenTap&&(fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret)))
  if(isStopped){
   if(Number.isFinite(fx.touch)&&fx.touch>fret)return Math.round(fx.touch-fret)
   if(fx.harmonicType===2&&fx.touch==null)return 12
@@ -153,15 +155,16 @@ function harmonicNodeOffset(fx,fret,openMidiFallback=null){
 }
 function harmonicSemitonesAboveOpen(fx,fret,settledOpenFallback=null){
  if(!fx||fx.pitch==null||fret==null)return fret??0
- const isStopped=fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret))
+ const isOpenTap=fx.harmonicType===4&&(fx.beforeTH?.fret===0||(Number.isFinite(fx.touch)&&Math.abs(fx.touch-fret)<1))
+ const isStopped=!isOpenTap&&(fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret)))
  if(isStopped){
   const off=harmonicNodeOffset(fx,fret,settledOpenFallback)
   const semi=HARMONIC_NODE_SEMITONES[off]
   if(semi!=null)return fret+semi
  }
- if(fx.harmonicType===1||(!fx.harmonicType&&fx.pitch!=null)){
+ if(fx.harmonicType===1||isOpenTap||(!fx.harmonicType&&fx.pitch!=null)){
   const nf=(Number.isFinite(fx.touch)&&fx.touch>0&&Math.abs(fx.touch-fret)<1)?Math.round(fx.touch):Math.round(fret)
-  if(NH_FRET_SEMITONES[nf]!=null&&(fx.harmonicType===1||settledOpenFallback==null||Math.abs((fx.pitch-settledOpenFallback)-NH_FRET_SEMITONES[nf])<=2.5)){
+  if(NH_FRET_SEMITONES[nf]!=null&&(fx.harmonicType===1||isOpenTap||settledOpenFallback==null||Math.abs((fx.pitch-settledOpenFallback)-NH_FRET_SEMITONES[nf])<=2.5)){
    return NH_FRET_SEMITONES[nf]
   }
  }
@@ -431,11 +434,12 @@ function snapshotSettledHarmonics(tr,strings=null){
  }
  return snap
 }
-function reconcileTrackHarmonics(tr,snap=null,strings=null){
+function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
  const bars=tr?.bars||[]
  const strSet=Array.isArray(strings)?new Set(strings):null
  const tl=buildTuningTimeline(tr)
  const hasSnap=snap instanceof Map
+ const includeNewStructured=!!opts?.includeNewStructured
  for(let bi=0;bi<bars.length;bi++){
   const b=bars[bi]
   if(!b?.cols)continue
@@ -450,15 +454,17 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null){
     const fx=col.fx[s]
     const fret=col.f?.[s]
     if(!fx||fx.pitch==null||fret==null)continue
-    if(hasSnap&&!snap.has(fx))continue
-    const newSettled=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))
     const isStructured=fx.harmonicType===1||fx.harmonicType===2||(fx.tapH&&fret>0)
+    if(hasSnap&&!snap.has(fx)){
+     if(!includeNewStructured||!isStructured)continue
+    }
+    const newSettled=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))
     if(isStructured){
      if(!capos)capos=effectiveCapoAt(tr,bi,cx)
      const settledOpen=newSettled+(capos[s]||0)
      const semi=harmonicSemitonesAboveOpen(fx,fret,settledOpen)
      fx.pitch=Math.round(settledOpen+semi)
-    }else if(hasSnap){
+    }else if(hasSnap&&snap.has(fx)){
      const delta=newSettled-snap.get(fx).oldSettled
      if(delta!==0)fx.pitch+=delta
     }
@@ -750,12 +756,22 @@ function syncActiveTrack(p){
   const other=p.tracks[i]
   if(other===tr)continue
   if(!Array.isArray(other.bars))other.bars=[]
+  const hadTuningState=other.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(other.tuningCarry)&&other.tuningCarry.length>0)
+  const harmSnap=hadTuningState?snapshotSettledHarmonics(other):null
+  let structureChanged=other.bars.length!==master.length
   while(other.bars.length<master.length){
    const sb=master[other.bars.length]
    other.bars.push(_syncMasterBarMeta(sb,bar(sb.n,sb.d)))
   }
   if(other.bars.length>master.length)other.bars.length=master.length
-  for(let k=0;k<master.length;k++)_syncMasterBarMeta(master[k],other.bars[k])
+  for(let k=0;k<master.length;k++){
+   const ob=other.bars[k]
+   const prevLen=ob?.len
+   const prevTcCount=ob?.tuningChanges?.length||0
+   _syncMasterBarMeta(master[k],ob)
+   if(ob.len!==prevLen||(ob.tuningChanges?.length||0)!==prevTcCount)structureChanged=true
+  }
+  if(structureChanged&&harmSnap&&harmSnap.size)reconcileTrackHarmonics(other,harmSnap)
  }
  return _mirrorTrackToTop(p,tr)
 }
@@ -907,11 +923,11 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
   }else{
    toInsert=ins.map(sb=>cloneMasterBarLayout(sb,copyMeta))
   }
-  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length))
+  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length))
   const harmSnap=hadPegs?snapshotSettledHarmonics(tr):null
   tr.bars.splice(pos,del,...toInsert)
   if(!tr.bars.length)tr.bars.push(bar())
-  if(harmSnap&&harmSnap.size)reconcileTrackHarmonics(tr,harmSnap)
+  if(hadPegs)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
  _mirrorTrackToTop(p,p.tracks[activeIdx])
  return true
@@ -926,8 +942,23 @@ function insertMasterBar(p,at,copy=false){
  const refBar=p.tracks[p.activeTrack].bars[refIdx]
  for(const tr of p.tracks){
   const src=tr.bars[refIdx]
+  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)
+  const harmSnap=hadPegs?snapshotSettledHarmonics(tr):null
+  const srcTl=copy&&src&&hadPegs?buildTuningTimeline(tr):null
   const nb=copy&&src?clone(src):cloneMasterBarLayout(refBar,false)
+  if(srcTl&&harmSnap&&nb?.cols){
+   const srcStart=srcTl.barStarts[refIdx]||0
+   for(const [xk,col] of Object.entries(nb.cols)){
+    if(!col?.fx)continue
+    const absT=srcStart+Number(xk)
+    for(let s=0;s<6;s++){
+     const fx=col.fx[s]
+     if(fx&&fx.pitch!=null)harmSnap.set(fx,{s,oldSettled:Math.round(srcTl.openMidiAtTick(s,absT,{settled:true}))})
+    }
+   }
+  }
   tr.bars.splice(pos,0,nb)
+  if(hadPegs)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
  _mirrorTrackToTop(p,p.tracks[p.activeTrack])
  return true

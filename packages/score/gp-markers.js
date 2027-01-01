@@ -65,6 +65,7 @@
       roll: 0,
       tremoloMap: null,
       tuningChanges: [],
+      tuningCarry: [],
       rightTap: false,
       catchBrush: false,
       clearTop: false,
@@ -159,6 +160,17 @@
         const explicitTick = m[4] != null ? Math.max(0, Number(m[4])) : null;
         if (sIdx >= 0 && sIdx <= 5 && targetMidi != null) {
           res.tuningChanges.push(explicitTick != null ? [sIdx, targetMidi, rampTicks, explicitTick] : [sIdx, targetMidi, rampTicks]);
+          entry.kind = 'tuningChange';
+          continue;
+        }
+      }
+      if ((m = seg.match(/^续拧([1-6]):(\d+(?:\.\d+)?)(?:(?:→|↘|↗|↝)(\d+(?:\.\d+)?)\((\d+)\))?$/))) {
+        const sIdx = Number(m[1]) - 1;
+        const fromMidi = Number(m[2]);
+        const toMidi = m[3] != null ? Number(m[3]) : fromMidi;
+        const remTicks = m[4] != null ? Math.max(0, Math.min(15360, Math.round(Number(m[4])))) : 0;
+        if (sIdx >= 0 && sIdx <= 5 && Number.isFinite(fromMidi) && fromMidi >= 15 && fromMidi <= 95 && Number.isFinite(toMidi) && toMidi >= 15 && toMidi <= 95) {
+          res.tuningCarry.push([sIdx, fromMidi, toMidi, remTicks]);
           entry.kind = 'tuningChange';
           continue;
         }
@@ -305,6 +317,7 @@
       singleString = false,
       tremoloMap = null,
       tuningChanges = null,
+      tuningCarry = null,
       prevTuning = null,
     } = opts;
 
@@ -314,6 +327,25 @@
 
     if (capoLabel && !existing.segments.includes(capoLabel)) {
       labels.push(capoLabel);
+    }
+    if (Array.isArray(tuningCarry) && tuningCarry.length) {
+      const fmtM = v => {
+        const n = Number(v);
+        return Math.abs(n - Math.round(n)) < 1e-4 ? String(Math.round(n)) : String(Number(n.toFixed(4)));
+      };
+      for (const tc of tuningCarry) {
+        if (!Array.isArray(tc) || tc.length < 4) continue;
+        const s = Math.max(0, Math.min(5, Math.round(Number(tc[0]) || 0)));
+        const fromM = Number(tc[1]);
+        const toM = Number(tc[2]);
+        const rem = Math.max(0, Math.min(15360, Math.round(Number(tc[3]) || 0)));
+        if (!Number.isFinite(fromM) || !Number.isFinite(toM)) continue;
+        const arrow = toM > fromM ? '↗' : toM < fromM ? '↘' : '→';
+        const tok = rem > 0
+          ? `续拧${s + 1}:${fmtM(fromM)}${arrow}${fmtM(toM)}(${rem})`
+          : `续拧${s + 1}:${fmtM(fromM)}`;
+        if (!existing.segments.includes(tok)) labels.push(tok);
+      }
     }
     if (Array.isArray(tuningChanges) && tuningChanges.length) {
       for (const tc of tuningChanges) {

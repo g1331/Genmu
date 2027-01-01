@@ -121,6 +121,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
   // Build flat per-string timeline across [clampedFrom..clampedTo] for neighbor checks
   const stringNotes = Array.from({ length: 6 }, () => []);
+  const trackTl = typeof core.buildTuningTimeline === 'function' ? core.buildTuningTimeline(tr) : null;
   let absBarStart = 0;
   for (let i = 0; i < clampedFrom - 1; i++) absBarStart += bars[i].len;
 
@@ -157,7 +158,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       if (!c || !Array.isArray(c.f)) continue;
 
       const beatCapos = core.effectiveCapoAt(tr, bIdx, tick);
-      const beatTuning = core.effectiveTuningAt(tr, bIdx, tick, { settled: false });
+      const beatTuning = core.effectiveTuningAt(tr, bIdx, tick, { settled: false, timeline: trackTl });
       const beatMeta = core.beatAt(b, tick);
       const fretted = [];
 

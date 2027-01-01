@@ -562,6 +562,7 @@
    const isPerc=tr.kind==='percussion'
    const tuning=Array.isArray(tr.tuning)&&tr.tuning.length===6?tr.tuning:[64,59,55,50,45,40]
    const bars=tr.bars||masterBars
+   const trackTl=!isPerc&&typeof buildTuningTimeline==='function'?buildTuningTimeline(tr):null
    const guitarPlan=isPerc?null:planGuitarTrack(bars,masterBars)
 
    lines.push('  <part id="'+pid+'">')
@@ -725,8 +726,21 @@
        const midLbl=labelCapo(beatCapos,{en:true,isMidChange:true})
        if(midLbl&&!labels.includes(midLbl))labels.push(midLbl)
       }
+      if(i===0&&x===0&&Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length){
+       const fmtM=v=>{const n=Number(v);return Math.abs(n-Math.round(n))<1e-4?String(Math.round(n)):String(Number(n.toFixed(4)))}
+       for(const tc of tr.tuningCarry){
+        if(!Array.isArray(tc)||tc.length<4)continue
+        const s=Math.max(0,Math.min(5,Math.round(Number(tc[0])||0)))
+        const fromM=Number(tc[1]),toM=Number(tc[2])
+        const rem=Math.max(0,Math.min(15360,Math.round(Number(tc[3])||0)))
+        if(!Number.isFinite(fromM)||!Number.isFinite(toM))continue
+        const arrow=toM>fromM?'↗':toM<fromM?'↘':'→'
+        const tok=rem>0?('续拧'+(s+1)+':'+fmtM(fromM)+arrow+fmtM(toM)+'('+rem+')'):('续拧'+(s+1)+':'+fmtM(fromM))
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
       if(Array.isArray(b.tuningChanges)&&b.tuningChanges.length){
-       const prevT=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,x,{excludeAt:true}):tuning
+       const prevT=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,x,{excludeAt:true,timeline:trackTl}):tuning
        for(const tc of b.tuningChanges){
         if(Math.round(tc[0])!==x)continue
         const s=Math.max(0,Math.min(5,Math.round(tc[1]||0)))
@@ -813,7 +827,7 @@
 
        const parts=vi===0?splitSpanAtAnchors(g.x,g.dur,labelAnchorTicks):splitDuration(g.dur)
        const beatCapos=getBarCapos(tr,i,g.x)
-       const beatTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,g.x,{settled:true}):tuning
+       const beatTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,g.x,{settled:true,timeline:trackTl}):tuning
        const onsetSlices=g.slices.filter(sl=>sl.isOnset)
        const repCol=onsetSlices.length?onsetSlices[0].note.col:g.slices[0].note.col
 

@@ -306,6 +306,7 @@
     let hasTrackSpider = false;
     const midCapoBars = new Set();
     const midTuningBars = new Set();
+    let hasTuningCarry = false;
     const bodyHitBars = new Set();
     let bodyHitCount = 0;
     let hasPercTrack = false;
@@ -337,6 +338,7 @@
 
       const baseC = baseCaposLocal(tr);
       if (!isUniformLocal(baseC)) hasTrackSpider = true;
+      if (Array.isArray(tr.tuningCarry) && tr.tuningCarry.length) hasTuningCarry = true;
 
       let prevC = baseC;
       const prevSlideOutByString = new Array(6).fill(false);
@@ -527,6 +529,18 @@
         titleEn: 'Custom Grace Note Timing Normalized',
         detailZh: `Guitar Pro (.gp) 仅按标准倚音时值（120 tick）回读倚音，${graceSpeedCount} 处自定义倚音速度（${formatBarPreview(barsArr, false)}）在导出后将归一化为标准倚音时值，倚音品位与衔接方式保持不变。`,
         detailEn: `Guitar Pro (.gp) normalizes grace-note playback duration to 120 ticks; ${graceSpeedCount} custom grace-note speed preset(s) (${formatBarPreview(barsArr, true)}) will normalize on export while preserving grace fret and transition style.`
+      });
+    }
+
+    if (hasTuningCarry) {
+      items.push({
+        code: 'TUNING_CARRY_FRACTIONAL',
+        severity: 'warn',
+        bars: [1],
+        titleZh: '切片跨小节微调/进行中拧弦在 GP 中无法原生表达',
+        titleEn: 'Fractional / Mid-Ramp Tuning Carry Is Not Native to Guitar Pro',
+        detailZh: '当前切片工程在第 1 小节起点带有跨小节拧弦延续状态（tuningCarry，含小数音高或进行中滑变）。Guitar Pro 的轨头定弦仅支持整数半音，原生回放会四舍五入；导出时已在第 1 拍附带「续拧」标记，回读至弦木可精确还原。',
+        detailEn: 'This sliced score carries an active mid-ramp or fractional tuning state (tuningCarry) into Bar 1. Guitar Pro track headers only support integer semitone tunings, so GP playback rounds it; Genmu attaches a carry marker on Beat 1 so re-importing into Genmu restores the exact carry.'
       });
     }
 
@@ -731,6 +745,23 @@
       const parts = splitDurationToGP(span, FAKE_DUR);
       return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
     };
+    const canEmitExactSpan = (x, nextX) => {
+      const avail = nextX - x;
+      if (avail < 60) return false;
+      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
+        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+        if (enc) {
+          r = { x, len: Math.min(avail, (enc.x + enc.len) - x), tie: true };
+        }
+      }
+      const len = Math.max(15, Math.min(avail, r?.len || avail));
+      const gap = Math.max(0, avail - len);
+      if (!exactGpSpan(len)) return false;
+      if (gap > 0 && (gap < 15 || !exactGpSpan(gap))) return false;
+      return true;
+    };
     const canSplitAtTick = (sortedArr, tx) => {
       if (!Number.isFinite(tx) || tx <= 0 || tx >= b.len) return false;
       if (sortedArr.includes(tx)) return true;
@@ -740,7 +771,7 @@
         if (t < tx) prevT = t;
         else if (t > tx) { nextT = t; break; }
       }
-      return exactGpSpan(tx - prevT) && exactGpSpan(nextT - tx);
+      return canEmitExactSpan(prevT, tx) && canEmitExactSpan(tx, nextT);
     };
     const tryInjectTick = (sortedArr, tx) => {
       if (ticks.has(tx)) return true;
@@ -753,22 +784,30 @@
 
     const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
     // Preserve every string's finite fx[s].len endpoint when a bar lacks explicit b.rhythm
-    if (includeCols && (b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length))) {
-      for (const [k, c] of Object.entries(b.cols || {})) {
-        const x0 = Number(k);
-        if (!Number.isFinite(x0) || !c?.fx) continue;
+    // (needed for mid-beat peg/capo splits AND companion-string overlapping finite durations).
+    if (includeCols) {
+      const hasBarChange = !!(b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length));
+      const colTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+      for (const x0 of colTicks) {
+        const c = b.cols[x0];
+        if (!c?.fx) continue;
         if (includeRhythm && b.rhythm?.some(r => r.x === x0)) continue;
         const finEnds = new Set();
+        const finLens = new Set();
         for (let s = 0; s < 6; s++) {
           if (c.f?.[s] == null) continue;
           const fx = c.fx[s];
           if (fx && fx.len > 0 && !fx.writtenRing) {
+            finLens.add(fx.len);
             const endT = x0 + fx.len;
             if (endT > x0 && endT < b.len) finEnds.add(endT);
           }
         }
-        for (const endT of [...finEnds].sort((a, z) => a - z)) {
-          tryInjectTick(baseSorted, endT);
+        const hasLaterColBeforeEnd = [...finEnds].some(endT => colTicks.some(tx => tx > x0 && tx < endT));
+        if (hasBarChange || finLens.size > 1 || hasLaterColBeforeEnd) {
+          for (const endT of [...finEnds].sort((a, z) => a - z)) {
+            tryInjectTick(baseSorted, endT);
+          }
         }
       }
     }
@@ -828,6 +867,7 @@
         singleString: !!extra.singleString,
         tremoloMap: extra.tremoloMap || null,
         tuningChanges: extra.tuningChanges || null,
+        tuningCarry: extra.tuningCarry || null,
         prevTuning: extra.prevTuning || null
       });
     }
@@ -1151,6 +1191,7 @@
       // Track last note per string across bars for H/P origins and cross-beat/cross-bar ties
       const prevNoteByString = Array(6).fill(null);
       const heldByString = Array(6).fill(null);
+      const trackTl = typeof buildTuningTimeline === 'function' ? buildTuningTimeline(trSrc) : null;
       let lastBeatTies = [];
       let absBarStart = 0;
       let curBpm = baseBpm;
@@ -1229,10 +1270,10 @@
               : [];
 
             const curTuning = typeof effectiveTuningAt === 'function'
-              ? effectiveTuningAt(trSrc, i, x, { settled: true })
+              ? effectiveTuningAt(trSrc, i, x, { settled: true, timeline: trackTl })
               : rawTuning;
             const prevTuningAtTick = typeof effectiveTuningAt === 'function'
-              ? effectiveTuningAt(trSrc, i, x, { excludeAt: true })
+              ? effectiveTuningAt(trSrc, i, x, { excludeAt: true, timeline: trackTl })
               : rawTuning;
             const tuningChangesAtBeat = [];
             if (Array.isArray(b.tuningChanges)) {
@@ -1242,7 +1283,7 @@
                   tuningChangesAtBeat.push(e);
                 } else if (tx > x && tx < nextTlTick) {
                   const prevAtTx = typeof effectiveTuningAt === 'function'
-                    ? effectiveTuningAt(trSrc, i, tx, { excludeAt: true })[e[1]]
+                    ? effectiveTuningAt(trSrc, i, tx, { excludeAt: true, timeline: trackTl })[e[1]]
                     : prevTuningAtTick[e[1]];
                   tuningChangesAtBeat.push([tx, e[1], e[2], e[3] || 0, true, prevAtTx]);
                 }
@@ -1265,6 +1306,7 @@
               singleString: activeStrings.length === 1,
               tremoloMap,
               tuningChanges: tuningChangesAtBeat,
+              tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick
             });
             if (textStr) bt.text = textStr;
@@ -1425,6 +1467,24 @@
                 };
                 heldByString[s] = tieInfo;
                 curBeatTies.push(tieInfo);
+              }
+              // Keep unexpired finite per-string sustains alive across companion-string attacks
+              const activeSet = new Set(activeStrings);
+              for (let hs = 0; hs < 6; hs++) {
+                if (activeSet.has(hs)) continue;
+                const h = heldByString[hs];
+                if (!h || !Number.isFinite(h.endAbsTick) || h.endAbsTick <= absTick) continue;
+                const tieNote = new m.Note();
+                tieNote.string = 6 - hs;
+                tieNote.fret = h.fret;
+                tieNote.isTieDestination = true;
+                const prevN = prevNoteByString[hs];
+                if (prevN && prevN.slideOutType && prevN.slideOutType !== m.SlideOutType.None) {
+                  tieNote.slideOutType = prevN.slideOutType;
+                  prevN.slideOutType = m.SlideOutType.None;
+                }
+                bt.addNote(tieNote);
+                prevNoteByString[hs] = tieNote;
               }
               lastBeatTies = curBeatTies;
             } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {

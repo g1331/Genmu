@@ -674,6 +674,7 @@ function doUnlinkAt(p, i, x, s){
 function doClearRoll(b, x, c){
  if(!c?.roll) return;
  delete c.roll;
+ if(c.rollAutoDown){ c.mode = 'pick'; delete c.rollAutoDown; }
  if(b?.annotations?.[x]){
   b.annotations[x] = b.annotations[x].replace(/小轮扫[2345]/g, '').trim();
   if(!b.annotations[x]) delete b.annotations[x];
@@ -2497,6 +2498,34 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
+ // Shared harmonic-slide reconciliation helper for nh, ah, th, ras, tambora & tremolo
+ const reconcileEdHarmSlidesAt = (strIdx) => {
+  if(typeof harmonicsCanSlide !== 'function') return;
+  const me = getNoteAt(p, cur.i, x, strIdx);
+  if(!me) return;
+  const openHere = (getEffectiveTuningAt(p, cur.i, x, { settled: true })[strIdx] ?? STD_TUNING[strIdx]) + getEffectiveCapoAt(p, cur.i, x)[strIdx];
+  const nxt = getNearby(p, me, 1);
+  const prv = getNearby(p, me, -1);
+  if(me.fx?.slide && !me.fx.exit && me.fx.slideLegato){
+   const nhBad = me.fx.pitch != null && typeof stoppedHarmonic === 'function' && !stoppedHarmonic(me.fx, openHere, me.f);
+   const pairBad = nxt && !harmonicsCanSlide(
+    me.fx, me.f, openHere,
+    nxt.fx, nxt.f, (getEffectiveTuningAt(p, nxt.i, nxt.x, { settled: true })[strIdx] ?? STD_TUNING[strIdx]) + getEffectiveCapoAt(p, nxt.i, nxt.x)[strIdx]
+   );
+   if(nhBad || pairBad){
+    delete me.fx.slide; delete me.fx.slideLegato; delete me.fx.motion; delete me.fx.travelMs;
+    if(nxt?.fx) delete nxt.fx.glideIn;
+   }
+  }
+  if(prv && prv.fx?.slide && !prv.fx.exit && prv.fx.slideLegato){
+   const pOpen = (getEffectiveTuningAt(p, prv.i, prv.x, { settled: true })[strIdx] ?? STD_TUNING[strIdx]) + getEffectiveCapoAt(p, prv.i, prv.x)[strIdx];
+   if(!harmonicsCanSlide(prv.fx, prv.f, pOpen, me.fx, me.f, openHere)){
+    delete prv.fx.slide; delete prv.fx.slideLegato; delete prv.fx.motion; delete prv.fx.travelMs;
+    delete me.fx.glideIn;
+   }
+  }
+ };
+
  // Natural Harmonic (N)
  if(id === 'nh'){
   const c = b.cols?.[x], f = c?.f?.[s];
@@ -2514,12 +2543,16 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.fx ??= {}; const fx = c.fx[s] ??= {};
    if(isNH || forceOff){
     delete fx.pitch; delete fx.harmonicType; delete fx.touch; delete fx.verifyNode;
+    delete fx.tapH; delete fx.beforeTH; delete fx.beforeAH; delete fx.wasNatural; delete fx.wasFrettedTH;
    }else{
     sounding = open + NH_OFFSETS[f];
     fx.pitch = sounding;
     fx.harmonicType = 1;
-    delete fx.tapH; delete fx.dead;
+    fx.touch = f;
+    delete fx.tapH; delete fx.beforeTH; delete fx.beforeAH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.dead;
    }
+   if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
+   reconcileEdHarmSlidesAt(s);
   }, false);
   host.previewNote(s, f, c);
   host.notify((isNH || forceOff) ? '已取消自然泛音' : `自然泛音 ${f}◇ ${uNoteOct(sounding)}`);
@@ -2596,36 +2629,18 @@ function applyTechniqueInternal(host, id, opts = {}){
      }
     }
    }else{
-    if(!isAH && fx.pitch != null){
+    if(!isAH && !fx.tapH && fx.pitch != null){
      if(fx.harmonicType === 1) fx.beforeAH = { kind: 'nh' };
      else if(fx.harmonicType === 2) fx.beforeAH = { kind: 'ah', nodeOff: typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, f, open) : 12 };
      else fx.beforeAH = { kind: 'raw', semiAbove: fx.pitch - open, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
     }
-    delete fx.verifyNode; delete fx.dead; delete fx.tapH;
+    delete fx.verifyNode; delete fx.dead; delete fx.tapH; delete fx.beforeTH; delete fx.wasNatural; delete fx.wasFrettedTH;
     fx.pitch = sounding; fx.harmonicType = 2;
     if(nextOff === 12) delete fx.touch;
     else fx.touch = uClamp(f + nextOff, 0, 36);
    }
-   // Drop any now-incompatible incoming/outgoing legato slide on this string
-   if(typeof harmonicsCanSlide === 'function'){
-    const me = getNoteAt(p, cur.i, x, s);
-    if(me){
-     const nxt = getNearby(p, me, 1);
-     const prv = getNearby(p, me, -1);
-     if(nxt && me.fx?.slide && me.fx.slideLegato){
-      const nOpen = (getEffectiveTuningAt(p, nxt.i, nxt.x, { settled: true })[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, nxt.i, nxt.x)[s];
-      if(!harmonicsCanSlide(me.fx, me.f, open, nxt.fx, nxt.f, nOpen)){
-       delete me.fx.slide; delete me.fx.slideLegato; delete nxt.fx?.glideIn;
-      }
-     }
-     if(prv && prv.fx?.slide && prv.fx.slideLegato){
-      const pOpen = (getEffectiveTuningAt(p, prv.i, prv.x, { settled: true })[s] ?? STD_TUNING[s]) + getEffectiveCapoAt(p, prv.i, prv.x)[s];
-      if(!harmonicsCanSlide(prv.fx, prv.f, pOpen, me.fx, me.f, open)){
-       delete prv.fx.slide; delete prv.fx.slideLegato; delete me.fx.glideIn;
-      }
-     }
-    }
-   }
+   if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
+   reconcileEdHarmSlidesAt(s);
   }, false);
   host.previewNote(s, f, c);
   const en = isEn();
@@ -2752,6 +2767,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       if(nextOff === 12) delete fx.touch; else fx.touch = uClamp(baseFret + nextOff, 0, 36);
      }
     }
+    reconcileEdHarmSlidesAt(s);
    }, false);
    host.audition(c, true);
    const en = isEn();
@@ -2765,6 +2781,20 @@ function applyTechniqueInternal(host, id, opts = {}){
 
   const on = !forceOff && !isTH;
   const hasNaturalOrAH = c.f.some((fv, j) => (PRIMARY_NH_FRETS.includes(fv) || c.fx?.[j]?.harmonicType === 2) && !c.fx?.[j]?.dead);
+  if(on){
+   const stoppedPre = Object.values(c.fx || {}).some(v => v?.harmonicType === 2);
+   const hasAnyValidTarget = c.f.some((fv, j) => {
+    if(fv == null || c.fx?.[j]?.dead) return false;
+    if(c.fx?.[j]?.harmonicType === 2) return true;
+    if(hasNaturalOrAH) return (!stoppedPre || !!c.fx?.[j]?.tapH) && PRIMARY_NH_FRETS.includes(fv);
+    if(j === s || c.f[s] == null) return fv === 0 || (fv + 12 <= 36);
+    return false;
+   });
+   if(!hasAnyValidTarget){
+    host.notify(isEn() ? 'Fret too high for Tapped Harmonic (touch > 36)' : '当前品位过高，无可用拍泛音触点（需 ≤36 品）');
+    return false;
+   }
+  }
   host.change(() => {
    c.tapH = on;
    if(!on) delete c.tapH;
@@ -2775,13 +2805,17 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(fv == null || c.fx[j]?.dead) return;
     const openJ = (barTuning[j] ?? STD_TUNING[j]) + barCapos[j];
     if(!on){
-     restoreTapFxAt(c, j, openJ);
+     if(c.fx[j]?.tapH){
+      restoreTapFxAt(c, j, openJ);
+      reconcileEdHarmSlidesAt(j);
+     }
      return;
     }
     if(c.fx[j]?.harmonicType === 2){
      saveBeforeTHAt(c.fx[j], fv, openJ);
      delete c.fx[j].tremolo;
      c.fx[j].tapH = true;
+     reconcileEdHarmSlidesAt(j);
      return;
     }
     if(hasNaturalOrAH){
@@ -2794,6 +2828,7 @@ function applyTechniqueInternal(host, id, opts = {}){
      fx.harmonicType = 1;
      fx.touch = fv;
      fx.pitch = openJ + NH_OFFSETS[fv];
+     reconcileEdHarmSlidesAt(j);
     }else if(j === s || c.f[s] == null){
      if(fv === 0){
       const fx = c.fx[j] ??= {};
@@ -2804,6 +2839,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       fx.harmonicType = 1;
       fx.touch = 12;
       fx.pitch = openJ + 12;
+      reconcileEdHarmSlidesAt(j);
      }else if(fv + 12 <= 36){
       const fx = c.fx[j] ??= {};
       saveBeforeTHAt(fx, fv, openJ);
@@ -2812,6 +2848,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       fx.tapH = true;
       fx.harmonicType = 2;
       fx.pitch = openJ + fv + 12;
+      reconcileEdHarmSlidesAt(j);
      }
     }
    });
@@ -2848,7 +2885,10 @@ function applyTechniqueInternal(host, id, opts = {}){
     for(let j = 0; j < 6; j++){
      if(!c.fx?.[j]) continue;
      delete c.fx[j].tremolo;
-     if(c.fx[j].tapH) restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+     if(c.fx[j].tapH){
+      restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+      reconcileEdHarmSlidesAt(j);
+     }
     }
    }else{
     delete c.roll;
@@ -2885,7 +2925,10 @@ function applyTechniqueInternal(host, id, opts = {}){
      const fx = c.fx?.[j];
      if(!fx) continue;
      delete fx.tremolo;
-     if(fx.tapH) restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+     if(fx.tapH){
+      restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+      reconcileEdHarmSlidesAt(j);
+     }
     }
    }else{
     delete c.tambora;
@@ -2923,7 +2966,10 @@ function applyTechniqueInternal(host, id, opts = {}){
    for(const j of targets){
     c.fx[j] ??= {};
     if(nextMarks){
-     if(c.fx[j].tapH) restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+     if(c.fx[j].tapH){
+      restoreTapFxAt(c, j, (barTuning[j] ?? STD_TUNING[j]) + barCapos[j]);
+      reconcileEdHarmSlidesAt(j);
+     }
      c.fx[j].tremolo = nextMarks;
      delete c.fx[j].dead;
     }else{
@@ -3416,16 +3462,35 @@ function transposeSelection(rawHost, semis){
   return false;
  }
 
- // Validate 0..24 fret bounds (allow bringing >24 notes back inward) and harmonic touch <= 36
+ // Validate 0..24 fret bounds (allow bringing >24 notes back inward), harmonic touch <= 36, and natural harmonic physical nodes
+ const NH_PREF_NODES = [12, 7, 5, 19, 9, 4, 16, 3];
+ const resolvedNhTarget = new Map();
  for(const t of targets){
   const curF = t.c.f[t.s];
+  const fx = t.c.fx?.[t.s];
+  const isStoppedHarm = !!(fx?.pitch != null && (fx.harmonicType === 2 || (fx.tapH && curF > 0 && fx.harmonicType !== 1)));
+  const isNaturalHarm = !!(fx?.pitch != null && !isStoppedHarm);
+  if(isNaturalHarm){
+   const barTuning = getEffectiveTuningAt(p, t.bi, t.x, { settled: true });
+   const open = (barTuning[t.s] ?? STD_TUNING[t.s]) + getEffectiveCapoAt(p, t.bi, t.x)[t.s];
+   const curSounding = typeof noteSoundingMidiAt === 'function'
+    ? noteSoundingMidiAt(fx, curF, open, open)
+    : (fx.pitch != null ? fx.pitch : (open + (NH_OFFSETS[curF] ?? curF)));
+   const wantPitch = Math.round(curSounding + semis);
+   const matchNode = NH_PREF_NODES.find(nf => Math.round(open + NH_OFFSETS[nf]) === wantPitch);
+   if(matchNode == null){
+    host.notify(isEn() ? 'No physical natural harmonic node matches transposed pitch' : '该弦无对应移调音高的自然泛音节点，无法移调');
+    return false;
+   }
+   resolvedNhTarget.set(t, { nf: matchNode, pitch: open + NH_OFFSETS[matchNode] });
+   continue;
+  }
   const nf = curF + semis;
   if(nf < 0 || (nf > 24 && nf > curF)){
    host.notify('已达 0–24 品界限，无法继续移调');
    return false;
   }
-  const fx = t.c.fx?.[t.s];
-  if(fx?.harmonicType === 2){
+  if(isStoppedHarm){
    const off = (fx.touch != null && fx.touch > curF) ? (fx.touch - curF) : 12;
    if(nf + off > 36){
     host.notify('泛音触点超出 36 品界限，无法继续移调');
@@ -3439,14 +3504,20 @@ function transposeSelection(rawHost, semis){
  host.change(() => {
   for(const t of targets){
    const oldF = t.c.f[t.s];
-   const newF = oldF + semis;
+   const nhPlan = resolvedNhTarget.get(t);
+   const newF = nhPlan ? nhPlan.nf : (oldF + semis);
    const barTuning = getEffectiveTuningAt(p, t.bi, t.x, { settled: true });
    const open = (barTuning[t.s] ?? STD_TUNING[t.s]) + getEffectiveCapoAt(p, t.bi, t.x)[t.s];
    t.c.f[t.s] = newF;
    const fx = t.c.fx?.[t.s];
    if(fx){
-    if(fx.pitch != null){
-     if(fx.harmonicType === 2){
+    if(nhPlan){
+     fx.harmonicType = 1;
+     fx.touch = newF;
+     fx.pitch = nhPlan.pitch;
+     delete fx.verifyNode;
+    }else if(fx.pitch != null){
+     if(fx.harmonicType === 2 || (fx.tapH && oldF > 0 && fx.harmonicType !== 1)){
       const rawOff = (fx.touch != null && fx.touch > oldF) ? Math.round(fx.touch - oldF) : null;
       const nodeOff = rawOff != null && AH_NODE_SEMITONES[rawOff] != null ? rawOff : 12;
       const semi = rawOff != null && AH_NODE_SEMITONES[rawOff] != null
@@ -3455,9 +3526,6 @@ function transposeSelection(rawHost, semis){
       fx.pitch = open + newF + (semi > 0 && semi <= 36 ? semi : 12);
       if(rawOff != null && rawOff !== 12) fx.touch = newF + rawOff;
       else if(nodeOff === 12) delete fx.touch;
-     }else{
-      fx.pitch += semis;
-      if(fx.touch != null) fx.touch = uClamp(fx.touch + semis, 0, 36);
      }
     }
     // Keep slide delta consistent if destination wasn't also transposed
@@ -3509,19 +3577,33 @@ function shiftString(rawHost, deltaS){
  const openDst = (onsetTuning[targetS] ?? STD_TUNING[targetS]) + barCapos[targetS];
  const settledSrc = (settledTuning[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
  const settledDst = (settledTuning[targetS] ?? STD_TUNING[targetS]) + barCapos[targetS];
- const midi = openSrc + curFret;
- const newFret = midi - openDst;
-
- if(newFret < 0 || newFret > 24){
-  host.notify(`${targetS + 1} 弦无同音品位 (0–24 品)`);
-  return false;
- }
  const srcFxCheck = c.fx?.[cur.s];
- if(srcFxCheck?.harmonicType === 2){
-  const checkOff = (srcFxCheck.touch != null && srcFxCheck.touch > curFret) ? Math.round(srcFxCheck.touch - curFret) : 12;
-  if(newFret + checkOff > 36){
-   host.notify(`${targetS + 1} 弦泛音触点超出 36 品`);
+ const isStoppedHarmSrc = !!(srcFxCheck?.pitch != null && (srcFxCheck.harmonicType === 2 || (srcFxCheck.tapH && curFret > 0 && srcFxCheck.harmonicType !== 1)));
+ const isNaturalHarmSrc = !!(srcFxCheck?.pitch != null && !isStoppedHarmSrc);
+ const NH_PREF_NODES = [12, 7, 5, 19, 9, 4, 16, 3];
+ let midi = openSrc + curFret;
+ let newFret = midi - openDst;
+ if(isNaturalHarmSrc){
+  midi = typeof noteSoundingMidiAt === 'function'
+   ? noteSoundingMidiAt(srcFxCheck, curFret, openSrc, settledSrc)
+   : (srcFxCheck.pitch != null ? srcFxCheck.pitch : (openSrc + (NH_OFFSETS[curFret] ?? curFret)));
+  const matchNode = NH_PREF_NODES.find(nf => Math.abs((openDst + NH_OFFSETS[nf]) - midi) < 0.01);
+  if(matchNode == null){
+   host.notify(isEn() ? `No matching natural harmonic node on string ${targetS + 1}` : `${targetS + 1} 弦无同音自然泛音节点`);
    return false;
+  }
+  newFret = matchNode;
+ }else{
+  if(newFret < 0 || newFret > 24){
+   host.notify(`${targetS + 1} 弦无同音品位 (0–24 品)`);
+   return false;
+  }
+  if(isStoppedHarmSrc){
+   const checkOff = (srcFxCheck.touch != null && srcFxCheck.touch > curFret) ? Math.round(srcFxCheck.touch - curFret) : 12;
+   if(newFret + checkOff > 36){
+    host.notify(`${targetS + 1} 弦泛音触点超出 36 品`);
+    return false;
+   }
   }
  }
  if(c.f[targetS] != null){
@@ -3539,7 +3621,12 @@ function shiftString(rawHost, deltaS){
   if(srcFx){
    // Clear stale links, preserve pitch/harmonics/expression
    for(const k of ['slide', 'slideLegato', 'exit', 'glideIn', 'link', 'legato', 'beforeSlide']) delete srcFx[k];
-   if(srcFx.harmonicType === 2){
+   if(isNaturalHarmSrc){
+    srcFx.harmonicType = 1;
+    srcFx.touch = newFret;
+    srcFx.pitch = settledDst + NH_OFFSETS[newFret];
+    delete srcFx.verifyNode;
+   }else if(isStoppedHarmSrc){
     const rawOff = (srcFx.touch != null && srcFx.touch > curFret) ? Math.round(srcFx.touch - curFret) : null;
     const semi = rawOff != null && AH_NODE_SEMITONES[rawOff] != null
      ? AH_NODE_SEMITONES[rawOff]
@@ -3555,7 +3642,7 @@ function shiftString(rawHost, deltaS){
  }, false);
 
  host.previewNote(targetS, newFret, c);
- host.notify(`换弦至 ${targetS + 1} 弦 ${newFret} 品 · ${uNoteOct(midi)}`);
+ host.notify(`换弦至 ${targetS + 1} 弦 ${newFret} 品 · ${uNoteOct(Math.round(midi))}`);
  return true;
 }
 
@@ -3925,6 +4012,10 @@ function openTimeSigDialog(rawHost){
   const toIdx = scope === 'one' ? cur.i + 1 : p.bars.length;
 
   host.change(() => {
+   const trackList = Array.isArray(p.tracks) && p.tracks.length ? p.tracks : [p];
+   const allSnaps = typeof snapshotSettledHarmonics === 'function'
+    ? trackList.map(trObj => snapshotSettledHarmonics(trObj))
+    : null;
    for(let i = fromIdx; i < toIdx; i++){
     const barObj = p.bars[i];
     barObj.n = n; barObj.d = d; barObj.len = newLen;
@@ -3932,6 +4023,11 @@ function openTimeSigDialog(rawHost){
    }
    if(cur.x >= newLen) cur.x = 0;
    syncProjectTracks(p);
+   if(allSnaps && typeof reconcileSettledHarmonics === 'function'){
+    for(let ti = 0; ti < trackList.length; ti++){
+     reconcileSettledHarmonics(trackList[ti], allSnaps[ti]);
+    }
+   }
   }, false);
   host.notify(en ? `Time signature set to ${n}/${d}` : `拍号已更新为 ${n}/${d}`);
  });
@@ -4753,7 +4849,8 @@ function openPegDetuneDialog(rawHost){
  const b = bars[barIdx];
  if(!b) return;
  const tick = uClamp(Math.round(cur.x || 0), 0, Math.max(0, (b.len || 3840) - 1));
- const incoming = getEffectiveTuningAt(tr, barIdx, tick, { excludeAt: true });
+ const incomingExact = getEffectiveTuningAt(tr, barIdx, tick, { excludeAt: true, exact: true });
+ const incoming = incomingExact.map(v => Math.round(v));
  const existingList = Array.isArray(b.tuningChanges) ? b.tuningChanges.filter(e => e[0] === tick) : [];
  const initEntry = existingList.find(e => e[1] === cur.s) || existingList[0] || null;
 
@@ -4935,7 +5032,7 @@ function openPegDetuneDialog(rawHost){
    const demoCol = makeColumn('pick', 84);
    demoCol.f[selS] = 0;
    demoCol.fx = { [selS]: { len: Math.max(960, rampTicks + 480) } };
-   demoCol._pegPreview = { tuning: [...incoming], s: selS, targetMidi, rampTicks };
+   demoCol._pegPreview = { tuning: [...incomingExact], s: selS, targetMidi, rampTicks };
    host.audition(demoCol, false);
    return;
   }

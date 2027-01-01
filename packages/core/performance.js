@@ -58,7 +58,7 @@ function performanceNotes(p,tm,from=0){
  for(let [i,b] of p.bars.entries()){
   const bt=tm.bars[i].tick
   for(const sx of b.stops||[])stopTicks.push(bt+sx)
-  for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x])stopTicks.push(bt+r.x)
+  for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x]?.f?.some(f=>f!==null))stopTicks.push(bt+r.x)
   for(let [key,c] of Object.entries(b.cols))if(c.f.some(f=>f!==null)){
    const absT=bt+(+key)
    if(previous){nextColumn.set(previous,c);nextTime.set(previous,tm.at(absT))}
@@ -539,6 +539,12 @@ function performanceNotes(p,tm,from=0){
     const rawTremSpan=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
     const nextStrCut=tremMarks?nextStringCutoffTick(s,t):Infinity
     const tremSpanTicks=tremMarks?Math.min(rawTremSpan,Math.max(0,nextStrCut-t)):0
+    if(tremMarks&&!fx.dead&&!c.roll&&!fx.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks<=tremSubTicks+15&&nextStrCut<t+rawTremSpan){
+     const cutAt=tm.at(Math.max(t+30,nextStrCut))
+     event.notatedEnd=Math.min(event.notatedEnd,cutAt)
+     event.end=Math.min(event.end,Math.min(tm.time+.34,cutAt+.014))
+     event.damp='rest'
+    }
     if(tremMarks&&!fx.dead&&!c.roll&&!fx.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks>tremSubTicks+15){
      const strokeCount=clamp(Math.floor((tremSpanTicks+15)/tremSubTicks),2,64)
      const nextSubAt=tm.at(t+tremSubTicks)

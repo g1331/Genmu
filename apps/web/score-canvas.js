@@ -1555,12 +1555,14 @@
   // ------------------------------------------------------------------------
   function computeBeatHarmonicBadge(c, tuning, capos, absoluteFrets, isFS) {
     if (!c || !_hasPitch(c) || _boardStroke(c)) return '';
+    const someExplicitTapH = c.f.some((fv, j) => fv != null && c.fx?.[j]?.tapH);
+    const badges = [];
     for (let s = 0; s < 6; s++) {
       if (c.f[s] == null) continue;
       const fx = c.fx?.[s] || {};
       if (fx.pitch == null) continue;
       const openPitch = tuning[s] + (capos[s] || 0);
-      const isTapHarm = !!(fx.tapH || c.tapH);
+      const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH));
       const isAH = _octaveHarmonic(fx, openPitch, c.f[s]);
       const strCapo = capos[s] || 0;
       const useAbs = !!absoluteFrets && strCapo > 0;
@@ -1568,24 +1570,28 @@
       const dispF = useAbs && rawF > 0 ? rawF + strCapo : rawF;
       const tapInfo = computeHarmonicTapInfo(rawF, fx, openPitch);
 
+      let lbl = '';
       if (isFS) {
         if (isTapHarm || isAH || fx.harmonicType === 2) {
-          return isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
+          lbl = isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
+        } else {
+          const nhText = fx.touch != null ? String(useAbs ? fx.touch + strCapo : fx.touch) : String(dispF);
+          lbl = `Harm.${nhText}`;
         }
-        const nhText = fx.touch != null ? String(useAbs ? fx.touch + strCapo : fx.touch) : String(dispF);
-        return `Harm.${nhText}`;
+      } else if (isTapHarm && (fx.harmonicType === 2 || isAH)) {
+        lbl = `T.H. +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
+      } else {
+        const pitchStr = _pitchOctave(fx.pitch);
+        if (!isTapHarm && (isAH || fx.harmonicType === 2) && tapInfo.offset !== 12) {
+          lbl = `A.H. +${tapInfo.offset} (${pitchStr})`;
+        } else {
+          const hKind = isTapHarm ? 'T.H.' : (isAH || fx.harmonicType === 2 ? 'A.H.' : 'N.H.');
+          lbl = `${hKind} ${pitchStr}`;
+        }
       }
-      if (isTapHarm && (fx.harmonicType === 2 || isAH)) {
-        return `T.H. +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
-      }
-      const pitchStr = _pitchOctave(fx.pitch);
-      if (!isTapHarm && (isAH || fx.harmonicType === 2) && tapInfo.offset !== 12) {
-        return `A.H. +${tapInfo.offset} (${pitchStr})`;
-      }
-      const hKind = isTapHarm ? 'T.H.' : (isAH || fx.harmonicType === 2 ? 'A.H.' : 'N.H.');
-      return `${hKind} ${pitchStr}`;
+      if (lbl && !badges.includes(lbl)) badges.push(lbl);
     }
-    return '';
+    return badges.join(' · ');
   }
 
   function planTrackSystemAnnotations(track, ti, barGeoms, sysCtx, safeTm, absoluteFrets, isFS, pal, clampMinX, clampMaxX, trackTl = null) {
@@ -1983,7 +1989,7 @@
   // ------------------------------------------------------------------------
   // 6-Line Fingerstyle TAB Staff Engraver
   // ------------------------------------------------------------------------
-  function drawTabStaff(parent, track, barIdx, bar, items, bars, tm, tabTop, tabGap, barLeft, barRight, pal, barCapos, absoluteFrets = false, isFS = false, poly = null, sysCtx = null, hasSysPlan = false, padLeft = 16, hasStr0Slur = false) {
+  function drawTabStaff(parent, track, barIdx, bar, items, bars, tm, tabTop, tabGap, barLeft, barRight, pal, barCapos, absoluteFrets = false, isFS = false, poly = null, sysCtx = null, hasSysPlan = false, padLeft = 16, hasStr0Slur = false, trackTl = null) {
     const tabBot = tabTop + 5 * tabGap;
     const isDual = !!(isFS && poly?.isDual);
     const serifFont = { 'font-family': 'Georgia, "Times New Roman", serif', 'font-style': 'italic' };
@@ -2135,15 +2141,17 @@
           });
           svgPath(parent, `M ${cx - hw + 0.4} ${ay + 0.4} L ${cx + hw - 0.4} ${by - 0.4} M ${cx + hw - 0.4} ${ay + 0.4} L ${cx - hw + 0.4} ${by - 0.4}`, col, isFS ? 1.0 : 1.4);
         } else {
+          const someExplicitTapH = c.f.some((fv, j) => fv != null && c.fx?.[j]?.tapH);
+          const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true, timeline: trackTl });
+          const harmonicBadges = [];
           for (let s = 0; s < 6; s++) {
             if (c.f[s] == null) continue;
             playedStrings.push(s);
             const fx = c.fx?.[s] || {};
             const y = tabTop + s * tabGap;
-            const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true });
             const openPitch = beatTuning[s] + (capos[s] || 0);
             const isHarm = fx.pitch != null;
-            const isTapHarm = !!(fx.tapH || c.tapH);
+            const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && isHarm));
             const isAH = _octaveHarmonic(fx, openPitch, c.f[s]);
             const strCapo = capos[s] || 0;
             const useAbs = !!absoluteFrets && strCapo > 0;
@@ -2171,13 +2179,13 @@
                 const diaX = twoDigitLH ? cx + 7.2 : cx + 6.6;
                 svgText(parent, lhX, y + 4.2, lhText, pal.ink, 11.5, 'middle', 700, { class: 'scFretText' });
                 drawDiamondFret(parent, diaX, y, String(dispTapFret), pal, pal.ink);
-                if (!harmonicBadge) {
-                  harmonicBadge = isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
-                }
+                const bLbl = isTapHarm ? `T.Harm.${tapInfo.offset}` : (tapInfo.offset !== 12 ? `A.H.+${tapInfo.offset}` : 'A.H.');
+                if (!harmonicBadges.includes(bLbl)) harmonicBadges.push(bLbl);
               } else {
                 const nhText = fx.touch != null ? String(useAbs ? fx.touch + strCapo : fx.touch) : String(dispF);
                 drawDiamondFret(parent, cx, y, nhText, pal, pal.ink);
-                if (!harmonicBadge) harmonicBadge = `Harm.${nhText}`;
+                const bLbl = `Harm.${nhText}`;
+                if (!harmonicBadges.includes(bLbl)) harmonicBadges.push(bLbl);
               }
             } else if (isHarm && ((isTapHarm && (fx.harmonicType === 2 || isAH)) || (!isTapHarm && (fx.harmonicType === 2 || isAH) && tapInfo.offset !== 12))) {
               // Standard mode: show both left-hand fret AND right-hand touch diamond cleanly spaced by digit count!
@@ -2187,7 +2195,8 @@
               const diaX = twoDigitLH ? cx + 7.2 : cx + 6.6;
               svgText(parent, lhX, y + 4.2, lhText, pal.ink, 11.5, 'middle', 700, { class: 'scFretText' });
               drawDiamondFret(parent, diaX, y, String(dispTapFret), pal, pal.accent);
-              if (!harmonicBadge) harmonicBadge = `${isTapHarm ? 'T.H.' : 'A.H.'} +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
+              const bLbl = `${isTapHarm ? 'T.H.' : 'A.H.'} +${tapInfo.offset} (${_pitchOctave(fx.pitch)})`;
+              if (!harmonicBadges.includes(bLbl)) harmonicBadges.push(bLbl);
             } else {
               // Regular / dead / ghost / standard natural harmonic fret text
               let fretLabel;
@@ -2230,7 +2239,8 @@
                 drawSmallHarmDiamond(parent, diaX, y - 0.3, pal, pal.accent);
                 const pitchStr = _pitchOctave(fx.pitch);
                 const hKind = isTapHarm ? 'T.H.' : (isAH || fx.harmonicType === 2 ? 'A.H.' : 'N.H.');
-                if (!harmonicBadge) harmonicBadge = `${hKind} ${pitchStr}`;
+                const bLbl = `${hKind} ${pitchStr}`;
+                if (!harmonicBadges.includes(bLbl)) harmonicBadges.push(bLbl);
               }
             }
 
@@ -2388,6 +2398,7 @@
               }
             }
           }
+          harmonicBadge = harmonicBadges.join(' · ');
         }
 
         // Above-TAB harmonic / neckVib / FS strum arrow fallback when called without system-level plan
@@ -3307,6 +3318,7 @@
       const { tracks, activeIdx } = getProjectTracks(project);
       const isGrand = view.grandScore && tracks.length > 1;
       const visibleTracks = isGrand ? tracks : [tracks[activeIdx]];
+      const visibleTrackTls = visibleTracks.map(tr => tr.kind !== 'percussion' && typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tr) : null);
       const totalBars = Math.max(1, ...visibleTracks.map(t => t.bars.length));
       const safeTm = tm && tm.bars?.length >= totalBars ? tm : _fallbackTiming(project, visibleTracks[0].bars);
 
@@ -3531,7 +3543,7 @@
           if (isGrand) yCursor += 16; // track name strip
           const isPerc = tr.kind === 'percussion';
           const showStd = view.showStaff && !isPerc;
-          const trackTl = !isPerc && typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tr) : null;
+          const trackTl = visibleTrackTls[ti] || null;
 
           // Pre-plan system above-TAB & below-TAB annotations using exact pixel X coordinates
           const annotPlan = !isPerc
@@ -4055,7 +4067,7 @@
               drawPercussionStaff(sysG, tl.tr, pt.bar, trackItems, tl.tabTop, tl.rowGap, barLeft, barRight, pal);
             } else {
               const hasStr0Slur = !!tl.annotPlan?.barStr0Slur?.get(barIdx);
-              drawTabStaff(sysG, tl.tr, barIdx, pt.bar, trackItems, tl.tr.bars, safeTm, tl.tabTop, tl.rowGap, barLeft, barRight, pal, barCapos, !!view.absoluteFrets, isFS, poly, sysCtx, !!tl.annotPlan, padLeft, hasStr0Slur);
+              drawTabStaff(sysG, tl.tr, barIdx, pt.bar, trackItems, tl.tr.bars, safeTm, tl.tabTop, tl.rowGap, barLeft, barRight, pal, barCapos, !!view.absoluteFrets, isFS, poly, sysCtx, !!tl.annotPlan, padLeft, hasStr0Slur, tl.trackTl);
             }
 
             // Collect active-track beats for velocity lane

@@ -138,7 +138,8 @@ function resonanceTrack(p,events,from,end,probe,tm){
    let dt=e.motion.length
    scrape(e,e.f+e.fx.slide,e.motion.endAt,dt,1)
    const evOpen=e.midiOpen??openMidi[e.s]
-   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:evOpen+e.f+step.offset})
+   const baseOffset=(e.fx.pitch!=null?e.fx.pitch:(evOpen+e.f))-evOpen
+   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,offset:baseOffset+step.offset})
   }
  }
  timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||(b.peg?1:0)-(a.peg?1:0)||Number(!!a.e)-Number(!!b.e))
@@ -213,12 +214,13 @@ function resonanceTrack(p,events,from,end,probe,tm){
      // A finger passing a fret gives a short, partly muted bridge impulse.
      let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
      v[B+1]+=tap;v[B+3]-=.84*tap
+     const nextPitch=openMidi[entry.s]+entry.offset
      if(continuous&&entry.s===0){
-      if(continuous227&2)changeLength(q,v,2**((lastPitch-entry.pitch)/12),H)
-      lastPitch=entry.pitch
+      if(continuous227&2)changeLength(q,v,2**((lastPitch-nextPitch)/12),H)
+      lastPitch=nextPitch
      }
-     activeOffset[entry.s]=entry.pitch-openMidi[entry.s]
-     tune(entry.s,entry.pitch);continue}
+     activeOffset[entry.s]=entry.offset
+     tune(entry.s,nextPitch);continue}
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
