@@ -314,6 +314,8 @@
     const fxKindsEn = new Set();
     const complexBendBars = new Set();
     let complexBendCount = 0;
+    const mixedTremBars = new Set();
+    let mixedTremCount = 0;
     const graceSpeedBars = new Set();
     let graceSpeedCount = 0;
     const multiVoiceBars = new Set();
@@ -378,10 +380,12 @@
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
           if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
           const finiteLens = [];
+          const activeNonDeadTrem = [];
           for (let s = 0; s < 6; s++) {
             if (c.f?.[s] == null) continue;
             const fx = c.fx?.[s];
             const incomingSlideOut = prevSlideOutByString[s];
+            if (!fx?.dead) activeNonDeadTrem.push(fx?.tremolo || 0);
             if (fx) {
               if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
               if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
@@ -407,6 +411,13 @@
           }
           if (finiteLens.length >= 2 && (Math.max(...finiteLens) - Math.min(...finiteLens)) >= 60) {
             multiVoiceBars.add(i + 1);
+          }
+          if (activeNonDeadTrem.length >= 2) {
+            const maxT = Math.max(...activeNonDeadTrem);
+            if (maxT > 0 && activeNonDeadTrem.some(v => v !== maxT)) {
+              mixedTremBars.add(i + 1);
+              mixedTremCount++;
+            }
           }
         }
       }
@@ -489,6 +500,20 @@
         titleEn: 'Complex Bend Curves Fitted to Standard GP Bends',
         detailZh: `检测到 ${complexBendCount} 处超过 4 个控制点、中间点音高不等或含细微微分音变化的推弦曲线（${formatBarPreview(barsArr, false)}）。导出至 .gp 时已拟合为 Guitar Pro 可表达的标准推弦，保留起止音高、峰值与主要推放时机，原工程曲线保持不变。`,
         detailEn: `Detected ${complexBendCount} complex bend curve(s) with >4 control points, unequal middle pitches, or microtonal curvature (${formatBarPreview(barsArr, true)}). Exported .gp fits them into standard Guitar Pro bends preserving start/end pitch, peak, and main timing while leaving the original project untouched.`
+      });
+    }
+
+    if (mixedTremCount > 0) {
+      const barsArr = uniqueSortedBars(mixedTremBars);
+      items.push({
+        code: 'MIXED_STRING_TREMOLO',
+        severity: 'warn',
+        count: mixedTremCount,
+        bars: barsArr,
+        titleZh: '同拍分弦颤拨在 Guitar Pro 中会作用于整拍',
+        titleEn: 'Per-String Tremolo Picking Becomes Beat-Wide in Guitar Pro',
+        detailZh: `检测到 ${mixedTremCount} 处同拍仅对部分琴弦启用颤拨（${formatBarPreview(barsArr, false)}）。Guitar Pro 的颤拨是整拍级属性，在 GP 中播放会作用于该拍所有琴弦；导出时已附带「颤拨」文本标记，回读至弦木可精确还原分弦颤拨。`,
+        detailEn: `Detected ${mixedTremCount} beat(s) with tremolo picking on only some strings (${formatBarPreview(barsArr, true)}). Guitar Pro tremolo picking is beat-wide so GP applies it to all strings on that beat; Genmu attaches a per-string marker so re-importing into Genmu restores per-string tremolo accurately.`
       });
     }
 
@@ -700,8 +725,44 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
+    const injectedTuningTicks = [];
     if (includeTuningChanges && Array.isArray(b.tuningChanges)) {
-      for (const [tx] of b.tuningChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
+      const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
+      for (const [tx] of b.tuningChanges) {
+        if (!Number.isFinite(tx) || tx < 0 || tx >= b.len) continue;
+        if (ticks.has(tx)) continue;
+        const onGrid = (tx % 60 === 0 || tx % 80 === 0);
+        if (!onGrid) continue;
+        const nearExisting = baseSorted.some(t => Math.abs(t - tx) < 60) || (b.len - tx) < 60;
+        if (nearExisting) continue;
+        ticks.add(tx);
+        baseSorted.push(tx);
+        baseSorted.sort((a, c) => a - c);
+        injectedTuningTicks.push(tx);
+      }
+    }
+    // Preserve finite fx[s].len endpoints when a mid-beat peg/capo marker splits a note
+    // in a bar that does not carry an explicit b.rhythm array.
+    if (includeCols && (injectedTuningTicks.length || (includeCapoChanges && b.capoChanges?.length))) {
+      for (const [k, c] of Object.entries(b.cols || {})) {
+        const x0 = Number(k);
+        if (!Number.isFinite(x0) || !c?.fx) continue;
+        if (includeRhythm && b.rhythm?.some(r => r.x === x0)) continue;
+        let maxFinEnd = 0;
+        for (let s = 0; s < 6; s++) {
+          if (c.f?.[s] == null) continue;
+          const fx = c.fx[s];
+          if (fx && fx.len > 0 && !fx.writtenRing) {
+            maxFinEnd = Math.max(maxFinEnd, x0 + fx.len);
+          }
+        }
+        if (maxFinEnd > x0 && maxFinEnd < b.len) {
+          const splitInside = [...ticks].some(tx => tx > x0 && tx < maxFinEnd);
+          if (splitInside && (maxFinEnd % 60 === 0 || maxFinEnd % 80 === 0)) {
+            ticks.add(maxFinEnd);
+          }
+        }
+      }
     }
     if (includeAnnotations) {
       for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
@@ -1118,8 +1179,10 @@
           lastBeatTies = [];
         } else {
           let chordApplied = false;
-          for (const item of timeline) {
+          for (let tlIdx = 0; tlIdx < timeline.length; tlIdx++) {
+            const item = timeline[tlIdx];
             const { x, len, gap, r, c } = item;
+            const nextTlTick = tlIdx + 1 < timeline.length ? timeline[tlIdx + 1].x : b.len;
             const absTick = absBarStart + x;
             if (Array.isArray(masterBars[i]?.tempo)) {
               for (const [tx, tv] of masterBars[i].tempo) {
@@ -1155,11 +1218,22 @@
               ? effectiveTuningAt(trSrc, i, x, { settled: true })
               : rawTuning;
             const prevTuningAtTick = typeof effectiveTuningAt === 'function'
-              ? effectiveTuningAt(trSrc, i, Math.max(0, x - 1), { settled: x > 0 })
+              ? effectiveTuningAt(trSrc, i, x, { excludeAt: true })
               : rawTuning;
-            const tuningChangesAtBeat = Array.isArray(b.tuningChanges)
-              ? b.tuningChanges.filter(e => Math.round(e[0]) === x)
-              : [];
+            const tuningChangesAtBeat = [];
+            if (Array.isArray(b.tuningChanges)) {
+              for (const e of b.tuningChanges) {
+                const tx = Math.round(e[0]);
+                if (tx === x) {
+                  tuningChangesAtBeat.push(e);
+                } else if (tx > x && tx < nextTlTick) {
+                  const prevAtTx = typeof effectiveTuningAt === 'function'
+                    ? effectiveTuningAt(trSrc, i, tx, { excludeAt: true })[e[1]]
+                    : prevTuningAtTick[e[1]];
+                  tuningChangesAtBeat.push([tx, e[1], e[2], e[3] || 0, true, prevAtTx]);
+                }
+              }
+            }
 
             const nonDeadStrings = activeStrings.filter(s => !c?.fx?.[s]?.dead);
             const tremVals = nonDeadStrings.map(s => c?.fx?.[s]?.tremolo || 0);

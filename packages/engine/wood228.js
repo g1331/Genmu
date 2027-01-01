@@ -235,12 +235,11 @@ const WOOD228_HARM_CAL={
 // and harsh `stoppedNode` high-passed noise paste.
 function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,handNote){
  if(!bank.rh_0_2_2||mute)return null
- // Keep 6-string rasgueado rolled harmonics (`c.roll`, rapid chordal harmonic fans) on the same Meta Steel
- // guitar (`node:*` + `fingerFan`) so the 18 rapid grazes/releases blend seamlessly into the
- // immediately following chords with zero "dubbed second guitar" seam.
- if(c.roll&&!fx.tapH)return null
  const openMidi=p.tuning[s]+p.capo+(fx.capoShift||0)
  const isOctave=typeof stoppedHarmonic==='function'?stoppedHarmonic(fx,openMidi,f):octaveHarmonic(fx,openMidi,f)
+ // Keep 6-string rasgueado rolled natural harmonics (`c.roll`, rapid chordal harmonic fans) on the same Meta Steel
+ // guitar (`node:*` + `fingerFan`), while allowing rolled stopped/artificial harmonics to use real `rh_*` takes.
+ if(c.roll&&!fx.tapH&&!isOctave)return null
  const natural=!fx.tapH&&!c.roll&&!fx.am&&(!fx.harmonicType||fx.harmonicType===1)
  const partial=Math.round(2**((fx.pitch-openMidi)/12))
  const isNaturalPitch=partial>=2&&partial<=8&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.28

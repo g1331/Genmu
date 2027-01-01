@@ -6,109 +6,45 @@ function steelNominalRms(rms){
  return Math.max(.011,Math.pow(rms,.85)*Math.pow(.049,.15))
 }
 function buildTrackTuningTimeline(p,tm){
- const base=typeof baseTuningOf==='function'?baseTuningOf(p):[...(p.tuning||std)]
- const byStr=Array.from({length:6},()=>[])
- let hasChanges=false
- const bars=p.bars||[]
- const cur=[...base]
- const active=Array(6).fill(null)
- for(let bi=0;bi<Math.min(bars.length,tm.bars?.length||0);bi++){
-  const b=bars[bi],bt=tm.bars[bi]
-  if(!Array.isArray(b?.tuningChanges)||!b.tuningChanges.length)continue
-  const sorted=b.tuningChanges.slice().sort((a,z)=>(a[0]-z[0])||(a[1]-z[1]))
-  for(const entry of sorted){
-   if(!Array.isArray(entry)||entry.length<3)continue
-   const tx=Math.max(0,Math.round(Number(entry[0])||0))
-   const s=Math.round(Number(entry[1]))
-   const toMidi=clamp(Math.round(Number(entry[2])),15,95)
-   const rampTicks=clamp(Math.round(Number(entry[3])||0),0,15360)
-   if(s<0||s>5)continue
-   const startTick=bt.tick+tx
-   let fromMidi=cur[s]
-   const prev=active[s]
-   if(prev){
-    if(startTick>=prev.endTick)fromMidi=prev.toMidi
-    else if(startTick>prev.startTick&&prev.endTick>prev.startTick){
-     fromMidi=prev.fromMidi+(prev.toMidi-prev.fromMidi)*((startTick-prev.startTick)/(prev.endTick-prev.startTick))
-     // Truncate overlapping prior ramp at startTick
-     prev.endTick=startTick;prev.endSec=tm.at(startTick);prev.toMidi=fromMidi
-    }else{
-     fromMidi=prev.fromMidi
-    }
-   }
-   const endTick=startTick+rampTicks
-   const startSec=tm.at(startTick)
-   const endSec=rampTicks>0?tm.at(endTick):startSec
-   const seg={startTick,endTick,startSec,endSec,fromMidi,toMidi}
-   byStr[s].push(seg)
-   active[s]=seg
-   cur[s]=toMidi
-   hasChanges=true
-  }
- }
- function openMidiAtTick(s,absTick){
-  if(!hasChanges||!byStr[s].length)return base[s]
-  let val=base[s]
-  for(const seg of byStr[s]){
-   if(absTick<seg.startTick)break
-   if(seg.endTick<=seg.startTick){
-    val=seg.toMidi
-   }else if(absTick<=seg.startTick){
-    val=seg.fromMidi
-   }else if(absTick>=seg.endTick){
-    val=seg.toMidi
-   }else{
-    val=seg.fromMidi+(seg.toMidi-seg.fromMidi)*((absTick-seg.startTick)/(seg.endTick-seg.startTick))
+ if(typeof buildTuningTimeline==='function')return buildTuningTimeline(p,tm)
+ const base=[...(p.tuning||std)]
+ return {hasChanges:false,openMidiAtTick:s=>base[s],openMidiAtSec:s=>base[s],pegDetuneForEvent:()=>null}
+}
+function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human){
+ if(typeof bank!=='undefined'&&bank.rh_0_2_2){
+  let srcS=s,srcP=2,bestScore=Infinity
+  for(let cs=0;cs<6;cs++){
+   for(const k of [2,3,4]){
+    if(!bank['rh_'+cs+'_'+k+'_2'])continue
+    const err=Math.abs(pitchMidi-(std[cs]+12*Math.log2(k)))
+    const score=err+Math.abs(cs-s)*.15
+    if(score<bestScore){bestScore=score;srcS=cs;srcP=k}
    }
   }
-  return val
- }
- function openMidiAtSec(s,sec){
-  if(!hasChanges||!byStr[s].length)return base[s]
-  let val=base[s]
-  for(const seg of byStr[s]){
-   if(sec<seg.startSec)break
-   if(seg.endSec<=seg.startSec){
-    val=seg.toMidi
-   }else if(sec<=seg.startSec){
-    val=seg.fromMidi
-   }else if(sec>=seg.endSec){
-    val=seg.toMidi
-   }else{
-    val=seg.fromMidi+(seg.toMidi-seg.fromMidi)*((sec-seg.startSec)/(seg.endSec-seg.startSec))
+  const l=velocity<78?1:velocity<98?2:3
+  const id='rh_'+srcS+'_'+srcP+'_'+l
+  const rec=bank[id]
+  if(rec){
+   const srcMidi=std[srcS]+12*Math.log2(srcP)
+   return {
+    id,
+    detune:100*(pitchMidi-srcMidi)-rec[3]+human*1.45*Math.sin(13*t+s),
+    gain:.024*Math.pow(velocity/84,1.06)/Math.max(.028,rec[2]),
+    delay:0
    }
   }
-  return val
  }
- function pegDetuneForEvent(s,startSec,endSec,onsetBaseMidi){
-  if(!hasChanges||!byStr[s].length)return null
-  const hiSec=endSec+.28
-  const times=new Set([startSec])
-  let anyOverlap=false
-  for(const seg of byStr[s]){
-   if(seg.endSec<startSec-.0001)continue
-   if(seg.startSec>hiSec)break
-   anyOverlap=true
-   if(seg.startSec>startSec&&seg.startSec<=hiSec){
-    if(seg.endSec<=seg.startSec+.0005)times.add(Math.max(startSec,seg.startSec-.001))
-    times.add(seg.startSec)
-   }
-   if(seg.endSec>startSec&&seg.endSec<=hiSec)times.add(seg.endSec)
+ const openRec=typeof bank!=='undefined'?bank[s+'_0_'+layer]:null
+ if(openRec){
+  const partial=clamp(Math.round(2**((pitchMidi-std[s])/12)),2,6)
+  return {
+   id:['node',s,partial,layer].join(':'),
+   detune:100*(pitchMidi-std[s]-12*Math.log2(partial))-steelPitchComp(openRec[3],.93)+human*1.9*Math.sin(13*t+s),
+   gain:.38*Math.pow(velocity/88,1.2)*(s>=4?1.15:.89),
+   delay:0
   }
-  if(!anyOverlap)return null
-  times.add(hiSec)
-  const sorted=[...times].sort((a,z)=>a-z)
-  const pts=[]
-  let maxAbs=0
-  for(const ts of sorted){
-   const m=openMidiAtSec(s,ts)
-   const c=Math.round((m-onsetBaseMidi)*1000)/10
-   if(Math.abs(c)>maxAbs)maxAbs=Math.abs(c)
-   pts.push([Math.max(0,ts-startSec),c])
-  }
-  return maxAbs>=.5?pts:null
  }
- return {hasChanges,openMidiAtTick,openMidiAtSec,pegDetuneForEvent}
+ return null
 }
 function performanceNotes(p,tm,from=0){
  const tuningTl=buildTrackTuningTimeline(p,tm)
@@ -117,9 +53,27 @@ function performanceNotes(p,tm,from=0){
  const panelByBeat=new Map(),handMap=alternatingHand(p,tm),pluckMap=pluckPlan(p,tm)
  let priorStroke,priorTick=-1,priorTime=-1
  let nextColumn=new Map(),nextTime=new Map(),previous
- for(let [i,b] of p.bars.entries())for(let [key,c] of Object.entries(b.cols))if(c.f.some(f=>f!==null)){
-  if(previous){nextColumn.set(previous,c);nextTime.set(previous,tm.at(tm.bars[i].tick+(+key)))}
-  previous=c
+ const strOnsetTicks=Array.from({length:6},()=>[])
+ const stopTicks=[]
+ for(let [i,b] of p.bars.entries()){
+  const bt=tm.bars[i].tick
+  for(const sx of b.stops||[])stopTicks.push(bt+sx)
+  for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x])stopTicks.push(bt+r.x)
+  for(let [key,c] of Object.entries(b.cols))if(c.f.some(f=>f!==null)){
+   const absT=bt+(+key)
+   if(previous){nextColumn.set(previous,c);nextTime.set(previous,tm.at(absT))}
+   previous=c
+   for(let s=0;s<6;s++)if(c.f[s]!=null)strOnsetTicks[s].push(absT)
+  }
+ }
+ for(let s=0;s<6;s++)strOnsetTicks[s].sort((a,z)=>a-z)
+ stopTicks.sort((a,z)=>a-z)
+ const nextStringCutoffTick=(s,t)=>{
+  let cut=Infinity
+  const arr=strOnsetTicks[s]
+  for(let k=0;k<arr.length;k++){if(arr[k]>t){cut=arr[k];break}}
+  for(let k=0;k<stopTicks.length;k++){if(stopTicks[k]>t){cut=Math.min(cut,stopTicks[k]);break}}
+  return cut
  }
  const voiceGaps=new Map()
  let events=[],cuts=[],last=[],hitIndex=0,slapIndex=0,rand=random(1638),human=p.human/100
@@ -171,7 +125,7 @@ function performanceNotes(p,tm,from=0){
    let t=tm.bars[i].tick+(+key),beat=tm.at(t)
    const beatCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i,+key):barCapos
    const beatBaseTuning=tuningTl.hasChanges?[0,1,2,3,4,5].map(idx=>tuningTl.openMidiAtTick(idx,t)):p.tuning
-   const pBeat=(!tuningTl.hasChanges&&beatCapos.every(v=>v===(p.capo||0)))?p:{...p,tuning:beatBaseTuning.map((v,idx)=>Math.round(v)+beatCapos[idx]),capo:0}
+   const pBeat=(!tuningTl.hasChanges&&beatCapos.every(v=>v===(p.capo||0)))?p:{...p,tuning:beatBaseTuning.map((v,idx)=>v+beatCapos[idx]),capo:0}
    let order=c.f.map((f,s)=>f!=null?s:-1).filter(s=>s>=0)
    const pitchedCount=order.filter(s=>!(c.mode==='mute'||c.fx?.[s]?.dead)).length
    const arpDir=!c.tambora&&pitchedCount>=2&&(c.arpeggio==='down'||c.arpeggio==='up')?c.arpeggio:null
@@ -386,7 +340,7 @@ function performanceNotes(p,tm,from=0){
      if(gSlide){
       gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(gDur*950)
      }
-     const gEv={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,velocity:gVel,
+     const gEv={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity:gVel,
       glide:gSlide?gDur*.95:0,nominal:gDur,at:gAt,sweep:false,
       notatedEnd:gAt+gDur,barEnd:tm.at(tm.bars[i].tick+b.len),
       end:gAt+gDur+(gSlide?.008:.004),id:gId,s,f:gf,detune:gDetune,gain:gGain,
@@ -441,6 +395,12 @@ function performanceNotes(p,tm,from=0){
     }
     
     if(fx.pitch!=null){
+     // Stored harmonic pitch reflects settled tuning at the beat; derive exact onset pitch before ramp starts
+     if(tuningTl.hasChanges){
+      const settledBase=tuningTl.openMidiAtTick(s,t,{settled:true})
+      const onsetDelta=strBaseMidi-settledBase
+      if(Math.abs(onsetDelta)>1e-4)fx.pitch+=onsetDelta
+     }
      const woodHarm=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickHarmonic==='function'
       ?wood228PickHarmonic(s,f,fx,c,pBeat,last,t,human,velocity,layer,order,mute,handNote):null
      if(woodHarm){
@@ -457,20 +417,32 @@ function performanceNotes(p,tm,from=0){
       const fret=[0,3,6,9,12,15,18,20].reduce((a,b)=>Math.abs(rel-a)<=Math.abs(rel-b)?a:b)
       let l=velocity<53?1:2
       if(last[s]?.id==='ah_'+s+'_'+fret+'_'+l&&human>0)l=3-l
-      id='ah_'+s+'_'+fret+'_'+l
-      const [,,measured,error]=bank[id]
-      fx.node=true;fx.octaveNode=true;delay=0
-      detune=100*(rel-fret)-error+human*1.6*Math.sin(13*t+s)
-      gain=.0295/Math.max(.038,measured)*(velocity/84)**1.12
+      const ahId='ah_'+s+'_'+fret+'_'+l
+      if(bank[ahId]){
+       id=ahId
+       const [,,measured,error]=bank[id]
+       fx.node=true;fx.octaveNode=true;delay=0
+       detune=100*(rel-fret)-error+human*1.6*Math.sin(13*t+s)
+       gain=.0295/Math.max(.038,measured)*(velocity/84)**1.12
+      }else{
+       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+       if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true;fx.octaveNode=true}
+      }
      }else if(natural&&partial>=2&&partial<=8&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.25){
       let l=layer
       if(handNote?.pattern&&last[s]?.id==='nh_'+s+'_'+partial+'_'+l)l=l===2?(handNote.motion>0?3:1):2
-      id='nh_'+s+'_'+partial+'_'+l
-      const [,,rms,error]=bank[id]
-      fx.node=true;fx.natural=partial;delay=0
-      detune=100*(openMidi-std[s])-error+human*1.65*Math.sin(13*t+s)
-      gain=.039/Math.max(.038,rms)*(velocity/84)**1.12*(s>=4?.84:1)*(partial>=4?.74:1)*(handNote?.inside?1.08:1)
-     }else if([2,3,4,5,6].includes(partial)&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.23){
+      const nhId='nh_'+s+'_'+partial+'_'+l
+      if(bank[nhId]){
+       id=nhId
+       const [,,rms,error]=bank[id]
+       fx.node=true;fx.natural=partial;delay=0
+       detune=100*(openMidi-std[s])-error+human*1.65*Math.sin(13*t+s)
+       gain=.039/Math.max(.038,rms)*(velocity/84)**1.12*(s>=4?.84:1)*(partial>=4?.74:1)*(handNote?.inside?1.08:1)
+      }else{
+       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+       if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true;fx.natural=partial}
+      }
+     }else if([2,3,4,5,6].includes(partial)&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.23&&bank[s+'_0_'+(fx.tapH?3:layer)]){
       let l=fx.tapH?3:layer
       id=['node',s,partial,l].join(':')
       detune=100*(fx.pitch-std[s]-12*Math.log2(partial))-steelPitchComp(bank[s+'_0_'+l][3],.93)+human*1.9*Math.sin(13*t+s)
@@ -481,6 +453,9 @@ function performanceNotes(p,tm,from=0){
       if(!fx.tapH&&partial===4&&c.roll)gain*=[2.58,.71,.78,1.47,.76,.82][s]
       if(fx.tapH)gain*=(.82+.12*fx.strike)*[.78,.86,.66,.73,1.05,.96][s]
       delay=0;fx.node=true
+     }else if(!mute){
+      const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+      if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true}
      }
      }
     }else if(!mute){
@@ -546,13 +521,9 @@ function performanceNotes(p,tm,from=0){
     if(p.pmLevel!==0&&panelByBeat.get(beat)?.some(h=>h.fx.pm)&&!fx.am&&!mute&&!c.roll&&!fx.force){
      fx.palmSpace=true
     }
-    let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
+    let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
     if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0
-    if(tuningTl.hasChanges){
-     const pd=tuningTl.pegDetuneForEvent(s,event.at,event.end,strBaseMidi)
-     if(pd)event.pegDetune=pd
-    }
     last[s]=event
     // Keep the sampler's automatic attenuation separate from written
     // dynamics. Only verified left-hand links can recover it later.
@@ -563,7 +534,9 @@ function performanceNotes(p,tm,from=0){
     }
     const tremMarks=(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)?fx.tremolo:0
     const tremSubTicks=tremMarks===1?480:tremMarks===2?240:tremMarks===3?120:0
-    const tremSpanTicks=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
+    const rawTremSpan=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
+    const nextStrCut=tremMarks?nextStringCutoffTick(s,t):Infinity
+    const tremSpanTicks=tremMarks?Math.min(rawTremSpan,Math.max(0,nextStrCut-t)):0
     if(tremMarks&&!fx.dead&&!c.roll&&!c.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks>tremSubTicks+15){
      const strokeCount=clamp(Math.floor((tremSpanTicks+15)/tremSubTicks),2,64)
      const nextSubAt=tm.at(t+tremSubTicks)
@@ -571,10 +544,6 @@ function performanceNotes(p,tm,from=0){
      event.end=Math.min(tm.time+.34,nextSubAt+.014)
      event.damp='replace'
      event.fx.tremoloStroke=0
-     if(tuningTl.hasChanges){
-      const pd0=tuningTl.pegDetuneForEvent(s,event.at,event.end,strBaseMidi)
-      if(pd0)event.pegDetune=pd0;else delete event.pegDetune
-     }
      if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
      let prevSubId=event.id
      const useWood228=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickCleanString==='function'
@@ -582,8 +551,9 @@ function performanceNotes(p,tm,from=0){
      const edges=tremMarks===3?[.64,.52,.58]:[.62,.53]
      for(let k=1;k<strokeCount;k++){
       const tk=t+k*tremSubTicks
+      if(tk>=nextStrCut-1)break
       const subBeat=tm.at(tk)
-      const subEndTick=k===strokeCount-1?(t+tremSpanTicks):(tk+tremSubTicks)
+      const subEndTick=Math.min(nextStrCut,k===strokeCount-1?(t+tremSpanTicks):(tk+tremSubTicks))
       const subNextAt=tm.at(subEndTick)
       const subAt=Math.max(from,subBeat+human*(rand()-.5)*.0035)
       const subBaseMidi=tuningTl.hasChanges?tuningTl.openMidiAtTick(s,tk):strBaseMidi
@@ -612,20 +582,16 @@ function performanceNotes(p,tm,from=0){
        subDetune=subSemis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*3.5
       }
       prevSubId=subId
-      const isLastSub=(k===strokeCount-1)
+      const isLastSub=(k===strokeCount-1)||(tk+tremSubTicks>=nextStrCut-1)
       const subEnd=isLastSub
        ?Math.min(tm.time+.34,subFx.writtenRing?(subAt+duration):(subNextAt+.025))
        :Math.min(tm.time+.34,subNextAt+.014)
       const subEv={
-       buzz:p.buzz,capo:strCapo,midiOpen:subOpenMidi,velocity:subVel,glide:0,
+       buzz:p.buzz,capo:strCapo,midiOpen:subOpenMidi,onsetBaseMidi:subBaseMidi,velocity:subVel,glide:0,
        nominal:Math.max(.02,subNextAt-subBeat),at:subAt,sweep:false,
        notatedEnd:subNextAt,barEnd,end:Math.max(subAt+.02,subEnd),
        id:subId,s,f,detune:subDetune,gain:subGain,delay:Math.max(0,subDelay-3)/1000,
        mute,fx:subFx,beat:subBeat,damp:isLastSub?undefined:'replace',roleDb:event.roleDb
-      }
-      if(tuningTl.hasChanges){
-       const subPd=tuningTl.pegDetuneForEvent(s,subEv.at,subEv.end,subBaseMidi)
-       if(subPd)subEv.pegDetune=subPd
       }
       last[s]=subEv
       if(subBeat>=from-.00001)events.push(subEv)
@@ -684,7 +650,16 @@ function performanceNotes(p,tm,from=0){
    events.push(...resonanceTrack(p,events,from,resEnd,null,tm))
   }
  }
- const played=melodyTakes(planTreble(collectSlides(events.sort((a,b)=>a.at-b.at)),p),p)
+ const collected=collectSlides(events.sort((a,b)=>a.at-b.at))
+ if(tuningTl.hasChanges){
+  for(const e of collected){
+   if(e.s<6&&e.onsetBaseMidi!=null&&!e.fx?.dead){
+    const pd=tuningTl.pegDetuneForEvent(e.s,e.at,e.end,e.onsetBaseMidi)
+    if(pd)e.pegDetune=pd;else delete e.pegDetune
+   }
+  }
+ }
+ const played=melodyTakes(planTreble(collected,p),p)
  if(typeof wood228PolishStrokes==='function'&&typeof isWood228==='function'&&isWood228(p))wood228PolishStrokes(played,p)
  if(six)shapeFastLinks(played)
  if(p.firstString==='live227')firstLane(played)

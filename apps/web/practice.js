@@ -1231,41 +1231,33 @@ function encodeMidiBytes(project, tm){
   }
 
   // Guitar track
-  const ch = allocMelodicChannel();
+  const baseCh = allocMelodicChannel();
   const tuning = tr.tuning || project.tuning || STD_TUNING;
   const volCC = uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127);
   const panCC = uClamp(Math.round(((tr.pan ?? 0) + 100) / 200 * 127), 0, 127);
 
   const events = [
    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || `Guitar ${ti + 1}`)) },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | ch, GUITAR_PROGRAM_STEEL] },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 7, volCC] },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 10, panCC] },
   ];
 
-  // Gather per-string pitched notes in absolute Genmu ticks to resolve non-overlapping note-offs
-  const perString = Array.from({ length: 6 }, () => []);
+  // Gather per-string pitched notes in absolute Genmu ticks using canonical buildTuningTimeline
+  const rawPerString = Array.from({ length: 6 }, () => []);
   const capoSource = tr.bars ? tr : { ...tr, bars };
   const tuningSource = capoSource;
+  const tl = typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tuningSource) : null;
+  const openAt = (s, absTick, opts) => tl
+   ? tl.openMidiAtTick(s, absTick, opts)
+   : (tuning[s] ?? STD_TUNING[s]);
+  const barStops = [];
   let barTick = 0;
   let hasHits = false;
-  const pegRamps = [];
-  let maxPegDelta = 0;
 
   for(let barIdx = 0; barIdx < bars.length; barIdx++){
    const b = bars[barIdx];
    if(b.hits?.length) hasHits = true;
-   if(Array.isArray(b.tuningChanges) && b.tuningChanges.length){
-    for(const entry of b.tuningChanges){
-     const [tx, ts, targetMidi, rampTicks = 0] = entry;
-     if(rampTicks > 0){
-      const fromM = typeof effectiveTuningAt === 'function'
-       ? effectiveTuningAt(tuningSource, barIdx, Math.max(0, tx - 1), { settled: tx > 0 })[ts]
-       : (tuning[ts] ?? STD_TUNING[ts]);
-      const d = targetMidi - fromM;
-      if(Math.abs(d) > maxPegDelta) maxPegDelta = Math.abs(d);
-      pegRamps.push({ s: ts, startGenmu: barTick + tx, endGenmu: barTick + tx + rampTicks, delta: d });
-     }
+   if(Array.isArray(b.stops)){
+    for(const sx of b.stops){
+     if(Number.isFinite(sx) && sx >= 0 && sx < b.len) barStops.push(barTick + sx);
     }
    }
    const sortedCols = Object.entries(b.cols || {})
@@ -1275,92 +1267,213 @@ function encodeMidiBytes(project, tm){
    for(const [x, c] of sortedCols){
     if(!c || !Array.isArray(c.f)) continue;
     const beatCapos = resolveMidiCapoAt(capoSource, barIdx, x);
-    const beatTuning = typeof effectiveTuningAt === 'function'
-     ? effectiveTuningAt(tuningSource, barIdx, x)
-     : tuning;
     const beatObj = b.rhythm?.find(r => r.x === x);
     for(let s = 0; s < 6; s++){
      const fret = c.f[s];
      if(fret == null) continue;
      const fx = c.fx?.[s] || {};
      if(fx.dead) continue;
-     const openMidi = (beatTuning[s] ?? STD_TUNING[s]) + (beatCapos[s] || 0);
-     let rawPitch;
-     if(fx.pitch != null){
-      rawPitch = fx.pitch;
-     }else if(fx.harmonicType === 2){
-      rawPitch = openMidi + fret + 12;
-     }else if(fx.harmonicType === 1){
-      const nhOffset = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 }[fret];
-      rawPitch = openMidi + (nhOffset ?? fret);
-     }else{
-      rawPitch = openMidi + fret;
-     }
-     const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
      const vel = uClamp(Math.round(fx.force ?? c.v ?? 76), 1, 127);
      const writtenLen = fx.len || beatObj?.len || 480;
-     const tremMarks = (fx.tremolo === 1 || fx.tremolo === 2 || fx.tremolo === 3) ? fx.tremolo : 0;
-     const subTicks = tremMarks === 1 ? 480 : tremMarks === 2 ? 240 : tremMarks === 3 ? 120 : 0;
-     if(tremMarks && writtenLen > subTicks + 15){
-      const cnt = uClamp(Math.floor((writtenLen + 15) / subTicks), 2, 64);
-      for(let k = 0; k < cnt; k++){
-       const startG = barTick + x + k * subTicks;
-       const lenG = k === cnt - 1 ? Math.max(60, writtenLen - k * subTicks) : subTicks;
-       const subVel = uClamp(Math.round(vel * (k % 3 === 0 ? 1 : k % 3 === 1 ? 0.87 : 0.92)), 1, 127);
-       perString[s].push({ startGenmu: startG, lenGenmu: lenG, midiPitch, vel: subVel });
-      }
-     }else{
-      perString[s].push({
-       startGenmu: barTick + x,
-       lenGenmu: Math.max(60, writtenLen),
-       midiPitch,
-       vel,
-      });
-     }
+     rawPerString[s].push({
+      startGenmu: barTick + x,
+      lenGenmu: Math.max(60, writtenLen),
+      fret,
+      fx,
+      vel,
+      beatCapo: beatCapos[s] || 0,
+      isTambora: !!c.tambora,
+     });
     }
    }
    barTick += b.len;
   }
+  barStops.sort((a, z) => a - z);
 
-  const pbRangeSemis = maxPegDelta > 2 ? uClamp(Math.ceil(maxPegDelta), 2, 12) : 2;
-  if(pbRangeSemis > 2){
-   events.push(
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 101, 0] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 100, 0] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 6, pbRangeSemis] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 38, 0] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 101, 127] },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 100, 127] }
-   );
-  }
-  const emitPB = (tick, semis) => {
-   const v14 = uClamp(Math.round(8192 + (semis / pbRangeSemis) * 8191), 0, 16383);
-   events.push({ tick, prio: 2, order: orderRef.n++, bytes: [0xE0 | ch, v14 & 0x7F, (v14 >> 7) & 0x7F] });
+  const AH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28, 3: 31 };
+  const NH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 };
+  const computeRawPitchAt = (s, startG, fret, fx, beatCapo) => {
+   const onsetBase = openAt(s, startG, { settled: false });
+   const settledBase = openAt(s, startG, { settled: true });
+   const onsetOpen = onsetBase + beatCapo;
+   let rawPitch;
+   if(fx.pitch != null){
+    rawPitch = fx.pitch + (onsetBase - settledBase);
+   }else if(fx.harmonicType === 2){
+    const nodeOff = (fx.touch != null && fx.touch > fret) ? (fx.touch - fret) : 12;
+    rawPitch = onsetOpen + fret + (AH_SEMI[Math.round(nodeOff)] ?? 12);
+   }else if(fx.harmonicType === 1){
+    rawPitch = onsetOpen + (NH_SEMI[fret] ?? fret);
+   }else{
+    rawPitch = onsetOpen + fret;
+   }
+   return { rawPitch, onsetBase };
   };
 
+  // Resolve bounded per-string note intervals first, expand tremolo inside bounded window,
+  // and collect exact pitch-bend trajectories per note.
+  const finalPerString = Array.from({ length: 6 }, () => []);
+  const strNeedsBend = new Array(6).fill(false);
+  const strMaxSemi = new Array(6).fill(0);
+
   for(let s = 0; s < 6; s++){
-   const notes = perString[s];
-   for(let j = 0; j < notes.length; j++){
-    const cur = notes[j];
-    const next = notes[j + 1];
+   const rawNotes = rawPerString[s];
+   rawNotes.sort((a, z) => a.startGenmu - z.startGenmu);
+   const expanded = [];
+   for(let j = 0; j < rawNotes.length; j++){
+    const cur = rawNotes[j];
+    const next = rawNotes[j + 1];
     let endGenmu = cur.startGenmu + cur.lenGenmu;
     if(next && endGenmu > next.startGenmu){
      endGenmu = Math.max(cur.startGenmu + 30, next.startGenmu);
     }
-    const onTick = genmuToMidiTick(cur.startGenmu);
-    const offTick = Math.max(onTick + 15, genmuToMidiTick(endGenmu));
-    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | ch, cur.midiPitch, cur.vel] });
-    for(const pr of pegRamps){
-     if(pr.s !== s || pr.endGenmu <= cur.startGenmu || pr.startGenmu >= endGenmu) continue;
-     const steps = 8;
-     for(let k = 0; k <= steps; k++){
-      const gTick = pr.startGenmu + ((pr.endGenmu - pr.startGenmu) * k) / steps;
-      if(gTick < cur.startGenmu || gTick > endGenmu) continue;
-      emitPB(genmuToMidiTick(gTick), (pr.delta * k) / steps);
+    for(const stTick of barStops){
+     if(stTick > cur.startGenmu && stTick < endGenmu){
+      endGenmu = Math.max(cur.startGenmu + 30, stTick);
+      break;
      }
-     emitPB(offTick, 0);
     }
-    events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | ch, cur.midiPitch, 0] });
+    const availLen = endGenmu - cur.startGenmu;
+    const tremMarks = (!cur.isTambora && (cur.fx.tremolo === 1 || cur.fx.tremolo === 2 || cur.fx.tremolo === 3))
+     ? cur.fx.tremolo
+     : 0;
+    const subTicks = tremMarks === 1 ? 480 : tremMarks === 2 ? 240 : tremMarks === 3 ? 120 : 0;
+    if(tremMarks && availLen > subTicks + 15){
+     const cnt = uClamp(Math.floor((availLen + 15) / subTicks), 2, 64);
+     for(let k = 0; k < cnt; k++){
+      const subStart = cur.startGenmu + k * subTicks;
+      const subEnd = k === cnt - 1 ? endGenmu : Math.min(endGenmu, cur.startGenmu + (k + 1) * subTicks);
+      if(subEnd <= subStart) break;
+      const subVel = uClamp(Math.round(cur.vel * (k % 3 === 0 ? 1 : k % 3 === 1 ? 0.87 : 0.92)), 1, 127);
+      expanded.push({ startGenmu: subStart, endGenmu: subEnd, fret: cur.fret, fx: cur.fx, beatCapo: cur.beatCapo, vel: subVel });
+     }
+    }else{
+     expanded.push({ startGenmu: cur.startGenmu, endGenmu, fret: cur.fret, fx: cur.fx, beatCapo: cur.beatCapo, vel: cur.vel });
+    }
+   }
+
+   const segs = tl ? tl.byStr[s] : [];
+   for(const n of expanded){
+    const { rawPitch, onsetBase } = computeRawPitchAt(s, n.startGenmu, n.fret, n.fx, n.beatCapo);
+    const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
+    const initSemi = rawPitch - midiPitch;
+    const overlapping = segs.filter(seg =>
+     (seg.endTick > seg.startTick && seg.endTick > n.startGenmu && seg.startTick < n.endGenmu) ||
+     (seg.endTick <= seg.startTick && seg.startTick > n.startGenmu && seg.startTick < n.endGenmu)
+    );
+    const pbPoints = [];
+    if(Math.abs(initSemi) > 1e-4 || overlapping.length){
+     strNeedsBend[s] = true;
+     const sampleTicks = new Set([n.startGenmu, n.endGenmu]);
+     for(const seg of overlapping){
+      if(seg.endTick <= seg.startTick){
+       sampleTicks.add(seg.startTick);
+      }else{
+       const segLo = Math.max(n.startGenmu, seg.startTick);
+       const segHi = Math.min(n.endGenmu, seg.endTick);
+       const steps = 8;
+       for(let k = 0; k <= steps; k++){
+        sampleTicks.add(segLo + ((segHi - segLo) * k) / steps);
+       }
+      }
+     }
+     const sortedT = [...sampleTicks].sort((a, z) => a - z);
+     for(const gTick of sortedT){
+      const openNow = openAt(s, gTick, { settled: false });
+      const semiDelta = (rawPitch + (openNow - onsetBase)) - midiPitch;
+      if(Math.abs(semiDelta) > strMaxSemi[s]) strMaxSemi[s] = Math.abs(semiDelta);
+      pbPoints.push({ gTick, semiDelta });
+     }
+    }
+    finalPerString[s].push({
+     startGenmu: n.startGenmu,
+     endGenmu: n.endGenmu,
+     midiPitch,
+     vel: n.vel,
+     pbPoints,
+    });
+   }
+  }
+
+  // Isolate any bending string onto its own melodic MIDI channel so channel-wide
+  // Pitch Bend never bends simultaneous non-bending or differently-bending strings.
+  const hasNonBendingNotes = finalPerString.some((arr, s) => arr.length > 0 && !strNeedsBend[s]);
+  const strChannel = new Array(6).fill(baseCh);
+  let reusedBaseForBender = false;
+  for(let s = 0; s < 6; s++){
+   if(!strNeedsBend[s]) continue;
+   if(!hasNonBendingNotes && !reusedBaseForBender){
+    strChannel[s] = baseCh;
+    reusedBaseForBender = true;
+   }else{
+    strChannel[s] = allocMelodicChannel();
+   }
+  }
+
+  const usedChannels = new Map();
+  usedChannels.set(baseCh, 0);
+  for(let s = 0; s < 6; s++){
+   if(!finalPerString[s].length && !strNeedsBend[s]) continue;
+   const cCh = strChannel[s];
+   usedChannels.set(cCh, Math.max(usedChannels.get(cCh) || 0, strMaxSemi[s]));
+  }
+
+  const chPbRange = new Map();
+  for(const [cCh, maxSemi] of usedChannels.entries()){
+   const rangeSemis = maxSemi > 2 ? uClamp(Math.ceil(maxSemi), 2, 12) : 2;
+   chPbRange.set(cCh, rangeSemis);
+   events.push(
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | cCh, GUITAR_PROGRAM_STEEL] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 7, volCC] },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 10, panCC] }
+   );
+   if(rangeSemis > 2){
+    events.push(
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 101, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 100, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 6, rangeSemis] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 38, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 101, 127] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | cCh, 100, 127] }
+    );
+   }
+  }
+
+  const emitPB = (cCh, tick, semis, prio) => {
+   const rangeSemis = chPbRange.get(cCh) || 2;
+   const v14 = uClamp(Math.round(8192 + (semis / rangeSemis) * 8191), 0, 16383);
+   events.push({ tick, prio, order: orderRef.n++, bytes: [0xE0 | cCh, v14 & 0x7F, (v14 >> 7) & 0x7F] });
+  };
+
+  for(let s = 0; s < 6; s++){
+   const cCh = strChannel[s];
+   const notes = finalPerString[s];
+   for(let j = 0; j < notes.length; j++){
+    const cur = notes[j];
+    const onTick = genmuToMidiTick(cur.startGenmu);
+    const offTick = Math.max(onTick + 15, genmuToMidiTick(cur.endGenmu));
+    if(cur.pbPoints.length){
+     emitPB(cCh, onTick, cur.pbPoints[0].semiDelta, 2.6);
+    }
+    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | cCh, cur.midiPitch, cur.vel] });
+    if(cur.pbPoints.length){
+     let lastTick = onTick;
+     let lastSemi = cur.pbPoints[0].semiDelta;
+     for(let pi = 1; pi < cur.pbPoints.length; pi++){
+      const pt = cur.pbPoints[pi];
+      const mTick = uClamp(genmuToMidiTick(pt.gTick), onTick, offTick);
+      if(mTick === lastTick && Math.abs(pt.semiDelta - lastSemi) < 1e-4) continue;
+      if(mTick === onTick) continue;
+      const prio = mTick >= offTick ? 1.8 : 2.5;
+      emitPB(cCh, mTick, pt.semiDelta, prio);
+      lastTick = mTick;
+      lastSemi = pt.semiDelta;
+     }
+     events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | cCh, cur.midiPitch, 0] });
+     emitPB(cCh, offTick, 0, 2.5);
+    }else{
+     events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | cCh, cur.midiPitch, 0] });
+    }
    }
   }
 

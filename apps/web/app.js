@@ -394,19 +394,24 @@ function refresh(){
  lengthControl.value=[0,240,480,960,1920,3840].includes(duration)?duration:-1
  lengthControl.disabled=c.f[pos.s]===null&&!rest&&!hitOnly
  const barCapos=activeBarCapos(pos.i,pos.x)
+ const barTuning=activeBarTuning(pos.i,pos.x)
  const strCapo=barCapos[pos.s]||0
- const isAH=octaveHarmonic(effect,project.tuning[pos.s]+strCapo,c.f[pos.s])
+ const strOpen=(barTuning[pos.s]??std[pos.s])+strCapo
+ const isAH=typeof stoppedHarmonic==='function'?stoppedHarmonic(effect,strOpen,c.f[pos.s]):octaveHarmonic(effect,strOpen,c.f[pos.s])
  $('ah').classList.toggle('on',isAH&&!effect.tapH)
  $('ah').disabled=c.f[pos.s]==null||!!(c.slap||c.tapH||c.am||c.roll||c.mode==='mute'||effect.mute||effect.dead||effect.slide||effect.glideIn||effect.link||effect.legato||effect.bend)
- let f=c.f[pos.s],m=c.fx?.[pos.s]?.pitch??(project.tuning[pos.s]+strCapo+f)
+ let f=c.f[pos.s],m=c.fx?.[pos.s]?.pitch??(strOpen+f)
  const absDisplay=isAbsoluteFretMode()&&strCapo>0&&f!=null&&f>0
  const dispFret=absDisplay?f+strCapo:f
  $('detail').textContent=en
   ?(boardStroke(c)?'Fretboard & Top Slap':c.returnStyle==='light'&&isDeadStroke(c)?'Light Muted':f===null?'Empty Beat':c.fx?.[pos.s]?.dead?'Dead Note':(absDisplay?'Board ':'')+'Fret '+dispFret+' · '+(c.fx?.[pos.s]?.pitch?'Harm ':'')+pitch(m)+(Math.floor(m/12)-1))
   :(boardStroke(c)?'指板末端与面板同拍':c.returnStyle==='light'&&isDeadStroke(c)?'轻闷扫':f===null?'空白谱格':c.fx?.[pos.s]?.dead?'制音':(absDisplay?'指板 ':'')+dispFret+' 品  ·  '+(c.fx?.[pos.s]?.pitch?'泛音 ':'')+pitch(m)+(Math.floor(m/12)-1))
- if(isAH)$('detail').textContent=en
-  ?('Fret '+dispFret+(effect.tapH?' · Tap ':' · Touch ')+(dispFret+12)+(effect.tapH?' · T.H. ':' · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
-  :('按 '+dispFret+(effect.tapH?' · 拍 ':' · 触 ')+(dispFret+12)+(effect.tapH?' 品 · T.H. ':' 品 · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+ if(isAH){
+  const ahTouch=effect.touch!=null&&effect.touch>f?(absDisplay?effect.touch+strCapo:effect.touch):(dispFret+12)
+  $('detail').textContent=en
+   ?('Fret '+dispFret+(effect.tapH?' · Tap ':' · Touch ')+ahTouch+(effect.tapH?' · T.H. ':' · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+   :('按 '+dispFret+(effect.tapH?' · 拍 ':' · 触 ')+ahTouch+(effect.tapH?' 品 · T.H. ':' 品 · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+ }
  else if(effect.verifyNode)$('detail').textContent+=en?' · Verify node':' · 触点待核'
  document.querySelectorAll('[data-m]').forEach(el=>el.classList.toggle('on',!c.am&&el.dataset.m===c.mode))
  syncNeckCapo()
@@ -578,7 +583,29 @@ async function audition(c,includeHit=false){
  let chord=clone(c),b={...bar(),cols:{0:chord},hits:h?[[0,...h.slice(1)]]:[]}
  let activeTempo=60/960/(tm.at(tm.bars[pos.i].tick+pos.x+1)-nowAt())
  const barCapos=activeBarCapos(pos.i,pos.x),uniformCapo=isUniformCapoSafe(barCapos)
- let p={...project,bpm:activeTempo,bars:[b],capo:uniformCapo?barCapos[0]:0}
+ const trSrc=typeof activeTrackOf==='function'?activeTrackOf(project)||project:project
+ const audTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(trSrc,pos.i,pos.x,{settled:false,exact:true}):[...(project.tuning||std)]
+ const audCarry=[]
+ const audChanges=[]
+ if(typeof buildTuningTimeline==='function'){
+  const tl=buildTuningTimeline(trSrc)
+  const absStart=(tl.barStarts[pos.i]||0)+pos.x
+  const maxSpan=3840
+  for(let s=0;s<6;s++){
+   const act=tl.activeRampAtTick(s,absStart)
+   if(act&&act.startTick<absStart&&act.endTick>absStart){
+    audCarry.push([s,audTuning[s],act.toMidi,Math.max(1,Math.round(act.endTick-absStart))])
+   }
+   for(const seg of tl.byStr[s]){
+    if(seg.startTick<absStart)continue
+    if(seg.startTick>=absStart+maxSpan)break
+    audChanges.push([Math.round(seg.startTick-absStart),s,Math.round(seg.toMidi),Math.max(0,Math.round(seg.endTick-seg.startTick))])
+   }
+  }
+ }
+ if(audChanges.length)b.tuningChanges=audChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
+ let p={...project,bpm:activeTempo,tuning:audTuning.map(v=>Math.round(v)),bars:[b],capo:uniformCapo?barCapos[0]:0}
+ if(audCarry.length)p.tuningCarry=audCarry;else delete p.tuningCarry
  if(uniformCapo)delete p.capos;else p.capos=[...barCapos]
  if(chord.pairDemo){
   const {s,f,x,v,fx}=chord.pairDemo
@@ -836,17 +863,17 @@ function clearRoll(c){
  delete c.roll
  let a=current().annotations
  if(a?.[pos.x]){
-  a[pos.x]=a[pos.x].replace(/小轮扫[23]/g,'').trim()
+  a[pos.x]=a[pos.x].replace(/小轮扫[2345]/g,'').trim()
   if(!a[pos.x])delete a[pos.x]
  }
 }
 $('roll').onchange=()=>{
  let count=+$('roll').value,c=getCol()
  change(()=>{
-  if(count){c.roll=count;if(c.mode==='pick')c.mode='down'}
+  if(count){c.roll=count;if(c.mode==='pick')c.mode='down';delete c.tambora}
   else delete c.roll
   let a=current().annotations??={}
-  let tag=(a[pos.x]||'').replace(/小轮扫[23]/g,'').trim()
+  let tag=(a[pos.x]||'').replace(/小轮扫[2345]/g,'').trim()
   if(count)tag=(tag+' 小轮扫'+count).trim()
   if(tag)a[pos.x]=tag;else delete a[pos.x]
  })

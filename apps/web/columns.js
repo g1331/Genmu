@@ -130,7 +130,7 @@ function toggleRest(){
 }
 function spliceColumn(remove){
  const b=current(),x=pos.x
- const starts=[...Object.keys(b.cols).map(Number),...(b.hits||[]).map(h=>h[0]),...(b.rhythm||[]).map(r=>r.x),...Object.keys(b.annotations||{}).map(Number),...(b.stops||[])]
+ const starts=[...Object.keys(b.cols).map(Number),...(b.hits||[]).map(h=>h[0]),...(b.rhythm||[]).map(r=>r.x),...Object.keys(b.annotations||{}).map(Number),...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.tuningChanges||[]).map(c=>c[0])]
  const distance=Math.min(b.len,...starts.filter(t=>t>x))-x
  const size=remove?Math.min(distance,editableBeatAt(b,x)?.len||step):step
  if(!remove&&(x+size>b.len||starts.some(t=>t>=b.len-size)||rhythmEvents(b).some(r=>!r.secondary&&r.x>=x&&r.x+r.len+size>b.len))){

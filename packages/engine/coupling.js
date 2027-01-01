@@ -44,39 +44,35 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  const tuningSchedule=[]
- if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)){
-  const trackState=[...curTuning]
-  for(let bi=0;bi<Math.min(p.bars.length,tm.bars.length);bi++){
-   const b=p.bars[bi],bt=tm.bars[bi]
-   if(!Array.isArray(b?.tuningChanges)||!b.tuningChanges.length)continue
-   const sorted=b.tuningChanges.slice().sort((a,z)=>(a[0]-z[0])||(a[1]-z[1]))
-   for(const entry of sorted){
-    if(!Array.isArray(entry)||entry.length<3)continue
-    const tx=Math.max(0,Math.round(Number(entry[0])||0))
-    const s=Math.round(Number(entry[1]))
-    const toMidi=clamp(Math.round(Number(entry[2])),15,95)
-    const rampTicks=clamp(Math.round(Number(entry[3])||0),0,15360)
-    if(s<0||s>5)continue
-    const fromMidi=trackState[s]
-    const startSec=tm.at(bt.tick+tx)
-    const endSec=rampTicks>0?tm.at(bt.tick+tx+rampTicks):startSec
-    trackState[s]=toMidi
-    if(endSec<=from+.00001){
-     curTuning[s]=toMidi
-     continue
-    }
-    if(rampTicks<=0||endSec<=startSec+.002){
-     if(startSec<end)tuningSchedule.push({at:Math.max(0,Math.round((startSec-from)*sr)),peg:{s,midi:toMidi,smooth:false}})
-    }else{
-     const spanSec=endSec-startSec
-     const steps=clamp(Math.ceil(spanSec/.025),2,64)
-     for(let k=1;k<=steps;k++){
-      const u=k/steps,tSec=startSec+spanSec*u
-      if(tSec<from||tSec>=end)continue
-      tuningSchedule.push({at:Math.max(0,Math.round((tSec-from)*sr)),peg:{s,midi:fromMidi+(toMidi-fromMidi)*u,smooth:true}})
+ if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)&&typeof buildTuningTimeline==='function'){
+  const tl=buildTuningTimeline(p,tm)
+  if(tl.hasChanges){
+   for(let s=0;s<6;s++){
+    curTuning[s]=tl.openMidiAtSec(s,from)
+    for(const seg of tl.byStr[s]){
+     if(seg.endSec<=from+.00001)continue
+     if(seg.startSec>=end)break
+     if(seg.endSec<=seg.startSec+.002){
+      if(seg.startSec>=from&&seg.startSec<end){
+       tuningSchedule.push({at:Math.max(0,Math.round((seg.startSec-from)*sr)),peg:{s,midi:seg.toMidi,smooth:false}})
+      }
+     }else{
+      const knots=Array.isArray(seg.secKnots)&&seg.secKnots.length>=2?seg.secKnots:[[seg.startSec,seg.fromMidi],[seg.endSec,seg.toMidi]]
+      for(let ki=0;ki<knots.length-1;ki++){
+       const [t0,m0]=knots[ki],[t1,m1]=knots[ki+1]
+       const segSpan=t1-t0
+       if(segSpan<=.0001)continue
+       const steps=clamp(Math.ceil(segSpan/.025),1,64)
+       for(let k=1;k<=steps;k++){
+        const u=k/steps,tSec=t0+segSpan*u
+        if(tSec<from||tSec>=end)continue
+        tuningSchedule.push({at:Math.max(0,Math.round((tSec-from)*sr)),peg:{s,midi:m0+(m1-m0)*u,smooth:true}})
+       }
+      }
      }
     }
    }
+   tuningSchedule.sort((a,b)=>a.at-b.at)
   }
  }
  const openMidi=Array.from({length:6},(_,s)=>curTuning[s]+curCapo[s])

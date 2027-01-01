@@ -150,6 +150,7 @@ function validate(p){
      if(fx.wideVib!=null)check(typeof fx.wideVib==='boolean')
      if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')
      if(fx.tremolo!=null)check(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)
+     if(fx.touch!=null)check(Number.isInteger(fx.touch)&&num(fx.touch,0,36))
      if(fx.grace!=null){
       check(typeof fx.grace==='object'&&!Array.isArray(fx.grace))
       check(Number.isInteger(fx.grace.fret)&&num(fx.grace.fret,0,36))
@@ -190,6 +191,14 @@ function validate(p){
   check(tr.name.length<=80)
   check(tr.kind==='guitar'||tr.kind==='percussion')
   check(Array.isArray(tr.tuning)&&tr.tuning.length===6&&tr.tuning.every(n=>Number.isInteger(n)&&num(n,15,95)))
+  if(tr.tuningCarry===undefined||tr.tuningCarry===null){
+   delete tr.tuningCarry
+  }else{
+   check(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length<=6)
+   for(const c of tr.tuningCarry){
+    check(Array.isArray(c)&&c.length===4&&Number.isInteger(c[0])&&num(c[0],0,5)&&num(c[1],15,95)&&Number.isInteger(c[2])&&num(c[2],15,95)&&Number.isInteger(c[3])&&num(c[3],1,15360))
+   }
+  }
   validateCaposField(tr)
   check(num(tr.capo,0,30))
   check(num(tr.volume,0,100))

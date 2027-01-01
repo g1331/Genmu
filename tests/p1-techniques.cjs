@@ -136,14 +136,228 @@ function parseMidiEvents(bytes) {
     assert.equal(core.effectiveTuningAt(pt, 1, 960)[5], 38, 'At ramp end (bar 2 tick 960) tuning settles to D2 (38)');
     assert.equal(core.effectiveTuningAt(pt, 2, 0)[5], 40, 'Instant jump (ramp=0) at bar 3 tick 0 takes effect immediately');
 
-    // 1b. sliceProject folding mid-flight cross-bar ramp into bar 2 slice
+    // 1b. sliceProject folding mid-flight cross-bar ramp into tuningCarry (P0-2 & P2-1)
     const sliced = core.sliceProject(pt, 1, 2);
     assert.equal(sliced.tuning[5], 39, `sliceProject starting mid-ramp should inherit starting pitch ~39, got ${sliced.tuning[5]}`);
     assert.deepEqual(
-      JSON.parse(JSON.stringify(sliced.bars[0].tuningChanges)),
-      [[0, 5, 38, 960]],
-      'sliceProject must carry remaining cross-bar ramp [0, 5, 38, 960] into sliced bar 0'
+      JSON.parse(JSON.stringify(sliced.tuningCarry)),
+      [[5, 39, 38, 960]],
+      'sliceProject must carry remaining cross-bar ramp [5, 39, 38, 960] in tuningCarry'
     );
+    assert.equal(core.effectiveTuningAt(sliced, 0, 0, { exact: true })[5], 39);
+    assert(Math.abs(core.effectiveTuningAt(sliced, 0, 480, { exact: true })[5] - 38.5) < 1e-6);
+    assert.equal(core.effectiveTuningAt(sliced, 0, 960)[5], 38);
+
+    // P2-1 fractional carry (39.5 exact) + P0-2 64-entry bar cap on sliceProject
+    const ptFrac = createBlankScore({ title: 'PegFrac64', bars: 2, bpm: 100 });
+    ptFrac.bars[0].tuningChanges = [[3360, 5, 38, 1920]]; // 480/1920 = 0.25 of -2st => 39.5 at bar 2 tick 0
+    ptFrac.bars[1].tuningChanges = Array.from({ length: 64 }, (_, k) => [60 + k * 50, 4, 45 - (k % 2), 0]);
+    const slicedFrac = core.validate(core.sliceProject(ptFrac, 1, 2));
+    assert(Math.abs(slicedFrac.tuningCarry[0][1] - 39.5) < 1e-6, `Fractional carry must preserve 39.5, got ${slicedFrac.tuningCarry?.[0]?.[1]}`);
+    assert(Math.abs(core.effectiveTuningAt(slicedFrac, 0, 0, { exact: true })[5] - 39.5) < 1e-6, 'Fractional carry onset must evaluate to 39.5');
+    assert.equal(slicedFrac.bars[0].tuningChanges.length, 64, '64-entry bar must survive sliceProject + validate without overflow');
+
+    // P0-2 AI 65th tuningChanges entry rejected cleanly
+    const full64 = createBlankScore({ title: 'PegCap64', bars: 1, bpm: 100 });
+    full64.bars[0].tuningChanges = Array.from({ length: 64 }, (_, k) => [k * 50, 4, 45 - (k % 2), 0]);
+    assert.equal(patchBars(full64, [{ op: 'set_tuning', bar: 1, tick: 3500, s: 5, note: 'D2', rampTicks: 0 }]).ok, false, '65th tuningChanges entry in one bar must fail');
+
+    // P0-1 Rolled +7 A.H. & legacy engines with production bank layout (no ah_*/nh_* entries)
+    {
+      const pRollAh = createBlankScore({ title: 'RollAH', bars: 1, bpm: 100 });
+      pRollAh.bars[0].cols[0] = {
+        mode: 'down', roll: 3, v: 84,
+        f: [2, 3, 2, null, null, null],
+        fx: { 0: { len: 960, harmonicType: 2, touch: 9, pitch: 85 }, 1: { len: 960 }, 2: { len: 960 } },
+      };
+      for (const eng of ['wood228', 'classic', 'e16', 'six', 'hybrid', 'live227']) {
+        const pe = core.validate({ ...core.clone(pRollAh), engine: eng });
+        const evs = core.arrangeAll(pe, core.timing(pe), 0);
+        assert(evs.length > 0, `Engine ${eng} must schedule rolled +7 A.H. without throwing`);
+      }
+      // Also test unrolled natural & artificial harmonic under legacy engine
+      const pLegH = core.validate({ ...createBlankScore({ title: 'LegH', bars: 1, bpm: 100 }), engine: 'classic' });
+      pLegH.bars[0].cols[0] = { mode: 'pick', v: 82, f: [12, 2, null, null, null, null], fx: { 0: { len: 960, harmonicType: 1, touch: 12, pitch: 76 }, 1: { len: 960, harmonicType: 2, touch: 9, pitch: 80 } } };
+      assert(core.arrangeAll(pLegH, core.timing(pLegH), 0).length >= 2, 'Legacy engine must render NH & AH without throwing when bank lacks ah_*/nh_*');
+    }
+
+    // P1-3 harmonicsCanSlide rejection for plain<->harm & unequal node offsets (+12 vs +7)
+    {
+      const pHs = createBlankScore({ title: 'HarmSlideRule', bars: 1, bpm: 100 });
+      const rInit = patchBars(pHs, [
+        { op: 'set_note', bar: 1, tick: 0, s: 2, f: 3, len: 480 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 2, technique: 'ah', value: '+12' },
+        { op: 'set_note', bar: 1, tick: 480, s: 2, f: 5, len: 480 },
+      ]);
+      assert.equal(rInit.ok, true);
+      assert.equal(patchBars(rInit.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 2, technique: 'slide' }]).ok, false, 'Harmonic->plain slide must be rejected');
+      const rDiffNode = patchBars(rInit.project, [{ op: 'set_technique', bar: 1, tick: 480, s: 2, technique: 'ah', value: '+7' }]);
+      assert.equal(patchBars(rDiffNode.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 2, technique: 'slide' }]).ok, false, '+12 A.H. -> +7 A.H. slide must be rejected');
+      const rSameNode = patchBars(rDiffNode.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 2, technique: 'ah', value: '+7' }]);
+      assert.equal(patchBars(rSameNode.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 2, technique: 'slide' }]).ok, true, '+7 A.H. -> +7 A.H. slide must succeed');
+    }
+
+    // P1-4 resonate:true Tambora must not auto-sustain past percussive decay
+    {
+      const pTr = createBlankScore({ title: 'TambRes', bars: 1, bpm: 80 });
+      pTr.resonate = true;
+      pTr.bars[0].cols[0] = { mode: 'pick', v: 84, tambora: true, f: [0, 0, 0, 2, 2, 0], fx: { 0: { len: 480 }, 1: { len: 480 }, 2: { len: 480 }, 3: { len: 480 }, 4: { len: 480 }, 5: { len: 480 } } };
+      pTr.bars[0].cols[2880] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      const evsTr = core.arrangeAll(core.validate(pTr), core.timing(pTr), 0).filter(e => e.s < 6 && e.at < 0.2);
+      assert(evsTr.length === 6 && evsTr.every(e => (e.end - e.at) < 0.9), `resonate:true Tambora notes must stay short, got max dur=${Math.max(...evsTr.map(e => e.end - e.at))}`);
+    }
+
+    // P1-2, P1-5, P2-6 AI th/beforeTH/tambora/tremolo conflict & canonical open-string T.H.
+    {
+      const pC = createBlankScore({ title: 'ConflictAI', bars: 1, bpm: 100 });
+      let r1 = patchBars(pC, [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 2, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'ah', value: '+7' },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'th' }, // bare th preserves +7!
+      ]);
+      assert.equal(r1.ok, true);
+      assert.equal(r1.project.bars[0].cols[0].fx[0].touch, 9, 'Bare AI th on existing +7 A.H. must preserve touch=9');
+      assert.equal(r1.project.bars[0].cols[0].fx[0].tapH, true);
+      // Open-string +7 T.H. canonicalization + beforeTH restore on off / tambora
+      let rOpen = patchBars(pC, [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 0, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'th', value: 7 },
+      ]);
+      assert.equal(rOpen.ok, true);
+      assert.equal(rOpen.project.bars[0].cols[0].f[0], 7, 'Open-string +7 T.H. must canonicalize f=7');
+      assert.equal(rOpen.project.bars[0].cols[0].fx[0].harmonicType, 1, 'Open-string +7 T.H. must use harmonicType=1');
+      assert.equal(rOpen.project.bars[0].cols[0].fx[0].beforeTH?.fret, 0);
+      let rTamb = patchBars(rOpen.project, [{ op: 'set_technique', bar: 1, tick: 0, technique: 'tambora' }]);
+      assert.equal(rTamb.ok, true);
+      assert.equal(rTamb.project.bars[0].cols[0].f[0], 0, 'Tambora clearing open-string T.H. must restore beforeTH fret 0');
+      assert.equal(rTamb.project.bars[0].cols[0].fx[0].tapH, undefined);
+      let rTrem = patchBars(rTamb.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'tremolo', value: 2 }]);
+      assert.equal(rTrem.ok, true);
+      assert.equal(rTrem.project.bars[0].cols[0].tambora, undefined, 'Tremolo must clear conflicting c.tambora');
+    }
+
+    // P1-6 Tremolo bounded by next same-string onset
+    {
+      const pTb = createBlankScore({ title: 'TremBound', bars: 1, bpm: 80 });
+      pTb.bars[0].cols[0] = { mode: 'pick', v: 84, f: [5, null, null, null, null, null], fx: { 0: { len: 1920, tremolo: 3 } } };
+      pTb.bars[0].cols[480] = { mode: 'pick', v: 84, f: [7, null, null, null, null, null], fx: { 0: { len: 480 } } };
+      const tmTb = core.timing(pTb);
+      const evsTb = core.arrangeAll(core.validate(pTb), tmTb, 0).filter(e => e.s === 0);
+      const nextAt = tmTb.at(480);
+      const tremSubs = evsTb.filter(e => e.f === 5);
+      assert.equal(tremSubs.length, 4, `Tremolo must stop at next same-string onset (expected 4 sub-strokes, got ${tremSubs.length})`);
+      assert(tremSubs.every(e => e.at < nextAt - 1e-4 && e.end <= nextAt + 0.02), 'Tremolo sub-strokes must not bleed past next note');
+    }
+
+    // P1-8, P1-9, P1-10, P1-11 Peg detune runtime invariants (ramp-start harmonic, auto-sustain/merged slide, overlapping ramps, mid-ramp tempo)
+    {
+      // P1-8: Harmonic at ramp start attacks at instantaneous E3 (52), uses rh_*, glides -200c once
+      const pP8 = createBlankScore({ title: 'PegHarmStart', bars: 1, bpm: 60 });
+      pP8.bars[0].tuningChanges = [[0, 5, 38, 1920]];
+      pP8.bars[0].cols[0] = { mode: 'pick', v: 86, f: [null, null, null, null, null, 12], fx: { 5: { len: 1920, harmonicType: 1, touch: 12, pitch: 50 } } };
+      const evP8 = core.arrangeAll(core.validate(pP8), core.timing(pP8), 0).find(e => e.s === 5);
+      assert(evP8 && evP8.id.startsWith('rh_'), `Ramp-start harmonic must use rh_* sample, got ${evP8?.id}`);
+      assert.equal(evP8.fx.pitch, 52, `Ramp-start harmonic must attack at instantaneous E3 (52), got ${evP8.fx.pitch}`);
+      assert(Array.isArray(evP8.pegDetune) && Math.abs(evP8.pegDetune.at(-1)[1] - (-200)) < 1, 'Ramp-start harmonic must glide -200c once');
+
+      // P1-9: Auto-sustained note (resonate:true) AND merged harmonic slide receive pegDetune
+      const pP9a = createBlankScore({ title: 'PegAutoSus', bars: 1, bpm: 60 });
+      pP9a.resonate = true;
+      pP9a.bars[0].tuningChanges = [[960, 5, 38, 960]];
+      pP9a.bars[0].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 480 } } };
+      const evP9a = core.arrangeAll(core.validate(pP9a), core.timing(pP9a), 0).find(e => e.s === 5);
+      assert(evP9a.end > 2.0 && Array.isArray(evP9a.pegDetune) && Math.abs(evP9a.pegDetune.at(-1)[1] - (-200)) < 1, 'Auto-sustained note must receive pegDetune across ramp');
+
+      const pP9b = createBlankScore({ title: 'PegHarmSlide', bars: 1, bpm: 60 });
+      pP9b.bars[0].tuningChanges = [[1440, 5, 38, 960]];
+      pP9b.bars[0].cols[0] = { mode: 'pick', v: 86, f: [null, null, null, null, null, 3], fx: { 5: { len: 960, harmonicType: 2, pitch: 55, slide: 2, slideLegato: true } } };
+      pP9b.bars[0].cols[960] = { mode: 'pick', v: 86, f: [null, null, null, null, null, 5], fx: { 5: { len: 1920, harmonicType: 2, pitch: 57, glideIn: true } } };
+      const evP9b = core.arrangeAll(core.validate(pP9b), core.timing(pP9b), 0).filter(e => e.s === 5);
+      assert.equal(evP9b.length, 1, 'Harmonic slide must merge into 1 event');
+      assert(Array.isArray(evP9b[0].pegDetune) && Math.abs(evP9b[0].pegDetune.at(-1)[1] - (-200)) < 1, 'Merged harmonic slide must receive pegDetune on sustained target');
+
+      // P1-10: Overlapping interrupted peg ramps (40->36 over 1920, interrupted at 960 by 38->40 over 960)
+      const pP10 = createBlankScore({ title: 'PegOverlap', bars: 1, bpm: 60 });
+      pP10.bars[0].tuningChanges = [[0, 5, 36, 1920], [960, 5, 40, 960]];
+      pP10.bars[0].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 2880 } } };
+      assert(Math.abs(core.effectiveTuningAt(pP10, 0, 960, { exact: true })[5] - 38) < 1e-6, 'Interrupted ramp midpoint must be 38.0');
+      const evP10 = core.arrangeAll(core.validate(pP10), core.timing(pP10), 0).find(e => e.s === 5);
+      const minCents = Math.min(...evP10.pegDetune.map(pt => pt[1]));
+      assert(Math.abs(minCents - (-200)) < 2, `Interrupted ramp peak drop must be -200c (not -400c), got ${minCents}`);
+      assert(Math.abs(evP10.pegDetune.at(-1)[1] - 0) < 2, `Interrupted ramp return must end at 0c, got ${evP10.pegDetune.at(-1)[1]}`);
+
+      // P1-11: Mid-ramp tempo change (60 BPM -> 120 BPM at tick 960 during 1920-tick ramp)
+      const pP11 = createBlankScore({ title: 'PegTempo', bars: 1, bpm: 60 });
+      pP11.bars[0].tempo = [[0, 60], [960, 120]];
+      pP11.bars[0].tuningChanges = [[0, 5, 38, 1920]];
+      pP11.bars[0].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 2880 } } };
+      const tmP11 = core.timing(pP11);
+      assert(Math.abs(tmP11.at(960) - 1.0) < 1e-4 && Math.abs(tmP11.at(1920) - 1.5) < 1e-4);
+      const evP11 = core.arrangeAll(core.validate(pP11), tmP11, 0).find(e => e.s === 5);
+      const ptMid = evP11.pegDetune.find(pt => Math.abs(pt[0] - 1.0) < 0.02);
+      const ptEnd = evP11.pegDetune.find(pt => Math.abs(pt[0] - 1.5) < 0.02);
+      assert(ptMid && Math.abs(ptMid[1] - (-100)) < 2, `Mid-ramp tempo knot at 1.0s must be -100c, got ${JSON.stringify(evP11.pegDetune)}`);
+      assert(ptEnd && Math.abs(ptEnd[1] - (-200)) < 2, `End-ramp tempo knot at 1.5s must be -200c, got ${JSON.stringify(evP11.pegDetune)}`);
+    }
+
+    // P1-12 Same-tick harmonic sync + removal revert + AI order independence
+    {
+      const p12 = createBlankScore({ title: 'HarmSync', bars: 1, bpm: 100 });
+      const ordA = patchBars(p12, [
+        { op: 'set_note', bar: 1, tick: 0, s: 5, f: 12, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'nh' },
+        { op: 'set_tuning', bar: 1, tick: 0, s: 5, note: 'D2', rampTicks: 0 },
+      ]);
+      const ordB = patchBars(p12, [
+        { op: 'set_tuning', bar: 1, tick: 0, s: 5, note: 'D2', rampTicks: 0 },
+        { op: 'set_note', bar: 1, tick: 0, s: 5, f: 12, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'nh' },
+      ]);
+      assert.equal(ordA.project.bars[0].cols[0].fx[5].pitch, 50, 'Note->NH->Detune order must reconcile pitch to 50');
+      assert.equal(ordB.project.bars[0].cols[0].fx[5].pitch, 50, 'Detune->Note->NH order must produce pitch 50');
+      const reverted = patchBars(ordA.project, [{ op: 'set_bar_meta', bar: 1, tuningChanges: [] }]);
+      assert.equal(reverted.project.bars[0].cols[0].fx[5].pitch, 52, 'Removing tuningChanges must revert NH pitch back to 52');
+    }
+
+    // P1-13 barSplice & carryColumn shifting tuningChanges
+    {
+      const bS = core.bar(4, 4);
+      bS.cols[0] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      bS.tuningChanges = [[1920, 5, 38, 480]];
+      core.barSplice(bS, 960, 480, false);
+      assert.deepEqual(JSON.parse(JSON.stringify(bS.tuningChanges)), [[2400, 5, 38, 480]], 'barSplice insert must shift tuningChanges');
+      const carried = core.carryColumn(bS, 1920, 1920);
+      assert.equal(bS.tuningChanges, undefined, 'carryColumn must move overflowed tuningChanges out of source bar');
+      assert.deepEqual(JSON.parse(JSON.stringify(carried.tuningChanges)), [[480, 5, 38, 480]], 'carryColumn must move tuningChanges into carried bar');
+    }
+
+    // P1-15 readBars & optimizeFingering onset pitch and rampTicks
+    {
+      const p15 = createBlankScore({ title: 'RampSolver', bars: 1, bpm: 100 });
+      p15.bars[0].tuningChanges = [[0, 5, 38, 1920]];
+      p15.bars[0].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      p15.bars[0].cols[1920] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      const rb15 = readBars(p15, { fromBar: 1, toBar: 1 });
+      assert.equal(rb15.bars[0].beats[0].notes[0].midi, 40, 'readBars at ramp onset must report instantaneous E2 (40)');
+      assert.equal(rb15.bars[0].beats[1].notes[0].midi, 38, 'readBars after ramp settles must report D2 (38)');
+      const opt15 = optimizeFingering(
+        [
+          { bar: 1, tick: 0, notes: [{ midi: 40, voice: 'bass' }] },
+          { bar: 1, tick: 1920, notes: [{ midi: 38, voice: 'bass' }] },
+        ],
+        { tuningChanges: [[0, 5, 38, 1920]] }
+      );
+      assert.equal(opt15.playable, true);
+      assert.equal(opt15.beats[0].notes[0].f, 0, 'At ramp onset tick=0, MIDI 40 must map to open string fret 0');
+      assert.equal(opt15.beats[1].notes[0].f, 0, 'After 1920-tick ramp settles, MIDI 38 must map to open string fret 0');
+    }
+
+    // P1-21 f + nodeOff > 36 rejected cleanly
+    {
+      const p21 = createBlankScore({ title: 'TouchCap', bars: 1, bpm: 100 });
+      const rSet = patchBars(p21, [{ op: 'set_note', bar: 1, tick: 0, s: 0, f: 20, len: 960 }]);
+      assert.equal(patchBars(rSet.project, [{ op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'ah', value: '+19' }]).ok, false, 'f=20 +19 (touch=39 > 36) must be rejected');
+    }
 
     // 1c. Multi-track master bar insert/delete & track bar clear/replace preserve independent b.tuningChanges
     const pmt = createBlankScore({ title: 'MultiTrackPeg', bars: 3, bpm: 100 });
@@ -314,6 +528,7 @@ function parseMidiEvents(bytes) {
     // Inspect GP export downgrade warnings
     const warnRes = core.inspectGpExportWarnings(p);
     assert(warnRes.items.some(w => w.code === 'MID_SONG_TUNING'), 'inspectGpExportWarnings must report MID_SONG_TUNING');
+    assert(warnRes.items.some(w => w.code === 'MIXED_STRING_TREMOLO'), 'inspectGpExportWarnings must report MIXED_STRING_TREMOLO (P1-19)');
     assert(warnRes.items.some(w => w.code === 'FINGERSTYLE_COMPOUND_FX' && /Tambora/.test(w.detailEn)), 'inspectGpExportWarnings must mention Tambora');
 
     // 3x consecutive GP7 binary round-trips
@@ -394,11 +609,67 @@ function parseMidiEvents(bytes) {
     assert.equal(rtXml.bars[1].cols[2880]?.roll, 5, 'MusicXML Ras x5 must round-trip');
     assert.equal(rtXml.bars[2].cols[0]?.fx?.[0]?.tremolo, 1, 'MusicXML tremolo 8th must round-trip');
     assert.equal(rtXml.bars[2].cols[1920]?.fx?.[0]?.tremolo, 3, 'MusicXML tremolo 32nd must round-trip');
+    assert.equal(rtXml.bars[2].cols[1920]?.fx?.[5]?.tremolo, undefined, 'MusicXML unmarked companion bass string must remain non-tremolo (P1-18/P2-7)');
     assert.equal(rtXml.bars[3].cols[0]?.fx?.[5]?.len, 3840, 'MusicXML whole note across mid-bar peg detune must keep full 3840 len');
     assert.deepEqual(JSON.parse(JSON.stringify(rtXml.bars[3].tuningChanges)), [[960, 5, 38, 960]], 'MusicXML mid-note tuningChanges must round-trip');
     assert.equal(rtXml.bars[4].cols[0]?.f?.[5], 0, 'MusicXML Drop-D fret 0 must stay 0');
     assert.equal(rtXml.bars[4].cols[960]?.f?.[5], 2, 'MusicXML Drop-D fret 2 must stay 2');
     assert.equal(rtXml.bars[4].cols[1920]?.fx?.[5]?.pitch, 50, 'MusicXML Drop-D NH12 pitch must remain 50');
+
+    // P1-18, P1-20, P2-3, P2-6 targeted GP7 & MusicXML interop edge cases
+    {
+      // P1-18 simultaneous fretted T.H. + plain A.H. in same beat (no bt.tap bleed)
+      const pMixH = createBlankScore({ title: 'MixHarmTap', bars: 1, bpm: 100 });
+      pMixH.bars[0].cols[0] = {
+        mode: 'pick', v: 82, tapH: true,
+        f: [2, 3, null, null, null, null],
+        fx: {
+          0: { len: 1920, tapH: true, harmonicType: 2, pitch: 64 + 2 + 12 },
+          1: { len: 1920, harmonicType: 2, pitch: 59 + 3 + 12 },
+        },
+      };
+      const gpMixSc = alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pMixH)), new alphaTab.Settings());
+      const rtGpMix = core.validate(core.fromGPProject(gpMixSc, { name: 'mix-gp' }));
+      assert.equal(rtGpMix.bars[0].cols[0].fx[0].tapH, true, 'GP7 RT must keep fx[0].tapH=true');
+      assert.equal(rtGpMix.bars[0].cols[0].fx[1].tapH, undefined, 'GP7 RT must NOT leak tapH onto sibling plain A.H.');
+      const xmlMix = core.exportMusicXML(core.validate(pMixH));
+      const rtXmlMix = core.validate(core.fromGPProject(alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(xmlMix, 'utf8'), new alphaTab.Settings()), { name: 'mix-xml' }));
+      assert.equal(rtXmlMix.bars[0].cols[0].fx[0].tapH, true, 'MusicXML RT must keep fx[0].tapH=true');
+      assert.equal(rtXmlMix.bars[0].cols[0].fx[1].tapH, undefined, 'MusicXML RT must NOT leak tapH onto sibling plain A.H.');
+
+      // P1-20: finite fx.len=1920 without b.rhythm across mid-beat peg change + off-grid peg ticks (15, 951)
+      const pNoR = createBlankScore({ title: 'NoRhythmPeg', bars: 2, bpm: 100 });
+      pNoR.bars[0].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 1920 } } };
+      pNoR.bars[0].tuningChanges = [[960, 5, 38, 480]];
+      pNoR.bars[1].cols[0] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      pNoR.bars[1].cols[960] = { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      pNoR.bars[1].tuningChanges = [[15, 5, 39, 240], [951, 5, 40, 480]];
+      const gpNoRSc = alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pNoR)), new alphaTab.Settings());
+      const rtNoR = core.validate(core.fromGPProject(gpNoRSc, { name: 'nor-gp' }));
+      assert.equal(rtNoR.bars[0].cols[0].fx[5].len, 1920, 'Finite fx.len=1920 without b.rhythm must NOT stretch to 3840 across peg split');
+      assert.deepEqual(JSON.parse(JSON.stringify(rtNoR.bars[1].tuningChanges)), [[15, 5, 39, 240], [951, 5, 40, 480]], 'Off-grid peg ticks 15 & 951 must round-trip cleanly');
+      assert.equal(rtNoR.bars[1].len, 3840, 'Off-grid peg ticks must not inflate bar length');
+
+      // P2-3: Bar 2 tick 0 upward ramp from Bar 1 Drop-D uses upward arrow ↗ (not ↝)
+      const pUp = createBlankScore({ title: 'Tick0Arrow', bars: 2, bpm: 100 });
+      pUp.bars[0].tuningChanges = [[0, 5, 38, 0]];
+      pUp.bars[1].tuningChanges = [[0, 5, 40, 960]];
+      pUp.bars[1].cols[0] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 0], fx: { 5: { len: 1920 } } };
+      const xmlUp = core.exportMusicXML(core.validate(pUp));
+      assert(xmlUp.includes('拧弦6↗E2(960)'), 'MusicXML bar 2 tick 0 upward ramp from Drop-D must emit ↗');
+      const gpUpSc = alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pUp)), new alphaTab.Settings());
+      assert(gpUpSc.tracks[0].staves[0].bars[1].voices[0].beats[0].text.includes('拧弦6↗E2(960)'), 'GP7 bar 2 tick 0 upward ramp from Drop-D must emit ↗');
+
+      // P2-6: Open-string +7 T.H. via AI patchBars round-trips through GP7 with exact pitch 64+19=83
+      let pOpenTh = createBlankScore({ title: 'OpenTH7', bars: 1, bpm: 100 });
+      pOpenTh = patchBars(pOpenTh, [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 0, len: 960 },
+        { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'th', value: 7 },
+      ]).project;
+      const rtOpenTh = core.validate(core.fromGPProject(alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pOpenTh)), new alphaTab.Settings()), { name: 'oth7' }));
+      assert.equal(rtOpenTh.bars[0].cols[0].fx[0].tapH, true);
+      assert.equal(rtOpenTh.bars[0].cols[0].fx[0].pitch, 64 + 19, 'Open-string +7 T.H. must preserve pitch 83 across GP7 RT');
+    }
 
     console.log('  PASS  3x GP7 binary RT (RT1 == RT3) & MusicXML 4.0 round-trip verified');
   }
@@ -416,23 +687,34 @@ function parseMidiEvents(bytes) {
     await page.click('#editView');
     await page.waitForSelector('#scoreViewport .scSvg');
 
-    // 2b. MIDI export check (encodeMidiBytes lives in practice.js loaded in browser)
+    // 2b. MIDI export check with full ordered per-channel pitch decoder (P1-16, P1-17, P2-7)
     const midiCheck = await page.evaluate(() => {
       const p = blank('P1 MIDI', 100);
       p.bars = [
         {
           n: 4, d: 4, len: 3840, name: '', tempo: [],
-          tuningChanges: [[960, 5, 36, 960]], // -4 semitones (E2 -> C2) requires RPN 0,0 >= 4!
+          // Consecutive ramps on string 5: E2(40)->C2(36) over [960..1920], then C2(36)->D2(38) over [2400..3360]
+          tuningChanges: [[960, 5, 36, 960], [2400, 5, 38, 960]],
           cols: {
-            0: { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 3840 } } },
-            1920: { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, tremolo: 3 } } },
+            0: {
+              mode: 'pick', v: 84,
+              f: [0, null, null, null, null, 0], // String 0 (E4=64 non-bending) + String 5 (E2=40 bending)
+              fx: { 0: { len: 3840 }, 5: { len: 3840 } },
+            },
+            1920: { mode: 'pick', v: 80, f: [null, 3, null, null, null, null], fx: { 1: { len: 960, tremolo: 3 } } },
+            2400: { mode: 'pick', v: 80, f: [null, 7, null, null, null, null], fx: { 1: { len: 480 } } }, // truncates string-1 tremolo at 480 ticks (4 sub-strokes)
           },
-          rhythm: [{ x: 0, len: 1920, den: 2, dots: 0 }, { x: 1920, len: 960, den: 4, dots: 0 }, { x: 2880, len: 960, den: 4, dots: 0, rest: true }],
+          rhythm: [{ x: 0, len: 1920, den: 2, dots: 0 }, { x: 1920, len: 480, den: 8, dots: 0 }, { x: 2400, len: 480, den: 8, dots: 0 }, { x: 2880, len: 960, den: 4, dots: 0, rest: true }],
         },
         {
           n: 4, d: 4, len: 3840, name: '', tempo: [],
-          cols: { 0: { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } } },
-          rhythm: [{ x: 0, len: 960, den: 4, dots: 0 }, { x: 960, len: 2880, den: 2, dots: 1, rest: true }],
+          // Ramp D2(38)->C2(36) over [0..960]; note attacks midway at tick 480 (37.0 -> 36.0)
+          tuningChanges: [[0, 5, 36, 960]],
+          cols: {
+            480: { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } },
+            1920: { mode: 'pick', v: 84, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } },
+          },
+          rhythm: [{ x: 0, len: 480, den: 8, dots: 0, rest: true }, { x: 480, len: 960, den: 4, dots: 0 }, { x: 1440, len: 480, den: 8, dots: 0, rest: true }, { x: 1920, len: 960, den: 4, dots: 0 }, { x: 2880, len: 960, den: 4, dots: 0, rest: true }],
         },
       ];
       ensureMultiTrack(p);
@@ -441,18 +723,56 @@ function parseMidiEvents(bytes) {
       return Array.from(PracticeKit.encodeMidiBytes(vp, timing(vp)));
     });
     const midiTracks = parseMidiEvents(new Uint8Array(midiCheck));
-    const allMidiEvs = midiTracks.flat();
-    const noteOns = allMidiEvs.filter(e => e.type === 0x90 && e.d2 > 0);
-    const pitchBends = allMidiEvs.filter(e => e.type === 0xe0);
-    const ccEvs = allMidiEvs.filter(e => e.type === 0xb0);
-    const hasRpnRange = ccEvs.some(e => e.d1 === 101 && e.d2 === 0) && ccEvs.some(e => e.d1 === 6 && e.d2 >= 4);
-    const tremNotes = noteOns.filter(e => e.d1 === 69); // 1st string fret 5 = A4 (69)
-    const bar2BassNote = noteOns.find(e => e.d1 === 36); // C2 (36) after detune
-    assert(pitchBends.length >= 6, `MIDI peg ramp must emit Pitch Bend curve events (got ${pitchBends.length})`);
-    assert.equal(hasRpnRange, true, 'MIDI peg ramp > 2 semitones must emit RPN 0,0 pitch-bend sensitivity >= 4');
-    assert(tremNotes.length >= 7, `32nd tremolo over quarter note must emit >= 7 MIDI note-ons (got ${tremNotes.length})`);
-    assert(bar2BassNote, 'Bar 2 open 6th string after E2->C2 detune must emit MIDI note 36 (C2)');
-    console.log(`  PASS  MIDI export verified (${pitchBends.length} pitch-bend events, RPN>=4, ${tremNotes.length} tremolo hits, C2=36)`);
+    const guitarTrackEvs = midiTracks[1] || [];
+    // Decode ordered per-channel RPN 0,0 sensitivity, Pitch Bend state & active note trajectories
+    const rpnMsb = new Map(), rpnLsb = new Map(), pbRange = new Map(), chPbSemis = new Map();
+    const activeNotes = new Map(); // `${ch}:${note}` -> { ch, note, startTick, samples: [[tick, effPitch]] }
+    const finishedNotes = [];
+    for (const ev of guitarTrackEvs) {
+      if (ev.type === 0xb0) {
+        if (ev.d1 === 101) rpnMsb.set(ev.ch, ev.d2);
+        else if (ev.d1 === 100) rpnLsb.set(ev.ch, ev.d2);
+        else if (ev.d1 === 6 && rpnMsb.get(ev.ch) === 0 && rpnLsb.get(ev.ch) === 0) pbRange.set(ev.ch, ev.d2);
+      } else if (ev.type === 0xe0) {
+        const v14 = ev.d1 | (ev.d2 << 7);
+        const rng = pbRange.get(ev.ch) || 2;
+        const semis = ((v14 - 8192) / 8191) * rng;
+        chPbSemis.set(ev.ch, semis);
+        for (const st of activeNotes.values()) {
+          if (st.ch === ev.ch) st.samples.push([ev.tick, st.note + semis]);
+        }
+      } else if (ev.type === 0x90 && ev.d2 > 0) {
+        const semis = chPbSemis.get(ev.ch) || 0;
+        const rec = { ch: ev.ch, note: ev.d1, startTick: ev.tick, samples: [[ev.tick, ev.d1 + semis]] };
+        activeNotes.set(`${ev.ch}:${ev.d1}`, rec);
+      } else if (ev.type === 0x80 || (ev.type === 0x90 && ev.d2 === 0)) {
+        const key = `${ev.ch}:${ev.d1}`;
+        const rec = activeNotes.get(key);
+        if (rec) {
+          rec.endTick = ev.tick;
+          finishedNotes.push(rec);
+          activeNotes.delete(key);
+        }
+      }
+    }
+    const nonBendTreble = finishedNotes.find(n => n.note === 64 && n.startTick === 0);
+    const bendBassBar1 = finishedNotes.find(n => n.note === 40 && n.startTick === 0);
+    const midRampBass = finishedNotes.find(n => n.startTick === (3840 + 480) / 2);
+    const settledBassBar2 = finishedNotes.find(n => n.startTick === (3840 + 1920) / 2);
+    const tremNotes = finishedNotes.filter(n => n.note === 62 && n.startTick >= 1920 / 2 && n.startTick < 2400 / 2);
+    assert(nonBendTreble && bendBassBar1, 'Bar 1 treble E4 (64) and bass E2 (40) must both exist');
+    assert.notEqual(nonBendTreble.ch, bendBassBar1.ch, 'Bending string 5 must be isolated on a separate MIDI channel from non-bending string 0 (P1-16)');
+    assert(nonBendTreble.samples.every(([, p]) => Math.abs(p - 64) < 0.01), 'Non-bending string 0 must stay flat at 64.00 with zero pitch-bend bleed');
+    assert((pbRange.get(bendBassBar1.ch) || 2) >= 4, 'Bending channel must configure RPN 0,0 sensitivity >= 4');
+    const b1Min = Math.min(...bendBassBar1.samples.map(([, p]) => p));
+    const b1End = bendBassBar1.samples.at(-1)[1];
+    assert(Math.abs(bendBassBar1.samples[0][1] - 40) < 0.05, 'Bar 1 bass must attack at E2 (40.0)');
+    assert(Math.abs(b1Min - 36) < 0.08, `Bar 1 bass must descend to C2 (36.0), got ${b1Min}`);
+    assert(Math.abs(b1End - 38) < 0.08, `Bar 1 consecutive ramp must return to D2 (38.0), got ${b1End}`);
+    assert(midRampBass && Math.abs(midRampBass.samples[0][1] - 37) < 0.08 && Math.abs(midRampBass.samples.at(-1)[1] - 36) < 0.08, `Bar 2 mid-ramp attack must glide 37.0 -> 36.0, got ${JSON.stringify(midRampBass?.samples)}`);
+    assert(settledBassBar2 && Math.abs(settledBassBar2.samples[0][1] - 36) < 0.05, 'Bar 2 settled note must sound C2 (36.0)');
+    assert.equal(tremNotes.length, 4, `Tremolo truncated by next note at 480 ticks must emit exactly 4 MIDI sub-strokes (got ${tremNotes.length})`);
+    console.log(`  PASS  MIDI per-channel pitch decoder verified (ch ${bendBassBar1.ch} isolated from ch ${nonBendTreble.ch}, RPN>=4, consecutive ramps 40->36->38, mid-ramp 37->36, 4 bounded tremolo hits)`);
 
     // 3. Real Browser UI, Modals, Virtual Fretboard, Dual-Voice Tremolo Engraving, Overflow & i18n
     console.log('[3/4] Browser UI (Shift-cycle A.H./T.H./Ras., Tamb, Trem, Peg Detune modal, Fretboard & SVG)');
@@ -568,6 +888,96 @@ function parseMidiEvents(bytes) {
       const enTambLabel = document.querySelector('[data-gtp-act="tambora"]')?.textContent || '';
       window.GenmuI18n?.setLang('zh');
 
+      // 3k. UI regressions: P1-1 (transpose +7 A.H. & shiftString under Drop-D), P1-2/P1-5 (Shift-click T.H. beforeTH restore & Tambora/Tremolo conflict),
+      // P1-7 (clearRoll stripping 小轮扫5), P1-13 (spliceColumn shifting tuningChanges), P1-14 (#detail Drop-D readout), P2-2 (peg modal ramp reload + NH revert on delete)
+      // P1-14: #detail readout on Bar 2 Drop-D open 6th string
+      pos.i = 1; pos.x = 0; pos.s = 5; redraw();
+      const detailDropD = document.getElementById('detail')?.textContent || '';
+
+      // P1-1a: transposeSelection(+2) on +7 A.H. preserves +7 node offset
+      pos.i = 0; pos.x = 0; pos.s = 0;
+      GTPEditor.setSelection(null, null);
+      GTPEditor.transposeSelection(null, 2);
+      const transAh = { f: b0.cols[0].f[0], touch: b0.cols[0].fx[0]?.touch, pitch: b0.cols[0].fx[0]?.pitch };
+
+      // P1-1b: shiftString(-1) (from string 5 fret 7 [A2=45 under D2] -> string 4 fret 0 [A2=45])
+      b1.cols[1920] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 7], fx: { 5: { len: 960 } } };
+      pos.i = 1; pos.x = 1920; pos.s = 5; redraw();
+      GTPEditor.shiftString(null, -1);
+      const shiftedToStr4Fret = b1.cols[1920].f[4];
+
+      // P1-2 & P1-5: Shift-click T.H. on existing +7 A.H. -> normal-click off restores +7 A.H.; T.H. -> Tambora clears tapH & restores; Tambora -> Tremolo clears tambora
+      b1.cols[2880] = { mode: 'pick', v: 82, f: [3, null, null, null, null, null], fx: { 0: { len: 960, harmonicType: 2, touch: 10, pitch: 64 + 3 + 19 } } };
+      pos.i = 1; pos.x = 2880; pos.s = 0; redraw();
+      const thBtn = document.querySelector('[data-gtp-act="th"]');
+      thBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // Shift-click T.H. on +7 A.H. -> starts +12 T.H. (pitch=79, saves beforeTH)
+      const thShiftPitch = b1.cols[2880].fx[0]?.pitch;
+      thBtn.click(); // normal click off -> restores original +7 A.H. (touch=10, !tapH)
+      const thNormalOffTouch = b1.cols[2880].fx[0]?.touch;
+      const thNormalOffTapH = !b1.cols[2880].fx[0]?.tapH;
+      thBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // back on T.H. (+12)
+      document.querySelector('[data-gtp-act="tambora"]').click(); // clears tapH & restores original +7 A.H. (touch=10)
+      const tambRestoreTouch = b1.cols[2880].fx[0]?.touch;
+      const tambClearedTapH = !b1.cols[2880].fx[0]?.tapH;
+      document.querySelector('[data-gtp-act="tremolo"]').click(); // clears tambora
+      const tremClearedTamb = !b1.cols[2880].tambora;
+
+      // P1-7: clearRoll strips 小轮扫5
+      pos.i = 0; pos.x = 2880;
+      b0.annotations = { ...(b0.annotations || {}), 2880: '小轮扫5' };
+      clearRoll(b0.cols[2880]);
+      const rollClearedText = b0.annotations?.[2880] || '';
+
+      // P1-13: spliceColumn shifts tuningChanges
+      const bSpliceTest = bar(4, 4);
+      bSpliceTest.tuningChanges = [[960, 5, 38, 480]];
+      bSpliceTest.cols[960] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 0], fx: { 5: { len: 960 } } };
+      p.bars.push(bSpliceTest);
+      const spIdx = p.bars.length - 1;
+      pos.i = spIdx; pos.x = 0; pos.s = 5;
+      spliceColumn(0, 480, null);
+      const splicedPegTick = p.bars[spIdx].tuningChanges?.[0]?.[0];
+      p.bars.pop();
+
+      // P2-2: Peg modal string-switch reloads rampTicks & delete reconciles NH pitch
+      b1.cols[960] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 12], fx: { 5: { len: 960, harmonicType: 1, touch: 12, pitch: 50 } } };
+      b1.tuningChanges = [[0, 5, 38, 960], [0, 4, 43, 0]];
+      pos.i = 1; pos.x = 0; pos.s = 5; redraw();
+      document.querySelector('[data-gtp-act="bar:detune"]').click();
+      document.querySelector('#gtpPegDetuneModal [data-peg-s="4"]')?.click(); // switch to string 5 (ramp 0)
+      const rampStr5 = document.getElementById('gtpPegRampInput')?.value;
+      document.querySelector('#gtpPegDetuneModal [data-peg-s="5"]')?.click(); // switch back to string 6 (ramp 960)
+      const rampStr6 = document.getElementById('gtpPegRampInput')?.value;
+      // Delete string 6 Drop-D entry via delete button inside modal
+      document.querySelector('#gtpPegDetuneModal [data-peg-del="1:0:5"]')?.click();
+      document.querySelector('.dlgClose, #cancel')?.click();
+      document.getElementById('gtpPegDetuneModal')?.remove();
+      const nhPitchAfterPegDel = b1.cols[960].fx[5]?.pitch;
+
+      // P2-4: Standard staff tie continuation preserves Drop-D notehead Y (no snap back to E2)
+      let staffTieYMatch = true;
+      if (typeof ScoreCanvas !== 'undefined' && typeof ScoreCanvas.setShowStaff === 'function') {
+        const bTie1 = bar(4, 4), bTie2 = bar(4, 4);
+        bTie1.tuningChanges = [[0, 5, 38, 0]];
+        bTie1.cols[2880] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 0], fx: { 5: { len: 1920 } } };
+        bTie1.rhythm = [{ x: 0, len: 2880, den: 2, dots: 1, rest: true }, { x: 2880, len: 960, den: 4, dots: 0 }];
+        bTie2.rhythm = [{ x: 0, len: 960, den: 4, dots: 0, tie: true }, { x: 960, len: 2880, den: 2, dots: 1, rest: true }];
+        const savedBars = p.bars;
+        p.bars = [bTie1, bTie2];
+        const prevStaff = typeof ScoreCanvas.getShowStaff === 'function' ? ScoreCanvas.getShowStaff() : false;
+        ScoreCanvas.setShowStaff(true);
+        redraw();
+        const heads = Array.from(document.querySelectorAll('#scoreViewport .scStaffNoteHead'));
+        if (heads.length >= 2) {
+          const y1 = parseFloat(heads[0].getAttribute('cy') || heads[0].getAttribute('y') || '0');
+          const y2 = parseFloat(heads[1].getAttribute('cy') || heads[1].getAttribute('y') || '0');
+          staffTieYMatch = Math.abs(y1 - y2) < 0.5;
+        }
+        ScoreCanvas.setShowStaff(prevStaff);
+        p.bars = savedBars;
+        redraw();
+      }
+
       return {
         deskOv1360, missingActs,
         ah12, ah7, ah5, ah9, ah19,
@@ -576,6 +986,9 @@ function parseMidiEvents(bytes) {
         bar1ActiveTuning, bar2ActiveTuning,
         tremSlashCount, pegBadgeCount, hasPegText, hasAh7Badge, hasTambLabel, hasRas5Label,
         tremAfterClear, tambAfterClear, enPegLabel, enTambLabel,
+        detailDropD, transAh, shiftedToStr4Fret,
+        thShiftPitch, thNormalOffTouch, thNormalOffTapH, tambRestoreTouch, tambClearedTapH, tremClearedTamb,
+        rollClearedText, splicedPegTick, rampStr5, rampStr6, nhPitchAfterPegDel, staffTieYMatch,
       };
     });
 
@@ -619,7 +1032,24 @@ function parseMidiEvents(bytes) {
     assert.equal(uiRes.tambAfterClear, undefined, 'Clear FX must clear c.tambora');
     assert(/Detune/i.test(uiRes.enPegLabel), `English peg label missing: ${uiRes.enPegLabel}`);
     assert(/Tamb/i.test(uiRes.enTambLabel), `English tambora label missing: ${uiRes.enTambLabel}`);
-    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, i18n & zero overflow verified');
+    assert(uiRes.detailDropD.includes('D2'), `Drop-D #detail readout must show D2, got: ${uiRes.detailDropD}`);
+    assert.equal(uiRes.transAh.f, 4);
+    assert.equal(uiRes.transAh.touch, 11, 'transposeSelection(+2) on +7 A.H. must preserve +7 offset (touch=11)');
+    assert.equal(uiRes.transAh.pitch, 64 + 4 + 19);
+    assert.equal(uiRes.shiftedToStr4Fret, 0, 'shiftString(-1) on Drop-D fret 7 (A2) must map to string 4 fret 0 (A2)');
+    assert.equal(uiRes.thShiftPitch, 64 + 3 + 12, 'Shift-click T.H. on +7 A.H. (fret 3) must enter +12 T.H. (pitch=79)');
+    assert.equal(uiRes.thNormalOffTouch, 10, 'Normal-click T.H. off must restore original +7 A.H. (touch=10)');
+    assert.equal(uiRes.thNormalOffTapH, true);
+    assert.equal(uiRes.tambRestoreTouch, 10, 'Tambora over T.H. must restore original +7 A.H. (touch=10)');
+    assert.equal(uiRes.tambClearedTapH, true);
+    assert.equal(uiRes.tremClearedTamb, true);
+    assert.equal(uiRes.rollClearedText, '', 'clearRoll must strip 小轮扫5 annotation');
+    assert.equal(uiRes.splicedPegTick, 1440, 'spliceColumn insert(480) must shift tuningChanges 960->1440');
+    assert.equal(uiRes.rampStr5, '0');
+    assert.equal(uiRes.rampStr6, '960', 'Peg modal string switch must reload rampTicks=960');
+    assert.equal(uiRes.nhPitchAfterPegDel, 52, 'Deleting Drop-D peg entry must reconcile NH12 pitch 50->52');
+    assert.equal(uiRes.staffTieYMatch, true, 'Standard staff cross-bar tie continuation must keep Drop-D notehead Y (P2-4)');
+    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, regressions & zero overflow verified');
 
     // =========================================================================
     // PART 4: Real OfflineAudioContext wood228 Acoustic Measurements
@@ -632,7 +1062,7 @@ function parseMidiEvents(bytes) {
         const clock = timing(p);
         const evs = arrangeAll(p, clock, 0);
         const quarantined = evs
-          .filter(e => e.s < 6 && !e.fx?.dead && e.fx?.pitch == null && typeof WOOD228_QUARANTINED !== 'undefined' && WOOD228_QUARANTINED.has(e.id))
+          .filter(e => e.s < 6 && !e.fx?.dead && typeof WOOD228_QUARANTINED !== 'undefined' && WOOD228_QUARANTINED.has(e.id))
           .map(e => e.id);
         const sr = 48000;
         const frames = Math.ceil((clock.time + tail) * sr);
@@ -659,7 +1089,7 @@ function parseMidiEvents(bytes) {
             s: e.s, f: e.f, at: e.at, end: e.end, id: e.id,
             spot: e.fx?.spot, hand: e.fx?.hand, body: !!e.fx?.body,
             tambora: !!e.fx?.tambora, tamboraHit: !!e.fx?.tamboraHit, wood228Harm: e.fx?.wood228Harm || null,
-            pitch: e.fx?.pitch ?? null, tremolo: !!e.fx?.tremoloSub,
+            pitch: e.fx?.pitch ?? null, tremolo: e.fx?.tremoloStroke != null, up: !!e.fx?.up,
             harmSlides: e.harmSlides ? e.harmSlides.length : 0,
             vibPts: e.s < 6 && typeof vibPoints === 'function' ? vibPoints(e, e.end - e.at)?.length || 0 : 0,
           })),
@@ -758,9 +1188,19 @@ function parseMidiEvents(bytes) {
       console.log(`  Tambora decay ratio: tambora=${tambDecay.toFixed(3)} vs plain=${plainDecay.toFixed(3)} (attack=${tambAttack.toFixed(4)})`);
       assert(tambAttack > 0.02, `Tambora must have strong audible attack (got ${tambAttack})`);
       assert(tambDecay < plainDecay * 0.65, `Tambora must decay noticeably faster than plain chord (${tambDecay.toFixed(3)} vs ${plainDecay.toFixed(3)})`);
+
+      // P1-4: Verify Tambora stays percussive even with resonate: true!
+      const pTambRes = mkBase('TamboraRes', { bars: 1, bpm: 80 });
+      pTambRes.resonate = true;
+      pTambRes.bars[0].cols[0] = { mode: 'pick', v: 84, tambora: true, f: [0, 0, 0, 2, 2, 0], fx: { 0: { len: 480 }, 1: { len: 480 }, 2: { len: 480 }, 3: { len: 480 }, 4: { len: 480 }, 5: { len: 480 } } };
+      pTambRes.bars[0].cols[2880] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      const rTambRes = await renderAndInspect(pTambRes, 0.2);
+      const resAttack = rms(rTambRes.M, Math.floor(0.02 * 48000), Math.floor(0.14 * 48000));
+      const resTail = rms(rTambRes.M, Math.floor(0.65 * 48000), Math.floor(1.10 * 48000));
+      assert((resTail / Math.max(1e-6, resAttack)) < plainDecay * 0.65, 'resonate:true Tambora must still decay percussively');
     }
 
-    // 4d. Rasgueado x4 & x5: escalating pass & string counts, 0 quarantined
+    // 4d. Rasgueado x4 & x5: escalating pass & string counts, 5th-pass reversed upstroke (P2-5), 0 quarantined
     {
       const pR3 = mkBase('Ras3', { bars: 1, bpm: 90 });
       pR3.bars[0].cols[0] = { mode: 'down', v: 84, roll: 3, f: [0, 0, 0, 2, 2, 0] };
@@ -775,12 +1215,16 @@ function parseMidiEvents(bytes) {
       assert.deepEqual(r5.quarantined, [], 'Rasgueado x5 must have 0 quarantined samples');
       const n3 = r3.evs.filter(e => e.s < 6).length;
       const n4 = r4.evs.filter(e => e.s < 6).length;
-      const n5 = r5.evs.filter(e => e.s < 6).length;
+      const s5 = r5.evs.filter(e => e.s < 6).sort((a, b) => a.at - b.at);
+      const n5 = s5.length;
       console.log(`  Rasgueado string events: x3=${n3}, x4=${n4}, x5=${n5}`);
       assert(n4 > n3 && n5 > n4, `Rasgueado event count must strictly increase x3(${n3}) < x4(${n4}) < x5(${n5})`);
+      const finalPass = s5.slice(-6);
+      assert(finalPass.every(e => e.up === true), '5th Rasgueado pass on mode=down must set fx.up=true (P2-5)');
+      assert(finalPass[0].s < finalPass[finalPass.length - 1].s, `5th Rasgueado upstroke pass must sweep treble->bass (got s=${finalPass.map(e => e.s).join(',')})`);
     }
 
-    // 4e. Tremolo 32nd: distinct re-pluck envelope peaks & 0 quarantined samples
+    // 4e. Tremolo 32nd: distinct re-pluck envelope peaks, tremoloStroke tag (P2-7) & 0 quarantined samples
     {
       const pTrem = mkBase('Trem32', { bars: 1, bpm: 80 });
       // Half note (1920 ticks = 1.5s at 80 BPM) with 32nd tremolo (120 ticks = 93.75ms -> 16 attacks!)
@@ -789,6 +1233,7 @@ function parseMidiEvents(bytes) {
       assert.deepEqual(rTrem.quarantined, [], 'Tremolo 32nd must have 0 quarantined samples');
       const tEvs = rTrem.evs.filter(e => e.s === 0);
       assert.equal(tEvs.length, 16, `Half-note 32nd tremolo must expand into 16 sub-strokes (got ${tEvs.length})`);
+      assert(tEvs.every(e => e.tremolo === true), 'Every tremolo sub-stroke must carry fx.tremoloStroke');
       // Measure short-window envelope modulation across the first 1.2s to verify audible re-plucks
       const winSamples = Math.floor(0.015 * 48000);
       const stepSamples = Math.floor(0.010 * 48000);

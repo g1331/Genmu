@@ -1414,11 +1414,13 @@
       if (e.tie && !_hasPitch(c)) {
         const prev = _findPrevSoundingForTie(bars, barIdx, e.x);
         if (prev) {
+          const prevTuning = track ? _effectiveTuningAt(track, prev.barIdx, prev.x, { settled: false }) : tuning;
+          const prevCapos = track ? _effectiveCapoAt(track, prev.barIdx, prev.x) : capos;
           const tieNotes = [];
           for (let s = 0; s < 6; s++) {
             if (prev.col.f[s] == null || prev.col.fx?.[s]?.dead) continue;
             const fx = prev.col.fx?.[s] || {};
-            const sounding = fx.pitch != null ? fx.pitch : (tuning[s] + (capos[s] || 0) + prev.col.f[s]);
+            const sounding = fx.pitch != null ? fx.pitch : (prevTuning[s] + (prevCapos[s] || 0) + prev.col.f[s]);
             const { diat } = midiToTreble(sounding);
             const y = staffBot - (diat - 30) * (staffGap / 2);
             tieNotes.push({ s, diat, acc: '', y, dead: false, harmonic: fx.pitch != null, fx, len: e.len || 480 });
@@ -1765,7 +1767,7 @@
           byPegTick.get(tx).push(entry);
         }
         for (const [tx, list] of byPegTick.entries()) {
-          const prevT = _effectiveTuningAt(track, barIdx, Math.max(0, tx - 1), { settled: tx > 0 });
+          const prevT = _effectiveTuningAt(track, barIdx, tx, { excludeAt: true });
           const lbl = list.map(en => _formatTuningChangeLabel(en, prevT[en[1]])).filter(Boolean).join(' ');
           if (!lbl) continue;
           const rawCx = tickToCx.get(tx) ?? (barLeft + padLeft + (tx / Math.max(1, bar.len || 3840)) * Math.max(16, (barRight - barLeft) - padLeft - 8));

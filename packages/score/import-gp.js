@@ -214,6 +214,15 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    }
    slices.push({src:cur.staff.bars[k],delta:segDelta,minX,maxX})
   }
+  const pendingBarTuning=[]
+  const flushPendingTuning=upToTick=>{
+   for(let pi=pendingBarTuning.length-1;pi>=0;pi--){
+    if(pendingBarTuning[pi].tick<=upToTick){
+     activeTuning[pendingBarTuning[pi].s]=pendingBarTuning[pi].midi
+     pendingBarTuning.splice(pi,1)
+    }
+   }
+  }
   for(const sl of slices){
    const src=sl.src,delta=sl.delta
    if(!src)continue
@@ -264,12 +273,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     const parsed=typeof parseGpBeatText==='function'
      ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
      :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),tambora:/(?:^|\s)Tamb\.(?:$|\s)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([2345])/)?.[1]||0),tremoloMap:null,tuningChanges:[],rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
+    flushPendingTuning(x)
     if(Array.isArray(parsed.tuningChanges)&&parsed.tuningChanges.length){
      b.tuningChanges??=[]
-     for(const [ts,tMidi,tRamp] of parsed.tuningChanges){
-      b.tuningChanges=b.tuningChanges.filter(e=>!(e[0]===x&&e[1]===ts))
-      b.tuningChanges.push([x,ts,tMidi,tRamp||0])
-      activeTuning[ts]=tMidi
+     for(const entry of parsed.tuningChanges){
+      const [ts,tMidi,tRamp,explicitTick]=entry
+      const tcTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
+      b.tuningChanges=b.tuningChanges.filter(e=>!(e[0]===tcTick&&e[1]===ts))
+      b.tuningChanges.push([tcTick,ts,tMidi,tRamp||0])
+      if(tcTick<=x)activeTuning[ts]=tMidi
+      else pendingBarTuning.push({tick:tcTick,s:ts,midi:tMidi})
      }
      b.tuningChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
     }
@@ -302,6 +315,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     if(am&&mode==='pick'&&parsed.amDir)mode=parsed.amDir
     let vel=[30,42,53,63,76,88,102,115][bt.dynamics]||79
     if(mode==='pick'&&bt.notes.length&&bt.notes.every(n=>n.isPalmMute&&!n.isDead))mode='mute'
+    const hasExplicitTapNote=bt.notes.some(qn=>qn.harmonicType===4)
     for(let n of bt.notes){
      let s=6-n.string;if(s<0||s>5)continue
      if(n.isTieDestination&&held[s]){
@@ -371,7 +385,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(n.slideInType===1&&n.fret>0)fx.entry=-Math.min(n.fret>2?2:1,n.fret)
      else if(n.slideInType===2&&n.fret<36)fx.entry=Math.min(2,36-n.fret)
      if(n.vibrato===2)fx.wideVib=true
-     const noteTapH=n.harmonicType===4||(n.harmonicType&&(tapText||bt.tap))
+     const noteTapH=n.harmonicType===4||(n.harmonicType&&(tapText||(bt.tap&&!hasExplicitTapNote)))
      if(noteTapH){
       fx.tapH=true
       if(n.harmonicType===4){
@@ -416,6 +430,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     }
    }
   }
+  flushPendingTuning(Infinity)
   bars.push(b);absolute+=b.len
  }
  const pmBass=bars.some(b=>b.hits?.some(h=>!h[2]&&b.annotations?.[h[0]]?.startsWith('底')))

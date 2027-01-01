@@ -427,8 +427,9 @@
 
    for(const x of sortedTicks){
     const tickSlices=byTick.get(x)
-    // Group by (dur, requiredVoice) while keeping unlinked same-dur notes together
-    const byDur=new Map()
+    // Group by (dur, tremolo, tapH) so beat-wide MusicXML/alphaTab articulations
+    // (<tremolo>, <tap/>) never bleed onto unmarked simultaneous companion strings.
+    const byBucket=new Map()
     for(const sl of tickSlices){
      let reqV=-1
      if(sl.isTieFromPrevBar&&sl.note.assignedVoice>=0){
@@ -437,12 +438,13 @@
       reqV=sl.note.linkPrev.assignedVoice
      }
      sl._reqVoice=reqV
-     if(!byDur.has(sl.dur))byDur.set(sl.dur,[])
-     byDur.get(sl.dur).push(sl)
+     const bKey=`${sl.dur}|${sl.note.fx?.tremolo||0}|${sl.note.fx?.tapH?1:0}`
+     if(!byBucket.has(bKey))byBucket.set(bKey,{dur:sl.dur,slices:[]})
+     byBucket.get(bKey).slices.push(sl)
     }
 
     const groups=[]
-    for(const [dur,dSlices] of byDur.entries()){
+    for(const {dur,slices:dSlices} of byBucket.values()){
      dSlices.sort((a,c)=>a.s-c.s)
      const distinctReq=[...new Set(dSlices.map(sl=>sl._reqVoice).filter(v=>v>=0))].sort((a,c)=>a-c)
      if(distinctReq.length<=1){
@@ -724,7 +726,7 @@
        if(midLbl&&!labels.includes(midLbl))labels.push(midLbl)
       }
       if(Array.isArray(b.tuningChanges)&&b.tuningChanges.length){
-       const prevT=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,Math.max(0,x-1),{settled:x>0}):tuning
+       const prevT=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,x,{excludeAt:true}):tuning
        for(const tc of b.tuningChanges){
         if(Math.round(tc[0])!==x)continue
         const s=Math.max(0,Math.min(5,Math.round(tc[1]||0)))

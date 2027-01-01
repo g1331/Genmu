@@ -152,12 +152,13 @@
         entry.kind = 'canonical';
         continue;
       }
-      if ((m = seg.match(/^拧弦([1-6])(?:→|↘|↗|↝)([A-Ga-g][#♯b♭]?-?\d)(?:\((\d+)\))?$/))) {
+      if ((m = seg.match(/^拧弦([1-6])(?:→|↘|↗|↝)([A-Ga-g][#♯b♭]?-?\d)(?:\((\d+)\))?(?:@(\d+))?$/))) {
         const sIdx = Number(m[1]) - 1;
         const targetMidi = parseNoteNameMidi(m[2]);
         const rampTicks = m[3] != null ? Math.max(0, Math.min(15360, Number(m[3]))) : 0;
+        const explicitTick = m[4] != null ? Math.max(0, Number(m[4])) : null;
         if (sIdx >= 0 && sIdx <= 5 && targetMidi != null) {
-          res.tuningChanges.push([sIdx, targetMidi, rampTicks]);
+          res.tuningChanges.push(explicitTick != null ? [sIdx, targetMidi, rampTicks, explicitTick] : [sIdx, targetMidi, rampTicks]);
           entry.kind = 'tuningChange';
           continue;
         }
@@ -320,9 +321,10 @@
         const s = Math.max(0, Math.min(5, Math.round(Number(tc[1]) || 0)));
         const targetMidi = Math.max(15, Math.min(95, Math.round(Number(tc[2]) || 64)));
         const ramp = Math.max(0, Math.min(15360, Math.round(Number(tc[3]) || 0)));
-        const prevM = Array.isArray(prevTuning) ? prevTuning[s] : null;
+        const prevM = tc[5] != null ? Number(tc[5]) : (Array.isArray(prevTuning) ? prevTuning[s] : null);
         const arrow = ramp > 0 ? (prevM != null && targetMidi > prevM ? '↗' : prevM != null && targetMidi < prevM ? '↘' : '↝') : '→';
-        const tok = `拧弦${s + 1}${arrow}${midiToNoteLabel(targetMidi)}${ramp > 0 ? `(${ramp})` : ''}`;
+        const explicitAt = tc[4] === true ? `@${Math.max(0, Math.round(Number(tc[0]) || 0))}` : '';
+        const tok = `拧弦${s + 1}${arrow}${midiToNoteLabel(targetMidi)}${ramp > 0 ? `(${ramp})` : ''}${explicitAt}`;
         if (!existing.segments.includes(tok)) labels.push(tok);
       }
     }

@@ -26,21 +26,25 @@ function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
  const sweeps=count===5?[.19,.185,.185,.19,.21]
   :count===4?[.23,.22,.22,.24]
   :count===3?[.30,.284,.295]:[.40,.46]
+ const baseUp=c.mode==='up'
  for(let [i,s] of strings.entries()){
   const x=Math.abs(s-lo)/span,actions=[]
   for(let k=0;k<count;k++){
+   const isReturn5=(count===5&&k===4)
+   const passUp=isReturn5?!baseUp:baseUp
+   const px=isReturn5?(1-x):x
    // Leading fingertips graze the near side. On wide ordinary strokes the
    // wrist has advanced beyond the outer bass by the index finger's pass.
-   let near=count>=3&&k===count-1&&width>.7&&!harmonic&&strings.length>=5?.12:0
+   let near=count>=3&&k===count-1&&!isReturn5&&width>.7&&!harmonic&&strings.length>=5?.12:0
    let far=span<3?1:k===count-1?1:k===0?.64:k===1&&count>=4?.78:.88
-   if(x<near||x>far)continue
-   let arc=(x-near)/(far-near),speedup=arc*(1.26-.26*arc)
+   if(px<near||px>far)continue
+   let arc=(px-near)/(far-near),speedup=arc*(1.26-.26*arc)
    let shift=shifts[k]
    let sweep=sweeps[k]
    const at=start+len*(shift+sweep*speedup)
    const depth=weights[k]*(.78+.22*Math.sin(Math.PI*(.13+.76*arc)))
    const dwell=Math.min(.16*len,(.0022+.0045*depth)*(s>=3?1.21:.83))
-   actions.push({k,at,depth,release:at+dwell,s,arc})
+   actions.push({k,at,depth,release:at+dwell,s,arc,passUp})
   }
   for(let [i,step] of actions.entries()){
    step.next=actions[i+1]?.at
@@ -63,10 +67,10 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
   const initial=e.gain
   for(let point of a){
    const {k,at,release,depth,arc,final}=point
+   const strokeUp=point.passUp!=null?point.passUp:up
    let seed=13*e.s+5*k+Math.round(e.beat*37)
    let noise=(.038+.063*depth)*endIntensity*(final?.70:1)*(e.s>=3?1:.73)
    const len=Math.min(final?.019:Math.max(.004,point.next-at-.001),.011+.010*depth)
-   const strokeUp=plan.count===5&&k===4?!up:up
    let id=(strokeUp?'back':'brush')+(seed%(strokeUp?6:8))
    contactLayer(events,beat,at,id,noise,(e.s-2)*-84+(k-1)*61+amount*65*Math.sin(seed),len,e.s>=3?310:710,final?5400:5650)
    events.at(-1).delay=.007+.0021*(seed%7)
@@ -80,10 +84,10 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
      let gain=initial*depth*(.037+.20*voiced)*(plan.harmonic?.62:1)
      events.push({...e,at:release,end:release+tail,mute:true,sweep:false,gain,
       velocity:e.velocity*depth*.50,nominal:tail,buzz:0,
-      fx:{node:e.fx.node,pitch:e.fx.pitch,graze:true,short:true,strict:true,fan:k+1,up,brush:.31+depth*.38}})
+      fx:{node:e.fx.node,pitch:e.fx.pitch,graze:true,short:true,strict:true,fan:k+1,up:strokeUp,brush:.31+depth*.38}})
     }
    }else{
-    e.at=release;e.fx.fan=k+1;e.fx.fanRelease=true
+    e.at=release;e.fx.fan=k+1;e.fx.fanRelease=true;e.fx.up=strokeUp
     const ge=graceByStr.get(e.s)
     if(ge){
      const rem=Math.max(.004,next-release)
