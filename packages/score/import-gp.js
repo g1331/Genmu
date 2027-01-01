@@ -438,6 +438,9 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       }else{
        fx.pitch=n.realValue+tuneDelta
        if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
+       if(noteTapH&&n.harmonicType===1&&Array.isArray(parsed.openTapStrings)&&parsed.openTapStrings.includes(s)){
+        fx.beforeTH={kind:'open',fret:0}
+       }
        if(n.harmonicType===4&&n.fret>0){
         fx.harmonicType=2
         if(n.harmonicValue>0&&n.harmonicValue!==12)fx.touch=clamp(Math.round(dispFret+n.harmonicValue),0,36)

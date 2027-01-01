@@ -3462,17 +3462,24 @@ function transposeSelection(rawHost, semis){
   return false;
  }
 
- // Validate 0..24 fret bounds (allow bringing >24 notes back inward), harmonic touch <= 36, and natural harmonic physical nodes
+ // Validate 0..24 fret bounds (allow bringing >24 notes back inward), harmonic touch <= 36, and natural/open-tap harmonic physical nodes
  const NH_PREF_NODES = [12, 7, 5, 19, 9, 4, 16, 3];
  const resolvedNhTarget = new Map();
+ const isStoppedHarmAt = (fx, open, f) => {
+  if(!fx || fx.pitch == null) return false;
+  if(typeof stoppedHarmonic === 'function') return stoppedHarmonic(fx, open, f);
+  if(fx.harmonicType === 2) return true;
+  if(fx.harmonicType === 4 && (fx.beforeTH?.fret === 0 || (Number.isFinite(fx.touch) && Math.abs(fx.touch - f) < 1))) return false;
+  return !!(fx.tapH && f > 0 && fx.harmonicType !== 1);
+ };
  for(const t of targets){
   const curF = t.c.f[t.s];
   const fx = t.c.fx?.[t.s];
-  const isStoppedHarm = !!(fx?.pitch != null && (fx.harmonicType === 2 || (fx.tapH && curF > 0 && fx.harmonicType !== 1)));
+  const barTuning = getEffectiveTuningAt(p, t.bi, t.x, { settled: true });
+  const open = (barTuning[t.s] ?? STD_TUNING[t.s]) + getEffectiveCapoAt(p, t.bi, t.x)[t.s];
+  const isStoppedHarm = isStoppedHarmAt(fx, open, curF);
   const isNaturalHarm = !!(fx?.pitch != null && !isStoppedHarm);
   if(isNaturalHarm){
-   const barTuning = getEffectiveTuningAt(p, t.bi, t.x, { settled: true });
-   const open = (barTuning[t.s] ?? STD_TUNING[t.s]) + getEffectiveCapoAt(p, t.bi, t.x)[t.s];
    const curSounding = typeof noteSoundingMidiAt === 'function'
     ? noteSoundingMidiAt(fx, curF, open, open)
     : (fx.pitch != null ? fx.pitch : (open + (NH_OFFSETS[curF] ?? curF)));
@@ -3482,7 +3489,7 @@ function transposeSelection(rawHost, semis){
     host.notify(isEn() ? 'No physical natural harmonic node matches transposed pitch' : '该弦无对应移调音高的自然泛音节点，无法移调');
     return false;
    }
-   resolvedNhTarget.set(t, { nf: matchNode, pitch: open + NH_OFFSETS[matchNode] });
+   resolvedNhTarget.set(t, { nf: matchNode, pitch: open + NH_OFFSETS[matchNode], keepHt: fx.harmonicType === 4 ? 4 : 1 });
    continue;
   }
   const nf = curF + semis;
@@ -3512,21 +3519,19 @@ function transposeSelection(rawHost, semis){
    const fx = t.c.fx?.[t.s];
    if(fx){
     if(nhPlan){
-     fx.harmonicType = 1;
+     fx.harmonicType = nhPlan.keepHt;
      fx.touch = newF;
      fx.pitch = nhPlan.pitch;
      delete fx.verifyNode;
-    }else if(fx.pitch != null){
-     if(fx.harmonicType === 2 || (fx.tapH && oldF > 0 && fx.harmonicType !== 1)){
-      const rawOff = (fx.touch != null && fx.touch > oldF) ? Math.round(fx.touch - oldF) : null;
-      const nodeOff = rawOff != null && AH_NODE_SEMITONES[rawOff] != null ? rawOff : 12;
-      const semi = rawOff != null && AH_NODE_SEMITONES[rawOff] != null
-       ? AH_NODE_SEMITONES[rawOff]
-       : (Number.isFinite(fx.pitch) ? Math.round(fx.pitch - (open + oldF)) : 12);
-      fx.pitch = open + newF + (semi > 0 && semi <= 36 ? semi : 12);
-      if(rawOff != null && rawOff !== 12) fx.touch = newF + rawOff;
-      else if(nodeOff === 12) delete fx.touch;
-     }
+    }else if(fx.pitch != null && isStoppedHarmAt(fx, open, oldF)){
+     const rawOff = (fx.touch != null && fx.touch > oldF) ? Math.round(fx.touch - oldF) : null;
+     const nodeOff = rawOff != null && AH_NODE_SEMITONES[rawOff] != null ? rawOff : 12;
+     const semi = rawOff != null && AH_NODE_SEMITONES[rawOff] != null
+      ? AH_NODE_SEMITONES[rawOff]
+      : (Number.isFinite(fx.pitch) ? Math.round(fx.pitch - (open + oldF)) : 12);
+     fx.pitch = open + newF + (semi > 0 && semi <= 36 ? semi : 12);
+     if(rawOff != null && rawOff !== 12) fx.touch = newF + rawOff;
+     else if(nodeOff === 12) delete fx.touch;
     }
     // Keep slide delta consistent if destination wasn't also transposed
     if(fx.slide && !fx.exit){
@@ -3571,14 +3576,16 @@ function shiftString(rawHost, deltaS){
 
  const curFret = c.f[cur.s];
  const barCapos = getEffectiveCapoAt(p, cur.i, cur.x);
- const onsetTuning = getEffectiveTuningAt(p, cur.i, cur.x, { settled: false });
+ const onsetTuning = getEffectiveTuningAt(p, cur.i, cur.x, { settled: false, exact: true });
  const settledTuning = getEffectiveTuningAt(p, cur.i, cur.x, { settled: true });
  const openSrc = (onsetTuning[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
  const openDst = (onsetTuning[targetS] ?? STD_TUNING[targetS]) + barCapos[targetS];
  const settledSrc = (settledTuning[cur.s] ?? STD_TUNING[cur.s]) + barCapos[cur.s];
  const settledDst = (settledTuning[targetS] ?? STD_TUNING[targetS]) + barCapos[targetS];
  const srcFxCheck = c.fx?.[cur.s];
- const isStoppedHarmSrc = !!(srcFxCheck?.pitch != null && (srcFxCheck.harmonicType === 2 || (srcFxCheck.tapH && curFret > 0 && srcFxCheck.harmonicType !== 1)));
+ const isStoppedHarmSrc = !!(srcFxCheck?.pitch != null && (typeof stoppedHarmonic === 'function'
+  ? stoppedHarmonic(srcFxCheck, settledSrc, curFret)
+  : (srcFxCheck.harmonicType === 2 || (!(srcFxCheck.harmonicType === 4 && (srcFxCheck.beforeTH?.fret === 0 || (Number.isFinite(srcFxCheck.touch) && Math.abs(srcFxCheck.touch - curFret) < 1))) && srcFxCheck.tapH && curFret > 0 && srcFxCheck.harmonicType !== 1))));
  const isNaturalHarmSrc = !!(srcFxCheck?.pitch != null && !isStoppedHarmSrc);
  const NH_PREF_NODES = [12, 7, 5, 19, 9, 4, 16, 3];
  let midi = openSrc + curFret;
@@ -3587,13 +3594,18 @@ function shiftString(rawHost, deltaS){
   midi = typeof noteSoundingMidiAt === 'function'
    ? noteSoundingMidiAt(srcFxCheck, curFret, openSrc, settledSrc)
    : (srcFxCheck.pitch != null ? srcFxCheck.pitch : (openSrc + (NH_OFFSETS[curFret] ?? curFret)));
-  const matchNode = NH_PREF_NODES.find(nf => Math.abs((openDst + NH_OFFSETS[nf]) - midi) < 0.01);
+  const matchNode = NH_PREF_NODES.find(nf => Math.abs((openDst + NH_OFFSETS[nf]) - midi) < 1e-4);
   if(matchNode == null){
    host.notify(isEn() ? `No matching natural harmonic node on string ${targetS + 1}` : `${targetS + 1} 弦无同音自然泛音节点`);
    return false;
   }
   newFret = matchNode;
  }else{
+  if(Math.abs(newFret - Math.round(newFret)) >= 1e-4){
+   host.notify(isEn() ? `No exact fret match on string ${targetS + 1} during fractional peg glide` : `${targetS + 1} 弦在拧弦滑变中途无精确同音品位`);
+   return false;
+  }
+  newFret = Math.round(newFret);
   if(newFret < 0 || newFret > 24){
    host.notify(`${targetS + 1} 弦无同音品位 (0–24 品)`);
    return false;
@@ -3622,7 +3634,7 @@ function shiftString(rawHost, deltaS){
    // Clear stale links, preserve pitch/harmonics/expression
    for(const k of ['slide', 'slideLegato', 'exit', 'glideIn', 'link', 'legato', 'beforeSlide']) delete srcFx[k];
    if(isNaturalHarmSrc){
-    srcFx.harmonicType = 1;
+    srcFx.harmonicType = srcFx.harmonicType === 4 ? 4 : 1;
     srcFx.touch = newFret;
     srcFx.pitch = settledDst + NH_OFFSETS[newFret];
     delete srcFx.verifyNode;

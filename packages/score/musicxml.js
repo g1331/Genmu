@@ -767,6 +767,16 @@
       if(c?.clearTop&&!labels.some(t=>/短扫留低音/.test(t)))labels.push('短扫留低音')
       if(c?.neckVib&&!labels.some(t=>/琴颈揉弦/.test(t)))labels.push('琴颈揉弦')
       if(c?.returnStyle==='light'&&!labels.some(t=>/轻闷扫/.test(t)))labels.push('轻闷扫')
+      if(c?.fx){
+       const openTapStrs=[]
+       for(let s=0;s<6;s++){
+        if(c.f?.[s]!=null&&c.fx[s]?.tapH&&c.fx[s]?.beforeTH?.fret===0)openTapStrs.push(s+1)
+       }
+       if(openTapStrs.length){
+        const tok='空弦拍泛音'+openTapStrs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
       const hit=(b.hits||[]).find(h=>h[0]===x)
       if(hit){
        const hLbl=hit[2]==='pm'?'PM':hit[2]==='slap'?'拍弦':hit[2]==='tap'?'敲板':'拍箱'

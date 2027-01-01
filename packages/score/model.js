@@ -423,11 +423,13 @@ function snapshotSettledHarmonics(tr,strings=null){
    const cx=Number(xk)
    if(!col?.fx)continue
    const absTick=barStart+cx
+   let capos=null
    for(let s=0;s<6;s++){
     if(strSet&&!strSet.has(s))continue
     const fx=col.fx[s]
     if(fx&&fx.pitch!=null){
-     snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))})
+     if(!capos)capos=effectiveCapoAt(tr,bi,cx)
+     snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)})
     }
    }
   }
@@ -454,18 +456,18 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
     const fx=col.fx[s]
     const fret=col.f?.[s]
     if(!fx||fx.pitch==null||fret==null)continue
-    const isStructured=fx.harmonicType===1||fx.harmonicType===2||(fx.tapH&&fret>0)
+    const isStructured=fx.harmonicType===1||fx.harmonicType===2||fx.harmonicType===4||(fx.tapH&&fret>0)
     if(hasSnap&&!snap.has(fx)){
      if(!includeNewStructured||!isStructured)continue
     }
-    const newSettled=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))
+    if(!capos)capos=effectiveCapoAt(tr,bi,cx)
+    const newSettledOpen=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)
+    if(hasSnap&&snap.has(fx)&&newSettledOpen===snap.get(fx).oldSettled)continue
     if(isStructured){
-     if(!capos)capos=effectiveCapoAt(tr,bi,cx)
-     const settledOpen=newSettled+(capos[s]||0)
-     const semi=harmonicSemitonesAboveOpen(fx,fret,settledOpen)
-     fx.pitch=Math.round(settledOpen+semi)
+     const semi=harmonicSemitonesAboveOpen(fx,fret,newSettledOpen)
+     fx.pitch=Math.round(newSettledOpen+semi)
     }else if(hasSnap&&snap.has(fx)){
-     const delta=newSettled-snap.get(fx).oldSettled
+     const delta=newSettledOpen-snap.get(fx).oldSettled
      if(delta!==0)fx.pitch+=delta
     }
    }
@@ -756,7 +758,7 @@ function syncActiveTrack(p){
   const other=p.tracks[i]
   if(other===tr)continue
   if(!Array.isArray(other.bars))other.bars=[]
-  const hadTuningState=other.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(other.tuningCarry)&&other.tuningCarry.length>0)
+  const hadTuningState=other.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(other.tuningCarry)&&other.tuningCarry.length>0)
   const harmSnap=hadTuningState?snapshotSettledHarmonics(other):null
   let structureChanged=other.bars.length!==master.length
   while(other.bars.length<master.length){
@@ -768,8 +770,9 @@ function syncActiveTrack(p){
    const ob=other.bars[k]
    const prevLen=ob?.len
    const prevTcCount=ob?.tuningChanges?.length||0
+   const prevCcCount=ob?.capoChanges?.length||0
    _syncMasterBarMeta(master[k],ob)
-   if(ob.len!==prevLen||(ob.tuningChanges?.length||0)!==prevTcCount)structureChanged=true
+   if(ob.len!==prevLen||(ob.tuningChanges?.length||0)!==prevTcCount||(ob.capoChanges?.length||0)!==prevCcCount)structureChanged=true
   }
   if(structureChanged&&harmSnap&&harmSnap.size)reconcileTrackHarmonics(other,harmSnap)
  }
@@ -923,11 +926,11 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
   }else{
    toInsert=ins.map(sb=>cloneMasterBarLayout(sb,copyMeta))
   }
-  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length))
-  const harmSnap=hadPegs?snapshotSettledHarmonics(tr):null
+  const hadPitchChanges=tr.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length))
+  const harmSnap=hadPitchChanges?snapshotSettledHarmonics(tr):null
   tr.bars.splice(pos,del,...toInsert)
   if(!tr.bars.length)tr.bars.push(bar())
-  if(hadPegs)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
+  if(hadPitchChanges)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
  _mirrorTrackToTop(p,p.tracks[activeIdx])
  return true
@@ -942,23 +945,25 @@ function insertMasterBar(p,at,copy=false){
  const refBar=p.tracks[p.activeTrack].bars[refIdx]
  for(const tr of p.tracks){
   const src=tr.bars[refIdx]
-  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)
-  const harmSnap=hadPegs?snapshotSettledHarmonics(tr):null
-  const srcTl=copy&&src&&hadPegs?buildTuningTimeline(tr):null
+  const hadPitchChanges=tr.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)
+  const harmSnap=hadPitchChanges?snapshotSettledHarmonics(tr):null
+  const srcTl=copy&&src&&hadPitchChanges?buildTuningTimeline(tr):null
   const nb=copy&&src?clone(src):cloneMasterBarLayout(refBar,false)
   if(srcTl&&harmSnap&&nb?.cols){
    const srcStart=srcTl.barStarts[refIdx]||0
    for(const [xk,col] of Object.entries(nb.cols)){
     if(!col?.fx)continue
-    const absT=srcStart+Number(xk)
+    const cx=Number(xk)
+    const absT=srcStart+cx
+    const srcCapos=effectiveCapoAt(tr,refIdx,cx)
     for(let s=0;s<6;s++){
      const fx=col.fx[s]
-     if(fx&&fx.pitch!=null)harmSnap.set(fx,{s,oldSettled:Math.round(srcTl.openMidiAtTick(s,absT,{settled:true}))})
+     if(fx&&fx.pitch!=null)harmSnap.set(fx,{s,oldSettled:Math.round(srcTl.openMidiAtTick(s,absT,{settled:true}))+(srcCapos[s]||0)})
     }
    }
   }
   tr.bars.splice(pos,0,nb)
-  if(hadPegs)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
+  if(hadPitchChanges)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
  _mirrorTrackToTop(p,p.tracks[p.activeTrack])
  return true

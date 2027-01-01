@@ -1234,10 +1234,14 @@ function encodeMidiBytes(project, tm){
    if(!st.spans.length && !st.hasBend && st.ownerTrack < 0) return { ch, reused: false, conflict: false };
   }
   if(!wantsBend){
-   // 2a. Non-bending: ONLY reuse a non-bending channel without time overlap (overlapping reuse is a lossy conflict)
+   // 2a. Non-bending: prefer non-bending channel with zero overlap, then idle previously-bending channel with zero overlap
    for(const ch of MELODIC_CHANNELS){
     const st = chPool.get(ch);
     if(!st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
+   }
+   for(const ch of MELODIC_CHANNELS){
+    const st = chPool.get(ch);
+    if(st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
    }
   }else{
    // 2b. Bending: prefer a channel with zero time overlap (existing bending channel first to spare non-bending pool)
@@ -1391,17 +1395,17 @@ function encodeMidiBytes(project, tm){
     const next = rawNotes[j + 1];
     let endGenmu = cur.startGenmu + cur.lenGenmu;
     if(next && endGenmu > next.startGenmu){
-     endGenmu = Math.max(cur.startGenmu + 30, next.startGenmu);
+     endGenmu = Math.max(cur.startGenmu + 15, next.startGenmu);
     }
     for(const dTick of deadOnsets[s]){
      if(dTick > cur.startGenmu && dTick < endGenmu){
-      endGenmu = Math.max(cur.startGenmu + 30, dTick);
+      endGenmu = Math.max(cur.startGenmu + 15, dTick);
       break;
      }
     }
     for(const stTick of barStops){
      if(stTick > cur.startGenmu && stTick < endGenmu){
-      endGenmu = Math.max(cur.startGenmu + 30, stTick);
+      endGenmu = Math.max(cur.startGenmu + 15, stTick);
       break;
      }
     }
@@ -1409,7 +1413,7 @@ function encodeMidiBytes(project, tm){
     let tremEndGenmu = endGenmu;
     for(const rtTick of tremRestStops){
      if(rtTick > cur.startGenmu && rtTick < tremEndGenmu){
-      tremEndGenmu = Math.max(cur.startGenmu + 30, rtTick);
+      tremEndGenmu = Math.max(cur.startGenmu + 15, rtTick);
       break;
      }
     }
@@ -1546,6 +1550,7 @@ function encodeMidiBytes(project, tm){
 
  // Pass 2: Finalize single global pitch-bend sensitivity & ownership-boundary controller state per channel
  const globalChPbRange = new Map();
+ const chOnsetOwners = new Map(); // ch -> Map(midiTick -> Set<trackIdx>) for cross-track handoff ordering
  const trackBoundaryCCs = new Map(); // trackIdx -> array of { tick, ch, initProgram, initRpn, rangeSemis, volCC, panCC, resetPb }
  const pushBoundary = (trackIdx, item) => {
   if(!trackBoundaryCCs.has(trackIdx)) trackBoundaryCCs.set(trackIdx, []);
@@ -1555,6 +1560,12 @@ function encodeMidiBytes(project, tm){
  for(const ch of MELODIC_CHANNELS){
   const st = chPool.get(ch);
   if(st.ownerTrack < 0) continue;
+  const onsetMap = new Map();
+  for(const item of st.notes){
+   if(!onsetMap.has(item.onTick)) onsetMap.set(item.onTick, new Set());
+   onsetMap.get(item.onTick).add(item.trackIdx);
+  }
+  chOnsetOwners.set(ch, onsetMap);
   const rangeSemis = st.hasBend ? uClamp(Math.ceil(Math.max(2, st.bendMaxSemi)), 2, 96) : 2;
   globalChPbRange.set(ch, rangeSemis);
   if(st.hasBend && rangeSemis > 12){
@@ -1655,10 +1666,17 @@ function encodeMidiBytes(project, tm){
   for(let s = 0; s < 6; s++){
    const cCh = plan.strChannel[s];
    const notes = plan.finalPerString[s];
+   const onsetMap = chOnsetOwners.get(cCh);
    for(let j = 0; j < notes.length; j++){
     const cur = notes[j];
     const onTick = genmuToMidiTick(cur.startGenmu);
-    const offTick = Math.max(onTick + 15, genmuToMidiTick(cur.endGenmu));
+    let offTick = Math.max(onTick + 1, genmuToMidiTick(cur.endGenmu));
+    // If another track takes over the same channel at this exact offTick, complete outgoing
+    // NoteOff & PB reset 1 MIDI tick earlier so cross-track MTrk merge order never clobbers onset PB.
+    const nextOwners = onsetMap?.get(offTick);
+    if(nextOwners && [...nextOwners].some(oti => oti !== ti) && offTick > onTick + 1){
+     offTick -= 1;
+    }
     if(cur.pbPoints.length){
      emitPB(cCh, onTick, cur.pbPoints[0].semiDelta, 2.6);
     }
@@ -1729,6 +1747,7 @@ function encodeMidiBytes(project, tm){
 
 function exportMidi(project, tm){
  const bytes = encodeMidiBytes(project, tm);
+ exportMidi.lastWarnings = [...(encodeMidiBytes.lastWarnings || [])];
  if(typeof Blob !== 'undefined'){
   return new Blob([bytes], { type: 'audio/midi' });
  }

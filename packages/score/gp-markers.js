@@ -66,6 +66,7 @@
       tremoloMap: null,
       tuningChanges: [],
       tuningCarry: [],
+      openTapStrings: null,
       rightTap: false,
       catchBrush: false,
       clearTop: false,
@@ -149,6 +150,15 @@
           const sIdx = Number(sStr) - 1;
           const marks = dStr === '8' ? 1 : dStr === '16' ? 2 : 3;
           if (sIdx >= 0 && sIdx <= 5) res.tremoloMap[sIdx] = marks;
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^空弦拍泛音([1-6](?:,[1-6])*)$/))) {
+        res.openTapStrings ??= [];
+        for (const sStr of m[1].split(',')) {
+          const sIdx = Number(sStr) - 1;
+          if (sIdx >= 0 && sIdx <= 5 && !res.openTapStrings.includes(sIdx)) res.openTapStrings.push(sIdx);
         }
         entry.kind = 'canonical';
         continue;

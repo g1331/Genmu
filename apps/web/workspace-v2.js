@@ -1028,6 +1028,7 @@
     if (!window.PracticeKit?.exportMidi) return notify(en ? 'MIDI module is not loaded' : 'MIDI 模块未加载');
     try {
       const blob = PracticeKit.exportMidi(project, tm);
+      const midiWarns = PracticeKit.exportMidi.lastWarnings || PracticeKit.encodeMidiBytes?.lastWarnings || [];
       const fname = (project.title || (en ? 'Untitled' : '未命名曲谱')) + '.mid';
       const res = typeof saveExportFile === 'function'
         ? await saveExportFile(blob, fname)
@@ -1035,9 +1036,15 @@
       if (res?.cancelled) {
         notify(en ? 'MIDI export cancelled' : '已取消导出 MIDI');
       } else {
-        notify(en
+        const hasChLimit = midiWarns.some(w => w.code === 'MIDI_CHANNEL_LIMIT');
+        const hasWidePb = midiWarns.some(w => w.code === 'MIDI_WIDE_PITCH_BEND');
+        const warnParts = [];
+        if (hasChLimit) warnParts.push(en ? 'exceeded 15 melodic MIDI channels (some tracks share a channel)' : '超出 15 条旋律 MIDI 通道上限（部分轨道共享通道）');
+        if (hasWidePb) warnParts.push(en ? 'wide pitch-bend range (>±12 st)' : '含超 ±12 半音宽幅弯音');
+        const warnSuffix = warnParts.length ? (en ? ` [Warning: ${warnParts.join('; ')}]` : `（警告：${warnParts.join('；')}）`) : '';
+        notify((en
           ? ('Exported MIDI: ' + (res?.path || res?.fileName || fname))
-          : ('已导出多轨 MIDI：' + (res?.path || res?.fileName || fname)));
+          : ('已导出多轨 MIDI：' + (res?.path || res?.fileName || fname))) + warnSuffix);
       }
     } catch (e) {
       notify((en ? 'MIDI export failed: ' : '导出 MIDI 失败：') + e.message);

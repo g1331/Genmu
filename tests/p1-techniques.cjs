@@ -1123,14 +1123,195 @@ function parseMidiEvents(bytes) {
           buildCount = 0;
           validateFingering(p200c, { fromBar: 1, toBar: 200 });
           assert(buildCount <= 2, `200-bar validateFingering must build tuning timeline once per track, got ${buildCount} (R3-P2-07)`);
+
+          // R4-P2-05: optimizeFingering({ track }) and optimizeFingering({ project }) build tuning timeline once (not 800x!)
+          const beats800 = [];
+          for (let bi = 1; bi <= 200; bi++) {
+            for (let q = 0; q < 4; q++) {
+              beats800.push({ bar: bi, tick: q * 960, notes: [{ midi: 50 }] });
+            }
+          }
+          buildCount = 0;
+          optimizeFingering(beats800, { track: p200c.tracks[0] });
+          assert(buildCount <= 1, `optimizeFingering({track}) must build timeline <=1x, got ${buildCount} (R4-P2-05)`);
+          buildCount = 0;
+          optimizeFingering(beats800, { project: p200c });
+          assert(buildCount <= 1, `optimizeFingering({project}) must build timeline <=1x, got ${buildCount} (R4-P2-05)`);
         } finally {
           core.buildTuningTimeline = origBuild;
           globalThis.buildTuningTimeline = origBuild;
         }
       }
+
+      // ---- Round 4 Node Regressions (R4-P1-01,04,05,06,07 & R4-P2-01,03,04,06,07) ----
+      // R4-P1-01: Global set_tuning & delete_bar removing capoChanges preserve exact open-string T.H. across GP7 RT
+      for (const [nodeVal, semi] of [[5, 24], [7, 19], [12, 12], [19, 19]]) {
+        let pGt = createBlankScore({ title: `GlobalTuneTH_${nodeVal}`, bars: 1, bpm: 100 });
+        pGt = patchBars(pGt, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: nodeVal },
+          { op: 'set_tuning', tuning: [64, 59, 55, 50, 45, 38] },
+        ]).project;
+        const rtGt = core.validate(core.fromGPProject(
+          alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pGt)), new alphaTab.Settings()),
+          { name: 'r4p101' }
+        ));
+        assert.equal(rtGt.bars[0].cols[0].fx[5].pitch, 38 + semi, `Global Drop-D + open T.H. +${nodeVal} GP7 RT must yield ${38 + semi} (R4-P1-01)`);
+        assert.equal(rtGt.bars[0].cols[0].fx[5].harmonicType, 4);
+      }
+      {
+        let pCapDel = createBlankScore({ title: 'CapoDelTH', bars: 2, bpm: 100 });
+        pCapDel = patchBars(pCapDel, [
+          { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+          { op: 'set_note', bar: 2, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 2, tick: 0, s: 5, technique: 'th', value: 12 },
+          { op: 'delete_bar', bar: 1 },
+        ]).project;
+        assert.equal(pCapDel.bars[0].cols[0].fx[5].pitch, 52, 'Deleting bar 1 with capoChanges must reconcile bar 2 open T.H. 54->52 (R4-P1-01)');
+        const rtCapDel = core.validate(core.fromGPProject(
+          alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pCapDel)), new alphaTab.Settings()),
+          { name: 'r4capdel' }
+        ));
+        assert.equal(rtCapDel.bars[0].cols[0].fx[5].pitch, 52, 'GP7 RT after capo bar delete must stay 52, not 64 (R4-P1-01)');
+      }
+
+      // R4-P1-04: set_note touch-only edit on GP7-imported harmonicType=4 validates & updates node/fret/pitch atomically
+      {
+        let pHt4 = createBlankScore({ title: 'HT4Touch', bars: 1, bpm: 100 });
+        pHt4 = patchBars(pHt4, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 7 },
+        ]).project;
+        const rtHt4 = core.validate(core.fromGPProject(
+          alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pHt4)), new alphaTab.Settings()),
+          { name: 'ht4' }
+        ));
+        assert.equal(patchBars(rtHt4, [{ op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, fx: { touch: 6 } }]).ok, false, 'Unsupported touch=6 on harmonicType=4 must fail (R4-P1-04)');
+        const okHt4 = patchBars(rtHt4, [{ op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, fx: { touch: 5 } }]);
+        assert.equal(okHt4.ok, true);
+        assert.equal(okHt4.project.bars[0].cols[0].f[5], 5);
+        assert.equal(okHt4.project.bars[0].cols[0].fx[5].touch, 5);
+        assert.equal(okHt4.project.bars[0].cols[0].fx[5].pitch, 64);
+      }
+
+      // R4-P1-05: set_beat normalizes harmonic fx.pitch identically to set_note
+      {
+        let pSb = createBlankScore({ title: 'SetBeatHarm', bars: 1, bpm: 100 });
+        pSb = patchBars(pSb, [{
+          op: 'set_beat', bar: 1, tick: 0, len: 960,
+          notes: [{ s: 5, f: 2, fx: { harmonicType: 2, touch: 9, tapH: true } }],
+        }]).project;
+        assert.equal(pSb.bars[0].cols[0].fx[5].pitch, 61, 'set_beat A.H.+7 must compute pitch=61 identically to set_note (R4-P1-05)');
+        assert.equal(readBars(pSb, { fromBar: 1, toBar: 1 }).bars[0].beats[0].notes[0].midi, 61);
+      }
+
+      // R4-P1-06: Ordinary fret change clears beforeTH so later T.H. disable restores the new fret (2), not old open (0)
+      {
+        let pBth = createBlankScore({ title: 'ClearBeforeTH', bars: 1, bpm: 100 });
+        pBth = patchBars(pBth, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: '+7' },
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 2, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: '+5' },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', enabled: false },
+        ]).project;
+        assert.equal(pBth.bars[0].cols[0].f[5], 2, 'Disabling T.H. after ordinary fret change to 2 must restore fret 2, not 0 (R4-P1-06)');
+      }
+
+      // R4-P1-07: Order-independent legato slide check (sequential build + raw set_note/set_beat slideLegato)
+      {
+        let pSeq = createBlankScore({ title: 'SeqSlideOrder', bars: 1, bpm: 100 });
+        pSeq = patchBars(pSeq, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 2, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'ah', value: 7 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'slide', value: 2 },
+          { op: 'set_note', bar: 1, tick: 960, s: 5, f: 4, len: 960 },
+        ]).project;
+        assert.equal(pSeq.bars[0].cols[0].fx[5].slide, undefined, 'Adding plain destination after A.H. legato slide must drop incompatible slide (R4-P1-07)');
+
+        let pRawSl = createBlankScore({ title: 'RawSlideCheck', bars: 1, bpm: 100 });
+        pRawSl = patchBars(pRawSl, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 2, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'ah', value: 7 },
+          { op: 'set_note', bar: 1, tick: 960, s: 5, f: 4, len: 960 },
+        ]).project;
+        assert.equal(patchBars(pRawSl, [{ op: 'set_note', bar: 1, tick: 0, s: 5, f: 2, fx: { slide: 2, slideLegato: true } }]).ok, false, 'Raw set_note incompatible legato slide must fail (R4-P1-07)');
+        assert.equal(patchBars(pRawSl, [{ op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 2, fx: { harmonicType: 2, touch: 9, slide: 2, slideLegato: true } }] }]).ok, false, 'Raw set_beat incompatible legato slide must fail (R4-P1-07)');
+      }
+
+      // R4-P2-01: All 5 explicit-rhythm companion-string finite duration combinations round-trip exactly in GP7
+      for (const [bassLen, trebStart, trebLen] of [[1920, 960, 960], [1440, 960, 960], [2400, 960, 960], [1920, 960, 480], [2400, 960, 480]]) {
+        let pFin = createBlankScore({ title: `Fin_${bassLen}_${trebLen}`, bars: 1, bpm: 100 });
+        pFin = patchBars(pFin, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 3, len: bassLen },
+          { op: 'set_note', bar: 1, tick: trebStart, s: 0, f: 4, len: trebLen },
+        ]).project;
+        const rtFin = core.validate(core.fromGPProject(
+          alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(core.validate(pFin)), new alphaTab.Settings()),
+          { name: 'r4p201' }
+        ));
+        assert.equal(rtFin.bars[0].cols[0].fx[5].len, bassLen, `Bass len=${bassLen} with treble ${trebStart}+${trebLen} must round-trip exact (got ${rtFin.bars[0].cols[0].fx[5].len}, R4-P2-01)`);
+        assert.equal(rtFin.bars[0].cols[trebStart].fx[0].len, trebLen);
+      }
+
+      // R4-P2-03: MusicXML round-trip preserves open-string T.H. provenance (reapplying +5 -> 64, disabling -> fret 0)
+      {
+        let pXmlTh = createBlankScore({ title: 'XmlOpenTH', bars: 1, bpm: 100 });
+        pXmlTh = patchBars(pXmlTh, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 7 },
+        ]).project;
+        const rtXmlTh = core.validate(core.fromGPProject(
+          alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pXmlTh), 'utf8'), new alphaTab.Settings()),
+          { name: 'r4p203' }
+        ));
+        assert.equal(rtXmlTh.bars[0].cols[0].fx[5].beforeTH?.fret, 0, 'MusicXML RT must preserve open-string T.H. provenance (R4-P2-03)');
+        const re5 = patchBars(rtXmlTh, [{ op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 5 }]).project;
+        assert.equal(re5.bars[0].cols[0].fx[5].pitch, 64, 'Reapplying T.H.+5 after MusicXML RT must stay open harmonic 64 (R4-P2-03)');
+        const offXml = patchBars(rtXmlTh, [{ op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', enabled: false }]).project;
+        assert.equal(offXml.bars[0].cols[0].f[5], 0, 'Disabling T.H. after MusicXML RT must restore open fret 0 (R4-P2-03)');
+      }
+
+      // R4-P2-04: delete_note & set_beat clear rollAutoDown and restore mode=pick
+      {
+        let pRd = createBlankScore({ title: 'RollAutoDownClean', bars: 1, bpm: 100 });
+        pRd = patchBars(pRd, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 2, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, technique: 'ras', value: 5 },
+        ]).project;
+        const afterDel = patchBars(pRd, [{ op: 'delete_note', bar: 1, tick: 0, s: 0 }]).project;
+        assert.equal(afterDel.bars[0].cols[0].mode, 'pick', 'delete_note dropping ras must restore mode=pick (R4-P2-04)');
+        assert.equal(afterDel.bars[0].cols[0].rollAutoDown, undefined);
+        const afterSetBeat = patchBars(pRd, [{ op: 'set_beat', bar: 1, tick: 0, notes: [{ s: 5, f: 3, fx: { tremolo: 2 } }, { s: 0, f: 2 }] }]).project;
+        assert.equal(afterSetBeat.bars[0].cols[0].mode, 'pick', 'set_beat replacing auto-downstroke ras must restore mode=pick (R4-P2-04)');
+      }
+
+      // R4-P2-06: readBars() exposes exact fractional onset midiExact alongside integer midi
+      {
+        let pFracRb = createBlankScore({ title: 'ReadBarsFrac', bars: 1, bpm: 100 });
+        pFracRb = patchBars(pFracRb, [
+          { op: 'set_bar_meta', bar: 1, tuningChanges: [[0, 5, 38, 1920]] },
+          { op: 'set_note', bar: 1, tick: 480, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 480, s: 5, technique: 'th', value: 7 },
+        ]).project;
+        const nRb = readBars(pFracRb, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 480).notes[0];
+        assert.equal(nRb.midi, 59);
+        assert.equal(nRb.midiExact, 58.5, `readBars() must expose exact mid-ramp pitch midiExact=58.5 (got ${nRb.midiExact}, R4-P2-06)`);
+      }
+
+      // R4-P2-07 (audio): 15-tick silent rest cuts tremolo notatedEnd at exact 15 ticks (9.375 ms at 100 BPM)
+      {
+        const p15 = createBlankScore({ title: 'Rest15Audio', bars: 1, bpm: 100 });
+        p15.bars[0].cols[0] = { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, tremolo: 1 } } };
+        p15.bars[0].rhythm = [{ x: 0, len: 15, den: 256, dots: 0 }, { x: 15, len: 465, den: 8, dots: 0, rest: true }];
+        const tm15 = core.timing(p15);
+        const ev15 = core.performanceNotesAll(p15, tm15, 0).find(e => e.s === 0);
+        assert(Math.abs(ev15.notatedEnd - tm15.at(15)) < 1e-6, `15-tick rest must set notatedEnd to 9.375ms, got ${ev15.notatedEnd} (R4-P2-07)`);
+      }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4 regressions verified');
   }
 
   // =========================================================================
@@ -1367,10 +1548,63 @@ function parseMidiEvents(bytes) {
       PracticeKit.encodeMidiBytes(validate(p16), timing(p16));
       const warnings16 = (PracticeKit.encodeMidiBytes.lastWarnings || []).map(w => w.code);
 
+      // R4-P1-08: Back-to-back reverse-order track handoff on reused channel 0 must NOT clobber onset PB at tick 720
+      const pRev = blank('MidiReverseHandoff', 100);
+      pRev.bars = [bar(4, 4)];
+      ensureMultiTrack(pRev);
+      addTrack(pRev, 'guitar', { name: 'G2', select: false });
+      addTrack(pRev, 'guitar', { name: 'G3', select: false });
+      // Track 3 plays FIRST (0..1440, -12 st); Tracks 1 & 2 play SECOND (1440..2880, ramp already at -0.5 st!)
+      pRev.tracks[2].bars[0].cols = { 0: { mode: 'pick', v: 80, f: [0, 0, 0, 0, 0, 0], fx: { 0: { len: 1440 }, 1: { len: 1440 }, 2: { len: 1440 }, 3: { len: 1440 }, 4: { len: 1440 }, 5: { len: 1440 } } } };
+      pRev.tracks[2].bars[0].tuningChanges = [0, 1, 2, 3, 4, 5].map(s => [480, s, std[s] - 12, 960]);
+      for (const ti of [0, 1]) {
+        pRev.tracks[ti].bars[0].cols = { 1440: { mode: 'pick', v: 80, f: [0, 0, 0, 0, 0, 0], fx: { 0: { len: 1440 }, 1: { len: 1440 }, 2: { len: 1440 }, 3: { len: 1440 }, 4: { len: 1440 }, 5: { len: 1440 } } } };
+        pRev.tracks[ti].bars[0].tuningChanges = [0, 1, 2, 3, 4, 5].map(s => [960, s, std[s] - 2, 1920]);
+      }
+      selectTrack(pRev, 0);
+      const bRev = PracticeKit.encodeMidiBytes(validate(pRev), timing(pRev));
+      const mergedRev = [...decodeTrack(bRev, 1), ...decodeTrack(bRev, 2), ...decodeTrack(bRev, 3)]
+        .sort((a, z) => a.tick - z.tick);
+      const revCh0At720 = mergedRev.filter(e => e.ch === 0 && e.tick === 720);
+      const revLastPbAt720 = revCh0At720.filter(e => e.type === 0xe0).at(-1);
+      const revPbSemiAt720 = revLastPbAt720 ? (((revLastPbAt720.d1 | (revLastPbAt720.d2 << 7)) - 8192) / 8191) * 12 : 0;
+
+      // R4-P1-09: Idle previously-bending ch0 (0..960) MUST be reused by Track 16 (1920..2400) with 0 conflicts
+      const pIdleBend = blank('MidiIdleBendReuse', 100);
+      pIdleBend.bars = [bar(4, 4)];
+      ensureMultiTrack(pIdleBend);
+      for (let ti = 1; ti < 16; ti++) addTrack(pIdleBend, 'guitar', { name: `G${ti + 1}`, select: false });
+      pIdleBend.tracks[0].bars[0].cols = { 0: { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } } };
+      pIdleBend.tracks[0].bars[0].tuningChanges = [[0, 0, std[0] - 2, 960]];
+      for (let ti = 1; ti < 15; ti++) {
+        pIdleBend.tracks[ti].bars[0].cols = { 0: { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 3840 } } } };
+      }
+      pIdleBend.tracks[15].bars[0].cols = { 1920: { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 480 } } } };
+      selectTrack(pIdleBend, 0);
+      const bIdleBend = PracticeKit.encodeMidiBytes(validate(pIdleBend), timing(pIdleBend));
+      const idleBendWarns = (PracticeKit.encodeMidiBytes.lastWarnings || []).map(w => w.code);
+      const idleBendTr16Ch = decodeTrack(bIdleBend, 16).find(e => e.type === 0x90 && e.d2 > 0)?.ch;
+
+      // R4-P2-07 (MIDI): 15-tick silent rest cuts tremolo MIDI note-off to tick 8 (not 15)
+      const pMidi15 = blank('MidiRest15', 100);
+      pMidi15.bars = [{
+        n: 4, d: 4, len: 3840, name: '', tempo: [],
+        cols: { 0: { mode: 'pick', v: 80, f: [5, null, null, null, null, null], fx: { 0: { len: 960, tremolo: 1 } } } },
+        rhythm: [{ x: 0, len: 15, den: 256, dots: 0 }, { x: 15, len: 465, den: 8, dots: 0, rest: true }],
+      }];
+      ensureMultiTrack(pMidi15); pMidi15.tracks[0].bars = pMidi15.bars;
+      const midi15OffTick = decodeTrack(PracticeKit.encodeMidiBytes(validate(pMidi15), timing(pMidi15)), 1)
+        .find(e => e.type === 0x80 || (e.type === 0x90 && e.d2 === 0))?.tick;
+
+      // R4-P2-02: exportMidi exposes lastWarnings cleanly
+      PracticeKit.exportMidi(validate(p16), timing(p16));
+      const exportMidiWarns16 = (PracticeKit.exportMidi.lastWarnings || []).map(w => w.code);
+
       return {
         restOns, deadOns, htMaxPitch, htHasRpn2, wideRpn, wideMinPb, tr3Chs, warnings18,
         reuseWarnings, ch0Rpn, ch0VolAt960, ch0MinTr1: Math.min(...ch0PbsTr1), ch0MinTr3: Math.min(...ch0PbsTr3),
         tremCutOffTick, warnings16,
+        revPbSemiAt720, idleBendWarns, idleBendTr16Ch, midi15OffTick, exportMidiWarns16,
       };
     });
     assert.equal(midiR2.restOns, 4, `MIDI rhythm rest must cut tremolo to 4 strokes (got ${midiR2.restOns})`);
@@ -1389,7 +1623,12 @@ function parseMidiEvents(bytes) {
     assert.equal(midiR2.ch0VolAt960, true, 'Reused channel 0 must update CC7 volume at Track 3 ownership boundary tick 960 (R3-P1-02)');
     assert.equal(midiR2.tremCutOffTick, 240, `Single-stroke tremolo cut by rest at 480 must emit MIDI note-off at 240 (got ${midiR2.tremCutOffTick}, R3-P1-07)`);
     assert(midiR2.warnings16.includes('MIDI_CHANNEL_LIMIT'), '16 simultaneous non-bending tracks must report MIDI_CHANNEL_LIMIT (R3-P1-12)');
-    console.log('  PASS  R2 & R3 MIDI edge cases verified (global RPN reuse, 16-track limit, single-stroke tremolo cutoff)');
+    assert(Math.abs(midiR2.revPbSemiAt720 - (-0.5)) < 0.05, `Reverse-order back-to-back handoff at tick 720 must keep onset PB=-0.5 st, got ${midiR2.revPbSemiAt720} (R4-P1-08)`);
+    assert.equal(midiR2.idleBendWarns.length, 0, `Idle bending ch0 must be reused by Track 16 with 0 warnings (got ${midiR2.idleBendWarns}, R4-P1-09)`);
+    assert.equal(midiR2.idleBendTr16Ch, 0, `Track 16 must reuse idle bending ch0 (got ${midiR2.idleBendTr16Ch}, R4-P1-09)`);
+    assert.equal(midiR2.midi15OffTick, 8, `15-tick silent rest must emit MIDI note-off at tick 8 (got ${midiR2.midi15OffTick}, R4-P2-07)`);
+    assert(midiR2.exportMidiWarns16.includes('MIDI_CHANNEL_LIMIT'), 'exportMidi.lastWarnings must expose MIDI_CHANNEL_LIMIT (R4-P2-02)');
+    console.log('  PASS  R2/R3/R4 MIDI edge cases verified (reverse handoff, idle bend reuse, 15-tick rest, warning exposure)');
 
     // 3. Real Browser UI, Modals, Virtual Fretboard, Dual-Voice Tremolo Engraving, Overflow & i18n
     console.log('[3/4] Browser UI (Shift-cycle A.H./T.H./Ras., Tamb, Trem, Peg Detune modal, Fretboard & SVG)');
@@ -1636,6 +1875,29 @@ function parseMidiEvents(bytes) {
       pos.i = nhMvIdx; pos.x = 960; pos.s = 5; redraw();
       const nhShiftGoodOk = GTPEditor.shiftString(null, -1); // E4(64) NH5 on str 6 -> NH7 on str 5!
       const nhShiftGoodState = { f4: bNhMv.cols[960].f[4], touch: bNhMv.cols[960].fx[4]?.touch, pitch: bNhMv.cols[960].fx[4]?.pitch };
+      // R4-P1-02: GP7-imported open-string T.H. (harmonicType=4, beforeTH.fret=0) treated as open-node harmonic in shiftString & transposeSelection
+      bNhMv.cols[1920] = { mode: 'pick', v: 82, tapH: true, f: [null, null, null, null, null, 12], fx: { 5: { len: 960, tapH: true, harmonicType: 4, touch: 12, pitch: 52, beforeTH: { kind: 'open', fret: 0 } } } };
+      bNhMv.cols[2880] = { mode: 'pick', v: 82, tapH: true, f: [null, null, null, null, null, 5], fx: { 5: { len: 960, tapH: true, harmonicType: 4, touch: 5, pitch: 64, beforeTH: { kind: 'open', fret: 0 } } } };
+      pos.i = nhMvIdx; pos.x = 1920; pos.s = 5; redraw();
+      const ht4ShiftBadOk = GTPEditor.shiftString(null, -1); // E3(52) has no NH on str 5 -> reject!
+      pos.i = nhMvIdx; pos.x = 2880; pos.s = 5; redraw();
+      const ht4TransBadOk = GTPEditor.transposeSelection(null, 1); // 64+1=65 has no NH on str 6 -> reject!
+      const ht4Trans7Ok = GTPEditor.transposeSelection(null, 7); // 64+7=71 -> physical node fret 3 (6th partial, NOT 52!)
+      const ht4Trans7State = { f5: bNhMv.cols[2880].f[5], ht: bNhMv.cols[2880].fx[5]?.harmonicType, touch: bNhMv.cols[2880].fx[5]?.touch, pitch: bNhMv.cols[2880].fx[5]?.pitch };
+      GTPEditor.transposeSelection(null, -7); // back to fret 5 (64)
+      const ht4ShiftGoodOk = GTPEditor.shiftString(null, -1); // E4(64) -> str 5 NH7 (64) keeping harmonicType=4 & beforeTH!
+      const ht4ShiftGoodState = {
+        f4: bNhMv.cols[2880].f[4],
+        ht: bNhMv.cols[2880].fx[4]?.harmonicType,
+        touch: bNhMv.cols[2880].fx[4]?.touch,
+        pitch: bNhMv.cols[2880].fx[4]?.pitch,
+        bth: bNhMv.cols[2880].fx[4]?.beforeTH?.fret,
+      };
+      // R4-P1-03: Mid-ramp fractional tuning (39.5 at tick 480) rejects 50-cent shiftString atomically
+      bNhMv.tuningChanges = [[0, 5, 38, 1920]];
+      bNhMv.cols[480] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 5], fx: { 5: { len: 960, harmonicType: 1, touch: 5, pitch: 64 } } };
+      pos.i = nhMvIdx; pos.x = 480; pos.s = 5; redraw();
+      const fracShiftRejected = GTPEditor.shiftString(null, -1) === false && bNhMv.cols[480].f[5] === 5 && bNhMv.cols[480].f[4] == null;
       p.bars.pop();
 
       // R3-P2-02: Normal-click T.H. on fret-32 chord with roll:5 returns false and preserves roll & annotation
@@ -1715,6 +1977,7 @@ function parseMidiEvents(bytes) {
         rollClearedText, splicedPegTick, rampStr5, rampStr6, nhPitchAfterPegDel,
         staffTieHeadCount, staffTieYMatch, rampShiftFret, openThRestoredFret, highFretAhBlocked,
         nhShiftBadOk, nhShiftBadState, nhTransBadOk, nhTransGoodOk, nhTransGoodState, nhShiftGoodOk, nhShiftGoodState,
+        ht4ShiftBadOk, ht4TransBadOk, ht4Trans7Ok, ht4Trans7State, ht4ShiftGoodOk, ht4ShiftGoodState, fracShiftRejected,
         highThNormalOk, highThRollKept, clearRollRestoredPick, capturedPreviewTuning,
         mixHarmHasAH7, mixHarmHasWrongTH7, canvasTlBuilds,
       };
@@ -1794,6 +2057,13 @@ function parseMidiEvents(bytes) {
     assert.equal(uiRes.nhShiftGoodState.f4, 7);
     assert.equal(uiRes.nhShiftGoodState.touch, 7);
     assert.equal(uiRes.nhShiftGoodState.pitch, 64);
+    assert.equal(uiRes.ht4ShiftBadOk, false, 'GP7 open T.H. +12 (ht=4) must reject impossible shiftString to str 5 (R4-P1-02)');
+    assert.equal(uiRes.ht4TransBadOk, false, 'GP7 open T.H. +5 (ht=4) must reject impossible transposeSelection(+1) (R4-P1-02)');
+    assert.equal(uiRes.ht4Trans7Ok, true, 'GP7 open T.H. +5 (64) transposeSelection(+7) must map to 6th partial node fret 3 (71, NOT 52) (R4-P1-02)');
+    assert.deepEqual(uiRes.ht4Trans7State, { f5: 3, ht: 4, touch: 3, pitch: 71 });
+    assert.equal(uiRes.ht4ShiftGoodOk, true, 'GP7 open T.H. +5 (E4) must shift to str 5 NH7 preserving ht=4 & beforeTH (R4-P1-02)');
+    assert.deepEqual(uiRes.ht4ShiftGoodState, { f4: 7, ht: 4, touch: 7, pitch: 64, bth: 0 });
+    assert.equal(uiRes.fracShiftRejected, true, 'Mid-ramp fractional tuning (39.5) must reject 50-cent shiftString atomically (R4-P1-03)');
     assert.equal(uiRes.highThNormalOk, false, 'Normal-click high-fret T.H. (fret 32) must return false (R3-P2-02)');
     assert.equal(uiRes.highThRollKept, true, 'Refused high-fret T.H. must preserve existing roll:5 and annotation (R3-P2-02)');
     assert.equal(uiRes.clearRollRestoredPick, true, 'Clearing auto-downstroke roll via tremolo must restore mode=pick (R3-P2-03)');

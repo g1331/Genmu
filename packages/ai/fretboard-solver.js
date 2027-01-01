@@ -932,9 +932,14 @@ function normalizeTuningChangesInput(tuningChanges) {
   return parsed.length ? parsed : null;
 }
 
-function resolveBeatTuning(baseTuning, sortedTuningChanges, beat, tick, opts, core) {
+function resolveBeatTuning(baseTuning, sortedTuningChanges, beat, tick, opts, core, cachedTrack = null, cachedTl = null, cachedSynth = null, cachedSynthTl = null) {
   let cur = [...baseTuning];
-  if (opts && opts.track) {
+  if (cachedTrack) {
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts?.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveTuningAt(cachedTrack, barIdx, tick, { settled: false, timeline: cachedTl });
+  } else if (opts && opts.track) {
     const barIdx = beat.bar != null
       ? Math.max(0, Math.round(Number(beat.bar)) - 1)
       : (opts.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
@@ -953,8 +958,12 @@ function resolveBeatTuning(baseTuning, sortedTuningChanges, beat, tick, opts, co
     cur = core.effectiveTuningAt(tr, barIdx, tick, { settled: false });
   }
   if (sortedTuningChanges) {
-    const synth = { tuning: cur, bars: [{ len: Math.max(245760, tick + 3840), tuningChanges: sortedTuningChanges }] };
-    cur = core.effectiveTuningAt(synth, 0, tick, { settled: false });
+    if (cachedSynth && cachedSynthTl && !cachedTrack) {
+      cur = core.effectiveTuningAt(cachedSynth, 0, tick, { settled: false, timeline: cachedSynthTl });
+    } else {
+      const synth = { tuning: cur, bars: [{ len: Math.max(245760, tick + 3840), tuningChanges: sortedTuningChanges }] };
+      cur = core.effectiveTuningAt(synth, 0, tick, { settled: false });
+    }
   }
   if (beat && beat.tuning !== undefined) {
     cur = resolveTuning(beat.tuning, core);
@@ -1000,6 +1009,32 @@ function optimizeFingering(beats, opts = {}) {
     beats.some(b => b && b.tuning !== undefined)
   );
 
+  let cachedTuningTrack = null;
+  if (opts?.track) {
+    cachedTuningTrack = opts.track;
+  } else if (opts?.project) {
+    const hasTracks = Array.isArray(opts.project.tracks) && opts.project.tracks.length > 0;
+    const trIdx = opts.trackIndex != null
+      ? core.clamp(Math.round(Number(opts.trackIndex)), 0, Math.max(0, (opts.project.tracks?.length || 1) - 1))
+      : (hasTracks && Number.isInteger(opts.project.activeTrack)
+        ? core.clamp(opts.project.activeTrack, 0, opts.project.tracks.length - 1)
+        : 0);
+    cachedTuningTrack = hasTracks ? opts.project.tracks[trIdx] : opts.project;
+  }
+  const cachedTrackTl = cachedTuningTrack && typeof core.buildTuningTimeline === 'function'
+    ? core.buildTuningTimeline(cachedTuningTrack)
+    : null;
+  let cachedSynth = null;
+  let cachedSynthTl = null;
+  if (sortedTuningChanges && !cachedTuningTrack) {
+    const maxTick = beats.reduce((mx, b, idx) => {
+      const tk = b?.tick != null ? b.tick : (b?.beat != null ? Math.round((Number(b.beat) - 1) * 960) : idx * 480);
+      return Math.max(mx, Number.isFinite(tk) ? tk : 0);
+    }, 0);
+    cachedSynth = { tuning: resolvedTuning, bars: [{ len: Math.max(245760, maxTick + 3840), tuningChanges: sortedTuningChanges }] };
+    cachedSynthTl = typeof core.buildTuningTimeline === 'function' ? core.buildTuningTimeline(cachedSynth) : null;
+  }
+
   // Preprocess each beat: separate playable vs unplayable notes and build candidate voicings
   const prepared = beats.map((beat, bi) => {
     const tick = beat.tick != null
@@ -1010,7 +1045,7 @@ function optimizeFingering(beats, opts = {}) {
       ? resolveBeatCapos(resolvedCapos, sortedCapoChanges, beat, tick, opts, core)
       : resolvedCapos;
     const beatTuning = hasPerTickTuning
-      ? resolveBeatTuning(resolvedTuning, sortedTuningChanges, beat, tick, opts, core)
+      ? resolveBeatTuning(resolvedTuning, sortedTuningChanges, beat, tick, opts, core, cachedTuningTrack, cachedTrackTl, cachedSynth, cachedSynthTl)
       : resolvedTuning;
     const effOpen = beatTuning.map((m, s) => m + beatCapos[s]);
 

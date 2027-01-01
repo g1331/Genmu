@@ -783,15 +783,16 @@
     };
 
     const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
-    // Preserve every string's finite fx[s].len endpoint when a bar lacks explicit b.rhythm
-    // (needed for mid-beat peg/capo splits AND companion-string overlapping finite durations).
+    // Preserve every string's finite fx[s].len endpoint (and overlapping companion-beat end boundaries)
+    // whenever multi-duration strings or mid-bar peg/capo changes require clean GP tie splitting.
     if (includeCols) {
       const hasBarChange = !!(b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length));
       const colTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+      const activeFiniteSpans = [];
       for (const x0 of colTicks) {
         const c = b.cols[x0];
         if (!c?.fx) continue;
-        if (includeRhythm && b.rhythm?.some(r => r.x === x0)) continue;
+        const rAt = includeRhythm ? b.rhythm?.find(r => r.x === x0) : undefined;
         const finEnds = new Set();
         const finLens = new Set();
         for (let s = 0; s < 6; s++) {
@@ -800,14 +801,31 @@
           if (fx && fx.len > 0 && !fx.writtenRing) {
             finLens.add(fx.len);
             const endT = x0 + fx.len;
-            if (endT > x0 && endT < b.len) finEnds.add(endT);
+            if (endT > x0 && endT < b.len) {
+              finEnds.add(endT);
+              activeFiniteSpans.push({ start: x0, end: endT });
+            }
           }
         }
         const hasLaterColBeforeEnd = [...finEnds].some(endT => colTicks.some(tx => tx > x0 && tx < endT));
-        if (hasBarChange || finLens.size > 1 || hasLaterColBeforeEnd) {
+        const hasDiffFromRhythm = !!(rAt && [...finEnds].some(endT => endT !== x0 + rAt.len));
+        if ((!rAt && (hasBarChange || finLens.size > 1 || hasLaterColBeforeEnd)) || (rAt && (finLens.size > 1 || hasLaterColBeforeEnd || hasDiffFromRhythm))) {
           for (const endT of [...finEnds].sort((a, z) => a - z)) {
             tryInjectTick(baseSorted, endT);
           }
+        }
+      }
+      if (includeRhythm && Array.isArray(b.rhythm) && activeFiniteSpans.length) {
+        const rEnds = new Set();
+        for (const r of b.rhythm) {
+          if (!r || r.rest || !(r.len > 0)) continue;
+          const rEnd = r.x + r.len;
+          if (rEnd > 0 && rEnd < b.len && activeFiniteSpans.some(sp => sp.start < rEnd && sp.end > rEnd)) {
+            rEnds.add(rEnd);
+          }
+        }
+        for (const endT of [...rEnds].sort((a, z) => a - z)) {
+          tryInjectTick(baseSorted, endT);
         }
       }
     }
@@ -1391,9 +1409,16 @@
                 const fx = c.fx?.[s] || {};
                 const openMidiAtBeat = curTuning[s] + curCapos[s];
                 const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
-                const isFrettedTapAH = isTapHarm && (
+                const isOpenTapProvenance = !!(
+                  fx.beforeTH?.fret === 0 ||
+                  fx.harmonicType === 1 ||
+                  (fx.harmonicType === 4 && Number.isFinite(fx.touch) && Math.abs(fx.touch - rawFret) < 1)
+                );
+                const isFrettedTapAH = isTapHarm && !isOpenTapProvenance && (
                   fx.harmonicType === 2 ||
-                  (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret))
+                  (typeof stoppedHarmonic === 'function'
+                    ? stoppedHarmonic(fx, openMidiAtBeat, rawFret)
+                    : (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret)))
                 );
                 // Offset fret by mid-song capo delta relative to track header; preserve physical TAB frets across mid-song peg detuning
                 const capoDelta = curCapos[s] - headerCapos[s];
