@@ -2034,6 +2034,19 @@ function parseMidiEvents(bytes) {
             assert.equal(rResolve.ok, true, `R9-P1-02 verifyNode:false must resolve ambiguous N.H.: ${JSON.stringify(rResolve.errors)}`);
             assert.equal(rResolve.project.bars[0].cols[0].fx[5].verifyNode, undefined);
             assert.equal(rResolve.project.bars[0].cols[0].fx[5].pitch, 59);
+            // Direct validate() counterexamples (R10-P1-01): pitch<15 or missing harmonicType=1 with verifyNode=true must throw
+            for (const badFx of [
+              { len: 960, harmonicType: 1, touch: 7, verifyNode: true, pitch: 14 },
+              { len: 960, verifyNode: true, pitch: 52 },
+              { len: 960, harmonicType: 2, verifyNode: true, pitch: 52 },
+              { len: 960, harmonicType: 1, verifyNode: true, pitch: 52, dead: true },
+            ]) {
+              assert.throws(() => {
+                const pBadV = createBlankScore({ bars: 1 });
+                pBadV.bars[0].cols[0] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 7], fx: { 5: badFx } };
+                core.validate(pBadV);
+              }, `validate() must reject invalid verifyNode fx ${JSON.stringify(badFx)} (R10-P1-01)`);
+            }
           }
         }
       }

@@ -144,7 +144,7 @@ function validate(p){
       const isOpenHarmShift=fx.pitch!=null&&!fx.dead&&fx.harmonicType!==2&&!(fx.tapH&&fx.beforeTH?.fret!==0&&fx.harmonicType!==1&&fx.harmonicType!==4)
       check(isOpenHarmShift)
      }
-     if(fx.verifyNode!=null)check(typeof fx.verifyNode==='boolean'&&(!fx.verifyNode||(fx.pitch!=null&&!fx.dead)))
+     if(fx.verifyNode!=null)check(typeof fx.verifyNode==='boolean'&&(!fx.verifyNode||(fx.harmonicType===1&&num(fx.pitch,15,127)&&!fx.dead)))
      if(fx.travelMs!=null)check(num(fx.travelMs,0,650))
      if(fx.entry!=null)check(Number.isInteger(fx.entry)&&num(fx.entry,-3,3))
      if(fx.entryMs!=null)check(num(fx.entryMs,0,650))
