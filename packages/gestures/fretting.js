@@ -29,7 +29,8 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    if(chokeSet.has(t)||chord.some(e=>e.fx.fullStop)){
     if(n.beat<t-.0001){
      if(n.at>=t-.001){
-      n.end=n.at+.002;n.gain=0;n.chokedAt=n.end;n.damp='damp'
+      n.end=n.at+.002;n.gain=0;n.chokedAt=n.end;n.chokeSuppressed=true;n.damp='damp'
+      if(n.fx){delete n.fx.palmTarget;delete n.fx.palmSample;delete n.fx.voiced}
      }else{
       stop(n,t,'damp');n.chokedAt=n.end
      }
@@ -160,7 +161,8 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    for(const e of events){
     if(e.s>=6||!(e.beat<ct-.0001))continue
     if(e.at>=ct-.001){
-     e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.damp='damp'
+     e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true;e.damp='damp'
+     if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}
     }else if(e.end>ct+.0001){
      e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end;e.damp='damp'
     }

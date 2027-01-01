@@ -769,7 +769,10 @@
         if(!labels.includes(tok))labels.push(tok)
        }
       }
-      if(b.annotations?.[x])labels.push(b.annotations[x])
+      if(b.annotations?.[x]){
+       const escAnn=typeof escapeLiteralGpUserText==='function'?escapeLiteralGpUserText(b.annotations[x]):b.annotations[x]
+       if(escAnn)labels.push(escAnn)
+      }
       if(c?.am&&!labels.some(t=>/AM/.test(t)))labels.push(c.mode==='down'?'AM↓':c.mode==='up'?'AM↑':'AM')
       if(c?.am&&c.glance&&!labels.some(t=>/轻触/.test(t)))labels.push('轻触')
       if(c?.am&&c.nearBridge&&!labels.some(t=>/琴桥/.test(t)))labels.push('琴桥')

@@ -285,6 +285,15 @@
         entry.kind = 'barSfx';
         continue;
       }
+      if ((m = seg.match(/^\[注:([^\]]+)\]$/))) {
+        let txt = m[1];
+        try { txt = decodeURIComponent(m[1]); } catch (_) {}
+        if (txt) {
+          entry.kind = 'user';
+          entry.seg = txt;
+        }
+        continue;
+      }
       if ((m = seg.match(/^\[注@(\d+):([^\]]+)\]$/))) {
         const tx = Math.max(0, Number(m[1]));
         let txt = m[2];
@@ -422,6 +431,22 @@
     return res;
   }
 
+  function escapeLiteralGpUserText(rawUserText) {
+    const clean = String(rawUserText || '').trim();
+    if (!clean) return '';
+    return splitSegments(clean).map(seg => {
+      if (/^\[注(?:@\d+)?:[^\]]+\]$/.test(seg) || seg === '[续响]') {
+        return `[注:${encodeURIComponent(seg)}]`;
+      }
+      const probe = parseGpBeatText(seg, { hasNotes: true, hasSlideLegato: true });
+      if (probe.sfxList.length || probe.sfxKeepRing || probe.offsetAnnotations.length ||
+          probe.snapMap || probe.nailClickStrings || probe.zoneMap) {
+        return `[注:${encodeURIComponent(seg)}]`;
+      }
+      return seg;
+    }).join(SEP);
+  }
+
   /**
    * Build canonical, human-readable Guitar Pro beat text from optional capo
    * change label, user free text, and structured Genmu column/note techniques.
@@ -447,7 +472,7 @@
       prevTuning = null,
     } = opts;
 
-    const cleanUser = String(userText || '').trim();
+    const cleanUser = escapeLiteralGpUserText(userText);
     const existing = parseGpBeatText(cleanUser, { hasNotes: true, hasSlideLegato: true });
     const labels = [];
 
@@ -599,10 +624,12 @@
   if (typeof window !== 'undefined') {
     window.parseGpBeatText = parseGpBeatText;
     window.formatGpBeatText = formatGpBeatText;
+    window.escapeLiteralGpUserText = escapeLiteralGpUserText;
   }
   if (typeof globalThis !== 'undefined') {
     globalThis.parseGpBeatText = parseGpBeatText;
     globalThis.formatGpBeatText = formatGpBeatText;
+    globalThis.escapeLiteralGpUserText = escapeLiteralGpUserText;
   }
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { parseGpBeatText, formatGpBeatText };

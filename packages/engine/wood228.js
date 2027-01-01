@@ -855,6 +855,7 @@ function wood228PolishStrokes(events,p){
    const at0=g.handTapStr[0].at,beat0=g.handTapStr[0].beat
    let avgVel=0
    for(const e of g.handTapStr){
+    if(e.chokeSuppressed){e.gain=0;continue}
     avgVel+=clamp(e.velocity||86,32,127)
     const baseMidi=e.midiOpen+e.f
     const isOpen=e.f===0
@@ -909,6 +910,7 @@ function wood228PolishStrokes(events,p){
   // 1. Real onset-aligned damped steel strings (`mu_{s}_{base}_{l}`) for `xx` dead-note strokes,
   //    preserving full punchy `atBoard` (`boardSlap`) and crisp `slapDead` fret-snap!
   for(const e of g.deadStr){
+   if(e.chokeSuppressed){e.gain=0;continue}
    const s=e.s,base=clamp(e.f+(e.f?e.capo:0),0,15)
    let l=1+((Math.floor(e.beat*19)+s*3+base)%3)
    const prefix='mu_'+s+'_'+base+'_'
@@ -950,6 +952,7 @@ function wood228PolishStrokes(events,p){
      const maxDur=(s>=4?.048:.038)*(e.fx.up?.80:1)*(.82+.18*ghost)
      e.end=Math.max(e.at+.022,Math.min(e.end,e.at+maxDur))
     }
+    if(e.chokedAt!=null)e.end=Math.min(e.end,e.chokedAt)
    }
   }
 
@@ -1093,5 +1096,9 @@ function wood228PolishStrokes(events,p){
   }
  }
  if(extra.length)events.push(...extra)
+ for(const e of events){
+  if(e.chokeSuppressed){e.gain=0;if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}}
+  else if(e.chokedAt!=null)e.end=Math.min(e.end,e.chokedAt)
+ }
  return events
 }

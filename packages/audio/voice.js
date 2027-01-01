@@ -12,7 +12,7 @@ function voice(ctx,b,e,buf,zero){
   return ()=>{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}
  }
  if(e.fx.model)return modelVoice(ctx,b,e,buf,zero)
- if(e.nailReturn&&e.gain===0)return ()=>{}
+ if(e.chokeSuppressed||(e.nailReturn&&e.gain===0))return ()=>{}
  let moving=false
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
  buf=sustainedTake(ctx,e,buf,dur)

@@ -1140,6 +1140,73 @@ function parseMidiEvents(bytes) {
           assert(se.gain === 0 || se.end <= 0.610, `R7-P2-3 (slide@965): note leaked past choke at 0.603s! at=${se.at.toFixed(4)} end=${se.end.toFixed(4)} gain=${se.gain}`);
         }
       }
+
+      // --- Codex Round 8 Regressions (R8-P2-1, R8-P2-2, R8-P2-3) ---
+      // R8-P2-1: Delayed muted strokes (dead, palmMute, Muted AM) after choke at tick 60 must remain chokeSuppressed with gain===0 and no palmTarget
+      for (const [mLabel, noteFx, extraOps] of [
+        ['dead', { dead: true }, []],
+        ['palmMute', { mute: true }, []],
+        ['mutedAM', { dead: true }, [{ op: 'set_technique', bar: 1, tick: 0, technique: 'amDown' }]],
+      ]) {
+        const pMCh = patchBars(createBlankScore({ title: `R8MuteChoke_${mLabel}`, bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 0, len: 960, mode: 'down', notes: [0, 1, 2, 3, 4, 5].map(s => ({ s, f: 3, fx: noteFx })) },
+          ...extraOps,
+          { op: 'set_technique', bar: 1, tick: 60, technique: 'choke' },
+        ]).project;
+        const mEvs = core.arrangeAll(pMCh, core.timing(pMCh), 0).filter(e => e.s < 6);
+        assert.equal(mEvs.length, 6, `R8-P2-1 (${mLabel}): 6 string events expected`);
+        for (const me of mEvs) {
+          if (me.at >= 0.0365) {
+            assert.equal(me.chokeSuppressed, true, `R8-P2-1 (${mLabel} s=${me.s}): delayed string must stay chokeSuppressed`);
+            assert.equal(me.gain, 0, `R8-P2-1 (${mLabel} s=${me.s}): delayed string gain must stay 0, got ${me.gain}`);
+            assert.equal(me.fx?.palmTarget, undefined, `R8-P2-1 (${mLabel} s=${me.s}): delayed string must not keep palmTarget`);
+          } else {
+            assert(me.end <= 0.042, `R8-P2-1 (${mLabel} s=${me.s}): pre-choke string must stop at choke, got end=${me.end.toFixed(4)}`);
+          }
+        }
+      }
+
+      // R8-P2-2: Choke AFTER a valid legato slide destination (ticks 1440, 1800, 2400) must keep 1 continuous slide voice ending at choke
+      for (const postChT of [1440, 1800, 2400]) {
+        const pPostSlide = patchBars(createBlankScore({ title: `R8PostSlide_${postChT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'slide', value: 2 },
+          { op: 'set_technique', bar: 1, tick: postChT, technique: 'choke' },
+        ]).project;
+        const psEvs = core.arrangeAll(pPostSlide, core.timing(pPostSlide), 0).filter(e => e.s === 0);
+        const expectedCut = (postChT / 960) * 0.6;
+        assert.equal(psEvs.length, 1, `R8-P2-2 (choke@${postChT}): must remain 1 continuous slide voice, got ${psEvs.length}`);
+        assert(Math.abs(psEvs[0].end - expectedCut) < 0.01 && psEvs[0].damp === 'damp', `R8-P2-2 (choke@${postChT}): continuous slide must cut at ${expectedCut.toFixed(3)}s, got end=${psEvs[0].end.toFixed(3)} damp=${psEvs[0].damp}`);
+      }
+
+      // R8-P2-3: Literal user annotations matching SFX marker names ('护板', '擦箱', '刮弦↑', '切音止弦') must NOT turn into executable SFX
+      for (const litTok of ['护板', '擦箱', '刮弦↑', '切音止弦']) {
+        const pLit = patchBars(createBlankScore({ title: `R8Lit_${litTok}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 0, annotation: litTok },
+        ]).project;
+        const gpLit = gpRtOnce(gpRtOnce(pLit));
+        const mxLit = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pLit), 'utf8'), new core.alphaTab.Settings()), { name: 'R8MxLit' });
+        assert.equal(gpLit.bars[0].annotations?.[0], litTok, `R8-P2-3 GP7 (${litTok}): literal annotation preserved`);
+        assert(!(gpLit.bars[0].sfx || []).length, `R8-P2-3 GP7 (${litTok}): must not synthesize SFX, got ${JSON.stringify(gpLit.bars[0].sfx)}`);
+        assert.equal(mxLit.bars[0].annotations?.[0], litTok, `R8-P2-3 MusicXML (${litTok}): literal annotation preserved`);
+        assert(!(mxLit.bars[0].sfx || []).length, `R8-P2-3 MusicXML (${litTok}): must not synthesize SFX, got ${JSON.stringify(mxLit.bars[0].sfx)}`);
+      }
+      // Also literal '切音止弦' annotation combined with real off-grid golpe at tick 137 across MusicXML -> GP7
+      {
+        const pLitCombo = patchBars(createBlankScore({ title: 'R8LitCombo', bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 137, sfx: ['golpe'], annotation: '切音止弦' },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const mxLC = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pLitCombo), 'utf8'), new core.alphaTab.Settings()), { name: 'R8MxLC' });
+        const gpLC = gpRtOnce(mxLC);
+        for (const [lbl, rt] of [['MusicXML', mxLC], ['MusicXML->GP7', gpLC]]) {
+          assert.equal(rt.bars[0].annotations?.[137], '切音止弦', `R8-P2-3 combo (${lbl}): literal annotation preserved at 137`);
+          assert.equal((rt.bars[0].sfx || []).length, 1, `R8-P2-3 combo (${lbl}): only real golpe, no phantom choke! sfx=${JSON.stringify(rt.bars[0].sfx)}`);
+          assert.equal(rt.bars[0].sfx[0][1], 'golpe');
+        }
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
@@ -1558,6 +1625,23 @@ function parseMidiEvents(bytes) {
       const chokeOnset = peakAbs(aChoke.mono, Math.floor(0.645 * aChoke.sr), Math.floor(0.695 * aChoke.sr));
       assert(chokeOnset > 0.02, `Choke must produce audible palm damping transient, peak=${chokeOnset.toFixed(4)}`);
       assert(chokeTail < freeTail * 0.05, `Choke must cut >95% of Let Ring tail RMS (choke=${chokeTail.toFixed(5)} vs free=${freeTail.toFixed(5)}, ratio=${(chokeTail / freeTail).toFixed(4)})`);
+
+      // R8-P2-1 audio: Palm-muted 6-string downstroke at tick 0 with choke at tick 60 (0.05 + 0.0375 = 0.0875s):
+      // delayed strings (s=2,1,0 at 0.0887..0.112s) must NOT re-trigger via voice.js fx.palmTarget after choke!
+      const pPmCh = mkAudioScore(1, 100);
+      pPmCh.bars[0].cols[0] = {
+        mode: 'down', v: 90, f: [3, 3, 3, 3, 3, 3],
+        fx: { 0: { len: 960, mute: true }, 1: { len: 960, mute: true }, 2: { len: 960, mute: true }, 3: { len: 960, mute: true }, 4: { len: 960, mute: true }, 5: { len: 960, mute: true } },
+      };
+      pPmCh.bars[0].sfx = [[60, 'choke', 84, 0, 0]];
+      const pPmFree = JSON.parse(JSON.stringify(pPmCh));
+      delete pPmFree.bars[0].sfx;
+      const aPmCh = await renderMono(pPmCh);
+      const aPmFree = await renderMono(pPmFree);
+      // Compare 0.145..0.280 s (well after choke transient at 0.0875s settles, while unchoked delayed s=2,1,0 still ring)
+      const pmChTail = rms(aPmCh.mono, Math.floor(0.145 * aPmCh.sr), Math.floor(0.280 * aPmCh.sr));
+      const pmFreeTail = rms(aPmFree.mono, Math.floor(0.145 * aPmFree.sr), Math.floor(0.280 * aPmFree.sr));
+      assert(pmChTail < pmFreeTail * 0.18, `R8-P2-1 audio: choked palm-muted strum must suppress delayed post-choke strings (choked=${pmChTail.toFixed(5)} vs free=${pmFreeTail.toFixed(5)})`);
     }
 
     await apage.close();
