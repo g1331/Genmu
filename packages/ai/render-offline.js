@@ -12,6 +12,12 @@ const MAX_WAV_BYTES = 100 * 1024 * 1024; // 100 MB safety cap for WAV reads
 const MAX_RENDER_DURATION_SEC = 600;     // 10-minute segment cap
 const MAX_PAD_TAIL_SEC = 10;             // 10-second decay tail cap
 const DEFAULT_RENDER_TIMEOUT_MS = 120000;
+const DEFAULT_BATCH_SEC = 0.4;           // Exact 150x128-frame quantum @ 48 kHz; keeps active Web Audio nodes O(1)
+const SINGLE_PASS_MAX_DURATION_SEC = 4.5;
+const SINGLE_PASS_MAX_EVENTS = 120;
+const BATCH_LOOKAHEAD_SEC = 0.05;
+const INLINE_WAV_TRANSFER_BYTES = 4 * 1024 * 1024;
+const WAV_TRANSFER_CHUNK_BYTES = 3 * 1024 * 1024; // Multiple of 3 bytes for clean base64 chunk boundaries
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -518,6 +524,7 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
     outWavPath,
     padTailSec = 0.55,
     timeoutMs = DEFAULT_RENDER_TIMEOUT_MS,
+    batchSec,
   } = {}) {
     if (!project || typeof project !== 'object') {
       throw new TypeError('renderSegment requires a Genmu project object');
@@ -527,6 +534,18 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
         throw new RangeError(
           `padTailSec must be between 0 and ${MAX_PAD_TAIL_SEC} seconds (got ${padTailSec})`
         );
+      }
+    }
+    let effectiveBatchSec = DEFAULT_BATCH_SEC;
+    let explicitBatchSec = false;
+    if (batchSec !== undefined && batchSec !== null) {
+      explicitBatchSec = true;
+      if (batchSec === 0 || batchSec === Infinity) {
+        effectiveBatchSec = 0;
+      } else if (!Number.isFinite(batchSec) || batchSec < 0) {
+        throw new RangeError(`batchSec must be a non-negative number or Infinity (got ${batchSec})`);
+      } else {
+        effectiveBatchSec = Math.max(0.25, batchSec);
       }
     }
     const activePage = await ensureReady();
@@ -540,6 +559,12 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
       leadInSec: LEAD_IN_SEC,
       sampleRate: RENDER_SAMPLE_RATE,
       maxRenderDurationSec: MAX_RENDER_DURATION_SEC,
+      batchSec: effectiveBatchSec,
+      explicitBatchSec,
+      singlePassMaxDurationSec: SINGLE_PASS_MAX_DURATION_SEC,
+      singlePassMaxEvents: SINGLE_PASS_MAX_EVENTS,
+      lookaheadSec: BATCH_LOOKAHEAD_SEC,
+      inlineTransferBytes: INLINE_WAV_TRANSFER_BYTES,
     };
 
     const effectiveTimeout =
@@ -547,125 +572,356 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
     let timer = null;
     let timedOut = false;
 
-    const evalPromise = activePage.evaluate(async (opts) => {
-      const p = validate(clone(opts.rawProject));
-      if (opts.trackIndex != null) {
-        if (opts.trackIndex < 0 || opts.trackIndex >= p.tracks.length) {
-          throw new Error(`trackIndex ${opts.trackIndex} out of range (0..${p.tracks.length - 1})`);
+    const workPromise = (async () => {
+      const result = await activePage.evaluate(async (opts) => {
+        const p = validate(clone(opts.rawProject));
+        if (opts.trackIndex != null) {
+          if (opts.trackIndex < 0 || opts.trackIndex >= p.tracks.length) {
+            throw new Error(`trackIndex ${opts.trackIndex} out of range (0..${p.tracks.length - 1})`);
+          }
+          selectTrack(p, opts.trackIndex);
+          for (let i = 0; i < p.tracks.length; i++) {
+            p.tracks[i].solo = (i === opts.trackIndex);
+            if (i === opts.trackIndex) p.tracks[i].mute = false;
+          }
         }
-        selectTrack(p, opts.trackIndex);
-        for (let i = 0; i < p.tracks.length; i++) {
-          p.tracks[i].solo = (i === opts.trackIndex);
-          if (i === opts.trackIndex) p.tracks[i].mute = false;
-        }
-      }
 
-      const barCount = p.bars.length;
-      const fromIdx = clamp(opts.fromBar - 1, 0, Math.max(0, barCount - 1));
-      const toIdx = clamp((opts.toBar == null ? barCount : opts.toBar) - 1, fromIdx, Math.max(0, barCount - 1));
+        const barCount = p.bars.length;
+        const fromIdx = clamp(opts.fromBar - 1, 0, Math.max(0, barCount - 1));
+        const toIdx = clamp((opts.toBar == null ? barCount : opts.toBar) - 1, fromIdx, Math.max(0, barCount - 1));
 
-      // Truncate bars strictly after toIdx before scheduling so future-bar notes/resonance
-      // never bleed into this segment's decay tail, while bars before fromIdx stay intact
-      // for left-hand, capo, and tempo continuity.
-      if (toIdx + 1 < barCount) {
-        p.bars = p.bars.slice(0, toIdx + 1);
-        if (Array.isArray(p.tracks)) {
-          for (let ti = 0; ti < p.tracks.length; ti++) {
-            if (Array.isArray(p.tracks[ti]?.bars)) {
-              p.tracks[ti].bars = p.tracks[ti].bars.slice(0, toIdx + 1);
+        // Truncate bars strictly after toIdx before scheduling so future-bar notes/resonance
+        // never bleed into this segment's decay tail, while bars before fromIdx stay intact
+        // for left-hand, capo, and tempo continuity.
+        if (toIdx + 1 < barCount) {
+          p.bars = p.bars.slice(0, toIdx + 1);
+          if (Array.isArray(p.tracks)) {
+            for (let ti = 0; ti < p.tracks.length; ti++) {
+              if (Array.isArray(p.tracks[ti]?.bars)) {
+                p.tracks[ti].bars = p.tracks[ti].bars.slice(0, toIdx + 1);
+              }
             }
           }
         }
-      }
-      p._renderTailSec = opts.padTailSec;
+        p._renderTailSec = opts.padTailSec;
 
-      const tm = timing(p);
-      const startSec = tm.bars[fromIdx].time;
-      const endSec = tm.time;
-      const segDur = Math.max(0.05, endSec - startSec);
-      if (!Number.isFinite(segDur) || segDur > opts.maxRenderDurationSec) {
+        const tm = timing(p);
+        const startSec = tm.bars[fromIdx].time;
+        const endSec = tm.time;
+        const segDur = Math.max(0.05, endSec - startSec);
+        if (!Number.isFinite(segDur) || segDur > opts.maxRenderDurationSec) {
+          throw new Error(
+            `Render segment duration (${segDur.toFixed(2)}s) exceeds maximum allowed ${opts.maxRenderDurationSec}s`
+          );
+        }
+        const leadIn = opts.leadInSec;
+        const sr = opts.sampleRate;
+
+        // Schedule from startSec so resonanceTrack model chunks begin at cursor=0 cleanly
+        // while performanceNotes still inspects earlier bars for hand/string continuity.
+        const allEvents = arrangeAll(p, tm, startSec);
+        const windowStart = startSec - leadIn;
+        const windowEnd = endSec + 0.02;
+        const modelLimit = endSec + opts.padTailSec;
+
+        const seq = [];
+        let musicalEventCount = 0;
+        for (let i = 0; i < allEvents.length; i++) {
+          const e = allEvents[i];
+          if (e.fx && e.fx.model) {
+            if (e.at < modelLimit) seq.push(e);
+            continue;
+          }
+          if (e.beat != null && (e.beat < startSec - 0.0005 || e.beat >= endSec - 0.0005)) {
+            continue;
+          }
+          if (e.at < windowStart || e.at > windowEnd) {
+            continue;
+          }
+          const safeAt = Math.max(windowStart, e.at);
+          const ev = safeAt === e.at
+            ? e
+            : { ...e, at: safeAt, end: Math.max(safeAt + 0.005, e.end) };
+          seq.push(ev);
+          musicalEventCount++;
+        }
+
+        // Stable sort by score time (= ctxTime - zero) so batched scheduling always advances
+        // monotonically in OfflineAudioContext local time and preserves resonanceTrack cursor order.
+        seq.sort((a, b) => (a.at || 0) - (b.at || 0));
+
+        const totalFrames = Math.ceil((segDur + opts.padTailSec + 0.08) * sr);
+        const renderedDuration = totalFrames / sr;
+        const ctx = new OfflineAudioContext(2, totalFrames, sr);
+        const b = bus(ctx, p);
+        const zero = leadIn - startSec;
+        if (typeof phraseGain === 'function') {
+          phraseGain(p, tm, b, zero, startSec);
+        }
+
+        // Group each voice onto a lazy end-time-bucketed unity GainNode proxy connected to `b`.
+        // Once OfflineAudioContext advances past a bucket's expiry quantum (strictly after every
+        // voice's stop + release + IIR decay), disconnecting the bucket's proxy nodes removes
+        // finished BiquadFilter/Gain/Panner subgraphs from the active render graph immediately
+        // instead of waiting for V8 GC, keeping long-song rendering O(1) per second while
+        // preserving 100% continuous sustain, coupling resonance, and room IR tails.
+        const maxSuspendQuanta = Math.max(0, Math.floor((totalFrames - 128) / 128));
+        const useBatched =
+          opts.batchSec > 0 &&
+          maxSuspendQuanta > 0 &&
+          (opts.explicitBatchSec ||
+            renderedDuration > opts.singlePassMaxDurationSec ||
+            seq.length > opts.singlePassMaxEvents);
+        const stepQuanta = useBatched ? Math.max(1, Math.floor((opts.batchSec * sr + 1e-6) / 128)) : 0;
+        const quantaToSec = (q) => (q * 128) / sr;
+        const buckets = new Map();
+
+        function getBucketBus(expireQuanta) {
+          let entry = buckets.get(expireQuanta);
+          if (entry) return entry.proxy;
+          const nodes = [];
+          const wrapped = new Map();
+          const wrap = (dest) => {
+            if (!dest) return dest;
+            let g = wrapped.get(dest);
+            if (!g) {
+              g = ctx.createGain();
+              g.connect(dest);
+              wrapped.set(dest, g);
+              nodes.push(g);
+            }
+            return g;
+          };
+          const proxy = Object.create(b);
+          for (const prop of ['input', 'stringInput', 'hits', 'roomSend', 'rawInput', 'air']) {
+            if (b[prop]) {
+              Object.defineProperty(proxy, prop, {
+                configurable: true,
+                enumerable: true,
+                get() {
+                  return wrap(b[prop]);
+                },
+              });
+            }
+          }
+          if (typeof b.hitInput === 'function') {
+            proxy.hitInput = (ti, initialGain) => wrap(b.hitInput(ti, initialGain));
+          }
+          buckets.set(expireQuanta, { proxy, nodes });
+          return proxy;
+        }
+
+        function pruneBuckets(nowQuanta) {
+          for (const [expQ, entry] of buckets) {
+            if (expQ <= nowQuanta) {
+              for (let k = 0; k < entry.nodes.length; k++) {
+                try { entry.nodes[k].disconnect(); } catch { /* ignore */ }
+              }
+              buckets.delete(expQ);
+            }
+          }
+        }
+
+        function hasPrunableBucket() {
+          for (const expQ of buckets.keys()) {
+            if (expQ <= maxSuspendQuanta) return true;
+          }
+          return false;
+        }
+
+        let index = 0;
+        async function scheduleUntil(untilCtxSec, bucketStepQuanta) {
+          const startIdx = index;
+          while (index < seq.length && (zero + seq[index].at) < untilCtxSec) {
+            index++;
+          }
+          if (index <= startIdx) return;
+          const chunk = seq.slice(startIdx, index);
+          const buffers = new Array(chunk.length);
+          const asyncJobs = [];
+          for (let j = 0; j < chunk.length; j++) {
+            const e = chunk[j];
+            if (!(e.fx && e.fx.model)) {
+              asyncJobs.push(Promise.resolve(eventAudio(e)).then((buf) => {
+                buffers[j] = buf;
+              }));
+            }
+          }
+          const asyncAll = asyncJobs.length ? Promise.all(asyncJobs) : null;
+          if (asyncAll) asyncAll.catch(() => {});
+
+          // Strictly sequential evaluation for resonanceTrack model chunks (cursor === i invariant)
+          for (let j = 0; j < chunk.length; j++) {
+            const e = chunk[j];
+            if (e.fx && e.fx.model) {
+              buffers[j] = await eventAudio(e);
+            }
+          }
+          if (asyncAll) await asyncAll;
+
+          for (let j = 0; j < chunk.length; j++) {
+            const e = chunk[j];
+            const buf = buffers[j];
+            if (bucketStepQuanta > 0) {
+              const fx = e.fx || {};
+              const endSec = (fx.model || fx.physicalString)
+                ? zero + e.at + (buf ? buf.duration : 1.5) + 0.1
+                : zero + Math.max(e.end || e.at, e.at + 0.05) + (fx.pitch != null ? 0.40 : 0.25);
+              const endQuanta = Math.ceil((endSec * sr) / 128);
+              const expireQuanta = Math.ceil(endQuanta / bucketStepQuanta) * bucketStepQuanta;
+              voice(ctx, getBucketBus(expireQuanta), e, buf, zero);
+            } else {
+              voice(ctx, b, e, buf, zero);
+            }
+          }
+        }
+
+        // Batched OfflineAudioContext.suspend/resume scheduling (extending packages/audio/export.js
+        // with end-time-bucketed sub-bus pruning) keeps active node count O(1) on 100+ bar scores
+        // while preserving continuous string sustain, sympathetic body resonance, and room IR tails.
+        const lookaheadSec = opts.lookaheadSec;
+
+        let rendered;
+        if (!useBatched || stepQuanta <= 0 || stepQuanta > maxSuspendQuanta) {
+          await scheduleUntil(Infinity, 0);
+          rendered = await ctx.startRendering();
+        } else {
+          await scheduleUntil(quantaToSec(stepQuanta) + lookaheadSec, stepQuanta);
+          if (index >= seq.length && !hasPrunableBucket()) {
+            rendered = await ctx.startRendering();
+          } else {
+            let pending = ctx.suspend(quantaToSec(stepQuanta));
+            const resultPromise = ctx.startRendering();
+            resultPromise.catch(() => {});
+            let tQuanta = stepQuanta;
+            while (pending) {
+              await pending;
+              pending = null;
+              pruneBuckets(tQuanta);
+              const upcomingQuanta = tQuanta + stepQuanta;
+              if (upcomingQuanta <= maxSuspendQuanta) {
+                await scheduleUntil(quantaToSec(upcomingQuanta) + lookaheadSec, stepQuanta);
+                if (index < seq.length || hasPrunableBucket()) {
+                  pending = ctx.suspend(quantaToSec(upcomingQuanta));
+                  tQuanta = upcomingQuanta;
+                }
+              } else {
+                await scheduleUntil(Infinity, 0);
+              }
+              await ctx.resume();
+            }
+            rendered = await resultPromise;
+          }
+        }
+
+        const outSampleRate = rendered.sampleRate;
+        const outDurationSec = rendered.length / rendered.sampleRate;
+        const wavBlob = wav(rendered);
+        rendered = null;
+
+        const blobToBase64 = (blob) => new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const dataUrl = String(reader.result || '');
+            const comma = dataUrl.indexOf(',');
+            resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
+          };
+          reader.onerror = () => reject(reader.error || new Error('Failed to encode WAV blob'));
+          reader.readAsDataURL(blob);
+        });
+
+        let wavBase64 = null;
+        let transferId = null;
+        if (wavBlob.size <= opts.inlineTransferBytes) {
+          wavBase64 = await blobToBase64(wavBlob);
+        } else {
+          if (!window.__genmuWavTransfers) window.__genmuWavTransfers = new Map();
+          window.__genmuWavTransferSeq = (window.__genmuWavTransferSeq || 0) + 1;
+          transferId = `wav_${window.__genmuWavTransferSeq}`;
+          window.__genmuWavTransfers.set(transferId, wavBlob);
+        }
+
+        return {
+          wavBase64,
+          transferId,
+          wavByteLength: wavBlob.size,
+          sampleRate: outSampleRate,
+          durationSec: outDurationSec,
+          startSec,
+          endSec,
+          leadInSec: leadIn,
+          fromBar: fromIdx + 1,
+          toBar: toIdx + 1,
+          eventCount: musicalEventCount,
+        };
+      }, payload);
+
+      if (result.wavBase64 != null) {
+        return { result, wavBuffer: Buffer.from(result.wavBase64, 'base64') };
+      }
+
+      const totalBytes = result.wavByteLength;
+      if (totalBytes > MAX_WAV_BYTES) {
+        if (!activePage.isClosed()) {
+          await activePage.evaluate((id) => {
+            if (window.__genmuWavTransfers) window.__genmuWavTransfers.delete(id);
+          }, result.transferId).catch(() => {});
+        }
         throw new Error(
-          `Render segment duration (${segDur.toFixed(2)}s) exceeds maximum allowed ${opts.maxRenderDurationSec}s`
+          `WAV data exceeds ${MAX_WAV_BYTES / (1024 * 1024)} MB limit (${totalBytes} bytes)`
         );
       }
-      const leadIn = opts.leadInSec;
-      const sr = opts.sampleRate;
 
-      // Schedule from startSec so resonanceTrack model chunks begin at cursor=0 cleanly
-      // while performanceNotes still inspects earlier bars for hand/string continuity.
-      const allEvents = arrangeAll(p, tm, startSec);
-      const windowStart = startSec - leadIn;
-      const windowEnd = endSec + 0.02;
-      const modelLimit = endSec + opts.padTailSec;
-
-      const seq = [];
-      let musicalEventCount = 0;
-      for (let i = 0; i < allEvents.length; i++) {
-        const e = allEvents[i];
-        if (e.fx && e.fx.model) {
-          if (e.at < modelLimit) seq.push(e);
-          continue;
+      const out = Buffer.allocUnsafe(totalBytes);
+      try {
+        let offset = 0;
+        while (offset < totalBytes) {
+          if (timedOut) {
+            throw new Error(`Offline render timed out after ${effectiveTimeout}ms`);
+          }
+          const stop = Math.min(totalBytes, offset + WAV_TRANSFER_CHUNK_BYTES);
+          const b64 = await activePage.evaluate(async ({ id, start, end }) => {
+            const blob = window.__genmuWavTransfers && window.__genmuWavTransfers.get(id);
+            if (!blob) throw new Error('WAV transfer buffer no longer available');
+            const slice = blob.slice(start, end);
+            return new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const dataUrl = String(reader.result || '');
+                const comma = dataUrl.indexOf(',');
+                resolve(comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl);
+              };
+              reader.onerror = () => reject(reader.error || new Error('Failed to encode WAV slice'));
+              reader.readAsDataURL(slice);
+            });
+          }, { id: result.transferId, start: offset, end: stop });
+          const chunkBuf = Buffer.from(b64, 'base64');
+          if (chunkBuf.length === 0) {
+            throw new Error('Unexpected empty chunk during WAV transfer');
+          }
+          if (offset + chunkBuf.length > totalBytes) {
+            throw new Error('WAV transfer chunk exceeded expected byte length');
+          }
+          chunkBuf.copy(out, offset);
+          offset += chunkBuf.length;
         }
-        if (e.beat != null && (e.beat < startSec - 0.0005 || e.beat >= endSec - 0.0005)) {
-          continue;
+      } finally {
+        if (!timedOut && !activePage.isClosed()) {
+          await activePage.evaluate((id) => {
+            if (window.__genmuWavTransfers) window.__genmuWavTransfers.delete(id);
+          }, result.transferId).catch(() => {});
         }
-        if (e.at < windowStart || e.at > windowEnd) {
-          continue;
-        }
-        const safeAt = Math.max(windowStart, e.at);
-        const ev = safeAt === e.at
-          ? e
-          : { ...e, at: safeAt, end: Math.max(safeAt + 0.005, e.end) };
-        seq.push(ev);
-        musicalEventCount++;
       }
-
-      const totalFrames = Math.ceil((segDur + opts.padTailSec + 0.08) * sr);
-      const ctx = new OfflineAudioContext(2, totalFrames, sr);
-      const b = bus(ctx, p);
-      const zero = leadIn - startSec;
-      if (typeof phraseGain === 'function') {
-        phraseGain(p, tm, b, zero, startSec);
-      }
-
-      // Decode buffers in order (keeps sequential resonanceTrack chunk invariant intact)
-      const buffers = await Promise.all(seq.map(eventAudio));
-      for (let i = 0; i < seq.length; i++) {
-        voice(ctx, b, seq[i], buffers[i], zero);
-      }
-
-      const rendered = await ctx.startRendering();
-      const wavBlob = wav(rendered);
-      const wavBytes = new Uint8Array(await wavBlob.arrayBuffer());
-
-      // Chunked base64 encoding avoids call-stack limits on multi-megabyte WAV buffers
-      const CHUNK = 0x8000;
-      const parts = [];
-      for (let i = 0; i < wavBytes.length; i += CHUNK) {
-        parts.push(String.fromCharCode.apply(null, wavBytes.subarray(i, i + CHUNK)));
-      }
-      const wavBase64 = btoa(parts.join(''));
-
-      return {
-        wavBase64,
-        sampleRate: rendered.sampleRate,
-        durationSec: rendered.length / rendered.sampleRate,
-        startSec,
-        endSec,
-        leadInSec: leadIn,
-        fromBar: fromIdx + 1,
-        toBar: toIdx + 1,
-        eventCount: musicalEventCount,
-      };
-    }, payload);
+      return { result, wavBuffer: out };
+    })();
 
     // Prevent unhandled rejection if evaluate settles after timeout cleanup
-    evalPromise.catch(() => {});
+    workPromise.catch(() => {});
 
-    let result;
+    let completed;
     try {
-      result = await Promise.race([
-        evalPromise,
+      completed = await Promise.race([
+        workPromise,
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
@@ -683,7 +939,7 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
       if (timer) clearTimeout(timer);
     }
 
-    const wavBuffer = Buffer.from(result.wavBase64, 'base64');
+    const { result, wavBuffer } = completed;
     let savedPath = null;
     if (outWavPath) {
       savedPath = path.resolve(outWavPath);
