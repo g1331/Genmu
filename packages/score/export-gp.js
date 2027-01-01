@@ -620,8 +620,39 @@
   // --------------------------------------------------------------------------
   // Direct alphaTab.model.Score Builder -> alphaTab.exporter.Gp7Exporter
   // --------------------------------------------------------------------------
-  function beatDurationToGP(len, DurationEnum) {
+  function beatDurationToGP(len, DurationEnum, explicitTuplet = 0) {
     const dur = Math.max(15, Math.round(len || 480));
+    const durMap = {
+      1: DurationEnum.Whole,
+      2: DurationEnum.Half,
+      4: DurationEnum.Quarter,
+      8: DurationEnum.Eighth,
+      16: DurationEnum.Sixteenth,
+      32: DurationEnum.ThirtySecond,
+      64: DurationEnum.SixtyFourth
+    };
+    const quintMap = { 768: 4, 384: 8, 192: 16, 96: 32 };
+    if (quintMap[dur]) {
+      return {
+        duration: durMap[quintMap[dur]] ?? DurationEnum.Sixteenth,
+        dots: 0,
+        tupletNumerator: 5,
+        tupletDenominator: 4,
+        ticks: dur,
+        err: 0
+      };
+    }
+    const sextMap = { 320: 8, 160: 16, 80: 32 };
+    if (explicitTuplet === 6 && sextMap[dur]) {
+      return {
+        duration: durMap[sextMap[dur]] ?? DurationEnum.Sixteenth,
+        dots: 0,
+        tupletNumerator: 6,
+        tupletDenominator: 4,
+        ticks: dur,
+        err: 0
+      };
+    }
     const triplet = [40, 80, 160, 320, 640, 1280].includes(dur);
     const base = triplet ? Math.round(dur * 1.5) : dur;
     const dens = [1, 2, 4, 8, 16, 32, 64];
@@ -633,15 +664,6 @@
         if (err < best.err) best = { den, dots, ticks: triplet ? dur : Math.round(target), err };
       }
     }
-    const durMap = {
-      1: DurationEnum.Whole,
-      2: DurationEnum.Half,
-      4: DurationEnum.Quarter,
-      8: DurationEnum.Eighth,
-      16: DurationEnum.Sixteenth,
-      32: DurationEnum.ThirtySecond,
-      64: DurationEnum.SixtyFourth
-    };
     return {
       duration: durMap[best.den] ?? DurationEnum.Eighth,
       dots: best.dots,
@@ -652,9 +674,9 @@
     };
   }
 
-  function splitDurationToGP(totalLen, DurationEnum) {
+  function splitDurationToGP(totalLen, DurationEnum, explicitTuplet = 0) {
     const dur = Math.max(15, Math.round(totalLen || 480));
-    const single = beatDurationToGP(dur, DurationEnum);
+    const single = beatDurationToGP(dur, DurationEnum, explicitTuplet);
     if (single.err <= 15) return [single];
 
     const durMap = {
@@ -786,8 +808,9 @@
           (includeTuningChanges && (b.tuningChanges || []).some(tc => Math.round(tc[0]) === rk.x))
         );
         const adjacent = !!(prev && Math.abs((prev.x + prev.len) - rk.x) <= 2);
+        const isStoppingRest = rr => Array.isArray(b.stops) ? b.stops.includes(rr.x) : true;
         const canMergeTie = !!(prev && !prev.rest && rk.tie && !rk.rest && !hasEventAtRk && adjacent);
-        const canMergeRest = !!(prev && prev.rest && rk.rest && !hasEventAtRk && adjacent);
+        const canMergeRest = !!(prev && prev.rest && rk.rest && isStoppingRest(prev) === isStoppingRest(rk) && !hasEventAtRk && adjacent);
         const canMergeNonRestCont = !!(prev && !prev.rest && !rk.rest && !colHasNotes(b.cols?.[prev.x]) && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
         if (canMergeTie || canMergeRest || canMergeNonRestCont) {
           prev.len = Math.min(b.len - prev.x, (rk.x + rk.len) - prev.x);
@@ -809,6 +832,11 @@
     if (includeRhythm) {
       for (const r of effRhythm) {
         if (r.x >= 0 && r.x < b.len && !isSfxOnlyBeat(r)) ticks.add(r.x);
+      }
+      if (Array.isArray(b.stops)) {
+        for (const sx of b.stops) {
+          if (sx >= 0 && sx < b.len) ticks.add(sx);
+        }
       }
     }
     if (includeHits) {
@@ -985,6 +1013,8 @@
         sfxList: extra.sfxList || null,
         sfxRest: !!extra.sfxRest,
         sfxKeepRing: !!extra.sfxKeepRing,
+        sfxKeepRingRest: !!extra.sfxKeepRingRest,
+        onBeatGraceStrings: extra.onBeatGraceStrings || null,
         offsetAnnotations: extra.offsetAnnotations || null,
         tuningChanges: extra.tuningChanges || null,
         tuningCarry: extra.tuningCarry || null,
@@ -1086,7 +1116,11 @@
                 return [se[0], se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, needAt];
               })
             : [];
-          const specs = splitDurationToGP(item.len, m.Duration);
+          const pRhy = Array.isArray(b.rhythm) ? b.rhythm.find(rk => rk.x === item.x) : null;
+          const useWrittenHitLen = !!(isInlineBody && pRhy && pRhy.tuplet > 1 && pRhy.len > 0 && pRhy.len < item.len);
+          const effItemLen = useWrittenHitLen ? pRhy.len : item.len;
+          const effItemGap = useWrittenHitLen ? (item.gap + (item.len - pRhy.len)) : item.gap;
+          const specs = splitDurationToGP(effItemLen, m.Duration, pRhy?.tuplet || 0);
           const bt = new m.Beat();
           bt.duration = specs[0].duration;
           bt.dots = specs[0].dots;
@@ -1139,8 +1173,8 @@
             voice.addBeat(rb);
           }
 
-          if (item.gap >= 15) {
-            const gapSpecs = splitDurationToGP(item.gap, m.Duration);
+          if (effItemGap >= 15) {
+            const gapSpecs = splitDurationToGP(effItemGap, m.Duration);
             for (const gs of gapSpecs) {
               const rb = new m.Beat();
               rb.duration = gs.duration;
@@ -1415,7 +1449,7 @@
             }
             prevEffCapos = curCapos;
 
-            const specs = splitDurationToGP(len, m.Duration);
+            const specs = splitDurationToGP(len, m.Duration, r?.tuplet || 0);
             const bt = new m.Beat();
             bt.duration = specs[0].duration;
             bt.dots = specs[0].dots;
@@ -1553,20 +1587,37 @@
               }
               return false;
             };
+            const isKeepRingRestAt = (barObj, tickX) => !!(
+              Array.isArray(barObj.stops) &&
+              !barObj.stops.includes(tickX) &&
+              Array.isArray(barObj.rhythm) &&
+              barObj.rhythm.some(rk => rk && rk.rest && rk.len > 0 && rk.x <= tickX && rk.x + rk.len > tickX)
+            );
             const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick));
-            const isWrittenRestBeat = !hasNoteOrTie && isWrittenRestAt(b, x);
+            const isKeepRingRestBeat = !hasNoteOrTie && isKeepRingRestAt(b, x);
+            const isWrittenRestBeat = !hasNoteOrTie && !isKeepRingRestBeat && isWrittenRestAt(b, x);
             if (hasNoteOrTie || isWrittenRestBeat) {
               seenNonRestSfxInBar = false;
             } else if (sfxAtBeat.length > 0) {
               seenNonRestSfxInBar = true;
             }
-            const needKeepRingOnMainBeat = !hasNoteOrTie && !sfxAtBeat.length && !isWrittenRestBeat && ((r && !r.rest) || seenNonRestSfxInBar);
+            const needKeepRingOnMainBeat = !hasNoteOrTie && !isKeepRingRestBeat && !sfxAtBeat.length && !isWrittenRestBeat && ((r && !r.rest) || seenNonRestSfxInBar);
             const offsetAnnotations = b.annotations
               ? Object.entries(b.annotations)
                   .map(([k, v]) => [Number(k), String(v || '').trim()])
                   .filter(([tx, v]) => Number.isFinite(tx) && tx > x && tx < nextTlTick && v)
                   .sort((a, z) => a[0] - z[0])
               : [];
+
+            // Detect mixed grace placement (some strings onBeat, some beforeBeat) so per-string placement round-trips
+            let mixedOnBeatGraceStrings = null;
+            if (activeStrings.length > 1) {
+              const gAll = activeStrings.filter(s => c.fx?.[s]?.grace && Number.isInteger(c.fx[s].grace.fret) && !c.fx[s].dead);
+              const gOn = gAll.filter(s => c.fx[s].grace.placement === 'onBeat');
+              if (gOn.length > 0 && gOn.length < gAll.length) {
+                mixedOnBeatGraceStrings = gOn;
+              }
+            }
 
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
@@ -1578,6 +1629,8 @@
               sfxList: sfxAtBeat.length ? sfxAtBeat : null,
               sfxRest: !!(sfxAtBeat.length && isWrittenRestBeat),
               sfxKeepRing: needKeepRingOnMainBeat,
+              sfxKeepRingRest: isKeepRingRestBeat,
+              onBeatGraceStrings: mixedOnBeatGraceStrings,
               offsetAnnotations: offsetAnnotations.length ? offsetAnnotations : null,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
@@ -1837,7 +1890,8 @@
                   rb.tupletNumerator = specs[si].tupletNumerator;
                   rb.tupletDenominator = specs[si].tupletDenominator;
                   rb.isEmpty = false;
-                  if (keepRingCont) rb.text = '[续响]';
+                  if (isKeepRingRestBeat) rb.text = '[续休]';
+                  else if (keepRingCont) rb.text = '[续响]';
                   voice.addBeat(rb);
                 }
                 lastBeatTies = [];
@@ -1858,7 +1912,8 @@
                 rb.tupletNumerator = gs.tupletNumerator;
                 rb.tupletDenominator = gs.tupletDenominator;
                 rb.isEmpty = false;
-                if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
+                if (isKeepRingRestAt(b, gapCursor)) rb.text = '[续休]';
+                else if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
                 voice.addBeat(rb);
                 gpTick += gs.ticks;
                 gapCursor += gs.ticks;

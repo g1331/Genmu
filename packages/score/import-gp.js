@@ -217,6 +217,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   }
   const pendingBarTuning=[]
   const barTickMarkers=new Map()
+  const keepRingRestTicks=new Set()
   const flushPendingTuning=upToTick=>{
    pendingBarTuning.sort((a,c)=>a.tick-c.tick)
    let write=0
@@ -253,6 +254,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
        const gEntry={fret:clamp(Math.round(gn.fret+delta),0,36),kind:gKind,durTicks:clamp(Math.round(bt.playbackDuration||120),30,480)}
        if(bt.graceType===1)gEntry.placement='onBeat'
        gMap.byString.set(gs,gEntry)
+      }
+      const gTag=decodeScoreText(bt.text)
+      if(gTag&&typeof parseGpBeatText==='function'){
+       const gParsed=parseGpBeatText(gTag,{hasNotes:true})
+       if(Array.isArray(gParsed.onBeatGraceStrings)){
+        for(const [gs,ge] of gMap.byString.entries()){
+         if(gParsed.onBeatGraceStrings.includes(gs))ge.placement='onBeat'
+         else delete ge.placement
+        }
+       }
       }
       if(gMap.byString.size)pendingGrace.set(target,gMap)
      }
@@ -331,11 +342,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }
     }
     const hasSfxOnBeat=!!(Array.isArray(parsed.sfxList)&&parsed.sfxList.length)
-    const isNonRestSfxSlot=bt.isRest&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
+    const isKeepRingRestSlot=!!(bt.isRest&&parsed.sfxKeepRingRest)
+    const isNonRestSfxSlot=bt.isRest&&!isKeepRingRestSlot&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
+    if(isKeepRingRestSlot){
+     b.stops??=[]
+     keepRingRestTicks.add(x)
+    }
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
      const prevR=b.rhythm.length?b.rhythm[b.rhythm.length-1]:null
      const prevHasPitch=!!(prevR&&b.cols?.[prevR.x]?.f?.some(v=>v!=null))
-     if(bt.isRest&&parsed.sfxKeepRing&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!prevR.tie&&!prevHasPitch&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
+     if(bt.isRest&&parsed.sfxKeepRing&&!isKeepRingRestSlot&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!prevR.tie&&!prevHasPitch&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
       prevR.len=Math.min(sl.maxX-prevR.x,prevR.len+effDur)
      }else{
       b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
@@ -343,7 +359,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
        tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
      }
     }
-    if(bt.isRest&&!isNonRestSfxSlot&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
+    if(bt.isRest&&!isNonRestSfxSlot&&!isKeepRingRestSlot&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
     let am=parsed.am
     let pm=parsed.pm
     let tapText=parsed.slapPrefix&&bt.notes.some(n=>n.harmonicType)
@@ -438,6 +454,10 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }
      if(pg?.byString?.has(s)){
       fx.grace={...pg.byString.get(s)}
+      if(Array.isArray(parsed.onBeatGraceStrings)){
+       if(parsed.onBeatGraceStrings.includes(s))fx.grace.placement='onBeat'
+       else delete fx.grace.placement
+      }
      }
      const baseShiftDelta=keepNodeFret?delta:0
      let totalCapoShift=baseShiftDelta+harmCapoShift
@@ -570,7 +590,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     while(ri+1<restRuns.length&&Math.abs(restRuns[ri+1].x-runEnd)<=2){
      ri++;runEnd=Math.max(runEnd,restRuns[ri].x+restRuns[ri].len)
     }
-    if((runEnd-runStart)>=240&&!(b.stops||[]).includes(runStart)){
+    if((runEnd-runStart)>=240&&!keepRingRestTicks.has(runStart)&&!(b.stops||[]).includes(runStart)){
      b.stops??=[];b.stops.push(runStart)
     }
     ri++

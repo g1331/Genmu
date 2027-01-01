@@ -59,7 +59,7 @@ function performanceNotes(p,tm,from=0){
   const bt=tm.bars[i].tick
   for(const sx of b.stops||[])stopTicks.push(bt+sx)
   for(const sfx of b.sfx||[])if(sfx[1]==='choke')stopTicks.push(bt+sfx[0])
-  for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x]?.f?.some(f=>f!==null))stopTicks.push(bt+r.x)
+  if(!Array.isArray(b.stops))for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x]?.f?.some(f=>f!==null))stopTicks.push(bt+r.x)
   for(let [key,c] of Object.entries(b.cols))if(c.f.some(f=>f!==null)){
    const absT=bt+(+key)
    if(previous){nextColumn.set(previous,c);nextTime.set(previous,tm.at(absT))}
@@ -379,13 +379,28 @@ function performanceNotes(p,tm,from=0){
     if(fx.accent<=-10&&fx.edge!=null)fx.edge=clamp(fx.edge*.72,.08,.96)
     const inShiftSlide=!!(last[s]?.fx?.slide&&!last[s]?.fx?.exit&&Math.abs((last[s].f+last[s].fx.slide)-f)<.5)
     if(fx.grace&&Number.isInteger(fx.grace.fret)&&!mute&&!fx.tapH&&fx.pitch==null&&!fx.glideIn&&!inShiftSlide&&fx.link!=='hammer'&&fx.link!=='pull'){
-     const gAt=beat>=from-.00001?Math.max(from,at):at
-     const remAfterAt=(nextTime.get(c)??tm.time)-gAt
+     const isOnBeatGrace=fx.grace.placement==='onBeat'
+     const baseAt=beat>=from-.00001?Math.max(from,at):at
+     const remAfterAt=(nextTime.get(c)??tm.time)-baseAt
      if(remAfterAt>.003){
      const gf=clamp(fx.grace.fret,0,36),gKind=fx.grace.kind||'hp',gTicks=clamp(Number(fx.grace.durTicks)||120,30,480)
-     const gMaxDur=Math.min(.095,remAfterAt*.40)
+     const gMaxDur=isOnBeatGrace?Math.min(.135,remAfterAt*.45):Math.min(.095,remAfterAt*.40)
      const gDur=clamp(tm.at(t+gTicks)-beat,Math.min(.006,gMaxDur),gMaxDur)
-     const gVel=clamp(Math.round(velocity*.84),20,118)
+     const prevGuard=last[s]?Math.min(baseAt,last[s].at+.018):0
+     const minStart=beat>=from-.00001?Math.max(from,prevGuard):prevGuard
+     const availPre=Math.max(0,baseAt-minStart)
+     let gAt,effGDur
+     if(isOnBeatGrace){
+      gAt=baseAt
+      effGDur=gDur
+     }else if(availPre>=.012){
+      effGDur=Math.min(gDur,availPre)
+      gAt=baseAt-effGDur
+     }else{
+      gAt=minStart
+      effGDur=Math.min(gDur,Math.min(.045,gMaxDur))
+     }
+     const gVel=clamp(Math.round(velocity*(isOnBeatGrace?.88:.84)),20,118)
      const gLayer=gVel<60?1:gVel<89?2:3
      let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
      const gId=[s,gBase,gLayer].join('_'),[gDelay,,gRms,gCents]=bank[gId]
@@ -395,17 +410,17 @@ function performanceNotes(p,tm,from=0){
      const gFx={graceNote:true,edge:fx.edge??.55}
      const gSlide=(gKind==='slide'&&gf!==f)?(f-gf):0
      if(gSlide){
-      gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(gDur*950)
+      gFx.slide=gSlide;gFx.slideLegato=true;gFx.motion='grace';gFx.travelMs=Math.round(effGDur*950)
      }
      const gEv={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity:gVel,
-      glide:gSlide?gDur*.95:0,nominal:gDur,at:gAt,sweep:false,
-      notatedEnd:gAt+gDur,barEnd:tm.at(tm.bars[i].tick+b.len),
-      end:gAt+gDur+(gSlide?.008:.004),id:gId,s,f:gf,detune:gDetune,gain:gGain,
+      glide:gSlide?effGDur*.95:0,nominal:effGDur,at:gAt,sweep:false,
+      notatedEnd:gAt+effGDur,barEnd:tm.at(tm.bars[i].tick+b.len),
+      end:gAt+effGDur+(gSlide?.008:.004),id:gId,s,f:gf,detune:gDetune,gain:gGain,
       delay:Math.max(0,gDelay-3)/1000,mute:false,fx:gFx,beat,
       damp:gKind==='pluck'?'replace':'link'}
      last[s]=gEv
-     if(beat>=from-.00001)events.push(gEv)
-     at=gAt+gDur
+     if(gAt>=from-.00001)events.push(gEv)
+     at=isOnBeatGrace?(gAt+effGDur):(availPre>=.012?baseAt:(gAt+effGDur))
      if(gSlide){fx.glideIn=true}
      else if(gKind==='hp'&&gf!==f){fx.link=gf<f?'hammer':'pull';fx.legato=true}
      }
@@ -603,9 +618,9 @@ function performanceNotes(p,tm,from=0){
     if(fx.dead&&sweep)gain*=.25
     if(fx.dead&&c.slap)gain*=.63
     if(!fx.am&&!fx.tapH&&!fx.legato&&!fx.pitch&&!sweep&&s<3&&order.length<=2)gain*=.93
-    if(c.graceSlide&&fx.slide&&fx.motion==null){
-     fx.motion='grace'
-     fx.travelMs??=Math.round(1000*Math.min(nominal*.91,.224))
+    if(c.graceSlide&&fx.slide){
+     if(fx.motion==null||fx.motion==='auto')fx.motion='grace'
+     fx.travelMs??=Math.round(1000*Math.min(nominal*(fx.motion==='pickup'?.68:.91),.224))
      gain*=.90
     }
     if(fx.slide&&fx.motion!=='steady'&&!fx.exit)fx.motion??=Math.abs(fx.slide)>3&&!(s===0&&p.firstString==='live227')?'late':'auto'

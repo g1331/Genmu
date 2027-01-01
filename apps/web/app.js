@@ -14,7 +14,7 @@ function dialog(title,html,ok,action){
 }
 function range(k,v){let el=$(k);el.value=v;el.style.setProperty('--v',100*(v-(+el.min||0))/((+el.max||100)-(+el.min||0))+'%')
  if($(k+'V'))$(k+'V').value=v+(k==='velocity'?' / 127':'%')}
-let extended=false,scoreTabs,savedScore,_lastNeckCapoKey=''
+let extended=false,neckFrets=20,neckCapoFocus=true,neckAutoStep=false,scoreTabs,savedScore,_lastNeckCapoKey=''
 function isAbsoluteFretMode(){
  return !!window.ScoreCanvas?.getView?.().absoluteFrets
 }
@@ -55,8 +55,12 @@ function syncNeckCapo(){
   const nextText=formatTuningHeader(barCapos,barTuning)
   if(tuningEl.textContent!==nextText)tuningEl.textContent=nextText
  }
- const capoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')
+ const maxCapo=Math.max(0,...barCapos),uniformCapo=isUniformCapoSafe(barCapos)&&maxCapo>0
+ const effFrets=resolveNeckMaxFrets(barCapos)
+ const spiderRefCapo=!uniformCapo&&maxCapo>0?(barCapos[pos.s]||0):0
+ const capoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')+'|'+neckFrets+'|'+(neckCapoFocus?'cf':'fn')+'|'+effFrets+'|'+spiderRefCapo
  if(capoKey!==_lastNeckCapoKey)paintNeck()
+ else syncNeckControls(barCapos)
 }
 function putDisplayFret(displayVal){
  if(displayVal==null){put(null);return}
@@ -72,20 +76,127 @@ function putDisplayFret(displayVal){
  put(clamp(n-strCapo,0,36))
 }
 window.putDisplayFret=putDisplayFret
-function setFrets(value){
- const en=window.GenmuI18n?.getLang?.()==='en'
- extended=value;$('frets').textContent=value?(en?'24 Frets':'24 品'):(en?'12 Frets':'12 品');$('neck').style.minWidth=value?'1280px':'';paintNeck()
+function resolveNeckMaxFrets(barCapos=activeBarCapos(pos.i,pos.x)){
+ const maxCapo=Math.max(0,...(barCapos||[0]))
+ // Also ensure any active note or harmonic touch point in the current column is visible (up to physical fret 36)
+ let colMaxPhys=0
+ const curCol=project?.bars?.[pos.i]?.cols?.[pos.x]
+ if(curCol?.f){
+  for(let s=0;s<6;s++){
+   const f=curCol.f[s]
+   if(f==null)continue
+   const sc=barCapos?.[s]||0
+   if(f>0)colMaxPhys=Math.max(colMaxPhys,f+sc)
+   const t=curCol.fx?.[s]?.touch
+   if(Number.isFinite(t)&&t>0)colMaxPhys=Math.max(colMaxPhys,Math.round(t)+sc)
+  }
+ }
+ const baseMax=neckFrets<=15?Math.max(15,maxCapo+12):neckFrets<=20?Math.max(20,maxCapo+15):Math.max(24,maxCapo+24)
+ return Math.min(36,Math.max(baseMax,colMaxPhys))
 }
-$('frets').onclick=()=>setFrets(!extended)
+function syncNeckControls(barCapos=activeBarCapos(pos.i,pos.x)){
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ const minCapo=Math.min(...(barCapos||[0]))
+ const maxCapo=Math.max(0,...(barCapos||[0]))
+ const effMax=resolveNeckMaxFrets(barCapos)
+ const fBtn=$('frets')
+ if(fBtn){
+  const relSpan=effMax-maxCapo
+  fBtn.textContent=maxCapo>0&&effMax>neckFrets
+   ?(en?`${effMax}f (+${relSpan})`:`${effMax} 品 (+${relSpan})`)
+   :(en?`${effMax} Frets`:`${effMax} 品`)
+  fBtn.title=en
+   ?`Fretboard range: ${effMax} frets (click to cycle 15 / 20 / 24+)`
+   :`当前显示 ${effMax} 品（点击循环切换 15 / 20 / 24+ 品，有变调夹时自动向高品延伸）`
+ }
+ const cfBtn=$('neckCapoFocus')
+ if(cfBtn){
+  cfBtn.hidden=minCapo<2
+  cfBtn.classList.toggle('on',neckCapoFocus)
+  cfBtn.setAttribute('aria-pressed',String(neckCapoFocus))
+  cfBtn.textContent=en?(neckCapoFocus?'Capo Focus':'Full Neck'):(neckCapoFocus?'夹起视图':'全颈比例')
+  cfBtn.title=en
+   ?(neckCapoFocus?'Folding dead frets behind capo (click for full physical proportions)':'Showing full physical neck (click to fold dead frets behind capo)')
+   :(neckCapoFocus?'已折叠变调夹后方无效品位（点击切换全颈比例）':'当前为全颈比例（点击折叠变调夹后方无效品位）')
+ }
+ const stepBtn=$('neckAutoStep')
+ if(stepBtn){
+  stepBtn.hidden=!write
+  stepBtn.classList.toggle('on',neckAutoStep)
+  stepBtn.setAttribute('aria-pressed',String(neckAutoStep))
+  stepBtn.textContent=en?(neckAutoStep?'Auto-Step':'Chord Mode'):(neckAutoStep?'自动进拍':'和弦叠录')
+  stepBtn.title=en
+   ?(neckAutoStep?'Auto-Step on: advances to next musical beat after each fretboard tap':'Chord Mode: taps stack notes on the current beat (click for Auto-Step)')
+   :(neckAutoStep?'自动进拍已开启：点击指板录入后按当前时值自动跳到下一拍':'和弦叠录模式：点击指板在同一拍叠加多弦音符（点击切换自动进拍）')
+ }
+}
+function setFrets(value){
+ if(typeof value==='number'&&Number.isFinite(value)){
+  neckFrets=value>=24?24:value<=15?15:20
+ }else{
+  neckFrets=value?24:20
+ }
+ extended=neckFrets>=24
+ syncNeckControls()
+ paintNeck()
+}
+$('frets').onclick=()=>setFrets(neckFrets===20?24:neckFrets>=24?15:20)
+if($('neckCapoFocus'))$('neckCapoFocus').onclick=()=>{neckCapoFocus=!neckCapoFocus;syncNeckControls();paintNeck()}
+if($('neckAutoStep'))$('neckAutoStep').onclick=()=>{
+ neckAutoStep=!neckAutoStep;syncNeckControls()
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ notify(neckAutoStep?(en?'Auto-Step on: fretboard taps advance to next beat':'自动进拍已开启：点击指板录入后自动跳到下一拍'):(en?'Chord Mode: fretboard taps stack notes on current beat':'和弦叠录模式：点击指板在同一拍叠加多弦音符'))
+}
+if($('neckPrevBeat'))$('neckPrevBeat').onclick=()=>{if(window.__gtpHost?.move)window.__gtpHost.move(-1,0);else move(-1,0)}
+if($('neckNextBeat'))$('neckNextBeat').onclick=()=>{if(window.__gtpHost?.move)window.__gtpHost.move(1,0);else move(1,0)}
+function advanceAfterFretWrite(){
+ const b=current()
+ if(!b)return
+ const wr=editableBeatAt(b,pos.x)
+ const delta=(wr&&wr.len>0)?wr.len:step
+ const nextX=pos.x+delta
+ if(nextX<b.len){
+  selectCell(pos.i,nextX,pos.s,true)
+ }else if(pos.i+1<project.bars.length){
+  selectCell(pos.i+1,0,pos.s,true)
+ }
+}
 function paintNeck(){
- let box=$('neck'),canvas=box.querySelector('canvas'),w=box.clientWidth,h=box.clientHeight-28,scale=devicePixelRatio||1
- if(w<60||h<5)return
+ let box=$('neck'),canvas=box.querySelector('canvas')
  const barCapos=activeBarCapos(pos.i,pos.x),barTuning=activeBarTuning(pos.i,pos.x),absMode=isAbsoluteFretMode()
- _lastNeckCapoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(absMode?'abs':'rel')
+ const frets=resolveNeckMaxFrets(barCapos)
+ const minCapo=Math.min(...barCapos),maxCapo=Math.max(0,...barCapos)
+ const uniformCapo=isUniformCapoSafe(barCapos)&&maxCapo>0
+ const focusCapo=neckCapoFocus&&minCapo>=2
+ const playableCols=focusCapo?(frets-minCapo):frets
+ const scrollW=$('neckScroll')?.clientWidth||0
+ const behindW=focusCapo?clamp(30+minCapo*3.5,38,60):0
+ const minCellPx=playableCols>=24?46:playableCols>=18?41:38
+ const needW=Math.round(56+behindW+playableCols*minCellPx)
+ box.style.minWidth=needW>Math.max(scrollW,320)?(needW+'px'):''
+ syncNeckControls(barCapos)
+ let w=box.clientWidth,h=box.clientHeight-28,scale=devicePixelRatio||1
+ if(w<60||h<5)return
+ const spiderRefCapo=!uniformCapo&&maxCapo>0?(barCapos[pos.s]||0):0
+ _lastNeckCapoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(absMode?'abs':'rel')+'|'+neckFrets+'|'+(neckCapoFocus?'cf':'fn')+'|'+frets+'|'+spiderRefCapo
  canvas.width=w*scale;canvas.height=(h+28)*scale
  let ctx=canvas.getContext('2d');ctx.scale(scale,scale)
  box.querySelectorAll('button,span.fnum').forEach(el=>el.remove())
- let rand=random(404),edges=[-1,54],frets=extended?24:12;for(let f=1;f<=frets;f++)edges.push(54+(w-54)*(1-2**(-f/12))/(1-2**(-frets/12)))
+ let rand=random(404),edges=[-1,54]
+ const hybridRatio=(k,span)=>{
+  const expR=(1-2**(-k/12))/(1-2**(-span/12))
+  const linR=k/span
+  return .72*expR+.28*linR
+ }
+ if(focusCapo){
+  for(let f=1;f<=minCapo;f++)edges.push(54+behindW*(f/minCapo))
+  const startX=54+behindW,remW=Math.max(80,w-startX),span=Math.max(1,frets-minCapo)
+  for(let f=minCapo+1;f<=frets;f++){
+   edges.push(startX+remW*hybridRatio(f-minCapo,span))
+  }
+ }else{
+  for(let f=1;f<=frets;f++)edges.push(54+(w-54)*hybridRatio(f,frets))
+ }
  function fill(x,y,w,h,colors,vert=false){
   let gr=ctx.createLinearGradient(x,y,vert?x:x+w,vert?y+h:y);colors.forEach((c,j)=>gr.addColorStop(j/(colors.length-1),c));ctx.fillStyle=gr;ctx.fillRect(x,y,w,h)
  }
@@ -97,24 +208,52 @@ function paintNeck(){
   ctx.beginPath();ctx.moveTo(x,y);ctx.bezierCurveTo(x+w*.14,y+rand()*6-3,x+w*.2,y+rand()*7-3,x+w*rand()*.87,y+rand()*8-4);ctx.stroke()
  }
  fill(0,0,w,h,['#120b0666','#ffdda00c','#12090130'])
+ const neckEn=window.GenmuI18n?.getLang?.()==='en'
  for(let f=0;f<=frets;f++){
   let x=edges[f],r=edges[f+1],mid=(x+r)/2
-  if([3,5,7,9,12,15,17,19,21,24].includes(f)){
+  const inFolded=focusCapo&&f>0&&f<=minCapo
+  if(!inFolded&&[3,5,7,9,12,15,17,19,21,24,27,29,31,36].includes(f)){
    for(let a of f%12===0?[2/6,4/6]:[.5]){
     ctx.beginPath();ctx.arc(mid,h*a,Math.min(7,h/24),0,7);ctx.fillStyle='#d1c4a7';ctx.fill();ctx.strokeStyle='#201611';ctx.lineWidth=1;ctx.stroke()
    }
   }
   if(f===0)fill(0,0,55,h,['#191614','#27211d'])
-  let size=f===0?9:5
-  ctx.fillStyle='#150c0866';ctx.fillRect(r-size/2-2,0,size+5,h)
-  fill(r-size/2,0,size,h,f?['#6f6354','#e9dec6','#c3bba9','#786e61','#42382c']:['#977f65','#ffecc5','#dfcdaf','#b59f84'])
-  const neckEn=window.GenmuI18n?.getLang?.()==='en'
-  let num=document.createElement('span');num.className='fnum';num.style.left=mid+'px';num.textContent=f||(neckEn?'Open':'空弦');box.append(num)
+  let size=f===0?9:(inFolded?2:5)
+  if(!inFolded||f===minCapo){
+   ctx.fillStyle='#150c0866';ctx.fillRect(r-size/2-2,0,size+5,h)
+   fill(r-size/2,0,size,h,f?['#6f6354','#e9dec6','#c3bba9','#786e61','#42382c']:['#977f65','#ffecc5','#dfcdaf','#b59f84'])
+  }else{
+   ctx.fillStyle='rgba(255,240,210,0.16)';ctx.fillRect(r-.5,0,1,h)
+  }
+  if(f===0){
+   let num=document.createElement('span');num.className='fnum';num.style.left=mid+'px';num.textContent=neckEn?'Open':'空弦';box.append(num)
+  }else if(focusCapo&&f<minCapo){
+   // Consolidated into single Capo N label at minCapo
+  }else if(focusCapo&&f===minCapo){
+   let num=document.createElement('span');num.className='fnum fnumCapo';num.style.left=(54+behindW/2)+'px';num.textContent='C'+minCapo;num.title=neckEn?('Capo at fret '+minCapo):('变调夹 '+minCapo+' 品');box.append(num)
+  }else if((uniformCapo||spiderRefCapo>0)&&!absMode&&f>(uniformCapo?minCapo:spiderRefCapo)){
+   const refC=uniformCapo?minCapo:spiderRefCapo
+   const rel=f-refC
+   let num=document.createElement('span')
+   num.className='fnum fnumDual'+(rel===12||rel===24?' oct':'')
+   num.style.left=mid+'px'
+   num.innerHTML=`<b class="rel">${rel}</b><i>${f}</i>`
+   num.title=neckEn
+    ?(uniformCapo?`Rel ${rel} (Board ${f})`:`S${pos.s+1} Rel ${rel} (Board ${f})`)
+    :(uniformCapo?`相对 ${rel} 品（指板 ${f} 品）`:`${pos.s+1} 弦相对 ${rel} 品（指板 ${f} 品）`)
+   box.append(num)
+  }else{
+   let num=document.createElement('span')
+   num.className='fnum'+(f===12||f===24?' oct':'')
+   num.style.left=mid+'px'
+   num.textContent=f
+   box.append(num)
+  }
   for(let s=0;s<6;s++){
    const strCapo=barCapos[s]||0,effOpen=barTuning[s]+strCapo
    const behind=f>0&&strCapo>0&&f<=strCapo
    const relFret=f>0&&!behind?(f-strCapo):0
-   let btn=document.createElement('button');btn.style.cssText='left:'+x+'px;width:'+(r-x)+'px;top:'+s*h/6+'px';btn.className=f?(behind?'behindCapo':''):'open';btn.id='f'+s+'_'+f
+   let btn=document.createElement('button');btn.style.cssText='left:'+x+'px;width:'+Math.max(1,r-x)+'px;top:'+s*h/6+'px';btn.className=f?(behind?'behindCapo':''):'open';btn.id='f'+s+'_'+f
    btn.innerHTML='<span>'+(f?(behind?'':(absMode?f:relFret)):pitch(effOpen))+'</span>'
    if(behind){
     btn.title=neckEn?('String '+(s+1)+' Fret '+f+' (behind Capo '+strCapo+')'):((s+1)+' 弦 '+f+' 品（变调夹 '+strCapo+' 品后方）')
@@ -128,9 +267,23 @@ function paintNeck(){
    btn.setAttribute('aria-label',btn.title)
    btn.onpointerenter=()=>{$('pitch').textContent=btn.title};btn.onpointerleave=()=>$('pitch').textContent=''
    btn.onclick=()=>{
-    if(behind){notify('该弦已夹在 '+strCapo+' 品，不可按夹子后方品位');return}
-    if(write){pos.s=s;put(f===0?0:relFret)}
-    else previewNote(s,f===0?0:relFret)
+    if(behind){notify(neckEn?('String clamped at fret '+strCapo+' — cannot fret behind capo'):('该弦已夹在 '+strCapo+' 品，不可按夹子后方品位'));return}
+    const targetFret=f===0?0:relFret
+    if(write){
+     const curCol=current().cols[pos.x]
+     pos.s=s
+     if(curCol&&curCol.f[s]===targetFret&&!curCol.fx?.[s]?.dead){
+      put(null)
+     }else{
+      put(targetFret)
+      if(neckAutoStep)advanceAfterFretWrite()
+     }
+    }else previewNote(s,targetFret)
+   }
+   btn.oncontextmenu=e=>{
+    if(!write||behind)return
+    e.preventDefault()
+    if(current().cols[pos.x]?.f?.[s]!=null){pos.s=s;put(null)}
    }
    box.append(btn)
   }
@@ -193,13 +346,21 @@ function paintNeck(){
  light(getCol())
 }
 function light(c,hit=false){
- document.querySelectorAll('#neck .lit').forEach(el=>el.classList.remove('lit','hit'))
+ document.querySelectorAll('#neck .lit,#neck .litTouch').forEach(el=>el.classList.remove('lit','hit','litTouch'))
  const barCapos=activeBarCapos(pos.i,pos.x)
  c.f.forEach((f,s)=>{
   if(f!=null){
    const strCapo=barCapos[s]||0
    const disp=f===0?0:(f+strCapo)
    let btn=$('f'+s+'_'+disp);btn?.classList.add('lit');if(hit)btn?.classList.add('hit')
+   const fx=c.fx?.[s]
+   if(fx?.pitch!=null&&!fx.dead){
+    const tNode=Number.isFinite(fx.touch)?Math.round(fx.touch):(fx.harmonicType===2?f+12:null)
+    if(tNode!=null&&tNode>0){
+     const tDisp=tNode+strCapo
+     if(tDisp!==disp)$('f'+s+'_'+tDisp)?.classList.add('litTouch')
+    }
+   }
   }
  })
 }
@@ -336,11 +497,46 @@ function refresh(){
  let hit=b.hits?.find(h=>h[0]===pos.x);$('hit').value=hit?hit[2]||'body':''
  let isPM=hit&&(hit[2]==='pm'||(project.pmBass&&((!hit[2]&&hit[3]==null)||(hit[2]==='tap'&&b.annotations?.[pos.x]==='底'))))
  let config=hit&&hit[2]!=='slap'&&!isPM?hitInfo(hit):null
- $('annotation').textContent=b.annotations?.[pos.x]||''
- $('annotation').title=$('annotation').textContent
+ const rawAnn=String(b.annotations?.[pos.x]||'').replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g,'').trim()
+ $('annotation').textContent=rawAnn
+ $('annotation').title=rawAnn
+ if($('beatTextBtn')){
+  $('beatTextBtn').textContent=rawAnn?(rawAnn.length>14?rawAnn.slice(0,13)+'…':rawAnn):(en?'Add Text…':'添加标注…')
+  $('beatTextBtn').classList.toggle('on',!!rawAnn)
+ }
+ if($('beatTextClear'))$('beatTextClear').hidden=!rawAnn
  $('resonate').classList.toggle('on',project.resonate!==false)
  $('pmBass').classList.toggle('on',!!project.pmBass)
  $('am').classList.toggle('on',!!c.am&&c.mode==='pick');$('amDown').classList.toggle('on',!!c.am&&c.mode==='down');$('th').classList.toggle('on',!!c.tapH)
+ if($('amUp')){
+  $('amUp').classList.toggle('on',!!c.am&&c.mode==='up')
+  $('amUp').disabled=!c.f.some(n=>n!==null)
+ }
+ if($('amModBtn')){
+  $('amModBtn').classList.toggle('on',!!(c.am&&(c.glance||c.nearBridge||c.muteHigh)))
+  $('amModBtn').disabled=!c.f.some(n=>n!==null)
+ }
+ if($('muteStopBtn')){
+  const hasStopHere=!hasPitch(c)&&Array.isArray(b.stops)&&b.stops.includes(pos.x)
+  $('muteStopBtn').classList.toggle('on',hasStopHere)
+  $('muteStopBtn').disabled=hasPitch(c)
+ }
+ if($('strumSpeed')){
+  const strCount=c.f.filter(v=>v!=null).length
+  const canSpread=strCount>=2&&(c.mode==='down'||c.mode==='up'||c.arpeggio==='down'||c.arpeggio==='up')&&!c.am&&!c.roll&&!c.tambora&&!c.tapH&&!boardStroke(c)
+  $('strumSpeed').disabled=!canSpread
+  if(!canSpread){
+   $('strumSpeed').value='auto'
+  }else if(c.brushTicks!=null&&c.brushTicks>0){
+   $('strumSpeed').value='custom'
+  }else if(c.spread!=null){
+   const presets=[0.035,0.065,0.11,0.17]
+   const matched=presets.find(pv=>Math.abs(c.spread-pv)<0.004)
+   $('strumSpeed').value=matched!=null?String(matched):'custom'
+  }else{
+   $('strumSpeed').value='auto'
+  }
+ }
  $('boardSlap').classList.toggle('on',boardStroke(c))
  $('thumbAttack').classList.toggle('on',!!c.thumb)
  $('thumbAttack').disabled=!c.thumb&&(!!(c.am||c.tapH||c.slap||c.roll)||(c.f[5]!=null&&!c.fx?.[5]?.dead))
@@ -356,6 +552,10 @@ function refresh(){
  $('landing').title=en?(c.fx?.[pos.s]?.slide?'Edit slide landing on string '+(pos.s+1)+' only':'Edit slide landing for all sliding strings on this beat'):(c.fx?.[pos.s]?.slide?'仅修改当前第 '+(pos.s+1)+' 弦的落点':'修改此列所有滑弦的落点')
  $('travelMs').disabled=!sliding;$('travelMs').value=sliding?.travelMs||0
  $('motion').disabled=!sliding;$('motion').value=sliding?.motion||'auto'
+ if($('graceSlideBtn')){
+  $('graceSlideBtn').disabled=!sliding
+  $('graceSlideBtn').classList.toggle('on',!!(sliding&&c.graceSlide))
+ }
  $('amDown').disabled=$('am').disabled=!c.f.some(n=>n!==null);$('th').disabled=!c.tapH&&!c.f.some((n,s)=>[5,7,12,19].includes(n)||c.fx?.[s]?.harmonicType===2)
  if(!c.tapH&&Object.values(c.fx||{}).some(v=>v.harmonicType===2))$('th').disabled=true
  $('configureHit').disabled=!!isPM
@@ -380,6 +580,16 @@ function refresh(){
  $('buzzMode').value=effect.buzzMode||'off'
  $('buzzMode').title=effect.glideIn?(en?'Set buzz on the slide start note':'在连滑起点设置打品'):(en?'Clean by default. Choose Dynamic, Light, or Heavy to enable fret buzz':'默认干净。选随力度、轻碰或突出才启用打品')
  $('buzzV').value=project.buzz?project.buzz+'%':(en?'Off':'关')
+ if($('lhFinger')){
+  const fDisabled=c.f[pos.s]==null||!!effect.dead
+  const curFinger=Number.isInteger(effect.finger)&&effect.finger>=0&&effect.finger<=4?String(effect.finger):''
+  $('lhFinger').querySelectorAll('button[data-finger]').forEach(btn=>{
+   btn.disabled=fDisabled
+   const on=!fDisabled&&btn.dataset.finger===curFinger
+   btn.classList.toggle('on',on)
+   btn.setAttribute('aria-pressed',String(on))
+  })
+ }
  $('oneName').textContent=en?('Str '+(pos.s+1)+' · Note Vel'):((pos.s+1)+' 弦 · 单音力度')
  range('single',effect.force||0);$('singleV').value=effect.force||(en?'Auto':'自动')
  const written=editableBeatAt(b,pos.x),rest=!!written?.rest&&!hasPitch(c)
@@ -391,7 +601,9 @@ function refresh(){
  lengthControl.title=hitOnly?(en?'Hit duration':'敲击时值'):(en?'Current string note duration':'当前弦音符时长')
  lengthControl.setAttribute('aria-label',lengthControl.title)
  lengthControl.options[0].disabled=rest||hitOnly
- lengthControl.value=[0,240,480,960,1920,3840].includes(duration)?duration:-1
+ const lenKey=(written?.tuplet===6&&[80,160,320].includes(duration))?(duration+':6'):String(duration)
+ const validLenKeys=['0','96','120','160','192','210','240','320','360','384','420','480','640','720','768','840','960','1440','1680','1920','2880','3360','3840','80:6','160:6','320:6']
+ lengthControl.value=validLenKeys.includes(lenKey)?lenKey:'-1'
  lengthControl.disabled=c.f[pos.s]===null&&!rest&&!hitOnly
  const barCapos=activeBarCapos(pos.i,pos.x)
  const barTuning=activeBarTuning(pos.i,pos.x)
@@ -470,9 +682,9 @@ function change(fn,editBeat=true){
  if(window.CommandKit?.autoDraft)CommandKit.autoDraft.schedule(project)
  redraw()
 }
-function selectCell(i,x,s){
+function selectCell(i,x,s,keepPreview=false){
  if(region&&(i<region.lo||i>=region.hi))setRegion(null)
- halt();let old=page();pos={i,x,s};if(typeof window.__v2Redraw==='function'){refresh()}else if(old!==page()||!$('c'+i+'_'+x)){drawPages();drawGrid()}else refresh()
+ if(!keepPreview||running)halt();let old=page();pos={i,x,s};if(typeof window.__v2Redraw==='function'){refresh()}else if(old!==page()||!$('c'+i+'_'+x)){drawPages();drawGrid()}else refresh()
 }
 function jump(i,x){
  let was=running,limit=resumeLimit;selectCell(i,x,pos.s);if(was)start(nowAt(),i<limit&&i>=partStart?limit:0,partStart)
@@ -904,12 +1116,15 @@ function clearRoll(c){
 $('roll').onchange=()=>{
  let count=+$('roll').value,c=getCol()
  change(()=>{
-  if(count){c.roll=count;if(c.mode==='pick')c.mode='down';delete c.tambora}
+  if(count){c.roll=count;if(c.mode==='pick')c.mode='down';delete c.tambora;delete c.arpeggio;delete c.spread;delete c.brushTicks}
   else delete c.roll
-  let a=current().annotations??={}
-  let tag=(a[pos.x]||'').replace(/小轮扫[2345]/g,'').trim()
-  if(count)tag=(tag+' 小轮扫'+count).trim()
-  if(tag)a[pos.x]=tag;else delete a[pos.x]
+  // Clean up any legacy pre-PR44 auto-injected 小轮扫N token without polluting user annotations
+  let a=current().annotations
+  if(a?.[pos.x]){
+   let cleaned=a[pos.x].replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g,'').trim()
+   if(cleaned)a[pos.x]=cleaned;else delete a[pos.x]
+   if(!Object.keys(a).length)delete current().annotations
+  }
  })
  audition(getCol(),true)
 }
@@ -931,14 +1146,64 @@ function setNailStrike(mode){
 }
 $('am').onclick=()=>setNailStrike('pick')
 $('amDown').onclick=()=>setNailStrike('down')
+if($('amUp'))$('amUp').onclick=()=>setNailStrike('up')
+if($('amModBtn'))$('amModBtn').onclick=()=>{if(window.GTPEditor?.openAmModDialog&&window.__gtpHost)window.GTPEditor.openAmModDialog(window.__gtpHost)}
+if($('muteStopBtn'))$('muteStopBtn').onclick=()=>{if(window.GTPEditor?.applyTechnique&&window.__gtpHost)window.GTPEditor.applyTechnique(window.__gtpHost,'muteStop',{})}
+if($('strumSpeed'))$('strumSpeed').onchange=()=>{
+ const v=$('strumSpeed').value
+ if(v==='custom')return
+ change(()=>{
+  let c=getCol()
+  delete c.brushTicks
+  if(v==='auto')delete c.spread
+  else c.spread=clamp(Number(v),0.01,0.5)
+ })
+ audition(getCol(),true)
+}
+if($('graceSlideBtn'))$('graceSlideBtn').onclick=()=>{
+ const c=getCol(),sliding=c.fx?.[pos.s]?.slide?c.fx[pos.s]:Object.values(c.fx||{}).find(f=>f.slide)
+ if(!sliding)return
+ change(()=>{
+  let col=getCol()
+  if(col.graceSlide)delete col.graceSlide
+  else col.graceSlide=true
+ })
+ audition(getCol(),true)
+}
+if($('lhFinger'))$('lhFinger').onclick=e=>{
+ const btn=e.target.closest('button[data-finger]')
+ if(!btn||btn.disabled)return
+ const val=btn.dataset.finger
+ editFX(f=>{
+  if(val===''){delete f.finger;return}
+  const n=Number(val)
+  if(f.finger===n)delete f.finger
+  else f.finger=n
+ })
+}
+if($('beatTextBtn'))$('beatTextBtn').onclick=()=>{if(window.GTPEditor?.openBeatTextDialog&&window.__gtpHost)window.GTPEditor.openBeatTextDialog(window.__gtpHost)}
+if($('beatTextClear'))$('beatTextClear').onclick=()=>{
+ const b=current()
+ if(!b?.annotations?.[pos.x])return
+ change(()=>{
+  delete b.annotations[pos.x]
+  if(!Object.keys(b.annotations).length)delete b.annotations
+ },false)
+}
 $('ah').onclick=()=>{
+ if($('ah').disabled)return
+ if(window.GTPEditor?.applyTechnique&&window.__gtpHost){
+  window.GTPEditor.applyTechnique(window.__gtpHost,'ah',{})
+  return
+ }
  const barCapos=activeBarCapos(pos.i,pos.x)
  const s=pos.s,c=getCol(),f=c.f[s],open=project.tuning[s]+(barCapos[s]||0)
- if(f==null||$('ah').disabled)return
+ if(f==null)return
+ const isCurAH=typeof stoppedHarmonic==='function'?stoppedHarmonic(c.fx?.[s],open,f):octaveHarmonic(c.fx?.[s],open,f)
  change(()=>{
   c.fx??={};let fx=c.fx[s]??={}
-  if(octaveHarmonic(fx,open,f)){
-   delete fx.pitch;delete fx.harmonicType
+  if(isCurAH){
+   delete fx.pitch;delete fx.harmonicType;delete fx.touch
    if(fx.beforeAH&&typeof fx.beforeAH==='object'){
     for(const k of ['pitch','harmonicType','touch','verifyNode']){
      if(Object.prototype.hasOwnProperty.call(fx.beforeAH,k)&&fx.beforeAH[k]!==undefined)fx[k]=fx.beforeAH[k]
@@ -971,7 +1236,12 @@ $('th').onclick=()=>{
  });audition(getCol(),true)
 }
 $('body').onclick=()=>{let was=running;change(()=>project.withBody=!project.withBody);if(was)start()}
-$('write').onclick=()=>{$('write').classList.toggle('on',write=!write);notify(write?'指板录入已开启，点击品位写入当前列。':'指板现在只试听。')}
+$('write').onclick=()=>{
+ $('write').classList.toggle('on',write=!write)
+ syncNeckControls()
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ notify(write?(en?'Fretboard Input on — click frets to write or toggle off, right-click to erase':'指板录入已开启：点击品位写入或再点取消，右键可擦除'):(en?'Fretboard is now audition-only':'指板现在只试听。'))
+}
 $('audition').onclick=()=>audition(getCol(),true)
 $('undo').onclick=()=>historyMove(undo,redo);$('redo').onclick=()=>historyMove(redo,undo)
 function editFX(fn){
@@ -1075,17 +1345,20 @@ $('nail').onchange=()=>{let v=+$('nail').value;editFX(f=>{if(v<0)delete f.nail;e
 $('single').oninput=()=>{let v=+$('single').value;range('single',v);$('singleV').value=v||(window.GenmuI18n?.getLang?.()==='en'?'Auto':'自动')}
 $('single').onchange=()=>{let v=+$('single').value;editFX(f=>{if(v)f.force=v;else delete f.force})}
 $('length').onchange=()=>{
- const len=+$('length').value
+ const rawVal=String($('length').value||'')
+ const [lenPart,tupPart]=rawVal.split(':')
+ const len=+lenPart
+ const explicitTup=tupPart?+tupPart:([768,384,192,96].includes(len)?5:0)
  if(len>0&&window.GTPEditor&&window.__gtpHost){
-  GTPEditor.setDuration(window.__gtpHost,len,{updateGrid:false})
+  GTPEditor.setDuration(window.__gtpHost,len,{updateGrid:false,tuplet:explicitTup})
   return
  }
  change(()=>{
   const c=getCol()
-  if(!hasPitch(c)&&beatAt(current(),pos.x)?.rest){writeBeat(current(),pos.x,len,true);return}
-  if(!hasPitch(c)&&hasHitAt(current(),pos.x)){if(len)writeBeat(current(),pos.x,len);return}
+  if(!hasPitch(c)&&beatAt(current(),pos.x)?.rest){writeBeat(current(),pos.x,len,true,false,explicitTup?{tuplet:explicitTup}:null);return}
+  if(!hasPitch(c)&&hasHitAt(current(),pos.x)){if(len)writeBeat(current(),pos.x,len,false,false,explicitTup?{tuplet:explicitTup}:null);return}
   c.fx??={};c.fx[pos.s]??={}
-  if(len){delete c.fx[pos.s].naturalLength;c.fx[pos.s].len=len;c.fx[pos.s].strict=true;writeBeat(current(),pos.x,len)}
+  if(len){delete c.fx[pos.s].naturalLength;c.fx[pos.s].len=len;c.fx[pos.s].strict=true;writeBeat(current(),pos.x,len,false,false,explicitTup?{tuplet:explicitTup}:null)}
   else{delete c.fx[pos.s].len;delete c.fx[pos.s].strict;c.fx[pos.s].naturalLength=true}
  })
 }
@@ -1132,7 +1405,7 @@ $('modes').onclick=e=>{
   if(getCol().f.some(f=>f!=null))audition(getCol(),true)
   return
  }
- defaultMode=mode;change(()=>{let c=current().cols[pos.x]??=column(mode,defaultV);c.am=false;c.slap=false;delete c.boardSlap;delete c.returnStyle;c.mode=mode;if(mode!=='up'&&mode!=='down')clearRoll(c);delete c.spread;delete c.brushTicks;for(let fx of Object.values(c.fx||{})){fx.mute=false;if(mode==='mute'&&(fx.zone==='capo'||fx.zone==='nut'))delete fx.zone}})
+ defaultMode=mode;change(()=>{let c=current().cols[pos.x]??=column(mode,defaultV);c.am=false;c.slap=false;delete c.boardSlap;delete c.returnStyle;c.mode=mode;if(mode!=='up'&&mode!=='down'){clearRoll(c);if(!c.arpeggio){delete c.spread;delete c.brushTicks}}else{delete c.arpeggio}for(let fx of Object.values(c.fx||{})){fx.mute=false;if(mode==='mute'&&(fx.zone==='capo'||fx.zone==='nut'))delete fx.zone}})
  if(getCol().f.some(f=>f!=null))audition(getCol())
 }
 $('velocity').oninput=()=>{range('velocity',+$('velocity').value)}
@@ -1168,7 +1441,7 @@ let digits='',digitAt=0,digitCell='',absDigitTimer,digitClearTimer
 function handleDigitInput(key){
  clearTimeout(absDigitTimer);clearTimeout(digitClearTimer)
  const t=Date.now(),cell=JSON.stringify(pos)
- const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i)[pos.s]||0):0
+ const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i,pos.x)[pos.s]||0):0
  const maxFret=absMode?Math.min(36,Math.max(24,24+strCapo)):24
  const next=(cell===digitCell&&t-digitAt<740&&digits.length<2&&+(digits+key)<=maxFret)?digits+key:key
  digits=next;digitCell=cell;digitAt=t
@@ -1216,7 +1489,7 @@ window.genmuFretInput={
  erase:()=>{digits='';clearTimeout(absDigitTimer);clearTimeout(digitClearTimer);put(null)},
  getPendingDigits:()=>{
   if(!digits||digits.length!==1||(Date.now()-digitAt)>=740||JSON.stringify(pos)!==digitCell)return ''
-  const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i)[pos.s]||0):0
+  const absMode=isAbsoluteFretMode(),strCapo=absMode?(activeBarCapos(pos.i,pos.x)[pos.s]||0):0
   const maxFret=absMode?Math.min(36,Math.max(24,24+strCapo)):24
   return Number(digits)*10<=maxFret?digits:''
  },
@@ -1292,7 +1565,22 @@ function replace(p){
   pos:{i:0,x:0,s:s<0?5:s},region:null,paused:null,partStart:0,resumeLimit:0,
   step:p.bars.some(b=>Object.keys(b.cols).some(x=>+x%480===240))?240:480,
   defaultMode:'pick',defaultV:76,write:false,loop:false,
-  extended:p.bars.some(b=>Object.values(b.cols).some(c=>c.f.some(n=>n>12))),
+  ...(()=>{
+   let maxPhys=0
+   for(let bi=0;bi<p.bars.length;bi++){
+    const b=p.bars[bi]
+    for(const [xk,c] of Object.entries(b.cols||{})){
+     const bc=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,bi,+xk):Array(6).fill(p.capo||0)
+     for(let si=0;si<6;si++){
+      const fv=c.f[si]
+      if(fv!=null&&fv>0)maxPhys=Math.max(maxPhys,fv+(bc[si]||0))
+      const tv=c.fx?.[si]?.touch
+      if(tv!=null&&tv>0)maxPhys=Math.max(maxPhys,tv+(bc[si]||0))
+     }
+    }
+   }
+   return {extended:maxPhys>20,neckFrets:maxPhys>20?24:20,neckCapoFocus:true,neckAutoStep:false}
+  })(),
   sheetLeft:0,neckLeft:0
  })
 }
@@ -1460,7 +1748,7 @@ new ResizeObserver(paintNeck).observe($('neck'))
 document.addEventListener('genmu:langchange',()=>{
  const en=window.GenmuI18n?.getLang?.()==='en'
  const t=$('tuning');if(t)t.textContent=formatTuningHeader(activeBarCapos(pos.i))
- if($('frets'))$('frets').textContent=extended?(en?'24 Frets':'24 品'):(en?'12 Frets':'12 品')
+ if($('frets'))syncNeckControls()
  if($('written'))$('written').textContent=(en?'Orig ':'原速 ')+project.base
  if($('playPart'))$('playPart').textContent=running&&resumeLimit?(en?'Full Song':'继续全曲'):(en?'Play Section':'试听本段')
  if($('export')&&!$('export').disabled)$('export').innerHTML=icon('download')+'<span>'+(en?'Export WAV':'导出 WAV')+'</span>'

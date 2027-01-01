@@ -242,6 +242,22 @@
     return best;
   }
 
+  function _cleanUserBeatText(bar, tx, raw) {
+    if (raw == null) return '';
+    let s = String(raw).trim();
+    if (!s) return '';
+    // Strip legacy internal-only roll tags (app.js pre-PR44)
+    s = s.replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g, '').trim();
+    return s;
+  }
+
+  function _inferFallbackBeat(x, len) {
+    const isQuint = [768, 384, 192, 96].includes(len);
+    const isTrip = !isQuint && [80, 160, 320, 640, 1280].includes(len);
+    const inf = _inferredValue(isQuint ? Math.round(len * 5 / 4) : isTrip ? Math.round(len * 1.5) : len);
+    return { x, len, den: inf.den, dots: inf.dots, tuplet: isQuint ? 5 : isTrip ? 3 : 0, rest: false, tie: false };
+  }
+
   function _inspectRhythm(b) {
     if (typeof inspectRhythm === 'function') return inspectRhythm(b);
     const beats = [];
@@ -257,8 +273,7 @@
       if (!_hasPitch(c) || seen.has(x)) continue;
       const lens = Object.values(c.fx || {}).map(f => f.len).filter(v => v > 0);
       const len = lens.length ? Math.min(...lens) : Math.min(480, b.len - x);
-      const inf = _inferredValue(len);
-      beats.push({ x, len, den: inf.den, dots: inf.dots, tuplet: 0, rest: false, tie: false });
+      beats.push(_inferFallbackBeat(x, len));
       seen.add(x);
     }
     beats.sort((a, z) => a.x - z.x);
@@ -929,8 +944,8 @@
     const { gaps, message } = _inspectRhythm(bar);
     const isBlankBar = byX.size === 0;
 
-    // Populate clickable empty slots in blank bars or rhythm gaps so users
-    // can click any empty beat and immediately type fret numbers 0-24!
+    // Populate clickable empty slots in blank bars or rhythm gaps FIRST so standalone
+    // annotations/stops never suppress remaining clickable beat positions in an empty bar!
     if (isBlankBar) {
       for (let gx = 0; gx < barLen; gx += safeStep) {
         if (!byX.has(gx)) {
@@ -976,6 +991,57 @@
           }
           gx += safeStep;
         }
+      }
+    }
+
+    // Merge standalone user beat annotations & explicit non-rest stops so off-grid ticks also get exact tickToCx slots
+    if (bar.annotations && typeof bar.annotations === 'object') {
+      for (const [ak, av] of Object.entries(bar.annotations)) {
+        const x = Math.round(Number(ak));
+        if (!Number.isFinite(x) || x < 0 || x >= barLen || byX.has(x)) continue;
+        if (!_cleanUserBeatText(bar, x, av)) continue;
+        byX.set(x, {
+          x,
+          len: Math.min(safeStep, barLen - x),
+          den: 4,
+          dots: 0,
+          flags: 0,
+          tuplet: 0,
+          rest: false,
+          tie: false,
+          c: bar.cols?.[x] || null,
+          hits: (bar.hits || []).filter(h => h[0] === x),
+          sfx: (bar.sfx || []).filter(s2 => s2[0] === x),
+          emptySlot: !bar.cols?.[x] && !(bar.hits || []).some(h => h[0] === x) && !(bar.sfx || []).some(s2 => s2[0] === x),
+          missing: false
+        });
+      }
+    }
+    if (Array.isArray(bar.stops)) {
+      for (const sx of bar.stops) {
+        const x = Math.round(Number(sx));
+        if (!Number.isFinite(x) || x < 0 || x >= barLen) continue;
+        const existing = byX.get(x);
+        if (existing) {
+          existing.hasExplicitStop = true;
+          continue;
+        }
+        byX.set(x, {
+          x,
+          len: Math.min(safeStep, barLen - x),
+          den: 4,
+          dots: 0,
+          flags: 0,
+          tuplet: 0,
+          rest: false,
+          tie: false,
+          c: bar.cols?.[x] || null,
+          hits: (bar.hits || []).filter(h => h[0] === x),
+          sfx: (bar.sfx || []).filter(s2 => s2[0] === x),
+          emptySlot: true,
+          hasExplicitStop: true,
+          missing: false
+        });
       }
     }
 
@@ -1292,6 +1358,7 @@
 
       let lastXShift = 0;
       const accPlaced = beatAccPlaced || [];
+      const fingerPlaced = [];
       for (let k = 0; k < notes.length; k++) {
         const n = notes[k];
         const prev = notes[k - 1];
@@ -1317,6 +1384,7 @@
         }
 
         // Stateful per-bar accidental placement (never on dead × notes; staggered cleanly if chord has close intervals)
+        let accXForNote = null;
         if (!n.dead) {
           const prevAcc = barAcc.get(n.diat) || '';
           const wantAcc = n.acc || '';
@@ -1327,7 +1395,21 @@
             while (accPlaced.some(p => p.col === colIdx && Math.abs(p.y - n.y) < 11)) colIdx++;
             accPlaced.push({ col: colIdx, y: n.y });
             const ax = Math.max(barLeft + 5.5, cx - 9.5 - colIdx * 6.8);
+            accXForNote = ax;
             svgText(parent, ax, n.y + 3.5, sym, pal.ink, 10.5, 'middle', 600);
+          }
+          // Left-hand fingering numeral (T, 1..4) with vertical collision lane staggering past accidentals
+          if (Number.isInteger(n.fx?.finger) && n.fx.finger >= 0 && n.fx.finger <= 4) {
+            const fLbl = n.fx.finger === 0 ? 'T' : String(n.fx.finger);
+            let fColIdx = 0;
+            while (fingerPlaced.some(p => p.col === fColIdx && Math.abs(p.y - n.y) < 9.5)) fColIdx++;
+            fingerPlaced.push({ col: fColIdx, y: n.y });
+            const baseFxX = accXForNote != null ? (accXForNote - 7.0) : (Math.min(cx, n.nx) - 8.8);
+            const fxX = Math.max(barLeft + 4.0, baseFxX - fColIdx * 6.4);
+            svgText(parent, fxX, n.y + 2.8, fLbl, isFS ? pal.ink : pal.blue, 8.2, 'middle', 700, {
+              class: 'scStaffFinger',
+              'font-family': 'Consolas, "Segoe UI", sans-serif'
+            });
           }
         }
 
@@ -1634,6 +1716,7 @@
     const pegItems = [];
     const snapItems = [];
     const zoneItems = [];
+    const annotItems = [];
     const belowRaw = [];
     const barPolys = new Map();
     const barStr0Slur = new Map();
@@ -1666,6 +1749,9 @@
           const isHarm = fx.pitch != null;
           if (['auto', 'light', 'grit'].includes(fx.buzzMode) && !fx.dead && !fx.glideIn && !isHarm) {
             abovePacker.reserve(cx - 14, cx - 5, -3.5, 5.5);
+          }
+          if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4 && !fx.dead) {
+            abovePacker.reserve(cx - 13, cx + 13, -5.5, 4.5);
           }
           if (fx.vib && !c.neckVib) {
             abovePacker.reserve(cx - 9, cx + 9, -8, 4.5);
@@ -1823,9 +1909,26 @@
         }
       }
 
+      // 3c. Collect user beat text annotations (`bar.annotations`)
+      if (bar?.annotations && typeof bar.annotations === 'object') {
+        const annKeys = Object.keys(bar.annotations).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+        for (const tx of annKeys) {
+          const txt = _cleanUserBeatText(bar, tx, bar.annotations[tx]);
+          if (!txt) continue;
+          const shown = txt.length > 28 ? (txt.slice(0, 27) + '…') : txt;
+          const rawCx = tickToCx.get(tx) ?? (barLeft + padLeft + (tx / Math.max(1, bar.len || 3840)) * Math.max(16, (barRight - barLeft) - padLeft - 8));
+          const tw = estimateTextWidth(shown, 9.2) + 8;
+          const loX = (barSpanW > tw + 10) ? Math.max(clampMinX + tw / 2, barLeft + 4 + tw / 2) : (clampMinX + tw / 2);
+          const hiX = (barSpanW > tw + 10) ? Math.min(clampMaxX - tw / 2, barRight - 4 - tw / 2) : (clampMaxX - tw / 2);
+          const cx = _clamp(rawCx, loX, Math.max(loX, hiX));
+          annotItems.push({ kind: 'userAnnot', label: shown, fullText: txt, x: cx, x1: cx - tw / 2, x2: cx + tw / 2, startY: startAboveY });
+        }
+      }
+
       for (let j = 0; j < items.length; j++) {
         const e = items[j];
-        if (e.emptySlot) continue;
+        const hasStandaloneStop = !!(Array.isArray(bar?.stops) && bar.stops.includes(e.x));
+        if (e.emptySlot && !hasStandaloneStop) continue;
         const c = e.c;
         const cx = e.cx;
 
@@ -1966,6 +2069,15 @@
             }
           }
         }
+        const hasChokeHere = !!(e.sfx && e.sfx.some(se => se[1] === 'choke'));
+        const hasStopHere = Array.isArray(bar?.stops) && bar.stops.includes(e.x);
+        if (!_hasPitch(c) && !hasChokeHere) {
+          if (!e.rest && hasStopHere) {
+            tags.push({ t: _isEn() ? 'Stop' : '止', col: isFS ? pal.ink : pal.muted, size: 8.8, cls: 'scStopTag' });
+          } else if (e.rest && Array.isArray(bar?.stops) && !hasStopHere) {
+            tags.push({ t: _isEn() ? 'Ring' : '续', col: isFS ? pal.ink : pal.teal, size: 8.6, cls: 'scKeepRingTag' });
+          }
+        }
         if (tags.length) belowRaw.push({ cx, tags });
       }
       flushHarmRun();
@@ -1988,6 +2100,7 @@
     placeAboveList(zoneItems, 6.2);
     placeAboveList(neckVibs, 4.8);
     placeAboveList(pegItems, 6.6);
+    placeAboveList(annotItems, 6.2);
     if (hasDualInSys) {
       const anyStr0 = [...barStr0Slur.values()].some(Boolean);
       maxAboveExtent = Math.max(maxAboveExtent, anyStr0 ? 48 : 40);
@@ -2054,6 +2167,16 @@
           fill: pal.badgeBg, stroke: col, 'stroke-width': 0.9, class: 'scPegBadge'
         });
         svgText(parent, it.x, y + 0.4, it.label, col, 9.2, 'middle', 700, { class: 'scArcLabel', 'font-family': 'Consolas, monospace' });
+      } else if (it.kind === 'userAnnot') {
+        const col = isFS ? pal.ink : pal.muted;
+        const txtEl = svgText(parent, it.x, y, it.label, col, 9.2, 'middle', 600, {
+          class: 'scArcLabel scBeatAnnot',
+          'font-style': 'italic'
+        });
+        if (it.fullText && it.fullText !== it.label) {
+          const ttl = svgEl(txtEl, 'title', {});
+          ttl.textContent = it.fullText;
+        }
       }
     }
 
@@ -2329,6 +2452,27 @@
               svgText(parent, cx - 9.5, y - 3.5, 'B', pal.accent, 8.5, 'middle', 700, { class: 'scArcLabel' });
             }
 
+            // Left-hand fingering micro-badge (T, 1..4) on TAB with composite-technique collision avoidance
+            if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4 && !fx.dead) {
+              const fLbl = fx.finger === 0 ? 'T' : String(fx.finger);
+              const leftBusy = !!((['auto', 'light', 'grit'].includes(fx.buzzMode) && !fx.glideIn && !isHarm) || fx.nailClick || fx.entry || (fx.grace && Number.isInteger(fx.grace.fret)) || (isHarm && (isAH || fx.harmonicType === 2)));
+              const rightBusy = !!(isHarm || fx.bend || fx.slide);
+              const dispW = String(dispF).length > 1 ? 10.2 : 8.0;
+              let bx, by = y - 5.3;
+              if (leftBusy && rightBusy) {
+                bx = cx - (isHarm ? 12.6 : dispW);
+                by = y - 6.8;
+              } else if (leftBusy) {
+                bx = cx + dispW + (isHarm ? 3.5 : 0);
+              } else {
+                bx = cx - dispW;
+              }
+              const fCol = isFS ? pal.ink : pal.blue;
+              const fg = svgEl(parent, 'g', { class: 'scTabFinger' });
+              svgEl(fg, 'circle', { cx: bx.toFixed(1), cy: by.toFixed(1), r: 4.1, fill: pal.halo, stroke: fCol, 'stroke-width': 0.85 });
+              svgText(fg, bx, by + 2.4, fLbl, fCol, 7.2, 'middle', 700, { 'font-family': 'Consolas, "Segoe UI", sans-serif' });
+            }
+
             // Pre-pluck fingernail plant click marker (‹)
             if (fx.nailClick && !fx.dead) {
               const ncCol = isFS ? pal.ink : pal.accent;
@@ -2351,12 +2495,17 @@
               svgPath(parent, `M ${cx - 14} ${y + dir * 4.5} L ${cx - 7} ${y - dir * 3.5}`, isFS ? pal.ink : pal.blue, 1.35);
             }
 
-            // Grace note (small slashed fret to the left of main fret)
+            // Grace note (slashed acciaccatura for beforeBeat; unslashed appoggiatura for onBeat)
             if (fx.grace && Number.isInteger(fx.grace.fret)) {
               const gDisp = useAbs && fx.grace.fret > 0 ? fx.grace.fret + strCapo : fx.grace.fret;
               const gx = cx - (String(dispF).length > 1 ? 14.5 : 12.5);
-              svgText(parent, gx, y + 2.8, String(gDisp), isFS ? pal.ink : pal.blue, 8.2, 'middle', 700, { class: 'scFretText' });
-              svgPath(parent, `M ${gx - 3.5} ${y + 3.8} L ${gx + 3.5} ${y - 4.2}`, isFS ? pal.ink : pal.blue, 0.9);
+              svgText(parent, gx, y + 2.8, String(gDisp), isFS ? pal.ink : pal.blue, 8.2, 'middle', 700, {
+                class: 'scFretText scGraceFret',
+                'data-placement': fx.grace.placement === 'onBeat' ? 'onBeat' : 'beforeBeat'
+              });
+              if (fx.grace.placement !== 'onBeat') {
+                svgPath(parent, `M ${gx - 3.5} ${y + 3.8} L ${gx + 3.5} ${y - 4.2}`, isFS ? pal.ink : pal.blue, 0.9, { class: 'scGraceSlash' });
+              }
               if (fx.grace.kind === 'slide') {
                 svgPath(parent, `M ${gx + 3.5} ${y + 1.5} L ${cx - 5.5} ${y - 1.5}`, isFS ? pal.ink : pal.blue, 1.0);
               } else if (!fx.grace.kind || fx.grace.kind === 'hp') {
@@ -2703,6 +2852,11 @@
           });
           svgEl(parent, 'circle', { cx, cy: y, r: 2, fill: pal.halo });
         }
+      }
+      const pAnnot = _cleanUserBeatText(bar, e.x, bar?.annotations?.[e.x]);
+      if (pAnnot) {
+        const shown = pAnnot.length > 24 ? (pAnnot.slice(0, 23) + '…') : pAnnot;
+        svgText(parent, cx, percTop - 8, shown, pal.muted, 9.0, 'middle', 600, { class: 'scArcLabel scBeatAnnot', 'font-style': 'italic' });
       }
     }
 
@@ -3662,17 +3816,26 @@
       let effTempo = project.base || project.bpm || 86;
       for (let i = 0; i < totalBars; i++) {
         const bd = computeBarLayoutData(visibleTracks, i, st.step, activeIdx, st.pos, isFS, !!view.absoluteFrets);
-        const tList = bd.masterBar.tempo;
+        const tList = Array.isArray(bd.masterBar.tempo)
+          ? [...bd.masterBar.tempo].filter(e => Array.isArray(e) && Number.isFinite(Number(e[1])) && Number(e[1]) > 0).sort((a, z) => (Number(a[0]) || 0) - (Number(z[0]) || 0))
+          : [];
         let tempoMark = null;
-        if (Array.isArray(tList) && tList.length) {
-          const firstVal = Number(tList[0]?.[1]);
-          if (Number.isFinite(firstVal) && firstVal > 0 && Math.round(firstVal) !== Math.round(effTempo)) {
-            if (i > 0) tempoMark = Math.round(firstVal);
+        const midTempoChanges = [];
+        for (const [rawTx, rawVal] of tList) {
+          const tx = Math.max(0, Math.round(Number(rawTx) || 0));
+          const tv = Number(rawVal);
+          if (tx === 0) {
+            if (Math.round(tv) !== Math.round(effTempo) && i > 0) tempoMark = Math.round(tv);
+            effTempo = tv;
+          } else {
+            if (Math.round(tv) !== Math.round(effTempo)) {
+              midTempoChanges.push({ tick: tx, bpm: Math.round(tv) });
+            }
+            effTempo = tv;
           }
-          const lastVal = Number(tList[tList.length - 1]?.[1]);
-          if (Number.isFinite(lastVal) && lastVal > 0) effTempo = lastVal;
         }
         bd.tempoMark = tempoMark;
+        bd.midTempoChanges = midTempoChanges;
 
         // Per-track effective capo, mid-bar capo changes & rhythm diagnostics
         let activeCapoChange = null;
@@ -3837,7 +4000,7 @@
         const hasMetaRow = sys.bars.some(bd => {
           const prev = bd.barIdx > 0 ? barDatas[bd.barIdx - 1].masterBar : null;
           return (bd.masterBar.section && bd.masterBar.section !== prev?.section) ||
-            bd.tempoMark != null || !!bd.capoChange || (bd.midCapoChanges && bd.midCapoChanges.length > 0);
+            bd.tempoMark != null || (bd.midTempoChanges && bd.midTempoChanges.length > 0) || !!bd.capoChange || (bd.midCapoChanges && bd.midCapoChanges.length > 0);
         });
         const hasSectionOrVolta = hasVolta || hasMetaRow;
         const metaRowY = (hasVolta && hasMetaRow) ? 23 : 4;
@@ -4145,16 +4308,38 @@
             sectionRightX = cxBox + cw;
           }
 
-          // Mid-bar rolling-capo badges (e.g. Glider Capo moving on beat 2.5!)
+          // Bar-start tempo change marker (placed after section & bar-start capo badges)
+          if (bd.tempoMark != null) {
+            const tx = (hasSectionBox || bd.capoChange) ? (sectionRightX + 8) : (barLeft + 24);
+            const tLbl = `♩=${bd.tempoMark}`;
+            svgText(sysG, tx, syMeta + 12, tLbl, pal.accent, 10, 'start', 700, {
+              class: 'scTempoMark',
+              'font-family': 'Consolas, monospace'
+            });
+            sectionRightX = Math.max(sectionRightX, tx + estimateTextWidth(tLbl, 10) + 4);
+          }
+
+          // Chronological layout pass for mid-bar capo badges + mid-bar tempo markers (tick > 0)
+          const midMetaEvents = [];
           if (bd.midCapoChanges && bd.midCapoChanges.length) {
-            for (const mc of bd.midCapoChanges) {
+            for (const mc of bd.midCapoChanges) midMetaEvents.push({ kind: 'capo', tick: mc.tick, data: mc });
+          }
+          if (bd.midTempoChanges && bd.midTempoChanges.length) {
+            for (const mt of bd.midTempoChanges) midMetaEvents.push({ kind: 'tempo', tick: mt.tick, data: mt });
+          }
+          midMetaEvents.sort((a, z) => (a.tick - z.tick) || (a.kind === 'capo' ? -1 : 1));
+          for (const ev of midMetaEvents) {
+            const targetCx = tickToCx.get(ev.tick) ?? (barLeft + padLeft + (ev.tick / Math.max(1, mb.len || 3840)) * Math.max(16, span - padLeft - 12));
+            if (ev.kind === 'capo') {
+              const mc = ev.data;
               const mcLbl = _formatCapoLabel(mc.capos, { compact: true, isMidChange: true, en: isEn });
               const isSpider = !_isUniformCapo(mc.capos);
               const textW = estimateTextWidth(mcLbl, 9.5);
               const dotsW = isSpider ? 40 : 0;
               const cw = Math.max(44, Math.ceil(textW) + 12 + dotsW);
-              const targetCx = tickToCx.get(mc.tick) ?? (barLeft + padLeft + (mc.tick / Math.max(1, mb.len || 3840)) * Math.max(16, span - padLeft - 12));
-              const cxBox = _clamp(targetCx - cw / 2, Math.max(barLeft + 18, sectionRightX + 6), Math.max(barLeft + 18, barRight - cw - 3));
+              const minX = Math.max(barLeft + 18, sectionRightX + 6);
+              const maxX = Math.max(minX, barRight - cw - 3);
+              const cxBox = _clamp(targetCx - cw / 2, minX, maxX);
               const capoCol = isFS ? pal.ink : pal.accent;
               const capoG = svgEl(sysG, 'g', { class: 'scCapoBadge' });
               svgEl(capoG, 'rect', {
@@ -4168,15 +4353,19 @@
                 svgText(capoG, cxBox + cw / 2, syMeta + 12, mcLbl, capoCol, 9.5, 'middle', 700);
               }
               sectionRightX = Math.max(sectionRightX, cxBox + cw);
+            } else {
+              const mt = ev.data;
+              const tLbl = `♩=${mt.bpm}`;
+              const tw = estimateTextWidth(tLbl, 9.6) + 4;
+              const minX = Math.max(barLeft + 20, sectionRightX + 6);
+              const maxX = Math.max(minX, barRight - tw - 2);
+              const tx = _clamp(targetCx - tw / 2, minX, maxX);
+              svgText(sysG, tx, syMeta + 12, tLbl, pal.accent, 9.6, 'start', 700, {
+                class: 'scMidTempoMark',
+                'font-family': 'Consolas, monospace'
+              });
+              sectionRightX = Math.max(sectionRightX, tx + tw);
             }
-          }
-
-          // Tempo change marker (only when tempo actually changes from previous bar, placed after section & capo badges)
-          if (bd.tempoMark != null) {
-            const tx = (hasSectionBox || bd.capoChange) ? (sectionRightX + 8) : (barLeft + 24);
-            svgText(sysG, tx, syMeta + 12, `♩=${bd.tempoMark}`, pal.accent, 10, 'start', 700, {
-              'font-family': 'Consolas, monospace'
-            });
           }
 
           // Chord Name & Mini Chord-Box Diagram
