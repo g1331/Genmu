@@ -119,14 +119,16 @@ function toggleRest(){
  const b=current(),x=pos.x,r=editableBeatAt(b,x)
  const remove=r?.rest&&!hasPitch(b.cols[x])
  const len=r?.len||(typeof fitNewBeatLen==='function'?fitNewBeatLen(b,x,step):step)
+ const pending=window.GTPEditor?.getPendingGridSpec?.()
+ const tup=(!r&&pending&&pending.len===len&&pending.tuplet)?pending.tuplet:(r?.tuplet||0)
  change(()=>{
   if(r?.tie)window.GTPEditor?.reconcileRemovedTie?.(project,pos.i,x,r.len)
   if(hasHitAt(b,x)&&!hasPitch(b.cols[x])&&!r?.tie){
-   writeBeat(b,x,len,!remove)
+   writeBeat(b,x,len,!remove,false,tup?{tuplet:tup}:null)
    return
   }
   removeContents(b,x)
-  if(!remove)writeBeat(b,x,len,true)
+  if(!remove)writeBeat(b,x,len,true,false,tup?{tuplet:tup}:null)
  },false)
 }
 function spliceColumn(remove){

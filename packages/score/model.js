@@ -996,7 +996,7 @@ function replaceTrackBarContent(dst,src){
  dst.name=typeof c.name==='string'?c.name:''
  if(Array.isArray(c.hits)&&c.hits.length)dst.hits=c.hits
  if(Array.isArray(c.rhythm)&&c.rhythm.length)dst.rhythm=c.rhythm
- if(Array.isArray(c.stops)&&c.stops.length)dst.stops=c.stops
+ if(Array.isArray(c.stops))dst.stops=c.stops
  if(c.annotations&&typeof c.annotations==='object'&&Object.keys(c.annotations).length)dst.annotations=c.annotations
  if(Array.isArray(c.capoChanges)&&c.capoChanges.length)dst.capoChanges=c.capoChanges
  if(Array.isArray(c.tuningChanges)&&c.tuningChanges.length)dst.tuningChanges=c.tuningChanges
@@ -1012,8 +1012,7 @@ function replaceTrackBarContent(dst,src){
    if(!dst.hits.length)delete dst.hits
   }
   if(dst.stops){
-   dst.stops=dst.stops.filter(t=>t<=dst.len)
-   if(!dst.stops.length)delete dst.stops
+   dst.stops=dst.stops.filter(t=>t<dst.len)
   }
   if(dst.rhythm){
    dst.rhythm=dst.rhythm.filter(r=>r.x<dst.len).map(r=>r.x+r.len>dst.len?{...r,len:dst.len-r.x}:r)

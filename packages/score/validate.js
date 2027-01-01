@@ -127,7 +127,7 @@ function validate(p){
    b.sfx=[...dedupSfx.values()].sort((a,c)=>(a[0]-c[0])||(validSfxKinds.indexOf(a[1])-validSfxKinds.indexOf(c[1])))
    if(!b.sfx.length)delete b.sfx
   }
-  if(b.rhythm)check(Array.isArray(b.rhythm)&&b.rhythm.length<8192&&b.rhythm.every(r=>num(r.x,0,b.len)&&num(r.len,0,Math.max(3840,b.len))&&num(r.den,1,512)&&num(r.dots,0,4)))
+  if(b.rhythm)check(Array.isArray(b.rhythm)&&b.rhythm.length<8192&&b.rhythm.every(r=>num(r.x,0,b.len)&&num(r.len,0,Math.max(3840,b.len))&&num(r.den,1,512)&&num(r.dots,0,4)&&(r.tuplet==null||(Number.isInteger(r.tuplet)&&num(r.tuplet,0,32)))))
   if(b.hits)check(Array.isArray(b.hits)&&b.hits.length<2048&&b.hits.every(([x,v,type='body',loc=0,contact=1])=>Number.isInteger(loc)&&num(loc,0,4)&&Number.isInteger(contact)&&num(contact,0,4)&&num(x,0,b.len)&&num(v,1,127)&&['body','slap','tap','pm'].includes(type)))
   check(b.cols&&typeof b.cols==='object'&&!Array.isArray(b.cols))
   const colKeys=Object.getOwnPropertyNames(b.cols)
@@ -175,6 +175,7 @@ function validate(p){
      if(fx.buzzMode!=null)check(['auto','off','light','grit'].includes(fx.buzzMode))
      if(fx.nail!=null)check(num(fx.nail,0,100))
      if(fx.force!=null)check(num(fx.force,1,127))
+     if(fx.finger!=null)check(Number.isInteger(fx.finger)&&num(fx.finger,0,4))
      if(fx.short!=null)check(typeof fx.short==='boolean')
      if(fx.wideVib!=null)check(typeof fx.wideVib==='boolean')
      if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')

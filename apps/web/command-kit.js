@@ -798,10 +798,25 @@ function buildCommands(host){
   },
   {
    id: 'track.barCapo', cat: '轨道', enCat: 'Tracks',
-   label: '当前小节中途换变调夹 / 蜘蛛夹',
-   enLabel: 'Mid-Song Capo / Spider Capo Change',
-   keywords: 'capo spider partial mid bar change glider 变调夹 蜘蛛夹 部分夹 换夹 换把',
+   label: '当前小节 / 拍点中途换变调夹 / 蜘蛛夹',
+   enLabel: 'Mid-Song / Mid-Bar Capo & Spider Capo',
+   keywords: 'capo spider partial mid bar beat change glider 变调夹 蜘蛛夹 部分夹 换夹 滚夹',
    run: () => host.openBarCapo ? host.openBarCapo() : global.GTPEditor?.openBarCapoDialog?.(host._raw),
+  },
+  {
+   id: 'edit.beatText', cat: '编辑', enCat: 'Edit',
+   label: '编辑当前拍文字标注',
+   enLabel: 'Edit Beat Text Annotation',
+   keywords: 'text annotation expression note lyric mark 标注 拍注 表情 文字',
+   shortcut: 'Shift+T',
+   run: () => global.GTPEditor?.openBeatTextDialog?.(host._raw),
+  },
+  {
+   id: 'edit.muteStop', cat: '编辑', enCat: 'Edit',
+   label: '切换当前拍静音止弦 / 休止续响',
+   enLabel: 'Toggle Silent String Stop / Keep-Ring',
+   keywords: 'stop mute damp ring rest silence 止音 止弦 静音 续响',
+   run: () => global.GTPEditor?.applyTechnique?.(host._raw, 'muteStop', {}),
   },
  ];
 

@@ -23,16 +23,21 @@
   {dur:1280,type:'half',dots:0,triplet:true},
   {dur:960,type:'quarter',dots:0,triplet:false},
   {dur:840,type:'eighth',dots:2,triplet:false},
+  {dur:768,type:'quarter',dots:0,triplet:false,tuplet:5,normal:4},
   {dur:720,type:'eighth',dots:1,triplet:false},
-  {dur:640,type:'quarter',dots:0,triplet:true},
+  {dur:640,type:'quarter',dots:0,triplet:true,tuplet:3,normal:2},
   {dur:480,type:'eighth',dots:0,triplet:false},
   {dur:420,type:'16th',dots:2,triplet:false},
+  {dur:384,type:'eighth',dots:0,triplet:false,tuplet:5,normal:4},
   {dur:360,type:'16th',dots:1,triplet:false},
-  {dur:320,type:'eighth',dots:0,triplet:true},
+  {dur:320,type:'eighth',dots:0,triplet:true,tuplet:3,normal:2},
   {dur:240,type:'16th',dots:0,triplet:false},
+  {dur:210,type:'32nd',dots:2,triplet:false},
+  {dur:192,type:'16th',dots:0,triplet:false,tuplet:5,normal:4},
   {dur:180,type:'32nd',dots:1,triplet:false},
-  {dur:160,type:'16th',dots:0,triplet:true},
+  {dur:160,type:'16th',dots:0,triplet:true,tuplet:3,normal:2},
   {dur:120,type:'32nd',dots:0,triplet:false},
+  {dur:96,type:'32nd',dots:0,triplet:false,tuplet:5,normal:4},
   {dur:90,type:'64th',dots:1,triplet:false},
   {dur:80,type:'32nd',dots:0,triplet:true},
   {dur:60,type:'64th',dots:0,triplet:false},
@@ -41,8 +46,19 @@
   {dur:15,type:'256th',dots:0,triplet:false}
  ]
  const EXACT_MAP=new Map(EXACT_SPECS.map(s=>[s.dur,s]))
+ const SEXT_SPECS=new Map([
+  [320,{dur:320,type:'eighth',dots:0,triplet:false,tuplet:6,normal:4}],
+  [160,{dur:160,type:'16th',dots:0,triplet:false,tuplet:6,normal:4}],
+  [80,{dur:80,type:'32nd',dots:0,triplet:false,tuplet:6,normal:4}]
+ ])
  // Clean binary & single-dotted units used for greedy tie/rest decomposition
- const GREEDY_SPECS=EXACT_SPECS.filter(s=>!s.triplet&&s.dots<=1)
+ const GREEDY_SPECS=EXACT_SPECS.filter(s=>!s.triplet&&!s.tuplet&&s.dots<=1)
+ function timeModXml(spec){
+  const act=spec.tuplet||(spec.triplet?3:0)
+  if(!act)return ''
+  const norm=spec.normal||(act===3?2:4)
+  return '<time-modification><actual-notes>'+act+'</actual-notes><normal-notes>'+norm+'</normal-notes></time-modification>'
+ }
 
  function escXml(s){
   return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
@@ -60,8 +76,9 @@
   return {step:STEPS[pc],alter:ALTERS[pc],octave:Math.floor(n/12)-1}
  }
 
- function beatDurationSpec(len){
+ function beatDurationSpec(len,explicitTuplet=0){
   const dur=Math.max(1,Math.round(len||480))
+  if(explicitTuplet===6&&SEXT_SPECS.has(dur))return SEXT_SPECS.get(dur)
   if(EXACT_MAP.has(dur))return EXACT_MAP.get(dur)
   const triplet=[40,80,160,320,640,1280].includes(dur)
   const base=triplet?Math.round(dur*1.5):dur
@@ -77,8 +94,9 @@
   return {dur,type:TYPE_NAMES[best.den]||'eighth',dots:best.dots,triplet}
  }
 
- function splitDuration(rawTicks){
+ function splitDuration(rawTicks,explicitTuplet=0){
   let rem=Math.max(1,Math.round(rawTicks||0))
+  if(explicitTuplet===6&&SEXT_SPECS.has(rem))return [SEXT_SPECS.get(rem)]
   if(EXACT_MAP.has(rem))return [EXACT_MAP.get(rem)]
   const out=[]
   while(rem>=15){
@@ -98,7 +116,7 @@
   if(rem>0){
    out.push(beatDurationSpec(rem))
   }
-  return out.length?out:[beatDurationSpec(rawTicks)]
+  return out.length?out:[beatDurationSpec(rawTicks,explicitTuplet)]
  }
 
  function dynamicMark(v){
@@ -655,7 +673,8 @@
      }else{
       for(const item of timeline){
        const {x,len,gap,hits,sfx}=item
-       const parts=splitDuration(len)
+       const pRhy=Array.isArray(b.rhythm)?b.rhythm.find(rk=>rk&&rk.x===x):null
+       const parts=splitDuration(len,pRhy?.tuplet||0)
        let curPos=x
        parts.forEach((spec,pi)=>{
         flushTemposInRange(curPos,curPos+spec.dur)
@@ -667,7 +686,7 @@
           lines.push('      <direction placement="above"><direction-type><words>'+escXml(pWords)+'</words></direction-type></direction>')
          }
         }
-        const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
+        const timeMod=timeModXml(spec)
         const dotsXml='<dot/>'.repeat(spec.dots)
         if(!hits.length||pi>0){
          lines.push('      <note><rest/><duration>'+spec.dur+'</duration><voice>1</voice><type>'+spec.type+'</type>'+dotsXml+timeMod+'</note>')
@@ -682,7 +701,7 @@
        if(gap>=1){
         for(const gs of splitDuration(gap)){
          flushTemposInRange(curPos,curPos+gs.dur)
-         const tm=gs.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
+         const tm=timeModXml(gs)
          lines.push('      <note><rest/><duration>'+gs.dur+'</duration><voice>1</voice><type>'+gs.type+'</type>'+'<dot/>'.repeat(gs.dots)+tm+'</note>')
          curPos+=gs.dur
         }
@@ -719,22 +738,46 @@
        if(Number.isFinite(tx)&&tx>0&&tx<bLen&&!b.cols?.[tx])anchorSet.add(tx)
       }
      }
+     if(Array.isArray(b.stops)){
+      for(const sx of b.stops){
+       const tx=Math.round(Number(sx))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
+      }
+     }
+     if(Array.isArray(b.rhythm)){
+      for(const rk of b.rhythm){
+       if(rk?.rest&&rk.x>0&&rk.x<bLen)anchorSet.add(Math.round(rk.x))
+      }
+     }
+     const writtenTupletAt=tx=>{
+      const r=(b.rhythm||[]).find(rk=>rk&&rk.x===tx)
+      return r?.tuplet||0
+     }
      const labelAnchorTicks=[...anchorSet].sort((a,z)=>a-z)
      const splitSpanAtAnchors=(startTick,totalDur,anchors)=>{
       const endTick=startTick+totalDur
       const cuts=anchors.filter(tx=>tx>startTick&&tx<endTick)
-      if(!cuts.length)return splitDuration(totalDur)
+      if(!cuts.length)return splitDuration(totalDur,writtenTupletAt(startTick))
       const out=[]
       let pos=startTick
       for(const cut of cuts){
        if(cut>pos){
-        out.push(...splitDuration(cut-pos))
+        out.push(...splitDuration(cut-pos,writtenTupletAt(pos)))
         pos=cut
        }
       }
-      if(endTick>pos)out.push(...splitDuration(endTick-pos))
+      if(endTick>pos)out.push(...splitDuration(endTick-pos,writtenTupletAt(pos)))
       return out
      }
+
+     const isKeepRingRestAtBar=(barObj,tickX)=>!!(
+      Array.isArray(barObj.stops)&&!barObj.stops.includes(tickX)&&
+      Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX)
+     )
+     const isWrittenRestAtBar=(barObj,tickX)=>!isKeepRingRestAtBar(barObj,tickX)&&!!(
+      (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
+      (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
+     )
 
      const buildTickLabels=(x,c)=>{
       const labels=[]
@@ -820,13 +863,20 @@
         const tok='弦区'+zonePairs.join(',')
         if(!labels.includes(tok))labels.push(tok)
        }
+       const graceAll=[],graceOn=[]
+       for(let s=0;s<6;s++){
+        const fxS=c.fx[s]
+        if(c.f?.[s]==null||!fxS||fxS.dead||!fxS.grace||!Number.isInteger(fxS.grace.fret))continue
+        graceAll.push(s+1)
+        if(fxS.grace.placement==='onBeat')graceOn.push(s+1)
+       }
+       if(graceOn.length>0&&graceOn.length<graceAll.length){
+        const tok='[占倚:'+graceOn.join(',')+']'
+        if(!labels.includes(tok))labels.push(tok)
+       }
       }
-      const isWrittenRestAt=(barObj,tickX)=>!!(
-       (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
-       (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
-      )
       if(Array.isArray(b.sfx)){
-       const restSfxSuf=(!c&&isWrittenRestAt(b,x))?'!休':''
+       const restSfxSuf=(!c&&isWrittenRestAtBar(b,x))?'!休':''
        for(const se of b.sfx){
         if(Math.round(se[0])!==x)continue
         const [,kind,vel=80,arg=0,dur=0]=se
@@ -844,13 +894,12 @@
        const hLbl=hit[2]==='pm'?'PM':hit[2]==='slap'?'拍弦':hit[2]==='tap'?'敲板':'拍箱'
        if(!labels.includes(hLbl))labels.push(hLbl)
       }
+      if(!c&&isKeepRingRestAtBar(b,x)&&!labels.includes('[续休]')){
+       labels.push('[续休]')
+      }
       return labels
      }
 
-     const isWrittenRestAtBar=(barObj,tickX)=>!!(
-      (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
-      (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
-     )
      const isStandaloneNonRestSfxAt=sx=>{
       if(isWrittenRestAtBar(b,sx))return false
       if(b.cols?.[sx]?.f?.some(v=>v!=null))return false
@@ -881,7 +930,9 @@
           return !hasNoteBetween&&!hasRestBetween
          }))
         )
-        if(!hasSfxHere&&inNonRestSpan&&!labels.includes('[续响]')){
+        if(isKeepRingRestAtBar(b,cur)&&!labels.includes('[续休]')){
+         labels.push('[续休]')
+        }else if(!hasSfxHere&&inNonRestSpan&&!labels.includes('[续响]')){
          labels.push('[续响]')
         }
         if(labels.length){
@@ -889,7 +940,7 @@
          emittedLabelsAtTick.add(cur)
         }
        }
-       const tm=gs.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
+       const tm=timeModXml(gs)
        lines.push('      <note><rest/><duration>'+gs.dur+'</duration><voice>1</voice><type>'+gs.type+'</type>'+'<dot/>'.repeat(gs.dots)+tm+'</note>')
        cur+=gs.dur
       }
@@ -928,7 +979,7 @@
         cursor=g.x
        }
 
-       const parts=vi===0?splitSpanAtAnchors(g.x,g.dur,labelAnchorTicks):splitDuration(g.dur)
+       const parts=vi===0?splitSpanAtAnchors(g.x,g.dur,labelAnchorTicks):splitDuration(g.dur,writtenTupletAt(g.x))
        const beatCapos=getBarCapos(tr,i,g.x)
        const beatTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,g.x,{settled:true,timeline:trackTl}):tuning
        const onsetSlices=g.slices.filter(sl=>sl.isOnset)
@@ -966,7 +1017,7 @@
          }
         }
 
-        const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
+        const timeMod=timeModXml(spec)
         const dotsXml='<dot/>'.repeat(spec.dots)
 
         // Emit ALL grace notes for this onset BEFORE any main chord note so <chord/>
@@ -998,8 +1049,9 @@
            gNots.push('<slide type="start" number="'+num+'"/>')
           }
           gNots.push('<technical>'+gTech.join('')+'</technical>')
+          const graceTag=fx.grace.placement==='onBeat'?'<grace/>':'<grace slash="yes"/>'
           lines.push(
-           '      <note><grace slash="yes"/>'+(gi>0?'<chord/>':'')+
+           '      <note>'+graceTag+(gi>0?'<chord/>':'')+
            '<pitch><step>'+gpt.step+'</step>'+(gpt.alter?'<alter>'+gpt.alter+'</alter>':'')+'<octave>'+gpt.octave+'</octave></pitch>'+
            '<voice>'+vNum+'</voice><type>16th</type>'+
            '<notations>'+gNots.join('')+'</notations></note>'
@@ -1077,7 +1129,7 @@
           if(bendXml)tech.push(bendXml)
           if(fx.snap&&!fx.dead)tech.push('<snap-pizzicato/>')
           if(ni===0&&Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===g.x&&se[1]==='golpe'))tech.push('<golpe/>')
-          if(fx.finger>0)tech.push('<fingering>'+Math.round(fx.finger)+'</fingering>')
+          if(Number.isInteger(fx.finger)&&fx.finger>=0&&fx.finger<=4)tech.push('<fingering>'+(fx.finger===0?'T':Math.round(fx.finger))+'</fingering>')
          }
 
          nots.push('<technical>'+tech.join('')+'</technical>')

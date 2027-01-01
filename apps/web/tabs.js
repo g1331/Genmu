@@ -3,7 +3,7 @@
 function captureScore(){
  return {
   project,savedScore,dirty,undo,redo,pos,region,paused,partStart,resumeLimit,
-  step,defaultMode,defaultV,write,loop,extended,
+  step,defaultMode,defaultV,write,loop,extended,neckFrets,neckCapoFocus,neckAutoStep,
   sheetLeft:$('sheet')?.scrollLeft||0,neckLeft:$('neckScroll')?.scrollLeft||0,
   viewportTop:$('scoreViewport')?.scrollTop||0,
   bookTop:document.body.classList.contains('reading')?$('scorebook')?.scrollTop??null:null
@@ -23,7 +23,9 @@ function restoreScore(state){
  const en=window.GenmuI18n?.getLang?.()==='en'
  $('insert').title=$('insert').disabled?(en?'Preset chord shapes require standard tuning':'预设指法仅用于标准调弦'):''
  if($('sheet'))$('sheet').scrollLeft=0
- redraw();setFrets(state.extended)
+ if(typeof state.neckCapoFocus==='boolean')neckCapoFocus=state.neckCapoFocus
+ if(typeof state.neckAutoStep==='boolean')neckAutoStep=state.neckAutoStep
+ redraw();setFrets(state.neckFrets??state.extended)
  if(paused!=null)clock(paused)
  if($('neckScroll'))$('neckScroll').scrollLeft=state.neckLeft||0
  if(state.sheetLeft&&$('sheet'))$('sheet').scrollLeft=state.sheetLeft

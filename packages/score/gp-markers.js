@@ -71,6 +71,8 @@
       sfxList: [],
       sfxRest: false,
       sfxKeepRing: false,
+      sfxKeepRingRest: false,
+      onBeatGraceStrings: null,
       offsetAnnotations: [],
       tuningChanges: [],
       tuningCarry: [],
@@ -285,6 +287,16 @@
         entry.kind = 'barSfx';
         continue;
       }
+      if (seg === '[续休]') {
+        res.sfxKeepRingRest = true;
+        entry.kind = 'barSfx';
+        continue;
+      }
+      if ((m = seg.match(/^\[占倚:([1-6](?:,[1-6])*)\]$/))) {
+        res.onBeatGraceStrings = m[1].split(',').map(n => Number(n) - 1);
+        entry.kind = 'barSfx';
+        continue;
+      }
       if ((m = seg.match(/^\[注:([^\]]+)\]$/))) {
         let txt = m[1];
         try { txt = decodeURIComponent(m[1]); } catch (_) {}
@@ -435,11 +447,11 @@
     const clean = String(rawUserText || '').trim();
     if (!clean) return '';
     return splitSegments(clean).map(seg => {
-      if (/^\[注(?:@\d+)?:[^\]]+\]$/.test(seg) || seg === '[续响]') {
+      if (/^\[注(?:@\d+)?:[^\]]+\]$/.test(seg) || seg === '[续响]' || seg === '[续休]' || /^\[占倚:[1-6](?:,[1-6])*\]$/.test(seg)) {
         return `[注:${encodeURIComponent(seg)}]`;
       }
       const probe = parseGpBeatText(seg, { hasNotes: true, hasSlideLegato: true });
-      if (probe.sfxList.length || probe.sfxKeepRing || probe.offsetAnnotations.length ||
+      if (probe.sfxList.length || probe.sfxKeepRing || probe.sfxKeepRingRest || probe.onBeatGraceStrings || probe.offsetAnnotations.length ||
           probe.snapMap || probe.nailClickStrings || probe.zoneMap) {
         return `[注:${encodeURIComponent(seg)}]`;
       }
@@ -466,6 +478,8 @@
       sfxList = null,
       sfxRest = false,
       sfxKeepRing = false,
+      sfxKeepRingRest = false,
+      onBeatGraceStrings = null,
       offsetAnnotations = null,
       tuningChanges = null,
       tuningCarry = null,
@@ -602,6 +616,13 @@
 
     if (sfxKeepRing && !existing.sfxKeepRing && !labels.includes('[续响]')) {
       labels.push('[续响]');
+    }
+    if (sfxKeepRingRest && !existing.sfxKeepRingRest && !labels.includes('[续休]')) {
+      labels.push('[续休]');
+    }
+    if (Array.isArray(onBeatGraceStrings) && onBeatGraceStrings.length && !existing.onBeatGraceStrings) {
+      const strs = [...new Set(onBeatGraceStrings.map(Number).filter(s => s >= 0 && s <= 5))].sort((a, z) => a - z);
+      if (strs.length) labels.push(`[占倚:${strs.map(s => s + 1).join(',')}]`);
     }
     if (Array.isArray(offsetAnnotations) && offsetAnnotations.length) {
       for (const oa of offsetAnnotations) {

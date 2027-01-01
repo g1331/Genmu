@@ -55,8 +55,12 @@ const FALLBACK_SHAPES = {
 
 const DURATIONS = [3840, 1920, 960, 480, 240, 120];
 const DOTTED_LENS = [5760, 2880, 1440, 720, 360, 180];
+const DOUBLE_DOTTED_LENS = [3360, 1680, 840, 420, 210];
 const TRIPLET_MAP = { 1920: 1280, 960: 640, 480: 320, 240: 160, 120: 80 };
 const TRIPLET_REV = { 1280: 1920, 640: 960, 320: 480, 160: 240, 80: 120 };
+const QUINT_MAP = { 960: 768, 480: 384, 240: 192, 120: 96 };
+const QUINT_REV = { 768: 960, 384: 480, 192: 240, 96: 120 };
+const SEXT_MAP = { 480: 320, 240: 160, 120: 80 };
 
 const DYNAMICS = [
  { label: 'ppp', v: 24 },
@@ -283,16 +287,23 @@ function inferDenDots(len){
  return best;
 }
 
-function setWrittenBeat(b, x, len, rest = false, tie = false){
- if(typeof writeBeat === 'function'){ writeBeat(b, x, len, rest, tie); return; }
+function setWrittenBeat(b, x, len, rest = false, tie = false, opts = null){
+ if(typeof writeBeat === 'function'){ writeBeat(b, x, len, rest, tie, opts); return; }
+ const prevHasStop = Array.isArray(b.stops) && b.stops.includes(x);
  b.rhythm = (b.rhythm || []).filter(r => r.x !== x);
  if(len > 0){
-  const triplet = [80, 160, 320, 640, 1280].includes(len);
-  const { den, dots } = inferDenDots(triplet ? len * 1.5 : len);
-  b.rhythm.push({ x, len, den, dots, tuplet: triplet ? 3 : 0, rest: !!rest, tie: !!tie });
+  const explicitTuplet = opts?.tuplet || 0;
+  const isQuint = !!QUINT_REV[len] && (explicitTuplet === 0 || explicitTuplet === 5);
+  const isSext = explicitTuplet === 6 && [320, 160, 80].includes(len);
+  const triplet = !isQuint && !isSext && [80, 160, 320, 640, 1280].includes(len);
+  const scaled = isQuint ? Math.round(len * 5 / 4) : isSext ? Math.round(len * 1.5) : triplet ? Math.round(len * 1.5) : len;
+  const { den, dots } = inferDenDots(scaled);
+  b.rhythm.push({ x, len, den, dots, tuplet: isQuint ? 5 : isSext ? 6 : triplet ? 3 : 0, rest: !!rest, tie: !!tie });
  }
  b.rhythm.sort((a, z) => a.x - z.x);
- if(b.stops || rest){
+ if(opts?.preserveStop){
+  if(b.stops) b.stops = [...new Set([...b.stops.filter(t => t !== x), ...(prevHasStop ? [x] : [])])].sort((a, z) => a - z);
+ }else if(b.stops || rest){
   b.stops = [...new Set([...(b.stops || []).filter(t => t !== x), ...(rest ? [x] : [])])].sort((a, z) => a - z);
  }
 }
@@ -528,7 +539,7 @@ function replaceBarContentLocal(dst, src){
  if(Array.isArray(c.hits) && c.hits.length) dst.hits = c.hits;
  if(Array.isArray(c.sfx) && c.sfx.length) dst.sfx = c.sfx;
  if(Array.isArray(c.rhythm) && c.rhythm.length) dst.rhythm = c.rhythm;
- if(Array.isArray(c.stops) && c.stops.length) dst.stops = c.stops;
+ if(Array.isArray(c.stops)) dst.stops = c.stops;
  if(c.annotations && typeof c.annotations === 'object' && Object.keys(c.annotations).length) dst.annotations = c.annotations;
  if(Array.isArray(c.capoChanges) && c.capoChanges.length) dst.capoChanges = c.capoChanges;
  if(dst.len > 0) trimBarToLen(dst, dst.len);
@@ -718,6 +729,10 @@ function trimBarToLen(b, newLen){
  }
  if(b.stops) b.stops = b.stops.filter(t => t < newLen);
  if(b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
+ if(b.capoChanges){
+  b.capoChanges = b.capoChanges.filter(([t]) => t < newLen);
+  if(!b.capoChanges.length) delete b.capoChanges;
+ }
  if(b.tuningChanges){
   b.tuningChanges = b.tuningChanges.filter(([t]) => t < newLen);
   if(!b.tuningChanges.length) delete b.tuningChanges;
@@ -1099,6 +1114,25 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 :where(.gtp-pal-btn.has-lbl){flex-direction:column;height:40px;padding:3px 1px 2px;gap:2px}
 :where(.gtp-pal-ico){display:block;width:18px;height:18px;flex:none;pointer-events:none}
 :where(.gtp-pal-btn.has-lbl .gtp-pal-ico){width:16px;height:16px}
+:where(.gtp-pal-btn.has-variants)::after{content:'';position:absolute;right:2px;bottom:2px;width:0;height:0;border-left:5px solid transparent;border-bottom:5px solid currentColor;opacity:.58;pointer-events:none;transition:opacity .12s}
+:where(.gtp-pal-btn.has-variants:hover,:where(.gtp-pal-btn.has-variants).on)::after{opacity:.95}
+:where(.gtp-var-badge){position:absolute;top:1px;right:2px;padding:0 3px;border-radius:3px;background:var(--ui-accent,var(--gold,#f5a642));color:#1a1308;font:800 8px/1.25 var(--mono,Consolas,monospace);pointer-events:none;max-width:26px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+:where(.gtp-var-menu){position:fixed;z-index:9600;min-width:178px;max-width:min(280px,calc(100vw - 16px));max-height:min(340px,calc(100vh - 20px));overflow-y:auto;padding:6px;border-radius:10px;border:1px solid var(--ui-border-strong,var(--ui-border,#3a414b));background:var(--ui-elev,#22272e);color:var(--ui-text,var(--ui-ink,#eef1f4));box-shadow:0 12px 32px rgba(0,0,0,.44);display:flex;flex-direction:column;gap:4px;user-select:none}
+:where(.gtp-var-head){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 4px;border-bottom:1px solid var(--ui-border,#323840);font-size:11px;font-weight:700;color:var(--ui-text-secondary,#9ba5b0)}
+:where(.gtp-var-head small){font-weight:500;opacity:.75;font-size:10px}
+:where(.gtp-var-list){display:flex;flex-direction:column;gap:3px}
+:where(.gtp-var-opt){display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:4px 9px;border-radius:7px;border:1px solid transparent;background:transparent;color:inherit;font:500 12.5px/1.2 inherit;text-align:left;cursor:pointer;transition:background .1s,border-color .1s,color .1s}
+:where(.gtp-var-opt:disabled){opacity:.38;cursor:not-allowed}
+:where(.gtp-var-opt:hover){background:var(--ui-hover,rgba(255,255,255,.08));color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-var-opt.on){background:var(--ui-accent-soft,rgba(245,166,66,.16));border-color:var(--ui-accent-border,rgba(245,166,66,.46));color:var(--ui-accent,var(--gold,#ffbe6d));font-weight:700}
+:where(.gtp-var-opt .sym){display:inline-flex;align-items:center;justify-content:center;min-width:26px;font:700 12px var(--mono,Consolas,monospace);opacity:.92}
+:where(.gtp-var-opt.off-opt){margin-top:2px;border-top:1px solid var(--ui-border,#323840);border-radius:0 0 6px 6px;color:var(--ui-text-secondary,#9ba5b0)}
+:where(.gtp-var-opt.off-opt:hover){color:var(--ui-danger,#f87171);background:rgba(248,113,113,.1)}
+[data-ui-theme="light"] :where(.gtp-var-menu){background:#fff;color:#1b2026;border-color:#cbd3df;box-shadow:0 12px 30px rgba(15,23,42,.18)}
+[data-ui-theme="light"] :where(.gtp-var-opt:hover){background:rgba(15,23,42,.06);color:#9e4c00}
+[data-ui-theme="light"] :where(.gtp-var-badge){background:#b85a00;color:#fff}
+:where(.gtpTouchPad .tpKey.has-variants){position:relative}
+:where(.gtpTouchPad .tpKey.has-variants)::after{content:'';position:absolute;right:2px;bottom:2px;width:0;height:0;border-left:4px solid transparent;border-bottom:4px solid currentColor;opacity:.45;pointer-events:none}
 :where(.gtp-pal-btn .lbl){display:block;max-width:100%;font-size:10px;line-height:1.08;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:clip;opacity:.92;pointer-events:none}
 :where(.gtp-palette.lang-en .gtp-pal-btn .lbl){font-size:9.5px;letter-spacing:-.01em}
 :where(.gtp-palette.icon-only .gtp-pal-btn .lbl){display:none}
@@ -1245,6 +1279,8 @@ function renderPaletteIcon(id){
   case 'bodyBrush':  return customPalSvg('<path d="M4 9.2c2.5-2.2 5.5-2.2 8 0s5.5 2.2 8 0M4 14.8c2.5-2.2 5.5-2.2 8 0s5.5 2.2 8 0" stroke-width="1.85"/>');
   case 'scrape':     return customPalSvg('<path d="M5 7h8M5 12h8M5 17h8" stroke-width="1.6"/><path d="M17.5 5.5v13M15.2 8L17.5 5.3L19.8 8M15.2 16L17.5 18.7L19.8 16" stroke-width="1.6"/>');
   case 'choke':      return customPalSvg('<path d="M6.2 5.5v13" stroke-width="2.2"/><path d="M10.5 8l7.5 8M18 8l-7.5 8" stroke-width="1.9"/>');
+  case 'muteStop':   return customPalSvg('<path d="M9 5.5l-2.6 13M16.5 5.5l-2.6 13" stroke-width="2.1"/><path d="M4.5 18.5h15" stroke-width="1.35" opacity=".5"/>');
+  case 'bar:text':   return customPalSvg('<path d="M5 6.5h11M10.5 6.5v11.5M7.8 18h5.4" stroke-width="1.9"/><path d="M15.5 16.5l4-4 1.6 1.6-4 4-2.1.5z" stroke-width="1.45"/>');
   case 'ghost':      return customPalSvg('<path d="M7.5 6.5c-2.6 2.8-2.6 8.2 0 11M16.5 6.5c2.6 2.8 2.6 8.2 0 11" stroke-width="1.7"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>');
   case 'neckVib':    return customPalSvg('<path d="M5 15.5c2-4 5.5-6.5 10.5-6.5H19" stroke-width="1.8"/><path d="M16.2 6.2L19.4 9L16.2 11.8" stroke-width="1.7"/><path d="M5 19c2-1.8 4 1.8 6 0s4 1.8 6 0" stroke-width="1.5"/>');
   case 'catchBrush': return customPalSvg('<path d="M5 16.5L15 7.5M11.5 7.2h4v4" stroke-width="1.75"/><path d="M18.5 6.5v11" stroke-width="2.1"/>');
@@ -1272,8 +1308,8 @@ const PALETTE_GROUPS = [
    { id: 'dur:480',  sym: '♪', lbl: '八', tip: '八分音符 (8)', enTip: '8th Note (8)' },
    { id: 'dur:240',  sym: '♬', lbl: '十六', tip: '十六分音符 (16)', enTip: '16th Note (16)' },
    { id: 'dur:120',  sym: '𝅘𝅥𝅰', lbl: '三十二', tip: '三十二分音符 (32)', enTip: '32nd Note (32)' },
-   { id: 'dot',      sym: '·', lbl: '附点', tip: '切换附点时值 (.)', enTip: 'Toggle Dotted Duration (.)' },
-   { id: 'triplet',  sym: '3', lbl: '三连音', tip: '切换三连音 (/)', enTip: 'Toggle Triplet (/)' },
+   { id: 'dot',      sym: '·', lbl: '附点', tip: '附点时值 (.) · 长按或 Alt+点击/Shift+点击切换双附点 ..', enTip: 'Dotted Duration (.) · Hold / Alt+Click / Shift+Click for double dot ..' },
+   { id: 'triplet',  sym: '3', lbl: '三连音', tip: '连音时值 (/) · 长按或 Alt+点击/Shift+点击切换 3/5/6 连音', enTip: 'Tuplet (/) · Hold / Alt+Click / Shift+Click for 3/5/6-tuplet' },
    { id: 'rest',     sym: '𝄽', lbl: '休止', tip: '休止符 (R)', enTip: 'Rest (R)' },
    { id: 'letRing',  sym: '⌒', lbl: '延音', tip: '自然延音 / 跨拍跨小节连音 Tie (L)', enTip: 'Let Ring / Cross-Bar Tie (L)' },
    { id: 'autoShift', sym: '↔', lbl: '自动顺延', tip: '自动顺延 · 改时值或擦除一拍的最后一个音符或敲击时，移动本轨本小节的后续内容', enTip: 'Auto shift · Move later beats in this bar and track when resizing a beat or erasing its last note or hit' },
@@ -1329,6 +1365,7 @@ const PALETTE_GROUPS = [
    { id: 'bodyBrush', sym: '≈',    lbl: '擦箱', enLbl: 'Swish',  tip: '琴箱持续擦刷音效 (Body Brush / Swish)', enTip: 'Sustained Body Brush / Wood Swish' },
    { id: 'scrape',    sym: '⇅',    lbl: '刮弦', enLbl: 'Scrape', tip: '缠弦纵向刮奏（Shift+点击切换 ↓下刮 / ↑上刮）', enTip: 'Wound-String Scrape (Shift+Click toggles ↓/↑)' },
    { id: 'choke',     sym: '✕',    lbl: '切音', enLbl: 'Choke',  tip: '右手有声切音止弦（切断全部延音并带掌腹闷响）', enTip: 'Audible Right-Hand Choke (cuts all ringing strings)' },
+   { id: 'muteStop',  sym: '⫽',    lbl: '止音', enLbl: 'Stop',   tip: '静音止弦（在休止、敲击或空白拍静音切断前音；在休止拍再次点击改为续响）', enTip: 'Silent String Stop (damps ringing on rest/hit/empty beats; click on rest to keep ringing)' },
   ],
  },
  {
@@ -1357,9 +1394,372 @@ const PALETTE_GROUPS = [
    { id: 'bar:capo',    sym: 'C⇅',   lbl: '换夹', enLbl: 'Capo',  tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
    { id: 'bar:detune',  sym: 'Peg⇅', lbl: '拧弦', enLbl: 'Peg',   tip: '曲中动态调音弦钮（Keith Banjo Tuners 滑音变调 / 中途改调弦）', enTip: 'Mid-Song Peg Detuning / Keith Tuners (continuous glide or instant retune)' },
    { id: 'bar:chord',   sym: '⊞',    lbl: '和弦', enLbl: 'Chord', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
+   { id: 'bar:text',    sym: 'T✎',   lbl: '拍注', enLbl: 'Text',  tip: '拍点文字标注 (Shift+T) · 右键清除当前拍标注', enTip: 'Beat Text Annotation (Shift+T) · Right-click to clear' },
   ],
  },
 ];
+
+const VARIANT_SPECS = {
+ dot: {
+  zh: '附点时值', en: 'Augmentation Dots',
+  options: [
+   { v: 1, sym: '·', zh: '单附点 (×1.5)', en: 'Single Dot (×1.5)', badge: '' },
+   { v: 2, sym: '··', zh: '双附点 (×1.75)', en: 'Double Dot (×1.75)', badge: '··' },
+  ],
+ },
+ triplet: {
+  zh: '连音划分', en: 'Tuplet Division',
+  options: [
+   { v: 3, sym: '3', zh: '三连音 (3:2)', en: 'Triplet (3:2)', badge: '' },
+   { v: 5, sym: '5', zh: '五连音 (5:4)', en: 'Quintuplet (5:4)', badge: '5' },
+   { v: 6, sym: '6', zh: '六连音 (6:4)', en: 'Sextuplet (6:4)', badge: '6' },
+  ],
+ },
+ slideIn: {
+  zh: '起音滑入', en: 'Slide In',
+  options: [
+   { v: -2, sym: '↗2', zh: '低 2 品滑入', en: 'From 2 Frets Below', badge: '' },
+   { v: -1, sym: '↗1', zh: '低 1 品滑入', en: 'From 1 Fret Below', badge: '↗1' },
+   { v: -3, sym: '↗3', zh: '低 3 品滑入', en: 'From 3 Frets Below', badge: '↗3' },
+   { v: 2,  sym: '↘2', zh: '高 2 品滑入', en: 'From 2 Frets Above', badge: '↘' },
+   { v: 1,  sym: '↘1', zh: '高 1 品滑入', en: 'From 1 Fret Above', badge: '↘1' },
+   { v: 3,  sym: '↘3', zh: '高 3 品滑入', en: 'From 3 Frets Above', badge: '↘3' },
+  ],
+ },
+ slideOut: {
+  zh: '滑出收音', en: 'Slide Out',
+  options: [
+   { v: 'outDown', sym: '↘', zh: '向低音滑出', en: 'Slide Out Down', badge: '' },
+   { v: 'outUp',   sym: '↗', zh: '向高音滑出', en: 'Slide Out Up', badge: '↗' },
+  ],
+ },
+ vibrato: {
+  zh: '揉弦类型', en: 'Vibrato Style',
+  options: [
+   { v: 'std',  sym: '∿', zh: '标准揉弦', en: 'Standard Vibrato', badge: '', enBadge: '' },
+   { v: 'wide', sym: '≈', zh: '宽幅揉弦', en: 'Wide Vibrato', badge: '宽', enBadge: 'W' },
+   { v: 'neck', sym: '⤿', zh: '琴颈揉弦', en: 'Neck Vibrato', badge: '颈', enBadge: 'Nk' },
+  ],
+ },
+ buzz: {
+  zh: '单音打品档位', en: 'Fret Buzz Level',
+  options: [
+   { v: 'auto',  sym: 'B',  zh: '随力度打品', en: 'Dynamic Buzz', badge: '', enBadge: '' },
+   { v: 'light', sym: 'B-', zh: '轻碰品丝', en: 'Light Buzz', badge: '轻', enBadge: 'Lt' },
+   { v: 'grit',  sym: 'B+', zh: '突出打品', en: 'Heavy Grit Buzz', badge: '重', enBadge: 'Hv' },
+  ],
+ },
+ ah: {
+  zh: '人工泛音节点', en: 'Artificial Harmonic Node',
+  options: [
+   { v: 12, sym: '+12', zh: '+12 品 · 八度', en: '+12 · Octave', badge: '' },
+   { v: 7,  sym: '+7',  zh: '+7 品 · 八度+五度', en: '+7 · Oct + 5th', badge: '+7' },
+   { v: 5,  sym: '+5',  zh: '+5 品 · 双八度', en: '+5 · 2 Octaves', badge: '+5' },
+   { v: 9,  sym: '+9',  zh: '+9 品 · 双八度+三度', en: '+9 · 2 Oct + Maj3', badge: '+9' },
+   { v: 19, sym: '+19', zh: '+19 品 · 高触点', en: '+19 · Upper Node', badge: '+19' },
+  ],
+ },
+ th: {
+  zh: '拍泛音节点', en: 'Tapped Harmonic Node',
+  options: [
+   { v: 12, sym: '+12', zh: '+12 品 · 八度', en: '+12 · Octave', badge: '' },
+   { v: 7,  sym: '+7',  zh: '+7 品 · 八度+五度', en: '+7 · Oct + 5th', badge: '+7' },
+   { v: 5,  sym: '+5',  zh: '+5 品 · 双八度', en: '+5 · 2 Octaves', badge: '+5' },
+   { v: 19, sym: '+19', zh: '+19 品 · 高触点', en: '+19 · Upper Node', badge: '+19' },
+  ],
+ },
+ ras: {
+  zh: '轮扫连击数', en: 'Rasgueado Strokes',
+  options: [
+   { v: 2, sym: '×2', zh: '小轮扫 × 2', en: 'Rasgueado ×2', badge: '' },
+   { v: 3, sym: '×3', zh: '小轮扫 × 3', en: 'Rasgueado ×3', badge: '×3' },
+   { v: 4, sym: '×4', zh: '弗拉门戈 × 4', en: 'Rasgueado ×4', badge: '×4' },
+   { v: 5, sym: '×5', zh: '五连轮扫 × 5', en: 'Rasgueado ×5', badge: '×5' },
+  ],
+ },
+ arpeggio: {
+  zh: '波浪琶音方向', en: 'Arpeggio Direction',
+  options: [
+   { v: 'down', sym: '↓', zh: '下扫波浪琶音', en: 'Arpeggio Down', badge: '' },
+   { v: 'up',   sym: '↑', zh: '上扫波浪琶音', en: 'Arpeggio Up', badge: '↑' },
+  ],
+ },
+ golpe: {
+  zh: '护板敲击方式', en: 'Golpe Strike',
+  options: [
+   { v: 0, sym: 'Π',  zh: '手指敲击护板', en: 'Finger Golpe', badge: '' },
+   { v: 1, sym: 'Π↑', zh: '拇指上挑护板', en: 'Thumb Up Golpe', badge: '↑' },
+  ],
+ },
+ scrape: {
+  zh: '缠弦刮奏方向', en: 'Wound Scrape Direction',
+  options: [
+   { v: 0, sym: '↓', zh: '缠弦向下刮奏', en: 'Scrape Down', badge: '' },
+   { v: 1, sym: '↑', zh: '缠弦向上刮奏', en: 'Scrape Up', badge: '↑' },
+  ],
+ },
+ accent: {
+  zh: '重音强度', en: 'Accent Weight',
+  options: [
+   { v: 'normal', sym: '>', zh: '普通重音 >', en: 'Accent >', badge: '' },
+   { v: 'heavy',  sym: '^', zh: '强重音 Marcato ^', en: 'Heavy Accent ^', badge: '^' },
+  ],
+ },
+ tremolo: {
+  zh: '轮指音值速度', en: 'Tremolo Subdivision',
+  options: [
+   { v: 3, sym: '///', zh: '三十二分轮指', en: '32nd Tremolo ///', badge: '' },
+   { v: 2, sym: '//',  zh: '十六分轮指', en: '16th Tremolo //', badge: '16' },
+   { v: 1, sym: '/',   zh: '八分轮指', en: '8th Tremolo /', badge: '8' },
+  ],
+ },
+ zone: {
+  zh: '拨弦区 / 短弦钟音', en: 'Pluck Zone / Chime',
+  options: [
+   { v: 'bridge', sym: 'Pont.', zh: '靠琴桥拨弦 (金属亮音)', en: 'Sul Ponticello (Near Bridge)', badge: '', enBadge: '' },
+   { v: 'capo',   sym: '夹后',  zh: '变调夹后短弦钟音', en: 'Behind-Capo Chime', badge: '夹', enBadge: 'Cp' },
+   { v: 'nut',    sym: '枕后',  zh: '琴枕后短弦钟音', en: 'Behind-Nut Chime', badge: '枕', enBadge: 'Nt' },
+  ],
+ },
+};
+
+let _variantMenuEl = null;
+let _variantMenuAC = null;
+let _variantMenuStateKey = '';
+let _variantMenuAnchor = null;
+let _lpConsumedBtn = null;
+let _pendingGridSpec = { len: 0, dots: 0, tuplet: 0 };
+
+function getPendingGridSpec(){
+ return { ..._pendingGridSpec };
+}
+
+function getCursorStateKey(host){
+ const p = host?.getProject?.();
+ const cur = host?.getPos?.();
+ if(!p || !cur) return '';
+ return `${p.activeTrack || 0}:${cur.i}:${cur.x}:${cur.s}:${p.bars?.length || 0}`;
+}
+
+function closeVariantMenu(restoreFocus = false){
+ if(_variantMenuAC){ _variantMenuAC.abort(); _variantMenuAC = null; }
+ if(_variantMenuEl){ _variantMenuEl.remove(); _variantMenuEl = null; }
+ const prevAnchor = _variantMenuAnchor;
+ _variantMenuAnchor = null;
+ _variantMenuStateKey = '';
+ if(restoreFocus && prevAnchor && prevAnchor.isConnected && typeof prevAnchor.focus === 'function'){
+  prevAnchor.focus();
+ }
+}
+
+function getActiveVariantValue(host, act){
+ const p = host.getProject(), cur = host.getPos();
+ const b = p?.bars?.[cur?.i];
+ if(!b) return null;
+ const c = b.cols?.[cur.x] || null;
+ const r = getBeatAt(b, cur.x);
+ const f = c?.f?.[cur.s] ?? null;
+ const fx = c?.fx?.[cur.s] || {};
+ const rawLen = (r?.rest || r?.tie || (autoShift && r?.len)) ? r.len : (fx.len ?? (r?.len || host.getStep()));
+ if(act === 'dot'){
+  if(r?.dots === 2 || DOUBLE_DOTTED_LENS.includes(rawLen)) return 2;
+  if(r?.dots === 1 || DOTTED_LENS.includes(rawLen)) return 1;
+  return null;
+ }
+ if(act === 'triplet'){
+  if(r?.tuplet === 6 || (!r && _pendingGridSpec.len === rawLen && _pendingGridSpec.tuplet === 6)) return 6;
+  if(r?.tuplet === 5 || QUINT_REV[rawLen]) return 5;
+  if(r?.tuplet === 3 || TRIPLET_REV[rawLen]) return 3;
+  return null;
+ }
+ if(act === 'slideIn') return fx.entry || null;
+ if(act === 'slideOut'){
+  if(!fx.exit) return null;
+  return (fx.slide || 0) > 0 ? 'outUp' : 'outDown';
+ }
+ if(act === 'vibrato'){
+  if(c?.neckVib || fx.neckVib) return 'neck';
+  if(fx.wideVib) return 'wide';
+  if(fx.vib) return 'std';
+  return null;
+ }
+ if(act === 'buzz') return (fx.buzzMode && fx.buzzMode !== 'off') ? fx.buzzMode : null;
+ if(act === 'ah'){
+  if(f == null || fx.tapH) return null;
+  const open = (getEffectiveTuningAt(p, cur.i, cur.x, { settled: true })[cur.s] ?? STD_TUNING[cur.s]) + getEffectiveCapoAt(p, cur.i, cur.x)[cur.s];
+  if(!(fx.harmonicType === 2 || colIsOctaveHarmonic(fx, open, f))) return null;
+  if(typeof harmonicNodeOffset === 'function') return harmonicNodeOffset(fx, f, open);
+  return fx.touch != null && fx.touch > f ? (fx.touch - f) : 12;
+ }
+ if(act === 'th'){
+  if(!fx.tapH) return null;
+  if(fx.beforeTH?.fret === 0) return f;
+  if(fx.harmonicType === 2){
+   const open = (getEffectiveTuningAt(p, cur.i, cur.x, { settled: true })[cur.s] ?? STD_TUNING[cur.s]) + getEffectiveCapoAt(p, cur.i, cur.x)[cur.s];
+   return typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, f, open) : (fx.touch != null && fx.touch > f ? (fx.touch - f) : 12);
+  }
+  return PRIMARY_NH_FRETS.includes(f) ? f : 12;
+ }
+ if(act === 'ras') return c?.roll || null;
+ if(act === 'arpeggio') return (c?.arpeggio === 'down' || c?.arpeggio === 'up') ? c.arpeggio : null;
+ if(act === 'golpe'){
+  const hit = (b.sfx || []).find(se => se[0] === cur.x && se[1] === 'golpe');
+  return hit ? (hit[3] === 1 ? 1 : 0) : null;
+ }
+ if(act === 'scrape'){
+  const hit = (b.sfx || []).find(se => se[0] === cur.x && se[1] === 'scrape');
+  return hit ? (hit[3] === 1 ? 1 : 0) : null;
+ }
+ if(act === 'accent'){
+  const acc = fx.accent || 0;
+  return acc >= 20 ? 'heavy' : acc > 5 ? 'normal' : null;
+ }
+ if(act === 'tremolo') return fx.tremolo || null;
+ if(act === 'zone') return fx.zone || null;
+ return null;
+}
+
+function openVariantMenu(anchorEl, rawHost, act){
+ const spec = VARIANT_SPECS[act];
+ if(!spec || typeof document === 'undefined') return false;
+ closeVariantMenu();
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const en = isEn();
+ const curVal = getActiveVariantValue(host, act);
+ const p = host.getProject(), cur = host.getPos();
+ const curFret = p?.bars?.[cur?.i]?.cols?.[cur?.x]?.f?.[cur?.s] ?? null;
+
+ const menu = document.createElement('div');
+ menu.id = 'gtpVariantMenu';
+ menu.className = 'gtp-var-menu';
+ menu.setAttribute('role', 'menu');
+ menu.setAttribute('aria-label', en ? spec.en : spec.zh);
+
+ const head = document.createElement('div');
+ head.className = 'gtp-var-head';
+ head.innerHTML = `<span>${uEsc(en ? spec.en : spec.zh)}</span><small>${en ? 'Choose variant' : '选择变体'}</small>`;
+ menu.append(head);
+
+ const list = document.createElement('div');
+ list.className = 'gtp-var-list';
+ const optBtns = [];
+ for(const opt of spec.options){
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'gtp-var-opt' + (curVal === opt.v ? ' on' : '');
+  btn.setAttribute('role', 'menuitemradio');
+  btn.setAttribute('aria-checked', String(curVal === opt.v));
+  btn.dataset.varIdx = String(spec.options.indexOf(opt));
+  let isDisabled = false;
+  if(act === 'slideOut' && curFret != null){
+   if(opt.v === 'outDown' && curFret <= 0) isDisabled = true;
+   if(opt.v === 'outUp' && curFret >= 36) isDisabled = true;
+  }
+  btn.disabled = isDisabled;
+  btn.innerHTML = `<span class="sym">${uEsc(opt.sym)}</span><span>${uEsc(en ? opt.en : opt.zh)}</span>`;
+  btn.addEventListener('click', ev => {
+   ev.stopPropagation();
+   if(btn.disabled) return;
+   _lpConsumedBtn = null;
+   closeVariantMenu();
+   dispatchPaletteAction(host, act, { variant: opt.v });
+   syncPalette(host);
+  });
+  list.append(btn);
+  if(!isDisabled) optBtns.push(btn);
+ }
+ if(curVal != null){
+  const offBtn = document.createElement('button');
+  offBtn.type = 'button';
+  offBtn.className = 'gtp-var-opt off-opt';
+  offBtn.setAttribute('role', 'menuitem');
+  offBtn.innerHTML = `<span class="sym">✕</span><span>${en ? 'Turn Off / Remove' : '关闭 / 取消'}</span>`;
+  offBtn.addEventListener('click', ev => {
+   ev.stopPropagation();
+   _lpConsumedBtn = null;
+   closeVariantMenu();
+   dispatchPaletteAction(host, act, { forceOff: true });
+   syncPalette(host);
+  });
+  list.append(offBtn);
+  optBtns.push(offBtn);
+ }
+ menu.append(list);
+ document.body.append(menu);
+ _variantMenuEl = menu;
+ _variantMenuAnchor = anchorEl;
+ _variantMenuStateKey = getCursorStateKey(host);
+
+ const rect = anchorEl.getBoundingClientRect();
+ const mw = menu.offsetWidth || 190;
+ const mh = menu.offsetHeight || 160;
+ const vw = window.innerWidth || 1024;
+ const vh = window.innerHeight || 768;
+ const inBottomPad = !!(anchorEl.closest?.('#gtpTouchPad') || rect.bottom > vh * 0.72);
+ let left, top;
+ if(inBottomPad){
+  left = uClamp(rect.left + rect.width / 2 - mw / 2, 8, Math.max(8, vw - mw - 8));
+  top = rect.top - mh - 8;
+  if(top < 8) top = Math.min(vh - mh - 8, rect.bottom + 8);
+ }else{
+  left = rect.right + 6;
+  if(left + mw > vw - 8) left = rect.left - mw - 6;
+  if(left < 8) left = uClamp(rect.left, 8, Math.max(8, vw - mw - 8));
+  top = rect.top - 4;
+  if(top + mh > vh - 10) top = Math.max(8, vh - mh - 10);
+ }
+ if(top < 8) top = 8;
+ menu.style.left = `${Math.round(left)}px`;
+ menu.style.top = `${Math.round(top)}px`;
+
+ const openedAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+ const ac = new AbortController();
+ _variantMenuAC = ac;
+ const sig = { signal: ac.signal };
+
+ document.addEventListener('pointerdown', ev => {
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  if((now - openedAt) < 24 && anchorEl.contains(ev.target)) return;
+  if(!menu.contains(ev.target)) closeVariantMenu();
+ }, { capture: true, signal: ac.signal });
+
+ document.addEventListener('keydown', ev => {
+  if(!_variantMenuEl || _variantMenuEl !== menu) return;
+  if(ev.key === 'Escape'){
+   ev.preventDefault();
+   ev.stopPropagation();
+   closeVariantMenu(true);
+   return;
+  }
+  if(!optBtns.length) return;
+  const curIdx = optBtns.indexOf(document.activeElement);
+  if(ev.key === 'ArrowDown'){
+   ev.preventDefault();
+   ev.stopPropagation();
+   optBtns[(curIdx + 1) % optBtns.length].focus();
+  }else if(ev.key === 'ArrowUp'){
+   ev.preventDefault();
+   ev.stopPropagation();
+   optBtns[(curIdx <= 0 ? optBtns.length : curIdx) - 1].focus();
+  }else if(ev.key === 'Home'){
+   ev.preventDefault();
+   ev.stopPropagation();
+   optBtns[0].focus();
+  }else if(ev.key === 'End'){
+   ev.preventDefault();
+   ev.stopPropagation();
+   optBtns[optBtns.length - 1].focus();
+  }
+ }, { capture: true, signal: ac.signal });
+
+ window.addEventListener('resize', () => closeVariantMenu(), sig);
+ window.addEventListener('blur', () => closeVariantMenu(), sig);
+
+ const initFocus = optBtns.find(b => b.classList.contains('on')) || optBtns[0];
+ if(initFocus && typeof initFocus.focus === 'function') initFocus.focus({ preventScroll: true });
+ return true;
+}
 
 const AUTO_SHIFT_KEY = 'genmu_auto_shift';
 let autoShift = true;
@@ -1534,19 +1934,21 @@ function mountPalette(el, rawHost){
    const btn = document.createElement('button');
    btn.type = 'button';
    const showLbl = !grp.pureSymbol && !!item.lbl;
-   btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '') + (showLbl ? ' has-lbl' : '');
+   const hasVar = !!VARIANT_SPECS[item.id];
+   btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '') + (showLbl ? ' has-lbl' : '') + (hasVar ? ' has-variants' : '');
    btn.dataset.gtpAct = item.id;
    btn.dataset.gtpTip = item.tip;
    btn.dataset.gtpTipEn = item.enTip || item.tip;
    const initTip = en ? (item.enTip || item.tip) : item.tip;
    btn.title = initTip;
    btn.setAttribute('aria-label', initTip);
+   const badgeHtml = hasVar ? '<span class="gtp-var-badge" hidden></span>' : '';
    if(showLbl){
     btn.dataset.gtpLbl = item.lbl;
     btn.dataset.gtpLblEn = item.enLbl || item.lbl;
-    btn.innerHTML = `${renderPaletteIcon(item.id)}<span class="lbl">${uEsc(en ? (item.enLbl || item.lbl) : item.lbl)}</span>`;
+    btn.innerHTML = `${renderPaletteIcon(item.id)}<span class="lbl">${uEsc(en ? (item.enLbl || item.lbl) : item.lbl)}</span>${badgeHtml}`;
    }else{
-    btn.innerHTML = renderPaletteIcon(item.id);
+    btn.innerHTML = `${renderPaletteIcon(item.id)}${badgeHtml}`;
    }
    _paletteButtons.set(item.id, btn);
    grid.append(btn);
@@ -1557,9 +1959,47 @@ function mountPalette(el, rawHost){
  frag.append(body);
  el.replaceChildren(frag);
 
+ // Long-press (360ms, touch or mouse) on any multi-variant button opens #gtpVariantMenu
+ if(el._gtpLongPressDown) el.removeEventListener('pointerdown', el._gtpLongPressDown);
+ if(el._gtpLongPressMove) el.removeEventListener('pointermove', el._gtpLongPressMove);
+ if(el._gtpLongPressUp) el.removeEventListener('pointerup', el._gtpLongPressUp);
+ if(el._gtpLongPressCancel) el.removeEventListener('pointercancel', el._gtpLongPressCancel);
+ let _lpTimer = null, _lpBtn = null, _lpX = 0, _lpY = 0;
+ const cancelPalLp = () => { if(_lpTimer){ clearTimeout(_lpTimer); _lpTimer = null; } _lpBtn = null; };
+ el._gtpLongPressDown = ev => {
+  cancelPalLp();
+  _lpConsumedBtn = null;
+  if(ev.button && ev.button !== 0) return;
+  const btn = ev.target.closest('[data-gtp-act]');
+  if(!btn || !VARIANT_SPECS[btn.dataset.gtpAct]) return;
+  _lpBtn = btn; _lpX = ev.clientX; _lpY = ev.clientY;
+  _lpTimer = setTimeout(() => {
+   const target = _lpBtn;
+   _lpTimer = null; _lpBtn = null;
+   if(!target) return;
+   _lpConsumedBtn = target;
+   openVariantMenu(target, rawHost, target.dataset.gtpAct);
+  }, 360);
+ };
+ el._gtpLongPressMove = ev => {
+  if(!_lpTimer) return;
+  if(Math.hypot(ev.clientX - _lpX, ev.clientY - _lpY) > 8) cancelPalLp();
+ };
+ el._gtpLongPressUp = cancelPalLp;
+ el._gtpLongPressCancel = cancelPalLp;
+ el.addEventListener('pointerdown', el._gtpLongPressDown);
+ el.addEventListener('pointermove', el._gtpLongPressMove);
+ el.addEventListener('pointerup', el._gtpLongPressUp);
+ el.addEventListener('pointercancel', el._gtpLongPressCancel);
+
  // Single delegated click handler (replace previous if remounted)
  if(el._gtpClickHandler) el.removeEventListener('click', el._gtpClickHandler);
  el._gtpClickHandler = ev => {
+  if(_lpConsumedBtn && _lpConsumedBtn.contains(ev.target)){
+   _lpConsumedBtn = null;
+   return;
+  }
+  _lpConsumedBtn = null;
   const modeBtn = ev.target.closest('[data-gtp-label-mode]');
   if(modeBtn){
    if(ev.detail > 0) modeBtn.blur();
@@ -1582,6 +2022,10 @@ function mountPalette(el, rawHost){
   if(!btn) return;
   btn.blur(); // Return keyboard flow immediately to the score
   const act = btn.dataset.gtpAct;
+  if(ev.altKey && VARIANT_SPECS[act]){
+   openVariantMenu(btn, rawHost, act);
+   return;
+  }
   const host = normalizeHost(rawHost);
   dispatchPaletteAction(host, act, { shiftKey: !!ev.shiftKey });
  };
@@ -1590,9 +2034,16 @@ function mountPalette(el, rawHost){
  // Right-click on any active technique button immediately removes it
  if(el._gtpContextHandler) el.removeEventListener('contextmenu', el._gtpContextHandler);
  el._gtpContextHandler = ev => {
+  if(_lpConsumedBtn && _lpConsumedBtn.contains(ev.target)){ ev.preventDefault(); return; }
   const btn = ev.target.closest('[data-gtp-act]');
   if(!btn) return;
   const act = btn.dataset.gtpAct;
+  if(act === 'bar:text'){
+   ev.preventDefault();
+   btn.blur();
+   dispatchPaletteAction(normalizeHost(rawHost), 'bar:text', { forceOff: true });
+   return;
+  }
   if(act.startsWith('dur:') || act.startsWith('dyn:') || act.startsWith('bar:') || act === 'clearFx') return;
   ev.preventDefault();
   btn.blur();
@@ -1649,6 +2100,20 @@ function dispatchPaletteAction(host, act, opts){
   openPegDetuneDialog(host);
  }else if(act === 'bar:chord'){
   openChordDialog(host);
+ }else if(act === 'bar:text'){
+  if(opts?.forceOff){
+   const p = host.getProject(), cur = host.getPos();
+   const b = p?.bars?.[cur?.i];
+   if(b?.annotations?.[cur.x]){
+    host.change(() => {
+     delete b.annotations[cur.x];
+     if(!Object.keys(b.annotations).length) delete b.annotations;
+    }, false);
+    host.notify(isEn() ? 'Beat annotation cleared' : '已清除当前拍标注');
+   }
+  }else{
+   openBeatTextDialog(host);
+  }
  }else{
   host.applyTechnique(act, opts);
  }
@@ -1657,6 +2122,9 @@ function dispatchPaletteAction(host, act, opts){
 function syncPalette(rawHost){
  if(!_paletteEl || !_paletteButtons.size) return;
  const host = normalizeHost(rawHost);
+ if(_variantMenuEl && _variantMenuStateKey && getCursorStateKey(host) !== _variantMenuStateKey){
+  closeVariantMenu();
+ }
  const p = host.getProject();
  const cur = host.getPos();
  if(!p || !cur) return;
@@ -1674,11 +2142,15 @@ function syncPalette(rawHost){
 
  // Effective duration
  const rawLen = (isRest || isTie || (autoShift && r?.len)) ? r.len : (fx.len ?? (r?.len || host.getStep()));
- const isTriplet = !!(r?.tuplet === 3 || TRIPLET_REV[rawLen]);
- const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(rawLen));
+ const activeTuplet = (r?.tuplet && r.tuplet > 1) ? r.tuplet : ((!r && _pendingGridSpec.len === rawLen && _pendingGridSpec.tuplet) ? _pendingGridSpec.tuplet : (QUINT_REV[rawLen] ? 5 : TRIPLET_REV[rawLen] ? 3 : 0));
+ const isTriplet = activeTuplet > 1;
+ const activeDots = r?.dots > 0 ? r.dots : (DOUBLE_DOTTED_LENS.includes(rawLen) ? 2 : DOTTED_LENS.includes(rawLen) ? 1 : 0);
+ const isDot = activeDots > 0;
  let baseLen = rawLen;
- if(TRIPLET_REV[baseLen]) baseLen = TRIPLET_REV[baseLen];
- else if(isDot) baseLen = Math.round(baseLen * 2 / 3);
+ if(QUINT_REV[baseLen]) baseLen = QUINT_REV[baseLen];
+ else if(TRIPLET_REV[baseLen]) baseLen = TRIPLET_REV[baseLen];
+ else if(activeDots === 2) baseLen = Math.round(baseLen * 4 / 7);
+ else if(activeDots === 1) baseLen = Math.round(baseLen * 2 / 3);
  // Snap baseLen to nearest canonical duration
  let activeDur = DURATIONS.reduce((best, d) => Math.abs(d - baseLen) < Math.abs(best - baseLen) ? d : best, 480);
 
@@ -1739,6 +2211,7 @@ function syncPalette(rawHost){
   bodyBrush: curSfx.some(se => se[1] === 'brush'),
   scrape: curSfx.some(se => se[1] === 'scrape'),
   choke: curSfx.some(se => se[1] === 'choke'),
+  muteStop: !colHasPitch(c) && !!(Array.isArray(b.stops) && b.stops.includes(cur.x)),
   staccato: !!fx.short,
   accent: !!(fx.accent > 5),
   ghost: !!(fx.accent < -5),
@@ -1750,21 +2223,22 @@ function syncPalette(rawHost){
   snap: !!fx.snap,
   nailClick: !!fx.nailClick,
   zone: !!fx.zone,
-  'bar:capo': b.capo != null,
+  'bar:capo': b.capo != null || !!(Array.isArray(b.capoChanges) && b.capoChanges.length),
   'bar:detune': !!(Array.isArray(b.tuningChanges) && b.tuningChanges.length),
+  'bar:text': !!(b.annotations?.[cur.x] && String(b.annotations[cur.x]).replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g, '').trim()),
  };
 
  const toggleClearable = new Set([
   'dot', 'triplet', 'rest', 'letRing',
   'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'lht', 'dead', 'palmMute', 'buzz',
   'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'lightMute',
-  'golpe', 'bodyBrush', 'scrape', 'choke',
+  'golpe', 'bodyBrush', 'scrape', 'choke', 'muteStop',
   'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop', 'snap', 'nailClick', 'zone',
  ]);
  const hasAnyFx = [
   'letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz',
   'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'amMod', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute',
-  'golpe', 'bodyBrush', 'scrape', 'choke',
+  'golpe', 'bodyBrush', 'scrape', 'choke', 'muteStop',
   'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop', 'snap', 'nailClick', 'zone',
  ].some(k => activeMap[k]);
  const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'snap', 'nailClick', 'zone']);
@@ -1803,15 +2277,31 @@ function syncPalette(rawHost){
   }
   if(id === 'clearFx'){
    btn.classList.toggle('dimmed', !hasAnyFx);
+  }else if(id === 'muteStop'){
+   btn.classList.toggle('dimmed', colHasPitch(c));
   }else{
    btn.classList.toggle('dimmed', f == null && needsNote.has(id));
   }
+  const vSpec = VARIANT_SPECS[id];
+  if(vSpec){
+   const badgeEl = btn.querySelector('.gtp-var-badge');
+   if(badgeEl){
+    const curV = on ? getActiveVariantValue(host, id) : null;
+    const matchOpt = curV != null ? vSpec.options.find(o => o.v === curV) : null;
+    const badgeTxt = matchOpt ? (en ? (matchOpt.enBadge ?? matchOpt.badge ?? '') : (matchOpt.badge || '')) : '';
+    badgeEl.textContent = badgeTxt;
+    badgeEl.hidden = !badgeTxt;
+   }
+  }
   const baseTip = en ? (btn.dataset.gtpTipEn || btn.dataset.gtpTip || '') : (btn.dataset.gtpTip || '');
   let finalTip = baseTip;
+  if(vSpec && !/长按|Alt\+|Hold/i.test(finalTip)){
+   finalTip += en ? ' · Hold or Alt+Click for variants' : ' · 长按或 Alt+点击选择变体';
+  }
   if(toggleClearable.has(id) && on){
-   finalTip = baseTip + (en ? ' · Click again to remove' : ' · 再次点击取消');
+   finalTip += (en ? ' · Click again to remove' : ' · 再次点击取消');
   }else if(id === 'hitDialog' && on){
-   finalTip = baseTip + (en ? ' · Right-click to remove' : ' · 右键直接移除');
+   finalTip += (en ? ' · Right-click to remove' : ' · 右键直接移除');
   }
   if(finalTip){
    btn.title = finalTip;
@@ -2007,6 +2497,13 @@ function syncTouchPad(rawHost, activeMap){
   syncAct('[data-tp-act="dur:120"]', !!map['dur:120']);
   syncAct('[data-tp-act="dot"]', !!map.dot);
   syncAct('[data-tp-act="triplet"]', !!map.triplet);
+  const tpDotBtn = _touchPadEl.querySelector('[data-tp-act="dot"]');
+  if(tpDotBtn) tpDotBtn.textContent = getActiveVariantValue(host, 'dot') === 2 ? '..' : '.';
+  const tpTripBtn = _touchPadEl.querySelector('[data-tp-act="triplet"]');
+  if(tpTripBtn){
+   const tv = getActiveVariantValue(host, 'triplet');
+   tpTripBtn.textContent = tv === 5 ? '5' : tv === 6 ? '6' : '3';
+  }
   syncAct('[data-tp-act="hp"]', !!map.hp);
   syncAct('[data-tp-act="slideLegato"]', !!map.slideLegato);
   syncAct('[data-tp-act="down"]', !!map.down);
@@ -2065,8 +2562,8 @@ function mountTouchPad(rawHost){
     <button type="button" class="tpKey tpMini" data-tp-act="dur:480" aria-pressed="false">1/8</button>
     <button type="button" class="tpKey tpMini" data-tp-act="dur:240" aria-pressed="false">1/16</button>
     <button type="button" class="tpKey tpMini" data-tp-act="dur:120" aria-pressed="false">1/32</button>
-    <button type="button" class="tpKey tpMini" data-tp-act="dot" aria-pressed="false">.</button>
-    <button type="button" class="tpKey tpMini" data-tp-act="triplet" aria-pressed="false">3</button>
+    <button type="button" class="tpKey tpMini has-variants" data-tp-act="dot" aria-pressed="false">.</button>
+    <button type="button" class="tpKey tpMini has-variants" data-tp-act="triplet" aria-pressed="false">3</button>
    </div>
    <div class="tpGroup tpFxGroup">
     <button type="button" class="tpKey tpMini" data-tp-act="hp" aria-pressed="false" data-tp-label="hp">H/P</button>
@@ -2086,6 +2583,30 @@ function mountTouchPad(rawHost){
   if(!btn) return;
   ev.preventDefault();
   const nav = btn.dataset.tpNav;
+  const tpAct = btn.dataset.tpAct;
+  if(!nav && tpAct && VARIANT_SPECS[tpAct]){
+   _lpConsumedBtn = null;
+   const lpTarget = btn, lpPid = ev.pointerId, lpX0 = ev.clientX, lpY0 = ev.clientY;
+   let lpTimer = setTimeout(() => {
+    lpTimer = null;
+    _lpConsumedBtn = lpTarget;
+    openVariantMenu(lpTarget, _defaultHost, tpAct);
+   }, 360);
+   const onTpMove = mv => {
+    if(lpTimer && (mv.pointerId == null || mv.pointerId === lpPid) && Math.hypot(mv.clientX - lpX0, mv.clientY - lpY0) > 8) cancelTpLp();
+   };
+   const cancelTpLp = () => {
+    if(lpTimer){ clearTimeout(lpTimer); lpTimer = null; }
+    window.removeEventListener('pointermove', onTpMove);
+    window.removeEventListener('pointerup', cancelTpLp);
+    window.removeEventListener('pointercancel', cancelTpLp);
+    window.removeEventListener('blur', cancelTpLp);
+   };
+   window.addEventListener('pointermove', onTpMove);
+   window.addEventListener('pointerup', cancelTpLp, { once: true });
+   window.addEventListener('pointercancel', cancelTpLp, { once: true });
+   window.addEventListener('blur', cancelTpLp, { once: true });
+  }
   if(nav){
    const [dx, ds] = nav.split(',').map(Number);
    const host = normalizeHost(_defaultHost);
@@ -2115,9 +2636,18 @@ function mountTouchPad(rawHost){
  document.addEventListener('visibilitychange', () => { if(document.hidden) stopTouchRepeat(); });
 
  el.addEventListener('click', ev => {
+  if(_lpConsumedBtn && _lpConsumedBtn.contains(ev.target)){
+   _lpConsumedBtn = null;
+   return;
+  }
+  _lpConsumedBtn = null;
   const btn = ev.target.closest('button');
   if(!btn || btn.dataset.tpNav) return;
   const host = normalizeHost(_defaultHost);
+  if(btn.dataset.tpAct && ev.altKey && VARIANT_SPECS[btn.dataset.tpAct]){
+   openVariantMenu(btn, _defaultHost, btn.dataset.tpAct);
+   return;
+  }
   if(btn.dataset.tpDigit != null){
    const d = btn.dataset.tpDigit;
    const tr = typeof activeTrackOf === 'function' ? activeTrackOf(host.getProject()) : null;
@@ -2216,7 +2746,7 @@ function updateTieLength(p, cur, isTie, len){
  }
 }
 
-function setDuration(host, newLen, {updateGrid = true} = {}){
+function setDuration(host, newLen, {updateGrid = true, tuplet = 0, preserveStop = false} = {}){
  const p = host.getProject(), cur = { ...host.getPos() };
  const b = p?.bars?.[cur.i];
  if(!b) return;
@@ -2225,9 +2755,17 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
  const isRest = !!(r?.rest && !colHasPitch(c));
  const isTie = !!(r?.tie && !colHasPitch(c));
  const clampedLen = uClamp(Math.round(newLen), 60, Math.max(3840, b.len));
+ const keepRestRing = preserveStop || (isRest && Array.isArray(b.stops) && !b.stops.includes(cur.x));
 
  const setGrid = () => {
-  if(updateGrid && (DURATIONS.includes(clampedLen) || TRIPLET_REV[clampedLen])) host.setStep(clampedLen);
+  if(!updateGrid) return;
+  const isValidGrid = DURATIONS.includes(clampedLen) || DOTTED_LENS.includes(clampedLen) || DOUBLE_DOTTED_LENS.includes(clampedLen) || !!TRIPLET_REV[clampedLen] || !!QUINT_REV[clampedLen] || (tuplet === 6 && [320, 160, 80].includes(clampedLen));
+  if(isValidGrid){
+   const nextDots = DOUBLE_DOTTED_LENS.includes(clampedLen) ? 2 : DOTTED_LENS.includes(clampedLen) ? 1 : 0;
+   const nextTup = tuplet || (QUINT_REV[clampedLen] ? 5 : TRIPLET_REV[clampedLen] ? 3 : 0);
+   _pendingGridSpec = { len: clampedLen, dots: nextDots, tuplet: nextTup };
+   host.setStep(clampedLen);
+  }
  };
  if(!isRest && !isTie && !colHasPitch(c) && !b.hits?.some(h => h[0] === cur.x) && !b.sfx?.some(se => se[0] === cur.x)){
   setGrid();
@@ -2243,7 +2781,7 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
     const carried = shiftDurationTail(b, shift);
     if(carried) spliceMasterBarsLocal(p, cur.i + 1, 0, [carried]);
    }
-   setWrittenBeat(b, cur.x, clampedLen, isRest, isTie);
+   setWrittenBeat(b, cur.x, clampedLen, isRest, isTie, { tuplet, preserveStop: keepRestRing });
    if(c && colHasPitch(c)){
     c.fx ??= {};
     // Apply duration to current note (or all pitched notes if cursor string is empty)
@@ -2311,28 +2849,70 @@ function stepDuration(host, direction){
  host.notify('时值：' + (labels[nextLen] || nextLen));
 }
 
-function toggleDot(host){
+function toggleDot(host, opts = {}){
  const { len, r } = getEffectiveDuration(host);
- const isDot = !!(r?.dots > 0 || DOTTED_LENS.includes(len));
- const nextLen = isDot ? Math.round(len * 2 / 3) : Math.round(len * 1.5);
+ const curDots = r?.dots > 0 ? r.dots : (DOUBLE_DOTTED_LENS.includes(len) ? 2 : DOTTED_LENS.includes(len) ? 1 : 0);
+ let base = len;
+ if(QUINT_REV[base]) base = QUINT_REV[base];
+ else if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
+ else if(curDots === 2) base = Math.round(len * 4 / 7);
+ else if(curDots === 1) base = Math.round(len * 2 / 3);
+ let nextDots;
+ if(opts.forceOff) nextDots = 0;
+ else if(opts.variant != null) nextDots = Number(opts.variant) === 2 ? 2 : Number(opts.variant) === 1 ? 1 : 0;
+ else if(opts.shiftKey) nextDots = curDots === 0 ? 1 : curDots === 1 ? 2 : 0;
+ else nextDots = curDots > 0 ? 0 : 1;
+ const en = isEn();
+ if(nextDots === 2 && base >= 3840){
+  host.notify(en ? 'Double-dot is not available on a whole note' : '全音符不支持双附点（会超出 4/4 小节容量）');
+  return;
+ }
+ if(nextDots === 1 && base >= 3840){
+  host.notify(en ? 'Dotted whole note exceeds a 4/4 bar' : '附点全音符超出 4/4 小节长度');
+  return;
+ }
+ const nextLen = nextDots === 2 ? Math.round(base * 1.75) : nextDots === 1 ? Math.round(base * 1.5) : base;
  if(!setDuration(host, nextLen)) return;
- host.notify(isDot ? '已取消附点' : '已设为附点时值');
+ host.notify(nextDots === 2 ? (en ? 'Double-dotted duration (..)' : '已设为双附点时值 (..)') : nextDots === 1 ? (en ? 'Dotted duration (.)' : '已设为附点时值 (.)') : (en ? 'Dots removed' : '已取消附点'));
 }
 
-function toggleTriplet(host){
+function toggleTriplet(host, opts = {}){
  const { len, r } = getEffectiveDuration(host);
+ const curTuplet = (r?.tuplet && r.tuplet > 1) ? r.tuplet : ((_pendingGridSpec.len === len && _pendingGridSpec.tuplet) ? _pendingGridSpec.tuplet : (QUINT_REV[len] ? 5 : TRIPLET_REV[len] ? 3 : 0));
  let base = len;
- if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
+ if(QUINT_REV[base]) base = QUINT_REV[base];
+ else if(TRIPLET_REV[base]) base = TRIPLET_REV[base];
+ else if(DOUBLE_DOTTED_LENS.includes(base)) base = Math.round(base * 4 / 7);
+ else if(DOTTED_LENS.includes(base)) base = Math.round(base * 2 / 3);
+ let nextTuplet;
+ if(opts.forceOff) nextTuplet = 0;
+ else if(opts.variant != null) nextTuplet = [3, 5, 6].includes(Number(opts.variant)) ? Number(opts.variant) : 0;
+ else if(opts.shiftKey) nextTuplet = curTuplet === 0 ? 3 : curTuplet === 3 ? 5 : curTuplet === 5 ? 6 : 0;
+ else nextTuplet = curTuplet > 1 ? 0 : 3;
+ const en = isEn();
+ if(!nextTuplet){
+  if(!setDuration(host, base, { tuplet: 0 })) return;
+  host.notify(en ? 'Tuplet removed' : '已取消连音');
+  return;
+ }
  let nextLen;
- if(r?.tuplet === 3 || TRIPLET_REV[base]){
-  nextLen = TRIPLET_REV[base] || Math.round(base * 1.5);
-  if(!setDuration(host, nextLen)) return;
-  host.notify('已取消三连音');
+ if(nextTuplet === 5){
+  if(!QUINT_MAP[base]){
+   host.notify(en ? 'Quintuplet (5:4) applies to quarter, 8th, 16th, or 32nd notes' : '五连音 (5:4) 适用于四分、八分、十六分或三十二分音符');
+   return;
+  }
+  nextLen = QUINT_MAP[base];
+ }else if(nextTuplet === 6){
+  if(!SEXT_MAP[base]){
+   host.notify(en ? 'Sextuplet (6:4) applies to 8th, 16th, or 32nd notes' : '六连音 (6:4) 适用于八分、十六分或三十二分音符');
+   return;
+  }
+  nextLen = SEXT_MAP[base];
  }else{
   nextLen = TRIPLET_MAP[base] || 320;
-  if(!setDuration(host, nextLen)) return;
-  host.notify('已设为三连音');
  }
+ if(!setDuration(host, nextLen, { tuplet: nextTuplet })) return;
+ host.notify(nextTuplet === 5 ? (en ? 'Quintuplet (5:4) applied' : '已设为五连音 (5:4)') : nextTuplet === 6 ? (en ? 'Sextuplet (6:4) applied' : '已设为六连音 (6:4)') : (en ? 'Triplet (3:2) applied' : '已设为三连音 (3:2)'));
 }
 
 function setDynamic(host, vel){
@@ -2377,10 +2957,22 @@ function applyLinkTechnique(host, mode, opts = {}){
   if(opts.forceOff){
    if(!n.fx.exit) return;
    nextKind = 'clear';
+  }else if(opts.variant === 'outDown' || opts.variant === 'outUp'){
+   if(opts.variant === 'outDown' && n.f <= 0){
+    host.notify(isEn() ? 'Cannot slide out down from open string (fret 0)' : '空弦 0 品无法继续向低音滑出');
+    return;
+   }
+   if(opts.variant === 'outUp' && n.f >= 36){
+    host.notify(isEn() ? 'Cannot slide out up from fret 36' : '已达最高品位，无法继续向高音滑出');
+    return;
+   }
+   nextKind = opts.variant;
   }else if(opts.shiftKey){
-   nextKind = curKind === 'outDown' ? 'outUp' : curKind === 'outUp' ? 'clear' : (n.f > 0 ? 'outDown' : 'outUp');
+   if(curKind === 'outDown') nextKind = n.f < 36 ? 'outUp' : 'clear';
+   else if(curKind === 'outUp') nextKind = 'clear';
+   else nextKind = n.f > 0 ? 'outDown' : (n.f < 36 ? 'outUp' : 'clear');
   }else{
-   nextKind = (curKind === 'outDown' || curKind === 'outUp') ? 'clear' : (n.f > 0 ? 'outDown' : 'outUp');
+   nextKind = (curKind === 'outDown' || curKind === 'outUp') ? 'clear' : (n.f > 0 ? 'outDown' : (n.f < 36 ? 'outUp' : 'clear'));
   }
   if(typeof changeTouch === 'function'){
    changeTouch(nextKind, n, null);
@@ -2393,7 +2985,7 @@ function applyLinkTechnique(host, mode, opts = {}){
    if(nextKind === 'clear') return;
    n.c.fx ??= {};
    const fx = n.c.fx[n.s] ??= {};
-   fx.slide = nextKind === 'outDown' ? -Math.min(n.f, 3) : Math.min(24 - n.f, 3);
+   fx.slide = nextKind === 'outDown' ? -Math.min(n.f, 3) : Math.min(36 - n.f, 3);
    fx.exit = true; fx.hold = 'lift'; fx.len = fx.len || host.getStep(); fx.slideLegato = false;
    if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
   });
@@ -2531,7 +3123,7 @@ function clearNoteAndBeatFx(host){
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
    'beforeAH', 'beforeTH', 'tapH', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
-   'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone',
+   'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone', 'finger',
   ];
   for(const j of targets){
    const n = getNoteAt(p, cur.i, x, j);
@@ -2594,10 +3186,11 @@ function applyTechniqueInternal(host, id, opts = {}){
  const s = cur.s, x = cur.x;
  const forceOff = !!opts?.forceOff;
  const shiftKey = !!opts?.shiftKey;
+ const variant = opts?.variant;
 
  if(id === 'clearFx') return clearNoteAndBeatFx(host);
- if(id === 'dot'){ if(forceOff && !getBeatAt(b, x)?.dots && !DOTTED_LENS.includes(getEffectiveDuration(host).len)) return true; toggleDot(host); return true; }
- if(id === 'triplet'){ const eff = getEffectiveDuration(host); if(forceOff && !(eff.r?.tuplet === 3 || TRIPLET_REV[eff.len])) return true; toggleTriplet(host); return true; }
+ if(id === 'dot'){ const eff = getEffectiveDuration(host); if(forceOff && !eff.r?.dots && !DOTTED_LENS.includes(eff.len) && !DOUBLE_DOTTED_LENS.includes(eff.len)) return true; toggleDot(host, opts); return true; }
+ if(id === 'triplet'){ const eff = getEffectiveDuration(host); if(forceOff && !(eff.r?.tuplet > 1 || TRIPLET_REV[eff.len] || QUINT_REV[eff.len])) return true; toggleTriplet(host, opts); return true; }
  if(id === 'rest'){ const r = getBeatAt(b, x); if(forceOff && !(r?.rest && !colHasPitch(b.cols?.[x]))) return true; host.toggleRest(); return true; }
  if(id === 'halveDur'){ stepDuration(host, +1); return true; }
  if(id === 'doubleDur'){ stepDuration(host, -1); return true; }
@@ -2711,6 +3304,12 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(!curEntry) return true;
    nextEntry = 0;
+  }else if(variant != null && Number.isInteger(Number(variant))){
+   const v = uClamp(Number(variant), -3, 3);
+   if(f + v < 0 || f + v > 36){
+    return host.notify(isEn() ? 'Slide-in start fret out of 0–36 range' : '滑入起点品位超出 0–36 品范围');
+   }
+   nextEntry = v;
   }else if(shiftKey){
    if(curEntry === 0) nextEntry = f >= 2 ? -2 : -1;
    else if(curEntry < 0) nextEntry = f <= 22 ? 2 : 0;
@@ -2748,7 +3347,12 @@ function applyTechniqueInternal(host, id, opts = {}){
    return true;
   }
   let nextKind;
-  if(shiftKey){
+  if(variant === 'std' || variant === 'wide' || variant === 'neck'){
+   if((variant === 'std' || variant === 'wide') && f === 0){
+    return host.notify(isEn() ? 'Open string uses Neck Vibrato' : '空弦请使用琴颈揉弦 ⤿');
+   }
+   nextKind = variant;
+  }else if(shiftKey){
    nextKind = curKind === 'off' ? (f > 0 ? 'std' : 'neck')
     : curKind === 'std' ? 'wide'
     : curKind === 'wide' ? 'neck'
@@ -2917,6 +3521,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(curAcc <= 5) return true;
    nextAcc = 0;
+  }else if(variant === 'normal' || variant === 'heavy'){
+   nextAcc = variant === 'heavy' ? 24 : 14;
   }else if(shiftKey){
    nextAcc = curAcc < 10 ? 14 : curAcc < 20 ? 24 : 0;
   }else{
@@ -2973,7 +3579,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    return host.notify(isEn() ? 'Arpeggio requires at least 2 pitched strings in the beat' : '波浪琶音需要当前列至少有 2 根弦音符');
   }
   let nextDir = '';
-  if(shiftKey){
+  if(variant === 'down' || variant === 'up'){
+   nextDir = variant;
+  }else if(shiftKey){
    nextDir = curDir === '' ? 'down' : curDir === 'down' ? 'up' : '';
   }else{
    nextDir = curDir ? '' : 'down';
@@ -2983,7 +3591,6 @@ function applyTechniqueInternal(host, id, opts = {}){
     c.arpeggio = nextDir;
     c.mode = 'pick';
     c.am = false; delete c.tambora; delete c.glance; delete c.nearBridge; delete c.muteHigh;
-    delete c.spread; delete c.brushTicks;
     doClearRoll(b, x, c);
    }else{
     delete c.arpeggio; delete c.spread; delete c.brushTicks;
@@ -3099,6 +3706,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(prev === 'off') return true;
    next = 'off';
+  }else if(['auto', 'light', 'grit'].includes(variant)){
+   next = variant;
   }else if(shiftKey){
    next = order[(order.indexOf(prev) + 1) % order.length];
   }else{
@@ -3211,6 +3820,13 @@ function applyTechniqueInternal(host, id, opts = {}){
   let nextOff = 0;
   if(forceOff){
    nextOff = 0;
+  }else if(variant != null && AH_NODE_CYCLE.includes(Number(variant))){
+   const wantOff = Number(variant);
+   if(effF + wantOff > 36){
+    host.notify(isEn() ? `A.H. +${wantOff} exceeds fret 36` : `当前品位无法使用 +${wantOff} 触点（超出 36 品）`);
+    return false;
+   }
+   nextOff = wantOff;
   }else if(shiftKey){
    if(!isAH){
     if(!availNodes.length){
@@ -3405,8 +4021,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   const barCapos = getEffectiveCapoAt(p, cur.i, x);
   const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
 
-  // Shift+Click on a single note cycles T.H. nodes (+12 -> +7 -> +5 -> +19 -> off)
-  if(shiftKey && !forceOff && c.f[s] != null && !c.fx?.[s]?.dead){
+  // Shift+Click or explicit variant on a single note sets/cycles T.H. nodes (+12 / +7 / +5 / +19)
+  if((shiftKey || (variant != null && TH_NODE_CYCLE.includes(Number(variant)))) && !forceOff && c.f[s] != null && !c.fx?.[s]?.dead){
    const curFx = c.fx?.[s] || {};
    const isOpenCanonical = !!(curFx.tapH && curFx.beforeTH?.fret === 0);
    const isActiveStoppedTH = !!(curFx.tapH && curFx.harmonicType === 2 && !isOpenCanonical);
@@ -3426,12 +4042,22 @@ function applyTechniqueInternal(host, id, opts = {}){
        : (typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(curFx, effBaseFret, baseOpen)
           : (curFx.touch != null && curFx.touch > effBaseFret ? (curFx.touch - effBaseFret) : 12)))
     : 0;
-   if(!isCurShiftTH && !avail.length){
-    host.notify(isEn() ? 'Fret too high for Tapped Harmonic (touch > 36)' : '当前品位过高，无可用拍泛音触点（需 ≤36 品）');
-    return false;
+   let nextOff;
+   if(variant != null && TH_NODE_CYCLE.includes(Number(variant))){
+    const want = Number(variant);
+    if(effBaseFret + want > 36){
+     host.notify(isEn() ? `T.H. +${want} exceeds fret 36` : `当前品位无法使用 +${want} 拍泛音触点（超出 36 品）`);
+     return false;
+    }
+    nextOff = want;
+   }else{
+    if(!isCurShiftTH && !avail.length){
+     host.notify(isEn() ? 'Fret too high for Tapped Harmonic (touch > 36)' : '当前品位过高，无可用拍泛音触点（需 ≤36 品）');
+     return false;
+    }
+    const idx = avail.indexOf(curOff);
+    nextOff = !isCurShiftTH ? avail[0] : (idx >= 0 && idx + 1 < avail.length ? avail[idx + 1] : 0);
    }
-   const idx = avail.indexOf(curOff);
-   const nextOff = !isCurShiftTH ? avail[0] : (idx >= 0 && idx + 1 < avail.length ? avail[idx + 1] : 0);
    if(!nextOff){
     const chk = canRestoreTapFxAt(c, s);
     if(!chk.ok){
@@ -3608,6 +4234,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(!c.roll) return true;
    nextRoll = 0;
+  }else if(variant != null && [2, 3, 4, 5].includes(Number(variant))){
+   nextRoll = Number(variant);
   }else if(shiftKey){
    nextRoll = c.roll === 2 ? 3 : c.roll === 3 ? 4 : c.roll === 4 ? 5 : c.roll === 5 ? 0 : 2;
   }else{
@@ -3643,10 +4271,11 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.roll;
     if(c.rollAutoDown){ c.mode = 'pick'; delete c.rollAutoDown; }
    }
-   b.annotations ??= {};
-   let tag = (b.annotations[x] || '').replace(/小轮扫[2345]/g, '').trim();
-   if(nextRoll) tag = (tag + ' 小轮扫' + nextRoll).trim();
-   if(tag) b.annotations[x] = tag; else delete b.annotations[x];
+   if(b.annotations?.[x]){
+    const cleaned = String(b.annotations[x]).replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g, '').trim();
+    if(cleaned) b.annotations[x] = cleaned; else delete b.annotations[x];
+    if(!Object.keys(b.annotations).length) delete b.annotations;
+   }
   }, false);
   host.audition(c, true);
   host.notify(nextRoll ? (isEn() ? `Rasgueado ×${nextRoll}` : `已设为轮扫 ×${nextRoll}`) : (isEn() ? 'Rasgueado removed' : '已取消轮扫'));
@@ -3709,6 +4338,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(!curMarks) return true;
    nextMarks = 0;
+  }else if(variant != null && [1, 2, 3].includes(Number(variant))){
+   nextMarks = Number(variant);
   }else if(shiftKey){
    nextMarks = curMarks === 0 ? 2 : curMarks === 2 ? 3 : curMarks === 3 ? 1 : 0;
   }else{
@@ -3766,8 +4397,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    const c = b.cols[x] ??= makeColumn(id, 76);
    c.am = false; c.slap = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.rollAutoDown; delete c.arpeggio;
    c.mode = nextMode;
-   if(nextMode === 'pick') doClearRoll(b, x, c);
-   delete c.spread; delete c.brushTicks;
+   if(nextMode === 'pick'){ doClearRoll(b, x, c); delete c.spread; delete c.brushTicks; }
    for(const fx of Object.values(c.fx || {})) delete fx.mute;
    if(nextMode === 'pick' && !colHasPitch(c)) delete b.cols[x];
   }, false);
@@ -3839,7 +4469,8 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.thumb = true;
    if(isReplaceable){
     if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
-    setWrittenBeat(b, x, beatLen);
+    const pendingTup = (!explicit && _pendingGridSpec.len === beatLen && _pendingGridSpec.tuplet) ? _pendingGridSpec.tuplet : 0;
+    setWrittenBeat(b, x, beatLen, false, false, pendingTup ? { tuplet: pendingTup } : null);
    }
    on = true;
   }, false);
@@ -3889,7 +4520,8 @@ function applyTechniqueInternal(host, id, opts = {}){
    if(board) delete c.returnStyle; else c.returnStyle = 'light';
    if(isReplaceable){
     if(explicit?.tie) reconcileRemovedTie(p, cur.i, x, explicit.len);
-    setWrittenBeat(b, x, beatLen);
+    const pendingTup = (!explicit && _pendingGridSpec.len === beatLen && _pendingGridSpec.tuplet) ? _pendingGridSpec.tuplet : 0;
+    setWrittenBeat(b, x, beatLen, false, false, pendingTup ? { tuplet: pendingTup } : null);
    }
    added = true;
   }, false);
@@ -3978,6 +4610,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff){
    if(!curZ) return true;
    nextZ = null;
+  }else if(order.includes(variant)){
+   nextZ = variant;
   }else if(shiftKey){
    const idx = curZ ? order.indexOf(curZ) : -1;
    nextZ = idx < 0 ? order[0] : (idx + 1 < order.length ? order[idx + 1] : null);
@@ -4030,7 +4664,10 @@ function applyTechniqueInternal(host, id, opts = {}){
   let nextEntry = null;
   if(!forceOff){
    const beatLen = Math.min(getBeatAt(b, x)?.len || host.getStep() || 480, b.len - x);
-   if(shiftKey && (canonKind === 'golpe' || canonKind === 'scrape')){
+   if(variant != null && (canonKind === 'golpe' || canonKind === 'scrape')){
+    const argVal = Number(variant) === 1 ? 1 : 0;
+    nextEntry = [x, canonKind, existing?.[2] ?? (canonKind === 'golpe' ? 84 : 74), argVal, canonKind === 'scrape' ? (existing?.[4] || beatLen) : 0];
+   }else if(shiftKey && (canonKind === 'golpe' || canonKind === 'scrape')){
     if(!existing) nextEntry = [x, canonKind, canonKind === 'golpe' ? 84 : 74, 0, canonKind === 'scrape' ? beatLen : 0];
     else if((existing[3] || 0) === 0) nextEntry = [x, canonKind, existing[2] ?? (canonKind === 'golpe' ? 84 : 74), 1, canonKind === 'scrape' ? (existing[4] || beatLen) : 0];
     else nextEntry = null;
@@ -4064,6 +4701,37 @@ function applyTechniqueInternal(host, id, opts = {}){
     : canonKind === 'scrape' ? (nextEntry[3] === 1 ? (en ? 'Wound Scrape ↑ added' : '已添加缠弦上刮 ↑') : (en ? 'Wound Scrape ↓ added' : '已添加缠弦下刮 ↓'))
     : (en ? 'Audible Choke added' : '已添加右手有声切音'));
   host.notify(msg);
+  return true;
+ }
+
+ // Silent String Stop (b.stops) on rest / hit / SFX / empty beats (and keep-ring toggle on rest beats)
+ if(id === 'muteStop'){
+  const c = b.cols?.[x];
+  const en = isEn();
+  if(colHasPitch(c)){
+   if(forceOff) return true;
+   host.notify(en
+    ? 'Silent Stop cuts prior ringing on rest, hit, or empty beats; on note beats use Staccato (•), Choke (✕), or Hand Action: Lift'
+    : '静音止弦用于休止、敲击或空白拍切断前音延音；有音符的拍请用「跳音 •」「切音 ✕」或右侧「按弦动作：拍末松手」');
+   return true;
+  }
+  const hasStopNow = Array.isArray(b.stops) ? b.stops.includes(x) : !!getBeatAt(b, x)?.rest;
+  if(forceOff && !hasStopNow) return true;
+  const wantStop = !forceOff && !hasStopNow;
+  const isRestHere = !!getBeatAt(b, x)?.rest;
+  host.change(() => {
+   if(!Array.isArray(b.stops)){
+    b.stops = (b.rhythm || []).filter(r => r.rest && !colHasPitch(b.cols?.[r.x])).map(r => r.x);
+   }
+   b.stops = b.stops.filter(t => t !== x);
+   if(wantStop) b.stops.push(x);
+   b.stops = [...new Set(b.stops)].sort((a, z) => a - z);
+  }, false);
+  host.notify(wantStop
+   ? (en ? 'Silent string stop enabled at this beat' : '已开启本拍静音止弦（切断前音延音）')
+   : (isRestHere
+     ? (en ? 'Rest stop disabled — prior strings keep ringing' : '已取消休止止弦（保留前音续响）')
+     : (en ? 'Silent string stop removed' : '已取消本拍静音止弦')));
   return true;
  }
 
@@ -4161,7 +4829,8 @@ function copySelection(rawHost, cut = false){
     const sfx = b.sfx ? b.sfx.filter(se => se[0] === x).map(uClone) : [];
     const annotation = b.annotations?.[x] ?? null;
     const stop = !!(b.stops?.includes(x));
-    items.push({ relTick: bTick + x - startAbs, col, rhythm, hits, sfx, annotation, stop });
+    const keepRingRest = !!(rhythm.some(rk => rk.rest) && Array.isArray(b.stops) && !b.stops.includes(x));
+    items.push({ relTick: bTick + x - startAbs, col, rhythm, hits, sfx, annotation, stop, keepRingRest });
     toClear.push([bi, x]);
    }
   }
@@ -4225,6 +4894,7 @@ function copySelection(rawHost, cut = false){
   sfx: b.sfx ? b.sfx.filter(se => se[0] === x).map(uClone) : [],
   annotation: b.annotations?.[x] ?? null,
   stop: !!(b.stops?.includes(x)),
+  keepRingRest: !!(copyRhythmAt(b, x).some(rk => rk.rest) && Array.isArray(b.stops) && !b.stops.includes(x)),
  };
  _clipboard = {
   kind: 'beats',
@@ -4359,6 +5029,8 @@ function pasteSelection(rawHost){
    }
    if(item.stop){
     b.stops = [...new Set([...(b.stops || []), lx])].sort((a, z) => a - z);
+   }else if(item.keepRingRest){
+    b.stops = (b.stops || []).filter(t => t !== lx);
    }
    endPos = { i: bi, x: lx };
   }
@@ -4612,7 +5284,7 @@ function isBlockedContext(e){
  if(e.defaultPrevented) return true;
  const t = e.target;
  if(typeof document !== 'undefined'){
-  if(document.querySelector('.ck-backdrop, .st-backdrop, .gtp-modal-backdrop, dialog[open]')) return true;
+  if(document.querySelector('.ck-backdrop, .st-backdrop, .gtp-modal-backdrop, #gtpVariantMenu, dialog[open]')) return true;
   if(document.body?.classList.contains('showcasing') || document.body?.classList.contains('homing')) return true;
   const sc = document.getElementById('showcaseView');
   if(sc && !sc.hidden && t && typeof sc.contains === 'function' && sc.contains(t)) return true;
@@ -4749,6 +5421,12 @@ function handleKeydown(e, rawHost){
   if(lower === 'v'){
    e.preventDefault();
    if(!e.repeat) host.applyTechnique('vibrato', { shiftKey: true });
+   resetDigitBuffer();
+   return true;
+  }
+  if(lower === 't'){
+   e.preventDefault();
+   if(!e.repeat) openBeatTextDialog(host);
    resetDigitBuffer();
    return true;
   }
@@ -5022,7 +5700,7 @@ const SPIDER_PRESET_SHORT = {
 
 function renderSpiderCapoMarkup(prefix, en){
  const presets = getCapoPresetsList().filter(pr => pr.id !== 'none' && Array.isArray(pr.capos) && pr.capos.some(v => v > 0));
- const fretOpts = Array.from({ length: 12 }, (_, i) => {
+ const fretOpts = Array.from({ length: 14 }, (_, i) => {
   const f = i + 1;
   return `<option value="${f}">${en ? 'Fret ' + f : f + ' 品'}</option>`;
  }).join('');
@@ -5031,7 +5709,7 @@ function renderSpiderCapoMarkup(prefix, en){
   <div class="gtp-capo-cell" data-capo-cell="${s}">
    <span class="gtp-capo-str">${en ? 'S' + (s + 1) : (s + 1) + ' 弦'}</span>
    <button type="button" class="gtp-capo-toggle" data-toggle-s="${s}" aria-pressed="false">${en ? 'Off' : '松'}</button>
-   <input type="number" class="gtp-capo-fret" data-fret-s="${s}" min="0" max="12" value="0" aria-label="${en ? 'String ' + (s + 1) + ' capo fret' : (s + 1) + ' 弦变调夹品位'}"/>
+   <input type="number" class="gtp-capo-fret" data-fret-s="${s}" min="0" max="14" value="0" aria-label="${en ? 'String ' + (s + 1) + ' capo fret' : (s + 1) + ' 弦变调夹品位'}"/>
    <button type="button" class="gtp-capo-pitch" data-try-s="${s}" title="${en ? 'Audition open string' : '点击试听空弦音'}">--</button>
   </div>`).join('');
 
@@ -5070,7 +5748,7 @@ function bindSpiderCapoEditor(prefix, opts){
  const summaryEl = document.getElementById(prefix + 'SpiderSummary');
 
  const initArr = normCapos(opts.getCapos());
- let spiderFret = uClamp(initArr.find(v => v > 0) || 2, 1, 12);
+ let spiderFret = uClamp(initArr.find(v => v > 0) || 2, 1, 14);
  if(fretSel) fretSel.value = String(spiderFret);
 
  function sync(skipFretInputS = -1){
@@ -5078,14 +5756,14 @@ function bindSpiderCapoEditor(prefix, opts){
   const tuning = opts.getTuning() || STD_TUNING;
   const nonZero = capos.filter(v => v > 0);
   if(nonZero.length && nonZero.every(v => v === nonZero[0])){
-   spiderFret = uClamp(nonZero[0], 1, 12);
+   spiderFret = uClamp(nonZero[0], 1, 14);
   }
   if(fretSel && document.activeElement !== fretSel) fretSel.value = String(spiderFret);
 
   for(let s = 0; s < 6; s++){
    const cell = root.querySelector(`[data-capo-cell="${s}"]`);
    if(!cell) continue;
-   const f = uClamp(capos[s] || 0, 0, 12);
+   const f = uClamp(capos[s] || 0, 0, 14);
    const clamped = f > 0;
    cell.classList.toggle('clamped', clamped);
    const tgl = cell.querySelector('[data-toggle-s]');
@@ -5112,7 +5790,7 @@ function bindSpiderCapoEditor(prefix, opts){
  }
 
  function applyUnifiedFret(nextFret){
-  spiderFret = uClamp(Math.round(nextFret), 1, 12);
+  spiderFret = uClamp(Math.round(nextFret), 1, 14);
   if(fretSel) fretSel.value = String(spiderFret);
   const cur = normCapos(opts.getCapos());
   if(cur.some(v => v > 0)){
@@ -5173,7 +5851,7 @@ function bindSpiderCapoEditor(prefix, opts){
   const s = Number(inp.dataset.fretS);
   const raw = inp.value.trim();
   if(raw === '') return;
-  const f = uClamp(Math.round(Number(raw) || 0), 0, 12);
+  const f = uClamp(Math.round(Number(raw) || 0), 0, 14);
   const next = normCapos(opts.getCapos());
   next[s] = f;
   opts.setCapos(next);
@@ -5184,7 +5862,7 @@ function bindSpiderCapoEditor(prefix, opts){
   const inp = ev.target.closest('[data-fret-s]');
   if(!inp) return;
   const s = Number(inp.dataset.fretS);
-  const f = uClamp(Math.round(Number(inp.value) || 0), 0, 12);
+  const f = uClamp(Math.round(Number(inp.value) || 0), 0, 14);
   inp.value = String(f);
   const next = normCapos(opts.getCapos());
   next[s] = f;
@@ -5193,7 +5871,7 @@ function bindSpiderCapoEditor(prefix, opts){
  });
 
  sync();
- return { sync, setSpiderFret(f){ spiderFret = uClamp(Math.round(f || 2), 1, 12); sync(); } };
+ return { sync, setSpiderFret(f){ spiderFret = uClamp(Math.round(f || 2), 1, 14); sync(); } };
 }
 
 // ---- 6.3 Tuning, Capo & Track Settings Dialog ----
@@ -5208,7 +5886,7 @@ function openTuningDialog(rawHost){
  const colors = getTrackColors();
 
  let draftTuning = [...(tr.tuning || p.tuning || STD_TUNING)];
- let draftCapos = getBaseCapos(tr).map(v => uClamp(v, 0, 12));
+ let draftCapos = getBaseCapos(tr).map(v => uClamp(v, 0, 14));
  let capoMode = checkUniformCapo(draftCapos) ? 'uniform' : 'spider';
  let lastSpiderCapos = capoMode === 'spider' ? [...draftCapos] : null;
  let draftName = tr.name || '钢弦木吉他';
@@ -5240,7 +5918,7 @@ function openTuningDialog(rawHost){
    <div id="gtpTuneUniformPane"${capoMode !== 'uniform' ? ' hidden' : ''}>
     <div class="gtp-row">
      <button type="button" class="gtp-pill" id="gtpCapoDec">−</button>
-     <input type="range" id="gtpCapoRange" min="0" max="12" value="${initUniformFret}" style="flex:1"/>
+     <input type="range" id="gtpCapoRange" min="0" max="14" value="${initUniformFret}" style="flex:1"/>
      <button type="button" class="gtp-pill" id="gtpCapoInc">+</button>
      <span class="gtp-capo-val mono" id="gtpCapoUniformVal">${initUniformFret ? (en ? 'Fret ' + initUniformFret : initUniformFret + ' 品') : (en ? 'Off' : '无')}</span>
     </div>
@@ -5310,7 +5988,7 @@ function openTuningDialog(rawHost){
   getTuning: () => draftTuning,
   getCapos: () => draftCapos,
   setCapos: next => {
-   draftCapos = normCapos(next).map(v => uClamp(v, 0, 12));
+   draftCapos = normCapos(next).map(v => uClamp(v, 0, 14));
    lastSpiderCapos = [...draftCapos];
    syncCapoReadout();
   },
@@ -5344,7 +6022,7 @@ function openTuningDialog(rawHost){
  }
 
  function setUniformFret(v){
-  const u = uClamp(Math.round(v), 0, 12);
+  const u = uClamp(Math.round(v), 0, 14);
   draftCapos = Array(6).fill(u);
   syncCapoReadout();
  }
@@ -5468,23 +6146,44 @@ function openBarCapoDialog(rawHost){
  const barIdx = uClamp(cur.i || 0, 0, Math.max(0, bars.length - 1));
  const b = bars[barIdx];
  if(!b) return;
+ const curTick = uClamp(Math.round(cur.x || 0), 0, Math.max(0, (b.len || 3840) - 1));
+ const beatUnit = 3840 / (b.d || 4);
+ const fmtBeatPos = tx => {
+  const bv = Math.round(((tx / beatUnit) + 1) * 100) / 100;
+  return en ? `Beat ${bv}` : `第 ${bv} 拍`;
+ };
  const tuning = [...(tr.tuning || p.tuning || STD_TUNING)];
 
- function getInherited(){
-  return barIdx === 0 ? getBaseCapos(tr) : getEffectiveCapoAt(tr, barIdx - 1);
+ let scope = (curTick > 0 && (b.capoChanges?.some(([tx]) => tx === curTick) || b.capo == null)) ? 'beat' : 'bar';
+
+ function getInherited(forScope = scope){
+  if(forScope === 'beat' && curTick > 0){
+   return getEffectiveCapoAt(tr, barIdx, Math.max(0, curTick - 1));
+  }
+  if(barIdx === 0) return getBaseCapos(tr);
+  const prevLen = Math.max(1, bars[barIdx - 1]?.len || 3840);
+  return getEffectiveCapoAt(tr, barIdx - 1, prevLen - 1);
  }
 
- const initInherited = getInherited();
- const initHasExplicit = b.capo != null;
- const initExplicit = initHasExplicit ? normCapos(b.capo).map(v => uClamp(v, 0, 12)) : null;
+ function getExplicitAtScope(forScope = scope){
+  if(forScope === 'beat' && curTick > 0){
+   const hit = (b.capoChanges || []).find(([tx]) => tx === curTick);
+   return hit ? normCapos(hit[1]).map(v => uClamp(v, 0, 14)) : null;
+  }
+  return b.capo != null ? normCapos(b.capo).map(v => uClamp(v, 0, 14)) : null;
+ }
+
+ const initInherited = getInherited(scope);
+ const initExplicit = getExplicitAtScope(scope);
+ const initHasExplicit = initExplicit != null;
 
  let mode = !initHasExplicit ? 'inherit' : (checkUniformCapo(initExplicit) ? 'uniform' : 'spider');
  let uniformFret = initHasExplicit && checkUniformCapo(initExplicit)
   ? initExplicit[0]
-  : uClamp(initInherited.find(v => v > 0) || 0, 0, 12);
+  : uClamp(initInherited.find(v => v > 0) || 0, 0, 14);
  let spiderCapos = initHasExplicit && !checkUniformCapo(initExplicit)
   ? [...initExplicit]
-  : initInherited.map(v => uClamp(v, 0, 12));
+  : initInherited.map(v => uClamp(v, 0, 14));
 
  function findSegmentEnd(){
   let end = barIdx;
@@ -5499,9 +6198,16 @@ function openBarCapoDialog(rawHost){
 
  const html = `<div class="gtp-modal gtp-capo-modal" id="gtpBarCapoModal">
   <div class="gtp-capo-context" id="gtpBarCapoContext"></div>
+  ${curTick > 0 ? `<div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Change Position' : '生效位置'}</span>
+   <div class="gtp-seg" id="gtpBarCapoScope" role="tablist">
+    <button type="button" role="tab" data-capo-scope="bar" aria-selected="${scope === 'bar'}" class="${scope === 'bar' ? 'on' : ''}">${en ? `Bar ${barIdx + 1} Start` : `第 ${barIdx + 1} 小节开头`}</button>
+    <button type="button" role="tab" data-capo-scope="beat" aria-selected="${scope === 'beat'}" class="${scope === 'beat' ? 'on' : ''}">${en ? `Current ${fmtBeatPos(curTick)} (Mid-Bar)` : `当前拍点（${fmtBeatPos(curTick)} · 节中换夹）`}</button>
+   </div>
+  </div>` : ''}
   <div class="gtp-modal-sec">
    <div class="gtp-seg" id="gtpBarCapoTabs" role="tablist">
-    <button type="button" role="tab" data-bar-mode="inherit" aria-selected="${mode === 'inherit'}" class="${mode === 'inherit' ? 'on' : ''}">${en ? 'Inherit Previous' : '沿用前节'}</button>
+    <button type="button" role="tab" data-bar-mode="inherit" aria-selected="${mode === 'inherit'}" class="${mode === 'inherit' ? 'on' : ''}">${en ? 'Inherit Previous' : '沿用前位'}</button>
     <button type="button" role="tab" data-bar-mode="uniform" aria-selected="${mode === 'uniform'}" class="${mode === 'uniform' ? 'on' : ''}">${en ? 'Full / Capo Off' : '整夹 / 撤夹'}</button>
     <button type="button" role="tab" data-bar-mode="spider" aria-selected="${mode === 'spider'}" class="${mode === 'spider' ? 'on' : ''}">${en ? 'Spider / Partial' : '蜘蛛 / 部分夹'}</button>
    </div>
@@ -5516,7 +6222,7 @@ function openBarCapoDialog(rawHost){
    </div>
    <div class="gtp-row">
     <button type="button" class="gtp-pill" id="gtpBarUniDec">−</button>
-    <input type="range" id="gtpBarUniRange" min="0" max="12" value="${uniformFret}" style="flex:1"/>
+    <input type="range" id="gtpBarUniRange" min="0" max="14" value="${uniformFret}" style="flex:1"/>
     <button type="button" class="gtp-pill" id="gtpBarUniInc">+</button>
    </div>
    <div class="gtp-capo-preview-strip" id="gtpBarUniPitches"></div>
@@ -5525,7 +6231,7 @@ function openBarCapoDialog(rawHost){
    ${renderSpiderCapoMarkup('gtpBar', en)}
   </div>
   <div class="gtp-modal-sec gtp-capo-keep-wrap">
-   <label class="gtp-capo-keep"><input type="checkbox" id="gtpCapoKeepPitch"/> <span>${en ? 'Keep original sounding pitch (auto-convert frets in this segment)' : '保持原实音音高（自动换算本段已有品位）'}</span></label>
+   <label class="gtp-capo-keep" id="gtpCapoKeepRow"><input type="checkbox" id="gtpCapoKeepPitch"/> <span>${en ? 'Keep original sounding pitch (auto-convert frets in this segment)' : '保持原实音音高（自动换算本段已有品位）'}</span></label>
    <small class="gtp-capo-keep-hint" id="gtpBarKeepHint"></small>
    <label class="gtp-capo-keep" style="margin-top:2px"><input type="checkbox" id="gtpBarAbsFrets"${host.getView()?.absoluteFrets ? ' checked' : ''}/> <span>${en ? 'Display physical (absolute) fret numbers on TAB' : '六线谱显示真实指板绝对品数（蜘蛛夹推荐）'}</span></label>
   </div>
@@ -5539,34 +6245,75 @@ function openBarCapoDialog(rawHost){
  </div>`;
 
  host.dialog(title, html, en ? 'Apply' : '应用换夹', () => {
-  const inheritedNow = getInherited();
-  const prevCapos = getEffectiveCapoAt(tr, barIdx);
+  const inheritedNow = getInherited(scope);
   const nextCapos = mode === 'inherit'
    ? [...inheritedNow]
    : mode === 'uniform'
     ? Array(6).fill(uniformFret)
     : [...spiderCapos];
-  const keepPitch = !!document.getElementById('gtpCapoKeepPitch')?.checked;
-  const segEnd = findSegmentEnd();
-  const deltas = prevCapos.map((pv, s) => pv - nextCapos[s]);
-  const needsShift = keepPitch && deltas.some(d => d !== 0);
 
-  if(needsShift){
-   // Validate every pitched note in [barIdx..segEnd] stays within 0..24 before mutating anything
-   for(let bi = barIdx; bi <= segEnd; bi++){
+  const isBeatScope = scope === 'beat' && curTick > 0;
+  const keepPitch = !isBeatScope && !!document.getElementById('gtpCapoKeepPitch')?.checked;
+
+  const applyCapoMutationOnBars = targetBars => {
+   const tb = targetBars[barIdx];
+   if(!tb) return;
+   if(isBeatScope){
+    const prevList = Array.isArray(tb.capoChanges) ? tb.capoChanges.filter(([tx]) => tx !== curTick) : [];
+    if(mode !== 'inherit') prevList.push([curTick, getCapoSpec(nextCapos)]);
+    prevList.sort((a, z) => a[0] - z[0]);
+    if(prevList.length) tb.capoChanges = prevList;
+    else delete tb.capoChanges;
+   }else{
+    if(mode === 'inherit') delete tb.capo;
+    else tb.capo = getCapoSpec(nextCapos);
+   }
+  };
+
+  const shiftPlan = [];
+  if(keepPitch){
+   const simTr = { capo: tr.capo, ...(Array.isArray(tr.capos) ? { capos: [...tr.capos] } : {}), bars: bars.map(bb => ({ len: bb.len, capo: bb.capo, capoChanges: Array.isArray(bb.capoChanges) ? bb.capoChanges.map(e => [e[0], Array.isArray(e[1]) ? [...e[1]] : e[1]]) : undefined })) };
+   applyCapoMutationOnBars(simTr.bars);
+   const startTick = isBeatScope ? curTick : 0;
+   for(let bi = barIdx; bi < bars.length; bi++){
     const barObj = bars[bi];
     if(!barObj?.cols) continue;
-    for(const c of Object.values(barObj.cols)){
+    for(const [xKey, c] of Object.entries(barObj.cols)){
+     const x = +xKey;
+     if(bi === barIdx && x < startTick) continue;
      if(!c?.f) continue;
+     const oldC = getEffectiveCapoAt(tr, bi, x);
+     const newC = getEffectiveCapoAt(simTr, bi, x);
      for(let s = 0; s < 6; s++){
-      if(c.f[s] == null || c.fx?.[s]?.dead || deltas[s] === 0) continue;
-      const nf = c.f[s] + deltas[s];
+      const d = (oldC[s] || 0) - (newC[s] || 0);
+      if(d === 0 || c.f[s] == null || c.fx?.[s]?.dead) continue;
+      const nf = c.f[s] + d;
       if(nf < 0 || nf > 24){
        host.notify(en
         ? `Cannot keep pitch: Bar ${bi + 1} string ${s + 1} would become fret ${nf} (out of 0–24). Change aborted.`
         : `无法保持原实音：第 ${bi + 1} 小节 ${s + 1} 弦换算后为 ${nf} 品（超出 0–24 品），已取消换夹。`);
        return;
       }
+      const fx = c.fx?.[s];
+      if(fx?.pitch != null && fx.harmonicType === 2){
+       const off = (fx.touch != null && fx.touch > c.f[s]) ? Math.round(fx.touch - c.f[s]) : 12;
+       if(nf + off > 36){
+        host.notify(en
+         ? `Cannot keep pitch: Bar ${bi + 1} string ${s + 1} harmonic touch exceeds fret 36. Change aborted.`
+         : `无法保持原实音：第 ${bi + 1} 小节 ${s + 1} 弦泛音触点超出 36 品，已取消换夹。`);
+        return;
+       }
+      }
+      if(fx?.grace && Number.isInteger(fx.grace.fret)){
+       const ngf = fx.grace.fret + d;
+       if(ngf < 0 || ngf > 36){
+        host.notify(en
+         ? `Cannot keep pitch: Bar ${bi + 1} string ${s + 1} grace fret would become ${ngf} (out of 0–36). Change aborted.`
+         : `无法保持原实音：第 ${bi + 1} 小节 ${s + 1} 弦倚音品位换算后为 ${ngf} 品（超出 0–36 品），已取消换夹。`);
+        return;
+       }
+      }
+      shiftPlan.push({ bi, x, s, d });
      }
     }
    }
@@ -5574,59 +6321,59 @@ function openBarCapoDialog(rawHost){
 
   let shiftedCount = 0;
   host.change(() => {
-   if(mode === 'inherit'){
-    delete b.capo;
-   }else{
-    b.capo = getCapoSpec(nextCapos);
-   }
+   const harmSnap = typeof snapshotSettledHarmonics === 'function' ? snapshotSettledHarmonics(tr) : null;
+   applyCapoMutationOnBars(bars);
 
-   if(needsShift){
+   if(shiftPlan.length){
     const shiftedKeys = new Set();
-    for(let bi = barIdx; bi <= segEnd; bi++){
-     const barObj = bars[bi];
-     if(!barObj?.cols) continue;
-     for(const [xKey, c] of Object.entries(barObj.cols)){
-      if(!c?.f) continue;
-      for(let s = 0; s < 6; s++){
-       if(c.f[s] == null || c.fx?.[s]?.dead || deltas[s] === 0) continue;
-       c.f[s] += deltas[s];
-       shiftedKeys.add(`${bi}:${+xKey}:${s}`);
-       shiftedCount++;
+    for(const item of shiftPlan){
+     const c = bars[item.bi]?.cols?.[item.x];
+     if(!c || c.f[item.s] == null) continue;
+     const oldF = c.f[item.s];
+     c.f[item.s] = oldF + item.d;
+     const fx = c.fx?.[item.s];
+     if(fx?.pitch != null && fx.harmonicType === 2 && fx.touch != null && fx.touch > oldF){
+      fx.touch = c.f[item.s] + Math.round(fx.touch - oldF);
+     }
+     if(fx?.grace && Number.isInteger(fx.grace.fret)){
+      fx.grace.fret = uClamp(fx.grace.fret + item.d, 0, 36);
+     }
+     shiftedKeys.add(`${item.bi}:${item.x}:${item.s}`);
+     shiftedCount++;
+    }
+    for(const item of shiftPlan){
+     const c = bars[item.bi]?.cols?.[item.x];
+     const fx = c?.fx?.[item.s];
+     if(fx?.slide && !fx.exit){
+      const next = getNearby(p, { i: item.bi, x: item.x, s: item.s }, 1);
+      if(next && !shiftedKeys.has(`${next.i}:${next.x}:${next.s}`)){
+       fx.slide = next.f - c.f[item.s];
+       if(fx.slide === 0) doDropLink(getNoteAt(p, item.bi, item.x, item.s), next);
       }
      }
-    }
-    // Keep slide deltas coherent across segment boundaries
-    for(let bi = barIdx; bi <= segEnd; bi++){
-     const barObj = bars[bi];
-     if(!barObj?.cols) continue;
-     for(const [xKey, c] of Object.entries(barObj.cols)){
-      const x = +xKey;
-      for(let s = 0; s < 6; s++){
-       if(!shiftedKeys.has(`${bi}:${x}:${s}`)) continue;
-       const fx = c.fx?.[s];
-       if(fx?.slide && !fx.exit){
-        const next = getNearby(p, { i: bi, x, s }, 1);
-        if(next && !shiftedKeys.has(`${next.i}:${next.x}:${next.s}`)){
-         fx.slide = next.f - c.f[s];
-         if(fx.slide === 0) doDropLink(getNoteAt(p, bi, x, s), next);
-        }
-       }
-       const prev = getNearby(p, { i: bi, x, s }, -1);
-       if(prev && prev.fx.slide && !prev.fx.exit && !shiftedKeys.has(`${prev.i}:${prev.x}:${prev.s}`)){
-        prev.fx.slide = c.f[s] - prev.f;
-        if(prev.fx.slide === 0) doDropLink(prev, getNoteAt(p, bi, x, s));
-       }
-      }
+     const prev = getNearby(p, { i: item.bi, x: item.x, s: item.s }, -1);
+     if(prev && prev.fx.slide && !prev.fx.exit && !shiftedKeys.has(`${prev.i}:${prev.x}:${prev.s}`)){
+      prev.fx.slide = c.f[item.s] - prev.f;
+      if(prev.fx.slide === 0) doDropLink(prev, getNoteAt(p, item.bi, item.x, item.s));
      }
     }
    }
-
+   if(!shiftPlan.length && harmSnap && harmSnap.size && typeof reconcileTrackHarmonics === 'function') reconcileTrackHarmonics(tr, harmSnap);
    syncProjectTracks(p);
   }, false);
 
   if(typeof paintNeck === 'function') paintNeck();
   host.redraw();
 
+  if(isBeatScope){
+   if(mode === 'inherit'){
+    host.notify(en ? `Removed mid-bar capo change at Bar ${barIdx + 1} ${fmtBeatPos(curTick)}` : `已移除第 ${barIdx + 1} 小节 ${fmtBeatPos(curTick)} 换夹`);
+   }else{
+    const lbl = fmtCapoLabel(nextCapos, { en, compact: true, isMidChange: true });
+    host.notify(en ? `Bar ${barIdx + 1} ${fmtBeatPos(curTick)}: ${lbl}` + (shiftedCount ? ` (${shiftedCount} notes converted)` : '') : `第 ${barIdx + 1} 小节 ${fmtBeatPos(curTick)}：${lbl}` + (shiftedCount ? `（换算 ${shiftedCount} 音）` : ''));
+   }
+   return;
+  }
   if(mode === 'inherit'){
    host.notify(en
     ? `Bar ${barIdx + 1}: reverted to inherited capo` + (shiftedCount ? ` (${shiftedCount} notes converted)` : '')
@@ -5642,6 +6389,7 @@ function openBarCapoDialog(rawHost){
  const modal = document.getElementById('gtpBarCapoModal');
  if(!modal) return;
  const ctxEl = document.getElementById('gtpBarCapoContext');
+ const scopeEl = document.getElementById('gtpBarCapoScope');
  const tabsEl = document.getElementById('gtpBarCapoTabs');
  const inheritPane = document.getElementById('gtpBarInheritPane');
  const inheritText = document.getElementById('gtpBarInheritText');
@@ -5651,6 +6399,7 @@ function openBarCapoDialog(rawHost){
  const uniRange = document.getElementById('gtpBarUniRange');
  const uniOffBtn = document.getElementById('gtpBarCapoOffBtn');
  const uniPitches = document.getElementById('gtpBarUniPitches');
+ const keepRow = document.getElementById('gtpCapoKeepRow');
  const keepHint = document.getElementById('gtpBarKeepHint');
  const listEl = document.getElementById('gtpBarCapoList');
  const countEl = document.getElementById('gtpBarCapoCount');
@@ -5660,35 +6409,44 @@ function openBarCapoDialog(rawHost){
   getTuning: () => tuning,
   getCapos: () => spiderCapos,
   setCapos: next => {
-   spiderCapos = normCapos(next).map(v => uClamp(v, 0, 12));
+   spiderCapos = normCapos(next).map(v => uClamp(v, 0, 14));
   },
   onAudition: s => auditionPreviewPitch(host, p, s, tuning, spiderCapos),
  });
 
  function syncContextAndInherit(){
-  const inh = getInherited();
+  const inh = getInherited(scope);
   const inhLbl = fmtCapoLabel(inh, { en, showNone: true });
-  const curHas = b.capo != null;
-  const curLbl = curHas ? fmtCapoLabel(normCapos(b.capo), { en, compact: true, isMidChange: true }) : '';
+  const expNow = getExplicitAtScope(scope);
+  const curHas = expNow != null;
+  const curLbl = curHas ? fmtCapoLabel(expNow, { en, compact: true, isMidChange: true }) : '';
+  const whereLbl = scope === 'beat' && curTick > 0
+   ? (en ? `Bar ${barIdx + 1} ${fmtBeatPos(curTick)}` : `第 ${barIdx + 1} 小节 ${fmtBeatPos(curTick)}`)
+   : (en ? `Bar ${barIdx + 1}` : `第 ${barIdx + 1} 小节`);
   if(ctxEl){
-   ctxEl.innerHTML = `<span class="gtp-capo-ctx-item"><span>${en ? 'Active before bar:' : '当前生效：'}</span><strong class="mono">${uEsc(inhLbl)}</strong></span>`
-    + (curHas ? `<span class="gtp-capo-ctx-badge mono">${en ? 'This bar: ' : '本节已设：'}${uEsc(curLbl)}</span>` : '');
+   ctxEl.innerHTML = `<span class="gtp-capo-ctx-item"><span>${en ? 'Active before here:' : '当前生效：'}</span><strong class="mono">${uEsc(inhLbl)}</strong></span>`
+    + (curHas ? `<span class="gtp-capo-ctx-badge mono">${en ? 'Set here: ' : '此处已设：'}${uEsc(curLbl)}</span>` : '');
   }
   if(inheritText){
    inheritText.textContent = en
-    ? `Removes any explicit capo change on Bar ${barIdx + 1} and inherits: ${inhLbl}.`
-    : `移除第 ${barIdx + 1} 小节的独立换夹标记，沿用前节把位：${inhLbl}。`;
+    ? `Removes any explicit capo change at ${whereLbl} and inherits: ${inhLbl}.`
+    : `移除 ${whereLbl} 的独立换夹标记，沿用前位把位：${inhLbl}。`;
   }
+  if(keepRow) keepRow.hidden = scope === 'beat' && curTick > 0;
   const segEnd = findSegmentEnd();
   if(keepHint){
-   keepHint.textContent = en
-    ? `Affects Bar ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} (until next capo change). Aborts safely if any fret leaves 0–24.`
-    : `影响范围：第 ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} 小节（至下一处换夹前）；超出 0–24 品将自动中止。`;
+   keepHint.textContent = scope === 'beat' && curTick > 0
+    ? (en
+      ? `Mid-bar rolling capo takes effect from ${fmtBeatPos(curTick)} onward; existing relative frets remain intact and harmonics auto-sync.`
+      : `节中滚夹从 ${fmtBeatPos(curTick)} 起生效，保留已有相对品位并自动同步泛音音高。`)
+    : (en
+      ? `Affects Bar ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} (until next capo change). Aborts safely if any fret leaves 0–36.`
+      : `影响范围：第 ${barIdx + 1}${segEnd > barIdx ? '–' + (segEnd + 1) : ''} 小节（至下一处换夹前）；超出 0–36 品将自动中止。`);
   }
  }
 
  function syncUniform(){
-  uniformFret = uClamp(Math.round(uniformFret), 0, 12);
+  uniformFret = uClamp(Math.round(uniformFret), 0, 14);
   if(uniRange) uniRange.value = String(uniformFret);
   if(uniLabel){
    uniLabel.textContent = uniformFret === 0
@@ -5707,23 +6465,31 @@ function openBarCapoDialog(rawHost){
   if(!listEl) return;
   const changes = [];
   for(let bi = 0; bi < bars.length; bi++){
-   if(bars[bi]?.capo != null) changes.push({ bi, capos: normCapos(bars[bi].capo) });
+   if(bars[bi]?.capo != null) changes.push({ bi, tick: -1, capos: normCapos(bars[bi].capo) });
+   if(Array.isArray(bars[bi]?.capoChanges)){
+    for(const [tx, cs] of bars[bi].capoChanges){
+     changes.push({ bi, tick: tx, capos: normCapos(cs) });
+    }
+   }
   }
   if(countEl) countEl.textContent = String(changes.length);
   if(!changes.length){
    listEl.innerHTML = `<div class="gtp-capo-empty">${en ? 'No mid-song capo changes on this track.' : '当前轨道尚无中途换夹标记'}</div>`;
    return;
   }
-  listEl.innerHTML = changes.map(({ bi, capos }) => {
+  listEl.innerHTML = changes.map(({ bi, tick, capos }) => {
    const lbl = fmtCapoLabel(capos, { en, compact: true, isMidChange: true });
-   const isCur = bi === barIdx;
+   const isCur = bi === barIdx && (tick < 0 ? curTick === 0 : tick === curTick);
+   const barObj = bars[bi];
+   const bUnit = 3840 / (barObj?.d || 4);
+   const beatTag = tick >= 0 ? (en ? ` · B${Math.round(((tick / bUnit) + 1) * 100) / 100}` : ` · ${Math.round(((tick / bUnit) + 1) * 100) / 100}拍`) : '';
    return `<div class="gtp-capo-item${isCur ? ' current' : ''}">
-    <span class="gtp-capo-item-bar mono">${en ? 'Bar ' + (bi + 1) : '第 ' + (bi + 1) + ' 小节'}</span>
+    <span class="gtp-capo-item-bar mono">${en ? 'Bar ' + (bi + 1) : '第 ' + (bi + 1) + ' 小节'}${beatTag}</span>
     <span class="gtp-capo-item-lbl mono">${uEsc(lbl)}</span>
-    ${isCur ? `<span class="gtp-capo-item-tag">${en ? 'Here' : '本节'}</span>` : ''}
+    ${isCur ? `<span class="gtp-capo-item-tag">${en ? 'Here' : '当前'}</span>` : ''}
     <div class="gtp-capo-item-act">
-     <button type="button" class="gtp-pill" data-jump-bar="${bi}">${en ? 'Jump' : '跳转'}</button>
-     <button type="button" class="gtp-pill gtp-capo-del" data-del-bar="${bi}">${en ? 'Remove' : '移除'}</button>
+     <button type="button" class="gtp-pill" data-jump-bar="${bi}" data-jump-tick="${tick >= 0 ? tick : 0}">${en ? 'Jump' : '跳转'}</button>
+     <button type="button" class="gtp-pill gtp-capo-del" data-del-bar="${bi}" data-del-tick="${tick}">${en ? 'Remove' : '移除'}</button>
     </div>
    </div>`;
   }).join('');
@@ -5743,14 +6509,36 @@ function openBarCapoDialog(rawHost){
   if(mode === 'spider') spiderEditor.sync();
  }
 
+ scopeEl?.addEventListener('click', ev => {
+  const btn = ev.target.closest('[data-capo-scope]');
+  if(!btn) return;
+  scope = btn.dataset.capoScope === 'beat' ? 'beat' : 'bar';
+  scopeEl.querySelectorAll('[data-capo-scope]').forEach(el => {
+   const on = el.dataset.capoScope === scope;
+   el.classList.toggle('on', on);
+   el.setAttribute('aria-selected', String(on));
+  });
+  const exp = getExplicitAtScope(scope);
+  const inh = getInherited(scope);
+  if(exp){
+   if(checkUniformCapo(exp)){ uniformFret = exp[0]; setBarMode('uniform'); }
+   else{ spiderCapos = [...exp]; setBarMode('spider'); }
+  }else{
+   uniformFret = uClamp(inh.find(v => v > 0) || 0, 0, 14);
+   spiderCapos = inh.map(v => uClamp(v, 0, 14));
+   setBarMode('inherit');
+  }
+  syncContextAndInherit();
+ });
+
  tabsEl?.addEventListener('click', ev => {
   const btn = ev.target.closest('[data-bar-mode]');
   if(btn) setBarMode(btn.dataset.barMode);
  });
 
  uniRange?.addEventListener('input', () => { uniformFret = Number(uniRange.value); syncUniform(); });
- document.getElementById('gtpBarUniDec')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret - 1, 0, 12); syncUniform(); });
- document.getElementById('gtpBarUniInc')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret + 1, 0, 12); syncUniform(); });
+ document.getElementById('gtpBarUniDec')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret - 1, 0, 14); syncUniform(); });
+ document.getElementById('gtpBarUniInc')?.addEventListener('click', () => { uniformFret = uClamp(uniformFret + 1, 0, 14); syncUniform(); });
  uniOffBtn?.addEventListener('click', () => { uniformFret = 0; syncUniform(); });
  uniPitches?.addEventListener('click', ev => {
   const chip = ev.target.closest('[data-uni-try]');
@@ -5764,21 +6552,30 @@ function openBarCapoDialog(rawHost){
   const jumpBtn = ev.target.closest('[data-jump-bar]');
   if(jumpBtn){
    const targetBi = Number(jumpBtn.dataset.jumpBar);
+   const targetTick = Number(jumpBtn.dataset.jumpTick) || 0;
    document.getElementById('popup')?.close();
-   host.selectCell(targetBi, 0, cur.s);
+   host.selectCell(targetBi, targetTick, cur.s);
    if(typeof paintNeck === 'function') paintNeck();
    return;
   }
   const delBtn = ev.target.closest('[data-del-bar]');
   if(delBtn){
    const targetBi = Number(delBtn.dataset.delBar);
-   if(!bars[targetBi] || bars[targetBi].capo == null) return;
+   const targetTick = Number(delBtn.dataset.delTick);
+   if(!bars[targetBi]) return;
    host.change(() => {
-    delete bars[targetBi].capo;
+    const harmSnap = typeof snapshotSettledHarmonics === 'function' ? snapshotSettledHarmonics(tr) : null;
+    if(targetTick >= 0){
+     bars[targetBi].capoChanges = (bars[targetBi].capoChanges || []).filter(([tx]) => tx !== targetTick);
+     if(!bars[targetBi].capoChanges.length) delete bars[targetBi].capoChanges;
+    }else{
+     delete bars[targetBi].capo;
+    }
+    if(harmSnap && harmSnap.size && typeof reconcileTrackHarmonics === 'function') reconcileTrackHarmonics(tr, harmSnap);
     syncProjectTracks(p);
    }, false);
    if(typeof paintNeck === 'function') paintNeck();
-   if(targetBi === barIdx) setBarMode('inherit');
+   if(targetBi === barIdx && ((targetTick < 0 && scope === 'bar') || (targetTick === curTick && scope === 'beat'))) setBarMode('inherit');
    syncContextAndInherit();
    renderActiveList();
    host.notify(en ? `Removed capo change on Bar ${targetBi + 1}` : `已移除第 ${targetBi + 1} 小节的换夹标记`);
@@ -6041,9 +6838,23 @@ function openSectionDialog(rawHost){
  if(!p || !cur) return;
  const en = isEn();
  const b = p.bars[cur.i];
- const barTempo0 = b.tempo?.find(([t]) => t === 0)?.[1] ?? null;
+ const curTick = uClamp(Math.round(cur.x || 0), 0, Math.max(0, (b.len || 3840) - 1));
+ const beatUnit = 3840 / (b.d || 4);
+ const fmtBeat = tx => Math.round(((tx / beatUnit) + 1) * 100) / 100;
+ const barTempo0 = b.tempo?.find(([t]) => Math.round(t) === 0)?.[1] ?? null;
+ const beatTempo = curTick > 0 ? (b.tempo?.find(([t]) => Math.round(t) === curTick)?.[1] ?? null) : null;
+ let midTemposDraft = (b.tempo || [])
+  .filter(([t]) => Math.round(t) > 0 && Math.round(t) !== curTick)
+  .map(([t, v]) => [Math.round(t), Number(v)]);
  const quickSections = ['Intro', 'Verse', 'Pre-Chorus', 'Chorus', 'Bridge', 'Solo', 'Outro'];
  const quickEndings = ['', '1', '2', '1,2'];
+
+ const renderMidTempoChips = () => {
+  if(!midTemposDraft.length) return '';
+  return `<div class="gtp-pills" id="gtpMidTempoList" style="margin-top:4px">${midTemposDraft.map(([tx, tv]) =>
+   `<button type="button" class="gtp-pill on" data-del-mid-tempo="${tx}" title="${en ? 'Click to remove' : '点击移除此节中变速'}">${en ? `Beat ${fmtBeat(tx)}` : `第 ${fmtBeat(tx)} 拍`}: ♩=${tv} ×</button>`
+  ).join('')}</div>`;
+ };
 
  const html = `<div class="gtp-modal" id="gtpSectionModal">
   <div class="gtp-modal-sec">
@@ -6068,12 +6879,18 @@ function openSectionDialog(rawHost){
    </div>
   </div>
   <div class="gtp-modal-sec">
-   <span class="gtp-modal-label">${en ? 'Bar Tempo Marker' : '小节速度标记'}</span>
+   <span class="gtp-modal-label">${en ? 'Tempo Markers (Bar Start & Mid-Bar)' : '速度标记（小节开头 / 节中变速）'}</span>
    <div class="gtp-row">
-    <label class="gtp-row"><input type="checkbox" id="gtpTempoOn"${barTempo0 != null ? ' checked' : ''}/> ${en ? 'Change tempo at start of this bar' : '在本小节开头改变速度'}</label>
-    <input type="number" id="gtpTempoVal" class="gtp-input" min="20" max="400" value="${barTempo0 ?? p.base ?? p.bpm}" style="width:76px"${barTempo0 == null ? ' disabled' : ''}/>
+    <label class="gtp-row"><input type="checkbox" id="gtpTempoOn"${barTempo0 != null ? ' checked' : ''}/> ${en ? 'At bar start' : '在本小节开头改变速度'}</label>
+    <input type="number" id="gtpTempoVal" class="gtp-input" min="20" max="400" step="any" value="${barTempo0 ?? p.base ?? p.bpm}" style="width:76px"${barTempo0 == null ? ' disabled' : ''}/>
     <small>BPM</small>
    </div>
+   ${curTick > 0 ? `<div class="gtp-row">
+    <label class="gtp-row"><input type="checkbox" id="gtpBeatTempoOn"${beatTempo != null ? ' checked' : ''}/> ${en ? `At current Beat ${fmtBeat(curTick)}` : `在当前拍点（第 ${fmtBeat(curTick)} 拍）变速`}</label>
+    <input type="number" id="gtpBeatTempoVal" class="gtp-input" min="20" max="400" step="any" value="${beatTempo ?? barTempo0 ?? p.base ?? p.bpm}" style="width:76px"${beatTempo == null ? ' disabled' : ''}/>
+    <small>BPM</small>
+   </div>` : ''}
+   <div id="gtpMidTempoWrap">${renderMidTempoChips()}</div>
   </div>
  </div>`;
 
@@ -6083,18 +6900,22 @@ function openSectionDialog(rawHost){
   const repEnd = uClamp(Math.round(Number(document.getElementById('gtpRepEnd')?.value || 0)), 0, 16);
   const endingVal = (document.getElementById('gtpEnding')?.value || '').trim();
   const tempoOn = !!document.getElementById('gtpTempoOn')?.checked;
-  const tempoVal = uClamp(Math.round(Number(document.getElementById('gtpTempoVal')?.value || p.base || 86)), 20, 400);
+  const rawTempoVal = Number(document.getElementById('gtpTempoVal')?.value);
+  const tempoVal = uClamp(Number.isFinite(rawTempoVal) && rawTempoVal > 0 ? rawTempoVal : (p.base || 86), 20, 400);
+  const beatTempoOn = curTick > 0 && !!document.getElementById('gtpBeatTempoOn')?.checked;
+  const rawBeatTempoVal = Number(document.getElementById('gtpBeatTempoVal')?.value);
+  const beatTempoVal = uClamp(Number.isFinite(rawBeatTempoVal) && rawBeatTempoVal > 0 ? rawBeatTempoVal : (tempoVal || p.base || 86), 20, 400);
 
   host.change(() => {
    if(secVal) b.section = secVal; else delete b.section;
    if(repStart) b.repeatStart = true; else delete b.repeatStart;
    if(repEnd >= 2) b.repeatEnd = repEnd; else delete b.repeatEnd;
    if(endingVal) b.ending = endingVal; else delete b.ending;
-   b.tempo = (b.tempo || []).filter(([t]) => t !== 0);
-   if(tempoOn){
-    b.tempo.unshift([0, tempoVal]);
-    b.tempo.sort((a, z) => a[0] - z[0]);
-   }
+   const nextTempo = [...midTemposDraft];
+   if(tempoOn) nextTempo.push([0, tempoVal]);
+   if(beatTempoOn) nextTempo.push([curTick, beatTempoVal]);
+   nextTempo.sort((a, z) => a[0] - z[0]);
+   b.tempo = nextTempo;
    syncProjectTracks(p);
   }, false);
   host.notify(en ? `Updated markers on Bar ${cur.i + 1}` : `已更新第 ${cur.i + 1} 小节结构标记`);
@@ -6106,6 +6927,9 @@ function openSectionDialog(rawHost){
  const endIn = document.getElementById('gtpEnding');
  const tOn = document.getElementById('gtpTempoOn');
  const tVal = document.getElementById('gtpTempoVal');
+ const btOn = document.getElementById('gtpBeatTempoOn');
+ const btVal = document.getElementById('gtpBeatTempoVal');
+ const midWrap = document.getElementById('gtpMidTempoWrap');
 
  modal.addEventListener('click', ev => {
   const sb = ev.target.closest('[data-sec]');
@@ -6118,8 +6942,15 @@ function openSectionDialog(rawHost){
    endIn.value = eb.dataset.end;
    modal.querySelectorAll('[data-end]').forEach(el => el.classList.toggle('on', el === eb));
   }
+  const delMt = ev.target.closest('[data-del-mid-tempo]');
+  if(delMt){
+   const tx = Number(delMt.dataset.delMidTempo);
+   midTemposDraft = midTemposDraft.filter(([t]) => t !== tx);
+   if(midWrap) midWrap.innerHTML = renderMidTempoChips();
+  }
  });
  tOn?.addEventListener('change', () => { if(tVal) tVal.disabled = !tOn.checked; });
+ btOn?.addEventListener('change', () => { if(btVal) btVal.disabled = !btOn.checked; });
 }
 
 // ---- 6.4 Visual SVG Fretboard Chord Picker Dialog (All 28 Chords) ----
@@ -6841,6 +7672,10 @@ function openGraceDialog(rawHost){
  if(targetS < 0) return;
  const en = isEn();
  const mainFret = c.f[targetS];
+ const strCapoG = getEffectiveCapoAt(p, cur.i, cur.x)[targetS] || 0;
+ const absNoteHint = host.getView?.()?.absoluteFrets && strCapoG > 0
+  ? (en ? ` · Relative to Capo ${strCapoG} (Board ${mainFret + strCapoG})` : ` · 相对 Capo ${strCapoG} 品（指板 ${mainFret + strCapoG} 品）`)
+  : '';
  const origG = c.fx?.[targetS]?.grace || null;
  const curG = origG ? { ...origG } : { fret: Math.max(0, mainFret - 2), kind: 'hp', durTicks: 120 };
  const rawOrigDur = curG.durTicks != null && Number.isFinite(Number(curG.durTicks)) ? uClamp(Number(curG.durTicks), 30, 480) : 120;
@@ -6857,7 +7692,7 @@ function openGraceDialog(rawHost){
 
  const html = `<div class="gtp-modal" id="gtpGraceModal">
   <div class="gtp-modal-sec">
-   <span class="gtp-modal-label">${en ? `Grace Fret (Target: String ${targetS + 1}, Fret ${mainFret})` : `倚音品位（目标音：${targetS + 1} 弦 ${mainFret} 品）`}</span>
+   <span class="gtp-modal-label">${en ? `Grace Fret (Target: String ${targetS + 1}, Rel Fret ${mainFret}${absNoteHint})` : `倚音品位（目标音：${targetS + 1} 弦 ${mainFret} 品${absNoteHint}）`}</span>
    <input type="number" id="gtpGraceFret" class="gtp-input" min="0" max="36" value="${uClamp(curG.fret ?? Math.max(0, mainFret - 2), 0, 36)}" style="width:90px"/>
   </div>
   <div class="gtp-modal-sec">
@@ -6866,6 +7701,13 @@ function openGraceDialog(rawHost){
     <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="hp"${(curG.kind || 'hp') === 'hp' ? ' checked' : ''}/> ${en ? 'Hammer / Pull' : '击勾弦 (H/P)'}</label>
     <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="slide"${curG.kind === 'slide' ? ' checked' : ''}/> ${en ? 'Grace Slide' : '倚滑 (Slide)'}</label>
     <label class="gtp-row"><input type="radio" name="gtpGraceKind" value="pluck"${curG.kind === 'pluck' ? ' checked' : ''}/> ${en ? 'Pluck' : '轻拨重弹'}</label>
+   </div>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Beat Placement' : '占拍方式'}</span>
+   <div class="gtp-row">
+    <label class="gtp-row"><input type="radio" name="gtpGracePlace" value="beforeBeat"${curG.placement !== 'onBeat' ? ' checked' : ''}/> ${en ? 'Before Beat (slashed, main note on beat)' : '拍前短倚音（带斜线 · 主音准点落拍）'}</label>
+    <label class="gtp-row"><input type="radio" name="gtpGracePlace" value="onBeat"${curG.placement === 'onBeat' ? ' checked' : ''}/> ${en ? 'On Beat (unslashed, takes beat onset)' : '占拍长倚音（无斜线 · 倚音先落拍）'}</label>
    </div>
   </div>
   <div class="gtp-modal-sec">
@@ -6883,12 +7725,13 @@ function openGraceDialog(rawHost){
  const readDraft = () => {
   if(!graceEdited && origG) return { ...origG };
   const rawSelDur = Number(document.getElementById('gtpGraceDur')?.value ?? curDur);
+  const placeVal = document.querySelector('input[name="gtpGracePlace"]:checked')?.value || 'beforeBeat';
   const out = {
    fret: uClamp(Math.round(Number(document.getElementById('gtpGraceFret')?.value ?? 0)), 0, 36),
    kind: document.querySelector('input[name="gtpGraceKind"]:checked')?.value || 'hp',
    durTicks: uClamp(Number.isFinite(rawSelDur) ? rawSelDur : curDur, 30, 480),
   };
-  if(origG?.placement) out.placement = origG.placement;
+  if(placeVal === 'onBeat') out.placement = 'onBeat';
   return out;
  };
 
@@ -7021,6 +7864,74 @@ function openAmModDialog(rawHost){
  });
 }
 
+// ---- 6.8 Beat Text Annotation Dialog (b.annotations[x]) ----
+function openBeatTextDialog(rawHost){
+ ensureStyles();
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return;
+ const b = p.bars?.[cur.i];
+ if(!b) return;
+ const en = isEn();
+ const x = cur.x;
+ const curRaw = String(b.annotations?.[x] || '').replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g, '').trim();
+ const beatUnit = 3840 / (b.d || 4);
+ const beatNum = Math.round(((x / beatUnit) + 1) * 100) / 100;
+ const presets = en
+  ? ['dolce', 'cresc.', 'dim.', 'rit.', 'a tempo', 'rubato', 'let ring', 'sul tasto']
+  : ['柔和 dolce', '渐强 cresc.', '渐弱 dim.', '渐慢 rit.', '原速 a tempo', '自由 rubato', '保持延音', '轻柔指腹'];
+
+ const html = `<div class="gtp-modal" id="gtpBeatTextModal">
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? `Text Annotation · Bar ${cur.i + 1}, Beat ${beatNum}` : `拍点文字标注 · 第 ${cur.i + 1} 小节 第 ${beatNum} 拍`}</span>
+   <input type="text" id="gtpBeatTextInput" class="gtp-input" maxlength="200" value="${uEsc(curRaw)}" placeholder="${en ? 'Expression, fingering note, lyric cue…' : '输入表情术语、奏法提示或歌词提示…'}"/>
+  </div>
+  <div class="gtp-modal-sec">
+   <span class="gtp-modal-label">${en ? 'Quick Expression Presets' : '常用演奏表情提示'}</span>
+   <div class="gtp-pills">${presets.map(lbl => `<button type="button" class="gtp-pill${curRaw === lbl ? ' on' : ''}" data-bt-preset="${uEsc(lbl)}">${uEsc(lbl)}</button>`).join('')}</div>
+  </div>
+  <div class="gtp-row" style="justify-content:flex-end">
+   <button type="button" class="gtp-pill" id="gtpBeatTextClear">${en ? 'Clear Annotation' : '清除标注'}</button>
+  </div>
+ </div>`;
+
+ host.dialog(en ? 'Beat Text Annotation' : '拍点文字标注', html, en ? 'Save Text' : '保存标注', () => {
+  const val = (document.getElementById('gtpBeatTextInput')?.value || '').trim().slice(0, 200);
+  host.change(() => {
+   if(val){
+    b.annotations ??= {};
+    b.annotations[x] = val;
+   }else if(b.annotations){
+    delete b.annotations[x];
+    if(!Object.keys(b.annotations).length) delete b.annotations;
+   }
+  }, false);
+  host.notify(val ? (en ? `Annotation saved: "${val}"` : `已保存拍点标注：「${val}」`) : (en ? 'Beat annotation cleared' : '已清除当前拍标注'));
+ });
+
+ const modal = document.getElementById('gtpBeatTextModal');
+ const inp = document.getElementById('gtpBeatTextInput');
+ modal?.addEventListener('click', ev => {
+  const pb = ev.target.closest('[data-bt-preset]');
+  if(pb && inp){
+   inp.value = pb.dataset.btPreset;
+   modal.querySelectorAll('[data-bt-preset]').forEach(el => el.classList.toggle('on', el === pb));
+   inp.focus();
+  }
+ });
+ document.getElementById('gtpBeatTextClear')?.addEventListener('click', () => {
+  document.getElementById('popup')?.close();
+  host.change(() => {
+   if(b.annotations){
+    delete b.annotations[x];
+    if(!Object.keys(b.annotations).length) delete b.annotations;
+   }
+  }, false);
+  host.notify(en ? 'Beat annotation cleared' : '已清除当前拍标注');
+ });
+ setTimeout(() => inp?.focus(), 0);
+}
+
 // ============================================================================
 // Public API (`window.GTPEditor`)
 // ============================================================================
@@ -7062,6 +7973,7 @@ const GTPEditor = {
  shiftString,
 
  setDuration,
+ getPendingGridSpec,
  stepDuration,
  toggleDot,
  toggleTriplet,
@@ -7084,6 +7996,10 @@ const GTPEditor = {
  openBendDialog,
  openGraceDialog,
  openAmModDialog,
+ openBeatTextDialog,
+ openVariantMenu,
+ closeVariantMenu,
+ VARIANT_SPECS,
  renderChordSVG,
 };
 
