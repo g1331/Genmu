@@ -319,7 +319,8 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     const isNonRestSfxSlot=bt.isRest&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
      const prevR=b.rhythm.length?b.rhythm[b.rhythm.length-1]:null
-     if(bt.isRest&&parsed.sfxKeepRing&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
+     const prevHasPitch=!!(prevR&&b.cols?.[prevR.x]?.f?.some(v=>v!=null))
+     if(bt.isRest&&parsed.sfxKeepRing&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!prevR.tie&&!prevHasPitch&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
       prevR.len=Math.min(sl.maxX-prevR.x,prevR.len+effDur)
      }else{
       b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,

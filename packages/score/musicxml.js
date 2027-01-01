@@ -847,6 +847,19 @@
       (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
       (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
      )
+     const isStandaloneNonRestSfxAt=sx=>{
+      if(isWrittenRestAtBar(b,sx))return false
+      if(b.cols?.[sx]?.f?.some(v=>v!=null))return false
+      for(const [ck,col] of Object.entries(b.cols||{})){
+       const cx=Number(ck)
+       if(!(cx<sx)||!col?.f?.some(v=>v!=null))continue
+       const rC=(b.rhythm||[]).find(rk=>rk.x===cx&&!rk.rest)
+       const fxLens=Object.values(col.fx||{}).map(f=>f?.len).filter(v=>v>0)
+       const spanEnd=cx+Math.max(rC?.len||0,fxLens.length?Math.max(...fxLens):0)
+       if(spanEnd>sx)return false
+      }
+      return true
+     }
      const emitVoice1RestGap=(startTick,gapDur)=>{
       let cur=startTick
       for(const gs of splitSpanAtAnchors(startTick,gapDur,labelAnchorTicks)){
@@ -855,10 +868,10 @@
         const labels=buildTickLabels(cur,null)
         const hasSfxHere=Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===cur)
         const inNonRestSpan=!isWrittenRestAtBar(b,cur)&&(
-         (Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&rk.x<cur&&rk.x+rk.len>cur))||
+         (Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&!rk.tie&&!b.cols?.[rk.x]?.f?.some(v=>v!=null)&&rk.x<cur&&rk.x+rk.len>cur))||
          (Array.isArray(b.sfx)&&b.sfx.some(se=>{
           const sx=Math.round(se[0])
-          if(!(sx<cur)||isWrittenRestAtBar(b,sx))return false
+          if(!(sx<cur)||!isStandaloneNonRestSfxAt(sx))return false
           const hasNoteBetween=Object.keys(b.cols||{}).some(ck=>{const cx=Number(ck);return cx>sx&&cx<=cur&&b.cols[ck]?.f?.some(v=>v!=null)})
           const hasRestBetween=Array.isArray(b.rhythm)&&b.rhythm.some(rk=>rk.rest&&rk.x>sx&&rk.x<=cur)
           return !hasNoteBetween&&!hasRestBetween

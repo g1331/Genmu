@@ -25,8 +25,9 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
   let chord=groups.get(t)||[],next=chord.map(e=>e.s)
   let fingers=chord.filter(e=>e.f>0&&!e.fx.dead&&(e.fx.pitch==null||e.fx.harmonicType===2)).map(e=>e.f)
   for(let n of held){
-   if(!n||n.end<=t-.08||next.includes(n.s))continue
+   if(!n||n.end<=t-.08)continue
    if(n.at<t-.001&&(chokeSet.has(t)||chord.some(e=>e.fx.fullStop))){stop(n,t,'damp');n.chokedAt=n.end;if(held[n.s]===n)held[n.s]=null;continue}
+   if(next.includes(n.s))continue
    if(n.s<2&&chord.some(e=>e.fx.muteHigh)){stop(n,t,'damp');continue}
    if(rests.has(t)&&n.fx.hold!=='hold'&&!n.fx.writtenRing&&(t>=n.notatedEnd-.02||!n.fx.len)){stop(n,t,'rest');continue}
    if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
@@ -138,9 +139,10 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
     let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)
     if(!a.shift&&dt>.014)a.shift={to:e.f,dt,until:e.at}
   }
-  if(a&&e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>a.at+.005&&a.end>e.fx.nailPlantAt+.004){
+  if(a&&!a.chokedAt&&e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>a.at+.005&&a.end>e.fx.nailPlantAt+.004){
    a.end=Math.max(a.at+.002,e.fx.nailPlantAt+.004);a.damp='damp'
-  }else if(a&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  }else if(a&&!a.chokedAt&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  if(a&&a.chokedAt!=null){a.end=Math.min(a.end,a.chokedAt);a.damp='damp'}
   last[e.s]=e
  }
 }

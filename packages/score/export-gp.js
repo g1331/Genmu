@@ -766,6 +766,12 @@
       includeAnnotations = false
     } = opts;
     const colHasNotes = col => !!(col && Array.isArray(col.f) && col.f.some(v => v != null));
+    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
+    const exactGpSpan = span => {
+      if (span < 60) return false;
+      const parts = splitDurationToGP(span, FAKE_DUR);
+      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
+    };
     const effRhythm = [];
     if (includeRhythm && Array.isArray(b.rhythm)) {
       const rawR = [...b.rhythm]
@@ -773,13 +779,18 @@
         .sort((a, z) => a.x - z.x);
       for (const rk of rawR) {
         const prev = effRhythm.length ? effRhythm[effRhythm.length - 1] : null;
-        const canMergeTie = !!(
-          prev && !prev.rest && rk.tie && !rk.rest &&
-          !(includeCols && colHasNotes(b.cols?.[rk.x])) &&
-          !(includeHits && (b.hits || []).some(h => h[0] === rk.x)) &&
-          Math.abs((prev.x + prev.len) - rk.x) <= 2
+        const hasEventAtRk = !!(
+          (includeCols && colHasNotes(b.cols?.[rk.x])) ||
+          (includeHits && (b.hits || []).some(h => h[0] === rk.x)) ||
+          (includeCapoChanges && (b.capoChanges || []).some(cc => cc[0] === rk.x)) ||
+          (includeTuningChanges && (b.tuningChanges || []).some(tc => Math.round(tc[0]) === rk.x)) ||
+          (b.annotations?.[rk.x] && prev && exactGpSpan(rk.x - prev.x))
         );
-        if (canMergeTie) {
+        const adjacent = !!(prev && Math.abs((prev.x + prev.len) - rk.x) <= 2);
+        const canMergeTie = !!(prev && !prev.rest && rk.tie && !rk.rest && !hasEventAtRk && adjacent);
+        const canMergeRest = !!(prev && prev.rest && rk.rest && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
+        const canMergeNonRestCont = !!(prev && !prev.rest && !rk.rest && !colHasNotes(b.cols?.[prev.x]) && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
+        if (canMergeTie || canMergeRest || canMergeNonRestCont) {
           prev.len = Math.min(b.len - prev.x, (rk.x + rk.len) - prev.x);
         } else {
           effRhythm.push({ ...rk });
@@ -808,24 +819,18 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
-    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
-    const exactGpSpan = span => {
-      if (span < 60) return false;
-      const parts = splitDurationToGP(span, FAKE_DUR);
-      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
-    };
     const canEmitExactSpan = (x, nextX) => {
       const avail = nextX - x;
       if (avail < 60) return false;
       let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
-      if (r && isSfxOnlyBeat(r)) {
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (r && !colAt && !r.tie && (isSfxOnlyBeat(r) || r.rest)) {
         const candLen = Math.max(15, Math.min(avail, r.len || avail));
         const candGap = Math.max(0, avail - candLen);
         if (!exactGpSpan(candLen) || (candGap > 0 && (candGap < 15 || !exactGpSpan(candGap)))) {
           r = undefined;
         }
       }
-      const colAt = includeCols ? (b.cols?.[x] || null) : null;
       if (!r && !colAt && includeRhythm && effRhythm.length) {
         const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
@@ -919,6 +924,9 @@
     }
     if (includeAnnotations) {
       for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
+    } else if (b.annotations) {
+      const annTicks = Object.keys(b.annotations).map(Number).filter(t => Number.isFinite(t) && t > 0 && t < b.len).sort((a, z) => a - z);
+      for (const tx of annTicks) tryInjectTick(baseSorted, tx);
     }
     const sorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
     const out = [];
@@ -926,7 +934,8 @@
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
       let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
-      if (r && isSfxOnlyBeat(r)) {
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (r && !colAt && !r.tie && (isSfxOnlyBeat(r) || r.rest)) {
         const avail = next - x;
         const candLen = Math.max(15, Math.min(avail, r.len || avail));
         const candGap = Math.max(0, avail - candLen);
@@ -934,7 +943,6 @@
           r = undefined;
         }
       }
-      const colAt = includeCols ? (b.cols?.[x] || null) : null;
       if (!r && !colAt && includeRhythm && effRhythm.length) {
         const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
@@ -1734,7 +1742,8 @@
             } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {
               // Native GP tie continuation (intra-bar, cross-bar, or mid-beat peg/capo marker split)
               const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
-              const tieTargets = finiteHeld.length ? finiteHeld : (r?.tie ? lastBeatTies : []);
+              const anyExpiredFinite = heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick <= absTick);
+              const tieTargets = finiteHeld.length ? finiteHeld : ((r?.tie && !anyExpiredFinite) ? lastBeatTies : []);
               for (const h of tieTargets) {
                 const note = new m.Note();
                 note.string = 6 - h.s;

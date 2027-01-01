@@ -936,6 +936,71 @@ function parseMidiEvents(bytes) {
         const evPart = core.arrangeAll(gPart3, core.timing(gPart3), 0).find(e => e.s === 0);
         assert(evPart && evPart.end > 1.45 && !evPart.damp, `R4-P2-4: GP7 3x sustain must match native ~1.52s, got ${evPart?.end} damp=${evPart?.damp}`);
       }
+
+      // --- Codex Round 5 Regressions (R5-P1-1, R5-P1-2, R5-P2-1, R5-P2-2) ---
+      // R5-P1-1: MusicXML -> GP7 leading & mid-bar off-grid rest gaps before standalone SFX must not drift pitched notes
+      {
+        const pLead = patchBars(createBlankScore({ title: 'R5LeadOffGrid', bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 137, len: 480, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const mxLead = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pLead), 'utf8'), new core.alphaTab.Settings()), { name: 'R5MxLead' });
+        const gpLead = gpRtOnce(gpRtOnce(mxLead));
+        assert.equal(gpLead.bars[0].sfx?.[0]?.[0], 137, 'R5-P1-1 (leading): golpe stays at 137');
+        assert(gpLead.bars[0].cols[960] && gpLead.bars[0].cols[960].f[0] === 3, `R5-P1-1 (leading): pitched note drifted from 960! cols=${Object.keys(gpLead.bars[0].cols)}`);
+
+        const pMid = patchBars(createBlankScore({ title: 'R5MidOffGrid', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 1097, len: 480, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 1920, s: 0, f: 5, len: 960 },
+        ]).project;
+        const mxMid2 = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMid), 'utf8'), new core.alphaTab.Settings()), { name: 'R5MxMid' });
+        const gpMid2 = gpRtOnce(gpRtOnce(mxMid2));
+        assert.equal(gpMid2.bars[0].sfx?.[0]?.[0], 1097, 'R5-P1-1 (mid-bar): golpe stays at 1097');
+        assert(gpMid2.bars[0].cols[1920] && gpMid2.bars[0].cols[1920].f[0] === 5, `R5-P1-1 (mid-bar): second note drifted from 1920! cols=${Object.keys(gpMid2.bars[0].cols)}`);
+      }
+
+      // R5-P1-2: Finite 960-tick note with on-grid (480) & off-grid (137) SFX overlay as last pitched note must NOT extend to 3840 across MusicXML -> GP7
+      for (const sfxT of [480, 137]) {
+        const pFinOv = patchBars(createBlankScore({ title: `R5FinOv_${sfxT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: sfxT, sfx: ['golpe'] },
+        ]).project;
+        const mxFin = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pFinOv), 'utf8'), new core.alphaTab.Settings()), { name: 'R5MxFin' });
+        const evMxFin = core.arrangeAll(mxFin, core.timing(mxFin), 0).find(e => e.s === 0);
+        const gpFin = gpRtOnce(mxFin);
+        assert.equal(gpFin.bars[0].cols[0].fx[0].len, 960, `R5-P1-2 (tick ${sfxT}): MusicXML->GP7 must keep finite 960-tick len, got ${gpFin.bars[0].cols[0].fx[0].len}`);
+        const evGpFin = core.arrangeAll(gpFin, core.timing(gpFin), 0).find(e => e.s === 0);
+        assert(evGpFin && evGpFin.end <= 0.65 && Math.abs(evGpFin.end - evMxFin.end) < 0.05, `R5-P1-2 (tick ${sfxT}): MusicXML->GP7 sustain must match finite MusicXML rest cutoff (${evGpFin?.end?.toFixed(3)} vs ${evMxFin?.end?.toFixed(3)})`);
+      }
+
+      // R5-P2-1: Near-boundary (950, 959) and coincident (960) chokes must cut both slide & shift cleanly and keep destination independent
+      for (const slideTech of ['slide', 'shift']) {
+        for (const chTick of [950, 959, 960]) {
+          const pChEdge = patchBars(createBlankScore({ title: `R5Ch_${slideTech}_${chTick}`, bars: 1, bpm: 100 }), [
+            { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+            { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: slideTech, value: 2 },
+            { op: 'set_technique', bar: 1, tick: chTick, technique: 'choke' },
+          ]).project;
+          const evsEdge = core.arrangeAll(pChEdge, core.timing(pChEdge), 0).filter(e => e.s === 0);
+          const expectedMax = (chTick / 960) * 0.6 + 0.002;
+          assert.equal(evsEdge.length, 2, `R5-P2-1 (${slideTech}@${chTick}): destination note must remain independent (got ${evsEdge.length})`);
+          assert(evsEdge[0].end <= expectedMax && evsEdge[0].damp === 'damp', `R5-P2-1 (${slideTech}@${chTick}): source end=${evsEdge[0].end.toFixed(4)} damp=${evsEdge[0].damp} expected <=${expectedMax.toFixed(4)} & damp`);
+        }
+      }
+
+      // R5-P2-2: Ordinary annotation on a tied beat (tick 480) must survive MusicXML -> GP7
+      {
+        const pTieAnn = patchBars(createBlankScore({ title: 'R5TieAnn', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 480, annotation: 'hello' },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const mxTieAnn = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pTieAnn), 'utf8'), new core.alphaTab.Settings()), { name: 'R5MxTieAnn' });
+        const gpTieAnn = gpRtOnce(mxTieAnn);
+        assert.equal(gpTieAnn.bars[0].annotations?.[480], 'hello', 'R5-P2-2: annotation on tied beat 480 must survive MusicXML -> GP7');
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
