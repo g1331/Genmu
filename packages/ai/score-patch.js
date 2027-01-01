@@ -21,6 +21,7 @@ const PRIMARY_NH_FRETS = new Set([5, 7, 12, 19]);
 
 const VALID_MODES = new Set(['pick', 'down', 'up', 'mute']);
 const VALID_HIT_KINDS = new Set(['pm', 'body', 'tap', 'slap', 'none']);
+const VALID_HIT_TONE_KEYS = new Set(['transient', 'low', 'resonance', 'decay']);
 const VALID_PLUCK_ZONES = new Set(['bridge', 'capo', 'nut']);
 const VALID_BAR_SFX_KINDS = new Set(['golpe', 'brush', 'scrape', 'choke']);
 const VALID_TECHNIQUES = new Set([
@@ -30,7 +31,7 @@ const VALID_TECHNIQUES = new Set([
   'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
   'ras', 'down', 'up', 'arpeggioDown', 'arpeggioUp', 'tambora', 'tremolo',
   'am', 'amDown', 'amUp', 'ta', 'boardSlap', 'lightMute', 'catchBrush', 'clearTop',
-  'golpe', 'bodyBrush', 'scrape', 'choke', 'snap', 'nailClick', 'zone',
+  'golpe', 'bodyBrush', 'scrape', 'choke', 'snap', 'nailClick', 'zone', 'autoPerc',
 ]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FX_KEYS = new Set([
@@ -91,6 +92,47 @@ function sanitizeFxObject(rawFx) {
     clean[key] = stripForbiddenKeys(rawFx[key], 1);
   }
   return clean;
+}
+
+function parseHitToneInput(src, core) {
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return { tone: null };
+  const merged = {};
+  if (src.tone !== undefined && src.tone !== null) {
+    if (typeof src.tone !== 'object' || Array.isArray(src.tone)) {
+      return { error: 'Invalid hit tone: expected a plain object with transient/low/resonance/decay (0..100).' };
+    }
+    for (const k of Object.getOwnPropertyNames(src.tone)) {
+      if (FORBIDDEN_KEYS.has(k) || !VALID_HIT_TONE_KEYS.has(k)) {
+        return { error: `Invalid hit tone key: "${k}". Allowed keys: transient, low, resonance, decay.` };
+      }
+      const val = src.tone[k];
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 100) {
+        return { error: `Invalid hit tone.${k}: ${JSON.stringify(val)}. Expected number in 0..100.` };
+      }
+      merged[k] = val;
+    }
+  }
+  for (const k of VALID_HIT_TONE_KEYS) {
+    if (src[k] !== undefined && src[k] !== null) {
+      const val = src[k];
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 100) {
+        return { error: `Invalid hit ${k}: ${JSON.stringify(val)}. Expected number in 0..100.` };
+      }
+      merged[k] = val;
+    }
+  }
+  const normalized = typeof core?.normalizeHitTone === 'function' ? core.normalizeHitTone(merged) : null;
+  return { tone: normalized ? { ...normalized } : null };
+}
+
+function validateAutoPercInput(val) {
+  if (val === undefined || val === null) return { ok: true, clear: true };
+  if (typeof val === 'boolean') return { ok: true, clear: val === true, value: val };
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100) {
+    const rounded = Math.round(val);
+    return { ok: true, clear: rounded === 100, value: rounded };
+  }
+  return { ok: false, error: `Invalid autoPerc: ${JSON.stringify(val)}. Expected boolean or number in 0..100.` };
 }
 
 function validateRawP2Fx(rawFx) {
@@ -461,12 +503,16 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
       const hits = (b.hits || [])
         .filter(h => h[0] === tick)
-        .map(h => ({
-          kind: h[2] || 'body',
-          velocity: h[1],
-          spot: h[3] ?? (h[2] === 'pm' ? 2 : h[2] === 'tap' ? 3 : 0),
-          hand: h[4] ?? (h[2] === 'pm' ? 0 : h[2] === 'tap' ? 2 : 1),
-        }));
+        .map(h => {
+          const normTone = typeof core.normalizeHitTone === 'function' ? core.normalizeHitTone(h[5]) : null;
+          return {
+            kind: h[2] || 'body',
+            velocity: h[1],
+            spot: h[3] ?? (h[2] === 'pm' ? 2 : h[2] === 'tap' ? 3 : 0),
+            hand: h[4] ?? (h[2] === 'pm' ? 0 : h[2] === 'tap' ? 2 : 1),
+            ...(normTone ? { tone: { ...core.hitToneValues(normTone) } } : {}),
+          };
+        });
 
       const sfx = (b.sfx || [])
         .filter(se => se[0] === tick)
@@ -478,6 +524,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           ...((se[1] === 'brush' || se[1] === 'scrape') ? { durTicks: se[4] || len || 480 } : {}),
         }));
 
+      const hasCustomAutoPerc = !!(c && c.autoPerc !== undefined && c.autoPerc !== true && c.autoPerc !== 100);
       beats.push({
         tick,
         beat: roundBeat(tick),
@@ -485,6 +532,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
         rest: isRest,
         mode: c?.mode || 'pick',
         velocity: c?.v ?? 76,
+        ...(hasCustomAutoPerc ? { autoPerc: c.autoPerc } : {}),
         ...(hasMidCapo ? { capo: core.capoSpecFromArray(beatCapos) } : {}),
         ...(hasMidTuning ? { tuning: onsetTuning.map(v => Math.round(v)) } : {}),
         notes,
@@ -747,6 +795,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
         }
         if (op.len !== undefined && (!Number.isFinite(op.len) || op.len < 15 || op.len > Math.max(3840, br.barObj.len))) {
           fail(idx, `Invalid len: ${op.len}.`);
+          break;
+        }
+        const autoPercCheck = op.autoPerc !== undefined ? validateAutoPercInput(op.autoPerc) : null;
+        if (autoPercCheck && !autoPercCheck.ok) {
+          fail(idx, autoPercCheck.error);
           break;
         }
 
@@ -1436,6 +1489,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
           fail(idx, `Invalid len: ${op.len}.`);
           break;
         }
+        const autoPercCheck = op.autoPerc !== undefined ? validateAutoPercInput(op.autoPerc) : null;
+        if (autoPercCheck && !autoPercCheck.ok) {
+          fail(idx, autoPercCheck.error);
+          break;
+        }
 
         const b = br.barObj;
         const tick = tk.tick;
@@ -1555,6 +1613,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
             const vel = op.velocity != null ? Math.round(op.velocity) : (prevCol?.v ?? 76);
             const mode = op.mode || (prevCol?.rollAutoDown ? 'pick' : prevCol?.mode) || 'pick';
             const c = { ...core.column(mode, vel), fx: {} };
+            if (autoPercCheck) {
+              if (!autoPercCheck.clear) c.autoPerc = autoPercCheck.value;
+            } else if (prevCol && prevCol.autoPerc !== undefined) {
+              c.autoPerc = prevCol.autoPerc;
+            }
             let beatSlideErr = null;
             for (const n of op.notes) {
               const ns = n.s !== undefined ? n.s : n.string;
@@ -1682,6 +1745,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
               }
             }
             if (op.velocity !== undefined) c.v = Math.round(op.velocity);
+            if (autoPercCheck) {
+              if (autoPercCheck.clear) delete c.autoPerc;
+              else c.autoPerc = autoPercCheck.value;
+            }
           }
           if (op.len !== undefined) {
             const roundedLen = Math.round(op.len);
@@ -1733,7 +1800,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
               hitErr = 'Invalid hit velocity/spot/hand values.';
               break;
             }
-            b.hits.push([tick, Math.round(vel), kind, spot, hand]);
+            const toneSrc = Array.isArray(h) ? (h.length >= 5 ? { tone: h[4] } : null) : h;
+            const parsedTone = parseHitToneInput(toneSrc, core);
+            if (parsedTone.error) {
+              hitErr = parsedTone.error;
+              break;
+            }
+            b.hits.push(parsedTone.tone
+              ? [tick, Math.round(vel), kind, spot, hand, parsedTone.tone]
+              : [tick, Math.round(vel), kind, spot, hand]);
             next.withBody = true;
             tr.withBody = true;
           }
@@ -3228,6 +3303,23 @@ function patchBars(project, ops, { trackIndex } = {}) {
               core.replaceSfxAt(b, tick, othersAtTick, Math.min(480, b.len - tick));
             }
           }
+        } else if (tech === 'autoPerc') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "autoPerc" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else if (!enabled || op.value === null) {
+            delete c.autoPerc;
+          } else {
+            const rawVal = op.value === undefined ? 0 : op.value;
+            const chk = validateAutoPercInput(rawVal);
+            if (!chk.ok) {
+              techErr = chk.error;
+            } else if (chk.clear) {
+              delete c.autoPerc;
+            } else {
+              c.autoPerc = chk.value;
+            }
+          }
         }
 
         if (techErr) { fail(idx, techErr); break; }
@@ -3273,8 +3365,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
             fail(idx, `Invalid hit hand: ${op.hand}. Expected integer 0..4.`);
             break;
           }
+          const parsedTone = parseHitToneInput(op, core);
+          if (parsedTone.error) {
+            fail(idx, parsedTone.error);
+            break;
+          }
 
-          b.hits.push([tick, Math.round(vel), kind, spot, hand]);
+          b.hits.push(parsedTone.tone
+            ? [tick, Math.round(vel), kind, spot, hand, parsedTone.tone]
+            : [tick, Math.round(vel), kind, spot, hand]);
           b.hits.sort((a, z) => a[0] - z[0]);
           next.withBody = true;
           tr.withBody = true;

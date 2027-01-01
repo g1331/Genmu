@@ -371,6 +371,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
       for(let i=B;i<N;i++)v[i]+=impulse*weights[i]*(i===B?.61:1.07)
       knock+=impulse*.26
      }else if(fx.body){
+      const resScale=fx.hitTone&&fx.hitTone.resonance!=null?clamp(fx.hitTone.resonance,0,100)/50:1
       let strength=(p.hitVolume??74)/74*e.gain
       const isPalmHit=woodModal?!!(fx.pm||fx.hitHand===0):!!fx.pm
       if(isPalmHit)palm=Math.max(palm,sr*(.048+.018*strength))
@@ -382,10 +383,11 @@ function resonanceTrack(p,events,from,end,probe,tm){
         spot===3?[0.30,0.45,0.75,1.05,1.00,0.85,0.65,0.50]:
         spot===4?[0.15,0.25,0.45,0.70,1.15,1.05,0.85,0.65]:
         [1.00,0.95,0.85,0.70,0.50,0.35,0.25,0.20]
-       const scale=fx.pm?.86:.56
+       const scale=resScale===1?(fx.pm?.86:.56):(fx.pm?.86:.56)*resScale
        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale*(spotW[i-B]??.6)
-       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&p.resonate!==false){
-        const strCoup=(spot===1?.115:fx.pm||spot===0?.078:spot===2?.068:spot===3?.038:.028)*strength
+       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&p.resonate!==false&&resScale>0){
+        const baseStrCoup=(spot===1?.115:fx.pm||spot===0?.078:spot===2?.068:spot===3?.038:.028)*strength
+        const strCoup=resScale===1?baseStrCoup:baseStrCoup*resScale
         const dMask=fx.deadMask||0
         for(let lane=0;lane<6;lane++){
          if(target[lane]||dampedStr[lane]||guarded?.[lane]||stop[lane]<cursor||(dMask&(1<<lane)))continue
@@ -397,9 +399,11 @@ function resonanceTrack(p,events,from,end,probe,tm){
         }
        }
       }else{
-       for(let i=B;i<N;i++)v[i]+=strength*weights[i]*(fx.pm?.64:.31)
+       const baseScale=fx.pm?.64:.31
+       const scale=resScale===1?baseScale:baseScale*resScale
+       for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale
       }
-      knock+=strength*(fx.pm?.22:.09)
+      knock+=strength*(fx.pm?.22:.09)*(resScale===1?1:(.35+.65*resScale))
      }else if(fx.slap)buzz+=.021
      continue
     }

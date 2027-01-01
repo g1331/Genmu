@@ -94,7 +94,7 @@ function performanceNotes(p,tm,from=0){
    let j=hitIndex++
    if(beat>=from-.00001){
     let pm=type==='pm'||(p.pmBass&&((type==='body'&&h[3]==null)||(type==='tap'&&b.annotations?.[x]==='底')))
-    let body=hitEvent(pm?[x,v,'body',2,0]:h,j,beat,human,from)
+    let body=hitEvent(pm?(h[5]!=null?[x,v,'body',2,0,h[5]]:[x,v,'body',2,0]):h,j,beat,human,from)
     if(type==='tap'&&!pm&&h[4]===2){
      let v=b.cols[x]?.v??Object.values(b.cols)[0]?.v??88
      body.gain*=clamp(v/88,.45,1.05)
@@ -127,7 +127,10 @@ function performanceNotes(p,tm,from=0){
     }
     if(pm)contactLayer(events,beat,body.at,'wood'+(j%5+1),body.gain*.18,145+29*Math.sin(j),.124,78,1180,true)
     const hitScale=Math.max(0,(p.hitVolume??74)/74)
-    for(let k=hitStart;k<events.length;k++)events[k].fx.hitGain=hitScale
+    for(let k=hitStart;k<events.length;k++){
+     events[k].fx.hitGain=hitScale
+     if(body.fx.hitTone&&k>hitStart)events[k].fx.hitTone=body.fx.hitTone
+    }
     panelByBeat.set(beat,events.slice(hitStart))
    }
   }
@@ -241,38 +244,46 @@ function performanceNotes(p,tm,from=0){
     if(c.tapH||order.every(s=>typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH))spread=.0038
     slapIndex++
    }
-   if(!board&&!quiet&&!clipped&&(dead||c.slap)&&!c.thumb&&!colHasTapH&&!c.am&&beat>=from-.00001){
+   const autoPerc=typeof columnAutoPercLevel==='function'
+    ?columnAutoPercLevel(c)
+    :(c.autoPerc===false?0:(typeof c.autoPerc==='number'&&Number.isFinite(c.autoPerc)?clamp(c.autoPerc,0,100)/100:1))
+   if(!board&&!quiet&&!clipped&&(dead||c.slap)&&!c.thumb&&!colHasTapH&&!c.am&&beat>=from-.00001&&autoPerc>0){
     let j=slapIndex++,at=Math.max(from,beat+shift)
-    events.push({id:'slap'+(j*3%7),beat,at,end:at+.105,gain:(c.slap?.165:(sweep?.28:1)*(.044+.020*Math.min(4,dead)))*c.v/85,delay:0,detune:-40+human*65*Math.sin(j*4.3),s:6,fx:{slap:true}})
+    let gain=(c.slap?.165:(sweep?.28:1)*(.044+.020*Math.min(4,dead)))*c.v/85
+    if(autoPerc<1)gain*=autoPerc
+    events.push({id:'slap'+(j*3%7),beat,at,end:at+.105,gain,delay:0,detune:-40+human*65*Math.sin(j*4.3),s:6,fx:autoPerc<1?{slap:true,autoPercScaled:true}:{slap:true}})
    }
    // Audible impact of loose muted strings still loads the bridge. Let
    // the body decay independently from the much shorter dry string note.
-   if(!board&&!quiet&&!clipped&&!colHasTapH&&!c.am&&beat>=from-.00001&&order.length&&(c.slap||c.thumb||dead)){
+   if(!board&&!quiet&&!clipped&&!colHasTapH&&!c.am&&beat>=from-.00001&&order.length&&(c.slap||c.thumb||dead)&&autoPerc>0){
     let at=Math.max(from,beat+shift),j=(Math.round(t/120)+order[0]+order.length)%7
     let low=order.some(s=>s>=4),v=(c.v/88)**1.13
     let gain=(c.thumb?.154:c.slap?.39:dead===order.length?.060:.065)*(low?1:.66)*v
-    events.push({id:'body'+j,beat,at,end:at+.186,gain,delay:0,detune:-17+human*38*Math.sin(t*3.1),s:6,fx:{hand:true}})
+    if(autoPerc<1)gain*=autoPerc
+    events.push({id:'body'+j,beat,at,end:at+.186,gain,delay:0,detune:-17+human*38*Math.sin(t*3.1),s:6,fx:autoPerc<1?{hand:true,autoPercScaled:true}:{hand:true}})
    }
    // One contact for the hand. A note contributes its own pitched response only.
    let impact=(p.amLevel??52)/52
    if(c.am&&c.glance)impact*=.72
-   if(c.am&&order.length&&impact>0&&beat>=from-.00001){
+   let amPercImpact=autoPerc<1?impact*autoPerc:impact
+   if(c.am&&order.length&&amPercImpact>0&&beat>=from-.00001){
     // A broad hand impulse travels through the strings into the soundboard.
     // Its low modes couple even on a glancing stroke with a quiet pitched onset.
     let impulse=hitEvent([0,70,'body',2,0],Math.floor(t/240),beat,human,from)
-    impulse.fx={hand:true}
+    impulse.fx=autoPerc<1?{hand:true,autoPercScaled:true}:{hand:true}
     impulse.gain=(c.glance?.17:.18)*(p.amLevel??52)/52*(c.v/88)**.72
     if(c.muteHigh)impulse.gain*=1.12
+    if(autoPerc<1)impulse.gain*=autoPerc
     events.push(impulse)
    }
-   if(c.am&&order.length&&impact>0&&beat>=from-.00001){
+   if(c.am&&order.length&&amPercImpact>0&&beat>=from-.00001){
     let closed=order.filter(s=>c.mode==='mute'||c.fx?.[s]?.mute||c.fx?.[s]?.dead).length/order.length
     let v=order.reduce((n,s)=>n+(c.fx?.[s]?.force??c.v),0)/order.length
     let j=(Math.round(t/120)*13+order[0]*3+order.length+Math.floor(beat*7))%7
     let at=Math.max(from,beat+shift),scale=[.67,1.08,.97,1.26,.89,1.05,1][j]
-    let gain=impact*((sweep?.164:.178)-.052*closed)*(.6*scale+.4)*(v/86)**1.1
-    if(closed>0)events.push({id:'body'+j,at,beat,end:at+.16,delay:.002,gain:.18*closed*impact*(v/86),s:6,detune:65+16*j,fx:{hand:true}})
-    events.push({id:'slap'+j,at,beat,end:at+.072,delay:.001,gain,s:6,detune:-95+human*87*Math.sin(j*2.6+t),fx:{amContact:true,closed,nearBridge:!!c.nearBridge}})
+    let gain=amPercImpact*((sweep?.164:.178)-.052*closed)*(.6*scale+.4)*(v/86)**1.1
+    if(closed>0)events.push({id:'body'+j,at,beat,end:at+.16,delay:.002,gain:.18*closed*amPercImpact*(v/86),s:6,detune:65+16*j,fx:autoPerc<1?{hand:true,autoPercScaled:true}:{hand:true}})
+    events.push({id:'slap'+j,at,beat,end:at+.072,delay:.001,gain,s:6,detune:-95+human*87*Math.sin(j*2.6+t),fx:autoPerc<1?{amContact:true,closed,nearBridge:!!c.nearBridge,autoPercScaled:true}:{amContact:true,closed,nearBridge:!!c.nearBridge}})
    }
    if(c.tambora&&!c.am&&!c.tapH&&!board&&order.length&&beat>=from-.00001){
     const at=Math.max(from,beat+shift),seed=Math.floor(t/120)+order[0]
@@ -752,6 +763,17 @@ function performanceNotes(p,tm,from=0){
       else quietReturn(events,group,group[0].at,beat,t,c.v,human,recovery)
      }
     }else if(!plan&&!c.tambora)strokeSound(events,first,c,order,beat,t,from,human,(p.rub??43)/100,p.resonate!==false,pBeat)
+   }
+   if(autoPerc<1){
+    const isPercStroke=!!(dead||c.slap||board||c.am||c.thumb||c.mode==='mute')
+    for(let ck=events.length-1;ck>=first;ck--){
+     const ev=events[ck],ef=ev.fx
+     if(ev.s!==6||!ef||ef.hit||ef.rhtContact||ef.nailPlant||ef.snapCrack||ef.wire||ef.fingerPad||ef.autoPercScaled||/^scrape/.test(ev.id))continue
+     if(ef.hand||ef.slap||ef.amContact||ef.blocked||ef.caught||(ef.texture&&isPercStroke)){
+      if(autoPerc<=0)events.splice(ck,1)
+      else{ev.gain*=autoPerc;ef.autoPercScaled=true}
+     }
+    }
    }
    for(let ck=first;ck<events.length;ck++)if(events[ck].s>=6)events[ck].stringDerived=true
   }

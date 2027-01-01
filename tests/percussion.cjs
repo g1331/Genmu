@@ -363,6 +363,75 @@ const SHOTS=process.argv.includes('--screenshots')
    const r=inspectRhythm(b)
    return [percIssues,r.missing,r.over,r.beats.map(bt=>bt.len)]
   }),[[],0,0,[960,960,960,960]])
+  // Issue #52: Hit Setup 4 timbre sliders + Reset + Beat Inspector Auto Perc (EN/ZH, 0px overflow, undo/redo).
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.withBody=true
+   const c=b.cols[0]=column('down',84)
+   c.f=[null,null,null,0,0,0];c.slap=true
+   c.fx={3:{len:480,dead:true},4:{len:480,dead:true},5:{len:480,dead:true}}
+   b.hits=[[0,82,'body',0,1]]
+   writeBeat(b,0,480)
+   const cPlain=b.cols[480]=column('pick',76)
+   cPlain.f=[0,null,null,null,null,null];cPlain.fx={0:{len:480}}
+   writeBeat(b,480,480)
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   selectCell(0,0,4);redraw()
+  })
+  await p.setViewportSize({width:1440,height:860})
+  await click('[data-panel="gesture"]')
+  // Auto Perc row visible on dead/slap+hit beat, hidden on plain pitched beat without hit
+  assert.equal(await ev(()=>$('autoPercRow').hidden),false)
+  await click('#autoPercToggle')
+  assert.equal(await ev(()=>current().cols[0].autoPerc),0)
+  assert.equal(await ev(()=>$('autoPercToggle').getAttribute('aria-pressed')),'true')
+  await p.keyboard.press('Control+z')
+  assert.equal(await ev(()=>current().cols[0].autoPerc),undefined)
+  await p.keyboard.press('Control+y')
+  assert.equal(await ev(()=>current().cols[0].autoPerc),0)
+  await ev(()=>{
+   const el=$('autoPerc');el.value='40'
+   el.dispatchEvent(new Event('input',{bubbles:true}))
+   el.dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  assert.equal(await ev(()=>current().cols[0].autoPerc),40)
+  assert.equal(await ev(()=>$('rightInspector').scrollWidth<=$('rightInspector').clientWidth+1),true)
+  // Plain pitched beat hides Auto Perc row
+  await ev(()=>{selectCell(0,480,0);redraw()})
+  assert.equal(await ev(()=>$('autoPercRow').hidden),true)
+  await ev(()=>{selectCell(0,0,4);redraw()})
+  // Hit Setup dialog: 4 timbre sliders, live audition, persist h[5], undo/redo, Reset omits h[5]
+  await click('#configureHit')
+  assert.equal(await ev(()=>$('hitToneDetails').open),false)
+  await click('#hitToneDetails summary')
+  assert.equal(await ev(()=>$('hitToneDetails').open),true)
+  await ev(()=>{
+   for(const [id,val] of [['hitToneTransient','85'],['hitToneLow','75'],['hitToneResonance','25'],['hitToneDecay','20']]){
+    const el=$(id);el.value=val
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+    el.dispatchEvent(new Event('change',{bubbles:true}))
+   }
+  })
+  assert.equal(await ev(()=>$('popup').scrollWidth<=$('popup').clientWidth+1),true)
+  await click('#ok')
+  assert.deepEqual(await ev(()=>current().hits.find(h=>h[0]===0)[5]),{transient:85,low:75,resonance:25,decay:20})
+  // Re-opening Hit Setup auto-expands Timbre when customized, and Reset restores neutral (omitting h[5])
+  await click('#configureHit')
+  assert.equal(await ev(()=>$('hitToneDetails').open),true)
+  await click('#resetHitTone')
+  assert.deepEqual(await ev(()=>['hitToneTransient','hitToneLow','hitToneResonance','hitToneDecay'].map(id=>+$(id).value)),[50,50,50,50])
+  await click('#ok')
+  assert.equal(await ev(()=>current().hits.find(h=>h[0]===0).length),5)
+  await p.keyboard.press('Control+z')
+  assert.deepEqual(await ev(()=>current().hits.find(h=>h[0]===0)[5]),{transient:85,low:75,resonance:25,decay:20})
+  // Bilingual EN + mobile 390px 0px overflow verification
+  await ev(()=>{GenmuI18n.setLang('en');refresh()})
+  assert.equal(await ev(()=>document.querySelector('label[for="autoPerc"]').textContent.trim()),'Auto Perc')
+  await p.setViewportSize({width:390,height:844})
+  await click('#configureHit')
+  assert.equal(await ev(()=>document.querySelector('#hitToneDetails summary span').textContent.trim()),'Timbre')
+  assert.equal(await ev(()=>$('popup').scrollWidth<=$('popup').clientWidth+1),true)
+  await click('#cancel')
+  await ev(()=>{GenmuI18n.setLang('zh');refresh()})
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

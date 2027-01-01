@@ -3,6 +3,7 @@ function validate(p){
  const num=(v,a,b)=>Number.isFinite(v)&&v>=a&&v<=b,check=x=>{if(!x)throw Error('工程格式或数值有误，未替换当前曲谱。')}
  const FORBIDDEN_KEYS=new Set(['__proto__','constructor','prototype'])
  const VALID_STR_KEYS=new Set(['0','1','2','3','4','5'])
+ const VALID_HIT_TONE_KEYS=new Set(['transient','low','resonance','decay'])
  const checkNoBadKeys=(o,depth=0)=>{
   if(!o||typeof o!=='object')return
   check(depth<=8)
@@ -128,7 +129,33 @@ function validate(p){
    if(!b.sfx.length)delete b.sfx
   }
   if(b.rhythm)check(Array.isArray(b.rhythm)&&b.rhythm.length<8192&&b.rhythm.every(r=>num(r.x,0,b.len)&&num(r.len,0,Math.max(3840,b.len))&&num(r.den,1,512)&&num(r.dots,0,4)&&(r.tuplet==null||(Number.isInteger(r.tuplet)&&num(r.tuplet,0,32)))))
-  if(b.hits)check(Array.isArray(b.hits)&&b.hits.length<2048&&b.hits.every(([x,v,type='body',loc=0,contact=1])=>Number.isInteger(loc)&&num(loc,0,4)&&Number.isInteger(contact)&&num(contact,0,4)&&num(x,0,b.len)&&num(v,1,127)&&['body','slap','tap','pm'].includes(type)))
+  if(b.hits){
+   check(Array.isArray(b.hits)&&b.hits.length<2048)
+   for(const h of b.hits){
+    check(Array.isArray(h)&&h.length>=2&&h.length<=6)
+    const [x,v,type='body',loc=0,contact=1]=h
+    check(Number.isInteger(loc)&&num(loc,0,4)&&Number.isInteger(contact)&&num(contact,0,4)&&num(x,0,b.len)&&num(v,1,127)&&['body','slap','tap','pm'].includes(type))
+    if(h.length===6){
+     const rawTone=h[5]
+     if(rawTone===undefined||rawTone===null){
+      h.length=5
+     }else{
+      check(typeof rawTone==='object'&&!Array.isArray(rawTone))
+      checkNoBadKeys(rawTone)
+      const cleanTone={}
+      let hasNonNeutral=false
+      for(const tk of Object.getOwnPropertyNames(rawTone)){
+       check(VALID_HIT_TONE_KEYS.has(tk))
+       const tv=rawTone[tk]
+       check(typeof tv==='number'&&num(tv,0,100))
+       if(tv!==50){cleanTone[tk]=tv;hasNonNeutral=true}
+      }
+      if(hasNonNeutral)h[5]=cleanTone
+      else h.length=5
+     }
+    }
+   }
+  }
   check(b.cols&&typeof b.cols==='object'&&!Array.isArray(b.cols))
   const colKeys=Object.getOwnPropertyNames(b.cols)
   check(colKeys.length<=2048)
@@ -137,6 +164,7 @@ function validate(p){
    const c=b.cols[x]
    check(c&&typeof c==='object'&&!Array.isArray(c))
    if(c.boardSlap!=null)check(typeof c.boardSlap==='boolean')
+   if(c.autoPerc!==undefined)check(typeof c.autoPerc==='boolean'||(typeof c.autoPerc==='number'&&num(c.autoPerc,0,100)))
    if(c.returnStyle!=null)check(['light','normal'].includes(c.returnStyle))
    if(c.roll!=null)check(c.roll===2||c.roll===3||c.roll===4||c.roll===5)
    if(c.tambora!=null)check(typeof c.tambora==='boolean')
