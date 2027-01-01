@@ -386,7 +386,7 @@
           if (c.boardSlap) { fxBars.add(i + 1); fxKindsZh.add('指板拍'); fxKindsEn.add('Fretboard Slap'); }
           if (c.returnStyle === 'light') { fxBars.add(i + 1); fxKindsZh.add('轻闷扫'); fxKindsEn.add('Light Muted Brush'); }
           if (c.roll) { fxBars.add(i + 1); fxKindsZh.add('小轮扫 (Ras.)'); fxKindsEn.add('Rasgueado Roll'); }
-          if (c.rightTap) { fxBars.add(i + 1); fxKindsZh.add('右手点弦 (R.H.T.)'); fxKindsEn.add('R.H.T.'); }
+          if (typeof hasAnyRightTap === 'function' ? hasAnyRightTap(c) : !!c.rightTap) { fxBars.add(i + 1); fxKindsZh.add('右手点弦 (R.H.T.)'); fxKindsEn.add('R.H.T.'); }
           if (c.catchBrush) { fxBars.add(i + 1); fxKindsZh.add('轻扫收弦'); fxKindsEn.add('Catch Brush'); }
           if (c.clearTop) { fxBars.add(i + 1); fxKindsZh.add('短扫留低音'); fxKindsEn.add('Clear Top Bass'); }
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
@@ -402,7 +402,9 @@
             if (!fx?.dead) activeNonDeadTrem.push(fx?.tremolo || 0);
             if (fx) {
               if (!fx.dead && fx.pitch != null) {
-                const isTapS = !!(fx.tapH || (c.tapH && !someExplicitTapHHere && (fx.harmonicType || fx.pitch != null)));
+                const isTapS = typeof isStringTapH === 'function'
+                  ? isStringTapH(c, s)
+                  : !!(fx.tapH || (c.tapH && !someExplicitTapHHere && (fx.harmonicType || fx.pitch != null)));
                 const isOpenProvS = !!(fx.beforeTH?.fret === 0 || fx.harmonicType === 1 || (fx.harmonicType === 4 && Number.isFinite(fx.touch) && Math.abs(fx.touch - c.f[s]) < 1));
                 const isFrettedTapS = isTapS && !isOpenProvS && (fx.harmonicType === 2 || (typeof stoppedHarmonic === 'function' && stoppedHarmonic(fx, (tr.tuning?.[s] ?? STD_TUNING[s]) + beatCaposHere[s], c.f[s])));
                 const isOpenHarmS = (isTapS && !isFrettedTapS) || (!isTapS && fx.harmonicType !== 2 && (fx.harmonicType === 1 || fx.pitch != null));
@@ -1036,7 +1038,11 @@
     if (c?.thumb) labels.push('T.A.');
     if (c?.boardSlap) labels.push('拍指板与面板');
     if (c?.roll) labels.push('小轮扫' + c.roll);
-    if (c?.rightTap) labels.push('R.H.T.');
+    const rhtStrsFb = c && typeof columnRightTapStrings === 'function' ? columnRightTapStrings(c) : (c?.rightTap ? [0] : []);
+    if (rhtStrsFb.length) {
+      const wholeRhtFb = typeof isWholeColumnRightTap === 'function' ? isWholeColumnRightTap(c) : !!c?.rightTap;
+      labels.push(wholeRhtFb ? 'R.H.T.' : ('R.H.T.' + rhtStrsFb.map(si => si + 1).join(',')));
+    }
     if (c?.catchBrush) labels.push('轻扫收弦');
     if (c?.clearTop) labels.push('短扫留低音');
     if (c?.returnStyle === 'light') labels.push('轻闷扫');
@@ -1547,7 +1553,9 @@
               const fxS = c.fx?.[s] || {};
               if (fxS.dead) continue;
               const openMidiS = curTuning[s] + curCapos[s];
-              const isTapHarmS = !!(fxS.tapH || (c.tapH && !someExplicitTapH && (fxS.harmonicType || fxS.pitch != null)));
+              const isTapHarmS = typeof isStringTapH === 'function'
+                ? isStringTapH(c, s)
+                : !!(fxS.tapH || (c.tapH && !someExplicitTapH && (fxS.harmonicType || fxS.pitch != null)));
               const isOpenTapProvS = !!(
                 fxS.beforeTH?.fret === 0 ||
                 fxS.harmonicType === 1 ||
@@ -1759,7 +1767,9 @@
                 const rawFret = c.f[s];
                 const fx = c.fx?.[s] || {};
                 const openMidiAtBeat = curTuning[s] + curCapos[s];
-                const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
+                const isTapHarm = typeof isStringTapH === 'function'
+                  ? isStringTapH(c, s)
+                  : !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
                 const isOpenTapProvenance = !!(
                   fx.beforeTH?.fret === 0 ||
                   fx.harmonicType === 1 ||

@@ -562,7 +562,7 @@ function mkBase(title, opts = {}) {
       const lhtOn = b.cols[0].fx[0]?.link === 'tap';
 
       document.querySelector('[data-gtp-act="rht"]').click();
-      const rhtOn = !!b.cols[0].rightTap;
+      const rhtOn = !!b.cols[0].fx?.[0]?.rightTap && !b.cols[0].fx?.[1]?.rightTap && !b.cols[0].rightTap;
 
       document.querySelector('[data-gtp-act="catchBrush"]').click();
       document.querySelector('[data-gtp-act="clearTop"]').click();
@@ -623,9 +623,49 @@ function mkBase(title, opts = {}) {
         spread: b.cols[0].spread,
         brushTicks: b.cols[0].brushTicks,
         rightTap: b.cols[0].rightTap,
+        fxRightTap: b.cols[0].fx?.[0]?.rightTap,
         catchBrush: b.cols[0].catchBrush,
         clearTop: b.cols[0].clearTop,
       };
+
+      // Test per-string R.H.T. toggle, legacy column migration, clearFx isolation, inspector sync & SVG engraving
+      b.cols[0] = {
+        mode: 'pick', v: 82,
+        f: [17, 12, null, 7, null, 5],
+        fx: { 0: { len: 960 }, 1: { len: 960, tapH: true, harmonicType: 1, pitch: 71 }, 3: { len: 960, link: 'tap', legato: true }, 5: { len: 960 } },
+      };
+      b.cols[960] = {
+        mode: 'pick', v: 82, rightTap: true,
+        f: [12, 12, null, null, null, null],
+        fx: { 0: { len: 960 }, 1: { len: 960 } },
+      };
+      pos.i = 0; pos.x = 0; pos.s = 0; redraw();
+      document.querySelector('[data-gtp-act="rht"]').click();
+      const perStrRhtS0 = !!b.cols[0].fx?.[0]?.rightTap && !b.cols[0].fx?.[5]?.rightTap && !b.cols[0].rightTap;
+      const rhtBtnActiveS0 = document.querySelector('[data-gtp-act="rht"]')?.classList.contains('on');
+      pos.s = 5; redraw();
+      const rhtBtnActiveS5 = document.querySelector('[data-gtp-act="rht"]')?.classList.contains('on');
+      // SVG engraving: mixed beat at tick 0 renders per-note .scRhtBadge on string 0 only + R.H.T.① + L.H.; whole-column at tick 960 renders plain R.H.T.
+      const rhtBadges = Array.from(document.querySelectorAll('#scoreViewport .scRhtBadge')).map(el => ({
+        s: el.getAttribute('data-rht-string'),
+        box: el.getBoundingClientRect(),
+      }));
+      const svgTextMixed = document.getElementById('scoreViewport')?.textContent || '';
+      const hasRhtMixedTag = svgTextMixed.includes('R.H.T.①');
+      const hasLhCoexist = svgTextMixed.includes('L.H.');
+      const hasWholeRhtTag = /R\.H\.T\.(?!①)/.test(svgTextMixed);
+
+      // Legacy column c.rightTap cleanly splits when toggled off on string 1 at tick 960
+      pos.i = 0; pos.x = 960; pos.s = 1; redraw();
+      const legacyRhtActiveBefore = document.querySelector('[data-gtp-act="rht"]')?.classList.contains('on');
+      document.querySelector('[data-gtp-act="rht"]').click();
+      const legacySplitOk = !b.cols[960].rightTap && b.cols[960].fx?.[0]?.rightTap === true && !b.cols[960].fx?.[1]?.rightTap;
+
+      // clearFx on string 5 at tick 0 must NOT wipe string 0's fx.rightTap
+      pos.i = 0; pos.x = 0; pos.s = 5; redraw();
+      document.querySelector('[data-gtp-act="clearFx"]').click();
+      const clearFxIsolatedRht = b.cols[0].fx?.[0]?.rightTap === true && !b.cols[0].fx?.[5]?.rightTap;
+      delete b.cols[960];
 
       // Test bilingual switch
       window.GenmuI18n?.setLang('en');
@@ -642,6 +682,8 @@ function mkBase(title, opts = {}) {
         amModalOpen, amSaved,
         arpDown, arpUp, stacOn, acc1, acc2, ghostAcc, lhtOn, rhtOn, catchAndClear,
         hasGhostInSvg, unchangedBendOk, unchangedGraceOk, linkClearedGraceOk, neckVibClearedAllOk, rasClearedArpOk, afterClear, enBendTip,
+        perStrRhtS0, rhtBtnActiveS0, rhtBtnActiveS5, rhtBadgesCount: rhtBadges.length, rhtBadgeStrs: rhtBadges.map(x => x.s),
+        hasRhtMixedTag, hasLhCoexist, hasWholeRhtTag, legacyRhtActiveBefore, legacySplitOk, clearFxIsolatedRht,
       };
     });
 
@@ -686,6 +728,17 @@ function mkBase(title, opts = {}) {
     assert.equal(uiRes.afterClear.spread, undefined);
     assert.equal(uiRes.afterClear.brushTicks, undefined);
     assert.equal(uiRes.afterClear.rightTap, undefined);
+    assert.equal(uiRes.afterClear.fxRightTap, undefined);
+    assert.equal(uiRes.perStrRhtS0, true, 'UI R.H.T. toggle must set per-string fx[0].rightTap only');
+    assert.equal(uiRes.rhtBtnActiveS0, true, 'R.H.T. palette button must be active on string 0');
+    assert.equal(uiRes.rhtBtnActiveS5, false, 'R.H.T. palette button must be inactive on non-R.H.T. string 5');
+    assert.deepEqual(uiRes.rhtBadgeStrs, ['0'], 'Mixed beat SVG must engrave per-note R.H.T. badge on string 0 only (not whole-column beat)');
+    assert.equal(uiRes.hasRhtMixedTag, true, 'Mixed beat SVG must engrave string-targeted R.H.T.① tag');
+    assert.equal(uiRes.hasLhCoexist, true, 'Mixed beat SVG must preserve coexisting L.H. tag');
+    assert.equal(uiRes.hasWholeRhtTag, true, 'Whole-column R.H.T. beat must preserve clean plain R.H.T. tag');
+    assert.equal(uiRes.legacyRhtActiveBefore, true, 'Legacy column c.rightTap must light up R.H.T. button on string 1');
+    assert.equal(uiRes.legacySplitOk, true, 'Toggling off R.H.T. on string 1 of legacy c.rightTap must split cleanly onto string 0');
+    assert.equal(uiRes.clearFxIsolatedRht, true, 'clearFx on string 5 must preserve string 0 fx.rightTap');
     assert.equal(uiRes.afterClear.catchBrush, undefined);
     assert.equal(uiRes.afterClear.clearTop, undefined);
     assert(/Bend/i.test(uiRes.enBendTip), `English bend tooltip missing: ${uiRes.enBendTip}`);

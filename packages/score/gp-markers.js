@@ -78,6 +78,7 @@
       tuningCarry: [],
       openTapStrings: null,
       rightTap: false,
+      rightTapStrings: null,
       catchBrush: false,
       clearTop: false,
       returnStyle: null,
@@ -314,6 +315,15 @@
         entry.kind = 'barSfx';
         continue;
       }
+      if ((m = seg.match(/^R\.H\.T\.([1-6](?:,[1-6])*)$/))) {
+        res.rightTapStrings ??= [];
+        for (const sStr of m[1].split(',')) {
+          const sIdx = Number(sStr) - 1;
+          if (sIdx >= 0 && sIdx <= 5 && !res.rightTapStrings.includes(sIdx)) res.rightTapStrings.push(sIdx);
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
       if (seg === 'R.H.T.') {
         res.rightTap = true;
         entry.kind = 'canonical';
@@ -452,7 +462,7 @@
       }
       const probe = parseGpBeatText(seg, { hasNotes: true, hasSlideLegato: true });
       if (probe.sfxList.length || probe.sfxKeepRing || probe.sfxKeepRingRest || probe.onBeatGraceStrings || probe.offsetAnnotations.length ||
-          probe.snapMap || probe.nailClickStrings || probe.zoneMap) {
+          probe.snapMap || probe.nailClickStrings || probe.zoneMap || probe.rightTapStrings) {
         return `[注:${encodeURIComponent(seg)}]`;
       }
       return seg;
@@ -543,7 +553,19 @@
       if (col.thumb && !existing.thumb) labels.push('T.A.');
       if (col.boardSlap && !existing.boardSlap) labels.push('拍指板与面板');
       if (col.roll >= 2 && col.roll <= 5 && existing.roll !== col.roll) labels.push('小轮扫' + col.roll);
-      if (col.rightTap && !existing.rightTap) labels.push('R.H.T.');
+      const rhtStrs = typeof columnRightTapStrings === 'function'
+        ? columnRightTapStrings(col)
+        : (col.rightTap ? [0] : []);
+      const wholeRht = typeof isWholeColumnRightTap === 'function'
+        ? isWholeColumnRightTap(col)
+        : !!col.rightTap;
+      if (rhtStrs.length) {
+        if (wholeRht) {
+          if (!existing.rightTap && !existing.rightTapStrings) labels.push('R.H.T.');
+        } else if (!existing.rightTapStrings) {
+          labels.push('R.H.T.' + rhtStrs.map(s => s + 1).join(','));
+        }
+      }
       if (col.catchBrush && !existing.catchBrush) labels.push('轻扫收弦');
       if (col.clearTop && !existing.clearTop) labels.push('短扫留低音');
       if (col.returnStyle === 'light' && existing.returnStyle !== 'light') labels.push('轻闷扫');

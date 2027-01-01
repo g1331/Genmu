@@ -27,13 +27,13 @@ async function nodeAudio(id){
 // One hand landing, several strings. The order and force of each contact are
 // separate from the common strike. Rebound unlocks the sustained harmonics.
 function strikeNodes(events,c,order,t,beat,shift,from,human,p){
- const hit=order.filter(s=>c.fx?.[s]?.tapH)
+ const hit=order.filter(s=>typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH)
  if(!hit.length||beat<from-.00001)return
- let v=hit.reduce((sum,s)=>sum+(c.fx[s].force??c.v),0)/hit.length
+ let v=hit.reduce((sum,s)=>sum+(c.fx?.[s]?.force??c.v),0)/hit.length
  let weight=(p.tapForce??76)/76*(v/88)**1.15
  if(weight<=0)return
  let count=hit.length,slot=(Math.round(t/120)+hit[0]+Math.floor(beat*5))%16
- let at=Math.max(from,beat+shift),angle=human*Math.sin(slot*7.31),near=(c.fx[hit[0]].touch??c.f[hit[0]])>=17
+ let at=Math.max(from,beat+shift),angle=human*Math.sin(slot*7.31),near=(c.fx?.[hit[0]]?.touch??c.f[hit[0]])>=17
  let strength=weight*(.58+.42*Math.sqrt(count/6))*(1+angle*.10)
  let body=hitEvent([0,72,'tap',near?2:3,1],slot,beat,0,from)
  body.at=at;body.end=at+.24;body.fx={hand:true};body.gain=strength*(near?.55:.49)

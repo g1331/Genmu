@@ -2048,6 +2048,65 @@ test('per-string note durations preserve mixed finite/ringing chords, multi-voic
   }
 });
 
+test('per-string fx.rightTap coexists with plain pluck, L.H. tap, tapH, and ringing tie across 3x GP round-trips', () => {
+  const p = make1Bar((proj, b) => {
+    // Beat 0: ringing bass on S5 f3 (len 1920)
+    b.cols[0] = {
+      mode: 'pick',
+      v: 82,
+      f: [null, null, null, null, 3, null],
+      fx: { 4: { len: 1920 } },
+    };
+    // Beat 960: mixed two-hand beat (S6 f5 plain + S4 f7 L.H. tap + S2 f12 tapH + S1 f17 fx.rightTap)
+    b.cols[960] = {
+      mode: 'pick',
+      v: 84,
+      f: [17, 12, null, 7, null, 5],
+      fx: {
+        0: { len: 960, rightTap: true },
+        1: { len: 960, tapH: true, harmonicType: 1, pitch: 59 + 12 },
+        3: { len: 960, link: 'tap', legato: true },
+        5: { len: 960 },
+      },
+    };
+    // Beat 1920: whole-column R.H.T. (backward compatibility -> emits plain R.H.T.)
+    b.cols[1920] = {
+      mode: 'pick',
+      rightTap: true,
+      v: 84,
+      f: [12, 12, null, null, null, null],
+      fx: { 0: { len: 1920 }, 1: { len: 1920 } },
+    };
+  });
+
+  const res = roundTrip(p, 3);
+  const [rt1, rt2, rt3] = res.projects;
+  const btTexts1 = getBeatTexts(res.scores[0], 0, 0);
+  const btTexts3 = getBeatTexts(res.scores[2], 0, 0);
+  assert.deepStrictEqual(btTexts1, btTexts3, 'GP beat texts must stabilize across 3 round-trips');
+  assert(btTexts1.some(([tx, t]) => tx === 960 && /R\.H\.T\.1\b/.test(t)), `Partial R.H.T. beat must emit R.H.T.1, got: ${JSON.stringify(btTexts1)}`);
+  assert(btTexts1.some(([tx, t]) => tx === 1920 && t === 'R.H.T.'), `Whole-column R.H.T. beat must emit plain R.H.T., got: ${JSON.stringify(btTexts1)}`);
+
+  for (const [lbl, rp] of [['RT1', rt1], ['RT2', rt2], ['RT3', rt3]]) {
+    const cMix = rp.bars[0].cols[960];
+    assert.strictEqual(cMix.rightTap, undefined, `${lbl} mixed beat must not promote to c.rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 0), true, `${lbl} S1 must remain rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 1), false, `${lbl} S2 tapH must not become rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 3), false, `${lbl} S4 L.H. tap must not become rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 5), false, `${lbl} S6 plain bass must not become rightTap`);
+    assert.strictEqual(core.isStringTapH(cMix, 1), true, `${lbl} S2 must remain tapH`);
+    assert.strictEqual(core.isStringTapH(cMix, 5), false, `${lbl} S6 must not become tapH`);
+    assert.strictEqual(cMix.fx[3].link, 'tap', `${lbl} S4 must remain L.H. tap`);
+    assert.strictEqual(cMix.fx[5].link, undefined, `${lbl} S6 must remain plain pluck`);
+
+    const cWhole = rp.bars[0].cols[1920];
+    assert.strictEqual(cWhole.rightTap, true, `${lbl} whole-column R.H.T. must preserve legacy c.rightTap=true`);
+    assert.strictEqual(core.isWholeColumnRightTap(cWhole), true);
+  }
+  assert.deepStrictEqual(rt1.bars, rt2.bars, 'RT1 === RT2');
+  assert.deepStrictEqual(rt2.bars, rt3.bars, 'RT2 === RT3');
+});
+
 // ---------------------------------------------------------------------------
 // 10. Optional external 3rd-party GP fixture sanity check (opt-in via env var)
 // ---------------------------------------------------------------------------

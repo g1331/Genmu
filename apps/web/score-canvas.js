@@ -119,6 +119,41 @@
     return !!(fx && fx.harmonicType === 2 && fx.pitch != null);
   }
 
+  function _isStringRightTap(c, s) {
+    if (typeof isStringRightTap === 'function') return isStringRightTap(c, s);
+    if (!c || !Array.isArray(c.f) || c.f[s] == null) return false;
+    const fx = c.fx?.[s];
+    if (fx?.dead || fx?.pitch != null || fx?.harmonicType != null || fx?.tapH || fx?.rightTap === false) return false;
+    const hasExp = c.f.some((v, j) => v != null && c.fx?.[j]?.rightTap === true && !c.fx?.[j]?.dead && c.fx?.[j]?.pitch == null && c.fx?.[j]?.harmonicType == null && !c.fx?.[j]?.tapH);
+    return hasExp ? fx?.rightTap === true : c.rightTap === true;
+  }
+
+  function _columnRightTapStrings(c) {
+    if (typeof columnRightTapStrings === 'function') return columnRightTapStrings(c);
+    const out = [];
+    if (c && Array.isArray(c.f)) for (let s = 0; s < 6; s++) if (_isStringRightTap(c, s)) out.push(s);
+    return out;
+  }
+
+  function _isWholeColumnRightTap(c) {
+    if (typeof isWholeColumnRightTap === 'function') return isWholeColumnRightTap(c);
+    const rht = _columnRightTapStrings(c);
+    if (!rht.length) return false;
+    let activePitched = 0;
+    for (let s = 0; s < 6; s++) if (c.f[s] != null && !c.fx?.[s]?.dead) activePitched++;
+    return activePitched > 0 && rht.length === activePitched;
+  }
+
+  function _isStringTapH(c, s) {
+    if (typeof isStringTapH === 'function') return isStringTapH(c, s);
+    if (!c || !Array.isArray(c.f) || c.f[s] == null) return false;
+    const fx = c.fx?.[s];
+    if (fx?.dead || fx?.tapH === false) return false;
+    const hasExp = c.f.some((v, j) => v != null && !c.fx?.[j]?.dead && c.fx?.[j]?.tapH === true);
+    if (hasExp) return fx?.tapH === true;
+    return c.tapH === true && (fx?.pitch != null || fx?.harmonicType != null);
+  }
+
   function _effectiveTuningAt(source, barIdx = 0, tick = null, opts = {}) {
     if (typeof effectiveTuningAt === 'function') return effectiveTuningAt(source, barIdx, tick, opts);
     return Array.isArray(source?.tuning) && source.tuning.length === 6 ? [...source.tuning] : [..._std()];
@@ -1666,14 +1701,13 @@
   // ------------------------------------------------------------------------
   function computeBeatHarmonicBadge(c, tuning, capos, absoluteFrets, isFS) {
     if (!c || !_hasPitch(c) || _boardStroke(c)) return '';
-    const someExplicitTapH = c.f.some((fv, j) => fv != null && c.fx?.[j]?.tapH);
     const badges = [];
     for (let s = 0; s < 6; s++) {
       if (c.f[s] == null) continue;
       const fx = c.fx?.[s] || {};
       if (fx.pitch == null) continue;
       const openPitch = tuning[s] + (capos[s] || 0);
-      const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH));
+      const isTapHarm = _isStringTapH(c, s);
       const isAH = _octaveHarmonic(fx, openPitch, c.f[s]);
       const strCapo = capos[s] || 0;
       const useAbs = !!absoluteFrets && strCapo > 0;
@@ -1752,6 +1786,9 @@
           }
           if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4 && !fx.dead) {
             abovePacker.reserve(cx - 13, cx + 13, -5.5, 4.5);
+          }
+          if (_isStringRightTap(c, 0) && !_isWholeColumnRightTap(c)) {
+            abovePacker.reserve(cx - 15, cx + 16, -5.5, 4.5);
           }
           if (fx.vib && !c.neckVib) {
             abovePacker.reserve(cx - 9, cx + 9, -8, 4.5);
@@ -2008,6 +2045,8 @@
           }
         }
         if (c) {
+          const rhtStrsCol = _columnRightTapStrings(c);
+          const wholeRhtCol = _isWholeColumnRightTap(c);
           if (c.roll) tags.push({ t: isFS ? (c.roll >= 4 ? 'Ras.' + c.roll : 'Ras.') : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.tambora) tags.push({ t: 'Tamb.', col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
@@ -2020,7 +2059,7 @@
             if (isFS) tags.push({ t: (hasPMHit ? '+ N.A.' : 'N.A.') + modSuf, col: pal.ink, serif: false });
             else tags.push({ t: (c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM') + modSuf, col: pal.accent });
           }
-          else if (c.rightTap) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
+          else if (wholeRhtCol) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
           else if (_boardStroke(c)) {
             if (!isFS) tags.push({ t: _isEn() ? 'Slap' : '板拍', col: pal.accent });
           }
@@ -2029,6 +2068,10 @@
           else if (hasStandaloneLH || Object.values(c.fx || {}).some(f => f.link === 'tap')) tags.push({ t: 'L.H.', col: isFS ? pal.ink : pal.teal });
           else if ((c.mode === 'down' || c.mode === 'up') && c.f.filter(v => v != null).length < 2) {
             tags.push({ t: c.mode === 'down' ? '↓' : '↑', col: pal.muted });
+          }
+          if (rhtStrsCol.length && !wholeRhtCol) {
+            const symStr = rhtStrsCol.map(si => ['①', '②', '③', '④', '⑤', '⑥'][si]).join('');
+            tags.push({ t: 'R.H.T.' + symStr, col: isFS ? pal.ink : pal.accent, size: 8.8, cls: 'scRhtColTag' });
           }
           if (c.catchBrush) tags.push({ t: _isEn() ? 'Catch' : '扫收', col: isFS ? pal.ink : pal.muted, size: 8.5 });
           if (c.clearTop) tags.push({ t: _isEn() ? 'BassRing' : '留低', col: isFS ? pal.ink : pal.muted, size: 8.5 });
@@ -2344,8 +2387,8 @@
           });
           svgPath(parent, `M ${cx - hw + 0.4} ${ay + 0.4} L ${cx + hw - 0.4} ${by - 0.4} M ${cx + hw - 0.4} ${ay + 0.4} L ${cx - hw + 0.4} ${by - 0.4}`, col, isFS ? 1.0 : 1.4);
         } else {
-          const someExplicitTapH = c.f.some((fv, j) => fv != null && c.fx?.[j]?.tapH);
           const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true, timeline: trackTl });
+          const wholeRhtBeat = _isWholeColumnRightTap(c);
           const harmonicBadges = [];
           for (let s = 0; s < 6; s++) {
             if (c.f[s] == null) continue;
@@ -2354,7 +2397,7 @@
             const y = tabTop + s * tabGap;
             const openPitch = beatTuning[s] + (capos[s] || 0);
             const isHarm = fx.pitch != null;
-            const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && isHarm));
+            const isTapHarm = _isStringTapH(c, s);
             const isAH = _octaveHarmonic(fx, openPitch, c.f[s]);
             const strCapo = capos[s] || 0;
             const useAbs = !!absoluteFrets && strCapo > 0;
@@ -2445,6 +2488,23 @@
                 const bLbl = `${hKind} ${pitchStr}`;
                 if (!harmonicBadges.includes(bLbl)) harmonicBadges.push(bLbl);
               }
+            }
+
+            // Per-note Right-Hand Tap (R.H.T.) compact badge when mixed with non-R.H.T. notes on the same beat
+            if (!wholeRhtBeat && _isStringRightTap(c, s)) {
+              const twoDigR = String(dispF).length > 1;
+              const rightBusyR = !!(fx.bend || fx.slide);
+              const leftBusyR = !!(fx.entry || (fx.grace && Number.isInteger(fx.grace.fret)) || fx.nailClick || ['auto', 'light', 'grit'].includes(fx.buzzMode));
+              const dxR = twoDigR ? 11.2 : 8.8;
+              const bxR = (rightBusyR && !leftBusyR) ? (cx - dxR) : (cx + dxR);
+              const byR = (rightBusyR && leftBusyR) ? (y - 6.8) : (y - 1.2);
+              const rCol = isFS ? pal.ink : pal.accent;
+              const rg = svgEl(parent, 'g', { class: 'scRhtBadge', 'data-rht-string': String(s) });
+              svgEl(rg, 'rect', {
+                x: (bxR - 4.2).toFixed(1), y: (byR - 4.2).toFixed(1), width: 8.4, height: 8.4, rx: 2.1,
+                fill: pal.halo, stroke: rCol, 'stroke-width': 0.9
+              });
+              svgText(rg, bxR, byR + 2.5, 'T', rCol, 7.2, 'middle', 700, { 'font-family': 'Consolas, "Segoe UI", sans-serif' });
             }
 
             // Manual Buzz marker
@@ -2726,6 +2786,8 @@
         }
 
         if (c) {
+          const rhtStrsCol = _columnRightTapStrings(c);
+          const wholeRhtCol = _isWholeColumnRightTap(c);
           if (c.roll) tags.push({ t: isFS ? (c.roll >= 4 ? 'Ras.' + c.roll : 'Ras.') : ('Ras.×' + c.roll), col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.tambora) tags.push({ t: 'Tamb.', col: isFS ? pal.ink : pal.accent, serif: isFS });
           else if (c.thumb) tags.push({ t: 'TA', col: isFS ? pal.ink : pal.accent });
@@ -2738,7 +2800,7 @@
             if (isFS) tags.push({ t: (hasPMHit ? '+ N.A.' : 'N.A.') + modSuf, col: pal.ink, serif: false });
             else tags.push({ t: (c.mode === 'down' ? 'AM↓' : c.mode === 'up' ? 'AM↑' : 'AM') + modSuf, col: pal.accent });
           }
-          else if (c.rightTap) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
+          else if (wholeRhtCol) tags.push({ t: 'R.H.T.', col: isFS ? pal.ink : pal.accent });
           else if (_boardStroke(c)) {
             if (!isFS) tags.push({ t: _isEn() ? 'Slap' : '板拍', col: pal.accent });
           }
@@ -2747,6 +2809,10 @@
           else if (hasStandaloneLH || Object.values(c.fx || {}).some(f => f.link === 'tap')) tags.push({ t: 'L.H.', col: isFS ? pal.ink : pal.teal });
           else if ((c.mode === 'down' || c.mode === 'up') && c.f.filter(v => v != null).length < 2) {
             tags.push({ t: c.mode === 'down' ? '↓' : '↑', col: pal.muted });
+          }
+          if (rhtStrsCol.length && !wholeRhtCol) {
+            const symStr = rhtStrsCol.map(si => ['①', '②', '③', '④', '⑤', '⑥'][si]).join('');
+            tags.push({ t: 'R.H.T.' + symStr, col: isFS ? pal.ink : pal.accent, size: 8.8, cls: 'scRhtColTag' });
           }
           if (c.catchBrush) tags.push({ t: _isEn() ? 'Catch' : '扫收', col: isFS ? pal.ink : pal.muted, size: 8.5 });
           if (c.clearTop) tags.push({ t: _isEn() ? 'BassRing' : '留低', col: isFS ? pal.ink : pal.muted, size: 8.5 });

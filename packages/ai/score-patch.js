@@ -185,13 +185,13 @@ function collectBarTechniques(b, core) {
     if (c.roll) tags.add('ras');
     if (c.tambora) tags.add('tambora');
     if (c.thumb) tags.add('ta');
-    if (c.rightTap) tags.add('rht');
+    if (core.hasAnyRightTap(c)) tags.add('rht');
     if (c.neckVib) tags.add('neckVib');
     if (c.catchBrush) tags.add('catchBrush');
     if (c.clearTop) tags.add('clearTop');
     if (core.boardStroke(c)) tags.add('boardSlap');
     if (c.returnStyle === 'light' && core.isDeadStroke(c)) tags.add('lightMute');
-    if (c.tapH) tags.add('th');
+    if (core.hasAnyTapH(c)) tags.add('th');
 
     for (let s = 0; s < 6; s++) {
       if (c.f?.[s] == null) continue;
@@ -419,7 +419,6 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const notes = [];
       if (c && Array.isArray(c.f)) {
         const colPitchedCount = c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length;
-        const hasExplicitTapH = c.f.some((v, j) => v != null && c.fx?.[j]?.tapH);
         for (let s = 0; s < 6; s++) {
           const f = c.f[s];
           if (f == null) continue;
@@ -429,13 +428,15 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.am && c.nearBridge) fx.nearBridge = true;
           if (c.am && c.muteHigh) fx.muteHigh = true;
           if (c.arpeggio && colPitchedCount >= 2) fx.arpeggio = c.arpeggio;
-          if (c.rightTap || c.fx?.[s]?.rightTap) fx.rightTap = true;
+          if (core.isStringRightTap(c, s)) fx.rightTap = true;
+          else delete fx.rightTap;
           if (c.neckVib) fx.neckVib = true;
           if (c.catchBrush) fx.catchBrush = true;
           if (c.clearTop) fx.clearTop = true;
           if (c.roll) fx.roll = c.roll;
           if (c.tambora) fx.tambora = true;
-          if (c.tapH && !hasExplicitTapH && fx.tapH == null && (fx.pitch != null || fx.harmonicType != null)) fx.tapH = true;
+          if (core.isStringTapH(c, s)) fx.tapH = true;
+          else delete fx.tapH;
           if (c.thumb && s === 5) fx.thumb = true;
           if (c.boardSlap) fx.boardSlap = true;
           if (c.returnStyle === 'light') fx.lightMute = true;
@@ -799,6 +800,19 @@ function patchBars(project, ops, { trackIndex } = {}) {
             break;
           }
         }
+        if (incomingFx && hasOwn(incomingFx, 'rightTap')) {
+          if (incomingFx.rightTap != null && typeof incomingFx.rightTap !== 'boolean') {
+            fail(idx, `Invalid fx.rightTap: ${JSON.stringify(incomingFx.rightTap)}. Expected boolean.`);
+            break;
+          }
+          if (incomingFx.rightTap === false || incomingFx.rightTap == null) {
+            if (c.rightTap) core.migrateColumnRightTap(c, s);
+            delete incomingFx.rightTap;
+            delete curFx.rightTap;
+          } else if (incomingFx.rightTap === true) {
+            if (c.rightTap) core.migrateColumnRightTap(c);
+          }
+        }
         if (incomingFx) {
           const p2Err = validateRawP2Fx(incomingFx);
           if (p2Err) { fail(idx, p2Err); break; }
@@ -909,6 +923,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
         if (incomingFx && incomingFx.tapH === true) {
           delete curFx.tremolo;
           delete c.tambora;
+          if (c.rightTap) core.migrateColumnRightTap(c, s);
+          delete curFx.rightTap;
           if (c.roll) {
             delete c.roll;
             if (c.rollAutoDown) { c.mode = 'pick'; delete c.rollAutoDown; }
@@ -917,7 +933,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
               if (!b.annotations[tick]) delete b.annotations[tick];
             }
           }
-          c.tapH = true;
+          const nonDeadStrs = c.f.map((fv, j) => (fv != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+          if (nonDeadStrs.length && nonDeadStrs.every(j => j === s || c.fx?.[j]?.tapH)) c.tapH = true;
+          else delete c.tapH;
         }
 
         // 1. Reconcile fret-dependent harmonic metadata
@@ -1084,7 +1102,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
               curFx.pitch = candP;
               curFx.touch = nodeFret;
               curFx.tapH = true;
-              c.tapH = true;
+              if (c.rightTap) core.migrateColumnRightTap(c, s);
+              delete curFx.rightTap;
+              const nonDead4 = c.f.map((fv, j) => (fv != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+              if (nonDead4.length && nonDead4.every(j => j === s || c.fx?.[j]?.tapH)) c.tapH = true;
+              else delete c.tapH;
               curFx.beforeTH ??= { kind: 'open', fret: 0 };
               delete curFx.verifyNode;
               delete curFx.wasNatural;
@@ -1591,7 +1613,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   break;
                 }
               }
+              if (fx.rightTap != null && typeof fx.rightTap !== 'boolean') {
+                beatSlideErr = `Invalid fx.rightTap: ${JSON.stringify(fx.rightTap)}. Expected boolean.`;
+                break;
+              }
+              if (fx.rightTap === false) delete fx.rightTap;
               if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(fx);
+              if (fx.rightTap && (fx.dead || fx.pitch != null || fx.harmonicType != null || fx.tapH)) delete fx.rightTap;
               if (fx.snap === false) delete fx.snap;
               if (fx.nailClick === false) delete fx.nailClick;
               c.fx[ns] = fx;
@@ -1602,7 +1630,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
             }
             for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
             b.cols[tick] = c;
-            if (Object.values(c.fx || {}).some(v => v?.tapH)) c.tapH = true;
+            const beatPitchedStrs = c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+            if (beatPitchedStrs.length && beatPitchedStrs.every(j => c.fx?.[j]?.tapH)) c.tapH = true;
             if (b.annotations?.[tick] && Object.values(c.fx || {}).some(v => v?.tremolo || v?.tapH)) {
               b.annotations[tick] = b.annotations[tick].replace(/小轮扫[2345]/g, '').trim();
               if (!b.annotations[tick]) delete b.annotations[tick];
@@ -2303,20 +2332,32 @@ function patchBars(project, ops, { trackIndex } = {}) {
               }
             };
             if (!enabled) {
-              for (let j = 0; j < 6; j++) {
+              const offTargets = s != null ? [s] : [0, 1, 2, 3, 4, 5];
+              if (s != null && c.tapH && !core.hasExplicitPerStringTapH(c)) {
+                for (let j = 0; j < 6; j++) {
+                  if (j === s || c.f[j] == null || c.fx?.[j]?.dead) continue;
+                  if (c.fx?.[j]?.pitch != null || c.fx?.[j]?.harmonicType != null) {
+                    c.fx[j] ??= {};
+                    c.fx[j].tapH = true;
+                  }
+                }
+                delete c.tapH;
+              }
+              for (const j of offTargets) {
                 if (c.fx?.[j]?.tapH) {
                   const chk = canRestoreAiTapFx(c, j);
                   if (!chk.ok) { techErr = chk.error; break; }
                 }
               }
               if (!techErr) {
-                delete c.tapH;
-                for (let j = 0; j < 6; j++) {
+                for (const j of offTargets) {
                   if (c.fx?.[j]?.tapH) {
                     restoreAiTapFx(c, j);
                     reconcileTechHarmSlideAt(j);
                   }
                 }
+                if (!Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
+                else if (s != null) delete c.tapH;
               }
             } else {
               const nodeOff = op.value !== undefined ? parseHarmonicNodeOffset(op.value, core) : null;
@@ -2349,10 +2390,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
                     }
                   }
                   if (!techErr) {
-                    c.tapH = true;
+                    const allNonDeadStrs = c.f.map((fv, j) => (fv != null && !c.fx[j]?.dead ? j : -1)).filter(j => j >= 0);
+                    if (s == null || allNonDeadStrs.every(j => targets.includes(j) || c.fx[j]?.tapH)) c.tapH = true;
+                    else delete c.tapH;
                     clearBeatRollAi();
                     delete c.tambora;
                     for (const j of targets) {
+                      if (c.rightTap) core.migrateColumnRightTap(c, j);
+                      if (c.fx[j]?.rightTap) delete c.fx[j].rightTap;
                       const isOpenCanon = !!(c.fx[j]?.tapH && c.fx[j]?.beforeTH?.fret === 0);
                       const isActiveStoppedTH = !!(c.fx[j]?.tapH && c.fx[j]?.harmonicType === 2 && !isOpenCanon);
                       const fv = isOpenCanon ? 0 : c.f[j];
@@ -2807,6 +2852,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
             if (!enabled) {
               if (c.fx[ts].link === 'tap') { delete c.fx[ts].link; delete c.fx[ts].legato; }
             } else {
+              if (c.rightTap) core.migrateColumnRightTap(c, ts);
+              delete c.fx[ts].rightTap;
               c.fx[ts].link = 'tap';
               c.fx[ts].legato = true;
               delete c.fx[ts].dead;
@@ -2815,12 +2862,35 @@ function patchBars(project, ops, { trackIndex } = {}) {
           }
         } else if (tech === 'rht') {
           const c = b.cols[tick];
-          if (!enabled) {
-            if (c) delete c.rightTap;
-          } else if (!c || !core.hasPitch(c)) {
-            techErr = `Technique "rht" requires a note at bar ${op.bar} tick ${tick}.`;
+          if (s != null) {
+            if (!enabled) {
+              if (c) {
+                if (c.rightTap) core.migrateColumnRightTap(c, s);
+                if (c.fx?.[s]) delete c.fx[s].rightTap;
+              }
+            } else if (!c || c.f?.[s] == null || c.fx?.[s]?.dead) {
+              techErr = `Technique "rht" requires a non-dead note on string ${s} at bar ${op.bar} tick ${tick}.`;
+            } else if (c.fx?.[s]?.pitch != null || c.fx?.[s]?.harmonicType != null || c.fx?.[s]?.tapH) {
+              techErr = `Technique "rht" cannot be applied to a harmonic note on string ${s}; use "th" instead.`;
+            } else {
+              if (c.rightTap) core.migrateColumnRightTap(c);
+              c.fx ??= {}; c.fx[s] ??= {};
+              c.fx[s].rightTap = true;
+              if (c.fx[s].link === 'tap') { delete c.fx[s].link; delete c.fx[s].legato; }
+              if (c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
+            }
           } else {
-            c.rightTap = true;
+            if (!enabled) {
+              if (c) {
+                delete c.rightTap;
+                if (c.fx) for (let j = 0; j < 6; j++) if (c.fx[j]?.rightTap != null) delete c.fx[j].rightTap;
+              }
+            } else if (!c || !core.hasPitch(c)) {
+              techErr = `Technique "rht" requires a note at bar ${op.bar} tick ${tick}.`;
+            } else {
+              c.rightTap = true;
+              if (c.fx) for (let j = 0; j < 6; j++) if (c.fx[j]?.rightTap != null) delete c.fx[j].rightTap;
+            }
           }
         } else if (tech === 'wideVib' || tech === 'neckVib') {
           const c = b.cols[tick];

@@ -462,6 +462,115 @@ function mkBase(title, opts = {}) {
       assert.equal(rAlt.qCount, 0, `Two-hand tapping v=${v} must have 0 quarantined takes`);
     }
 
+    // -----------------------------------------------------------------------
+    // [8] Per-string same-beat acoustic separation (plain pluck + fx.rightTap + L.H. tap + tapH)
+    // -----------------------------------------------------------------------
+    console.log('[8/8] Per-string same-beat acoustic separation (plain pluck + fx.rightTap + L.H. tap + tapH)');
+    const pMixedPlainRht = mkBase('PerStr_Plain_RHT', { bars: 1, bpm: 120 });
+    pMixedPlainRht.resonate = false;
+    pMixedPlainRht.bars[0].cols[0] = {
+      mode: 'pick',
+      v: 80,
+      f: [17, null, null, null, null, 5],
+      fx: { 0: { len: 960, rightTap: true }, 5: { len: 960 } },
+    };
+    const pPlainBassOnly = mkBase('PerStr_PlainBass', { bars: 1, bpm: 120 });
+    pPlainBassOnly.resonate = false;
+    pPlainBassOnly.bars[0].cols[0] = {
+      mode: 'pick',
+      v: 80,
+      f: [null, null, null, null, null, 5],
+      fx: { 5: { len: 960 } },
+    };
+    const pMixedAllFour = mkBase('PerStr_AllFour', { bars: 1, bpm: 120 });
+    pMixedAllFour.resonate = false;
+    pMixedAllFour.bars[0].cols[0] = {
+      mode: 'pick',
+      v: 80,
+      f: [17, 12, null, 7, null, 5],
+      fx: {
+        0: { len: 960, rightTap: true },
+        1: { len: 960, tapH: true, harmonicType: 1, pitch: 59 + 12 },
+        3: { len: 960, link: 'tap', legato: true },
+        5: { len: 960 },
+      },
+    };
+
+    const routeAudit = await page.evaluate(({ mPlainRht, mAllFour }) => {
+      const inspect = raw => {
+        const p = validate(clone(raw));
+        const evs = arrangeAll(p, timing(p), 0);
+        const byS = {};
+        for (const e of evs) {
+          if (e.s < 6 && !e.fx?.model) {
+            byS[e.s] = {
+              handTap: !!e.fx.handTap,
+              tapHComp: !!e.fx.tapHComp,
+              wood228RightTap: e.fx.wood228RightTap ?? null,
+              wood228Harm: e.fx.wood228Harm ?? null,
+              tapH: !!e.fx.tapH,
+              link: e.fx.link ?? null,
+              pinch: !!e.fx.pinch,
+            };
+          }
+        }
+        return {
+          byS,
+          rhtContacts: evs.filter(e => e.s >= 6 && e.fx?.rhtContact).length,
+          tapBodies: evs.filter(e => e.s >= 6 && e.fx?.wood228TapBody).length,
+        };
+      };
+      return { plainRht: inspect(mPlainRht), allFour: inspect(mAllFour) };
+    }, { mPlainRht: pMixedPlainRht, mAllFour: pMixedAllFour });
+
+    // Beat A: S1 f17 fx.rightTap + S6 f5 plain pluck
+    assert.equal(routeAudit.plainRht.byS[0].handTap, true, 'S1 fx.rightTap must set fx.handTap');
+    assert.equal(routeAudit.plainRht.byS[0].wood228RightTap, true, 'S1 fx.rightTap must route via wood228RightTapVoice');
+    assert.equal(routeAudit.plainRht.byS[0].pinch, false, 'S1 fx.rightTap must not be hijacked by pinchedChord');
+    assert.equal(routeAudit.plainRht.byS[5].handTap, false, 'S6 plain bass must NOT inherit fx.handTap');
+    assert.equal(routeAudit.plainRht.byS[5].wood228RightTap, null, 'S6 plain bass must NOT enter wood228RightTapVoice');
+    assert.equal(routeAudit.plainRht.byS[5].tapHComp, false, 'S6 plain bass must NOT become tapHComp');
+    assert(routeAudit.plainRht.rhtContacts > 0, 'R.H.T. fretboard contacts must be emitted for S1 fx.rightTap');
+
+    // Beat B: S1 fx.rightTap + S2 tapH + S4 L.H. tap + S6 plain pluck
+    assert.equal(routeAudit.allFour.byS[0].wood228RightTap, true, 'S1 fx.rightTap must route through calibrated wood228RightTapVoice even alongside tapH!');
+    assert.equal(routeAudit.allFour.byS[0].tapHComp, false, 'S1 fx.rightTap must NOT be confused with tapHComp');
+    assert.equal(routeAudit.allFour.byS[1].wood228Harm, 'tapH', 'S2 tapH must route through wood228 tapH harmonic voice');
+    assert(routeAudit.allFour.tapBodies >= 1, 'S2 tapH must couple wood228TapBody');
+    assert.equal(routeAudit.allFour.byS[3].link, 'tap', 'S4 L.H. tap must keep legato tap link');
+    assert.equal(routeAudit.allFour.byS[3].handTap, false, 'S4 L.H. tap must NOT be hijacked into R.H.T.');
+    assert.equal(routeAudit.allFour.byS[3].wood228RightTap, null, 'S4 L.H. tap must NOT enter wood228RightTapVoice');
+    assert.equal(routeAudit.allFour.byS[5].handTap, false, 'S6 plain bass must stay plain pluck');
+    assert.equal(routeAudit.allFour.byS[5].wood228RightTap, null, 'S6 plain bass must NOT enter wood228RightTapVoice');
+    assert.equal(routeAudit.allFour.byS[5].tapHComp, false, 'S6 plain bass must NOT become tapHComp');
+
+    // Render audio and verify bass fundamental (S6 f5 = A2 = 110 Hz) AND treble R.H.T. (S1 f17 = A5 = 880 Hz)
+    // are both preserved with zero clipping/quarantine
+    const pRhtTrebleOnly = mkBase('PerStr_RhtTreble', { bars: 1, bpm: 120 });
+    pRhtTrebleOnly.resonate = false;
+    pRhtTrebleOnly.bars[0].cols[0] = {
+      mode: 'pick',
+      v: 80,
+      f: [17, null, null, null, null, null],
+      fx: { 0: { len: 960, rightTap: true } },
+    };
+    const rMix = await renderRaw(pMixedPlainRht, 0.2);
+    const rBassOnly = await renderRaw(pPlainBassOnly, 0.2);
+    const rRhtOnly = await renderRaw(pRhtTrebleOnly, 0.2);
+    const rAllFour = await renderRaw(pMixedAllFour, 0.2);
+    const bassA2InMix = dftMagAt(rMix.M, rMix.sr, 0.05, 0.35, 110.0);
+    const bassA2Solo = dftMagAt(rBassOnly.M, rBassOnly.sr, 0.05, 0.35, 110.0);
+    const bassDeltaDb = toDbfs(bassA2InMix) - toDbfs(bassA2Solo);
+    const rhtA5InMix = dftMagAt(rMix.M, rMix.sr, 0.05, 0.35, 880.0);
+    const rhtA5Solo = dftMagAt(rRhtOnly.M, rRhtOnly.sr, 0.05, 0.35, 880.0);
+    const rhtDeltaDb = toDbfs(rhtA5InMix) - toDbfs(rhtA5Solo);
+    console.log(`  Mixed S6(A2)+S1(RHT A5): ΔA2=${bassDeltaDb >= 0 ? '+' : ''}${bassDeltaDb.toFixed(2)} dB, ΔA5=${rhtDeltaDb >= 0 ? '+' : ''}${rhtDeltaDb.toFixed(2)} dB (A5=${rhtA5InMix.toFixed(5)}), peak=${rMix.peak.toFixed(3)}, Q=${rMix.qCount} | All4 peak=${rAllFour.peak.toFixed(3)}, Q=${rAllFour.qCount}`);
+    assert(Math.abs(bassDeltaDb) <= 2.5, `Co-occurring plain bass S6 A2 must preserve normal pluck level (got Δ=${bassDeltaDb.toFixed(2)} dB)`);
+    assert(Math.abs(rhtDeltaDb) <= 2.5 && rhtA5InMix > 0.001, `Co-occurring S1 f17 R.H.T. A5 must preserve calibrated R.H.T. level (got Δ=${rhtDeltaDb.toFixed(2)} dB, mag=${rhtA5InMix.toFixed(5)})`);
+    assert(rMix.peak < 0.90 && rAllFour.peak < 0.95, 'Mixed two-hand beats must not clip');
+    assert.equal(rMix.qCount, 0, 'Mixed S6+S1 R.H.T. must use 0 quarantined takes');
+    assert.equal(rAllFour.qCount, 0, '4-technique mixed beat must use 0 quarantined takes');
+
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');
   } finally {

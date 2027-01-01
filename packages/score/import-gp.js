@@ -292,12 +292,14 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     const parsed=typeof parseGpBeatText==='function'
      ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
      :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),tambora:/(?:^|\s)Tamb\.(?:$|\s)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([2345])/)?.[1]||0),tremoloMap:null,tuningChanges:[],rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
-    if(parsed.snapMap||parsed.nailClickStrings?.length||parsed.zoneMap){
+    if(parsed.snapMap||parsed.nailClickStrings?.length||parsed.zoneMap||parsed.rightTapStrings?.length||parsed.rightTap){
      let tm=barTickMarkers.get(x)
-     if(!tm){tm={snapMap:{},nailClickStrings:new Set(),zoneMap:{}};barTickMarkers.set(x,tm)}
+     if(!tm){tm={snapMap:{},nailClickStrings:new Set(),zoneMap:{},rightTapStrings:new Set(),rightTapAll:false};barTickMarkers.set(x,tm)}
      if(parsed.snapMap)Object.assign(tm.snapMap,parsed.snapMap)
      if(parsed.nailClickStrings?.length)for(const ns of parsed.nailClickStrings)tm.nailClickStrings.add(ns)
      if(parsed.zoneMap)Object.assign(tm.zoneMap,parsed.zoneMap)
+     if(parsed.rightTapStrings?.length)for(const rs of parsed.rightTapStrings)tm.rightTapStrings.add(rs)
+     if(parsed.rightTap&&!parsed.rightTapStrings?.length)tm.rightTapAll=true
     }
     flushPendingTuning(x)
     if(bars.length===0&&x===0&&Array.isArray(parsed.tuningCarry)&&parsed.tuningCarry.length){
@@ -414,7 +416,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(parsed.tambora)c.tambora=true
      if(parsed.catchBrush)c.catchBrush=true
      if(parsed.clearTop)c.clearTop=true
-     if(parsed.rightTap)c.rightTap=true
+     if(parsed.rightTap&&!parsed.rightTapStrings?.length)c.rightTap=true
      if(parsed.neckVib)c.neckVib=true
      if(parsed.boardSlap){c.boardSlap=true;c.slap=true}
      if(parsed.returnStyle==='light')c.returnStyle='light'
@@ -473,7 +475,10 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(totalCapoShift!==0)fx.capoShift=totalCapoShift
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
      if(c.clearTop&&s===5)fx.travelMs=226
-     if(c.rightTap&&s===5&&n.slideOutType===4)fx.travelMs=96
+     if(parsed.rightTapStrings?.includes(s)&&!n.isDead&&!n.harmonicType){
+      fx.rightTap=true
+     }
+     if((c.rightTap||fx.rightTap)&&s===5&&n.slideOutType===4)fx.travelMs=96
      if(c.neckVib)fx.neckVib=true
      if(n.isLetRing)fx.writtenRing=true
      if(Number.isInteger(n.leftHandFinger)&&n.leftHandFinger>=0&&n.leftHandFinger<=4)fx.finger=n.leftHandFinger
@@ -580,6 +585,16 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     if(z==='bridge'||(fx.pitch==null&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!fx.bend&&!fx.slide&&!fx.link&&!fx.glideIn)){
      fx.zone=z
     }
+   }
+   if(tm.rightTapStrings&&tm.rightTapStrings.size){
+    for(const s of tm.rightTapStrings){
+     const fx=c.fx?.[s]
+     if(c.f[s]==null||!fx||fx.dead||fx.pitch!=null||fx.harmonicType!=null||fx.tapH)continue
+     fx.rightTap=true
+    }
+    delete c.rightTap
+   }else if(tm.rightTapAll&&!(typeof hasExplicitPerStringRightTap==='function'&&hasExplicitPerStringRightTap(c))){
+    c.rightTap=true
    }
   }
   flushPendingTuning(Infinity)

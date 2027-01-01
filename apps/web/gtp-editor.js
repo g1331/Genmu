@@ -2191,7 +2191,7 @@ function syncPalette(rawHost){
   buzz: !!(fx.buzzMode && fx.buzzMode !== 'off'),
   nh: !!(fx.pitch != null && !fx.tapH && fx.harmonicType !== 2),
   ah: !!(f != null && !fx.tapH && (fx.harmonicType === 2 || colIsOctaveHarmonic(fx, open, f))),
-  th: hasColTapH,
+  th: f != null ? (typeof isStringTapH === 'function' ? isStringTapH(c, cur.s) : !!fx.tapH) : hasColTapH,
   ras: !!c?.roll,
   down: !!(c && !c.am && !c.arpeggio && c.mode === 'down'),
   up: !!(c && !c.am && !c.arpeggio && c.mode === 'up'),
@@ -2201,7 +2201,9 @@ function syncPalette(rawHost){
   amUp: !!(c?.am && c.mode === 'up'),
   amMod: !!(c?.am && (c.glance || c.nearBridge || c.muteHigh)),
   tambora: !!c?.tambora,
-  rht: !!c?.rightTap,
+  rht: f != null
+   ? (typeof isStringRightTap === 'function' ? isStringRightTap(c, cur.s) : !!(fx.rightTap || c?.rightTap))
+   : (typeof hasAnyRightTap === 'function' ? hasAnyRightTap(c) : !!c?.rightTap),
   ta: !!c?.thumb,
   boardSlap: colIsBoardStroke(c),
   pm: hasPmHit,
@@ -3122,9 +3124,15 @@ function clearNoteAndBeatFx(host){
   const fxKeys = [
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
-   'beforeAH', 'beforeTH', 'tapH', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
+   'beforeAH', 'beforeTH', 'tapH', 'rightTap', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
    'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone', 'finger',
   ];
+  const singleStrClear = c.f[s] != null;
+  if(singleStrClear && c.rightTap){
+   if(typeof migrateColumnRightTap === 'function') migrateColumnRightTap(c, s);
+   else delete c.rightTap;
+   changed = true;
+  }
   for(const j of targets){
    const n = getNoteAt(p, cur.i, x, j);
    if(n){
@@ -3152,7 +3160,7 @@ function clearNoteAndBeatFx(host){
   if(c.arpeggio){ delete c.arpeggio; changed = true; }
   if(c.spread != null){ delete c.spread; changed = true; }
   if(c.brushTicks != null){ delete c.brushTicks; changed = true; }
-  if(c.rightTap){ delete c.rightTap; changed = true; }
+  if(!singleStrClear && c.rightTap){ delete c.rightTap; changed = true; }
   if(c.neckVib){
    delete c.neckVib;
    for(const fxObj of Object.values(c.fx || {})) if(fxObj?.neckVib) delete fxObj.neckVib;
@@ -3165,7 +3173,7 @@ function clearNoteAndBeatFx(host){
   if(c.boardSlap){ delete c.boardSlap; changed = true; }
   if(c.returnStyle){ delete c.returnStyle; changed = true; }
   if(c.thumb){ delete c.thumb; changed = true; }
-  if(c.tapH){ delete c.tapH; changed = true; }
+  if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)){ delete c.tapH; changed = true; }
   if(c.roll){ doClearRoll(b, x, c); changed = true; }
   if(c.rollAutoDown){ delete c.rollAutoDown; }
   if(c.autoDeadStroke){ delete c.autoDeadStroke; }
@@ -3422,6 +3430,8 @@ function applyTechniqueInternal(host, id, opts = {}){
   host.change(() => {
    c.fx ??= {}; c.fx[s] ??= {};
    if(on){
+    if(c.rightTap && typeof migrateColumnRightTap === 'function') migrateColumnRightTap(c, s);
+    delete c.fx[s].rightTap;
     c.fx[s].link = 'tap'; c.fx[s].legato = true;
     delete c.fx[s].dead;
     if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
@@ -3434,16 +3444,59 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
- // Right-hand tapping (R.H.T.)
+ // Right-hand tapping (R.H.T.) — operates per-string on focused pos.s, cleanly splitting legacy column c.rightTap
  if(id === 'rht'){
   const c = b.cols?.[x];
   if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(isEn() ? 'Write a note first for R.H.T.' : '请先在当前列写入音符再设置右手点弦');
-  const wasOn = !!c.rightTap;
-  if(forceOff && !wasOn) return true;
-  const on = !forceOff && !wasOn;
+  if(c.f?.[s] != null){
+   const curFx = c.fx?.[s];
+   if(!forceOff && curFx?.dead) return host.notify(isEn() ? 'R.H.T. cannot be applied to a dead note' : '闷音死音（×）不可设置右手点弦');
+   if(!forceOff && (curFx?.pitch != null || curFx?.harmonicType != null || curFx?.tapH)) return host.notify(isEn() ? 'Use T.H. for tapped harmonics on this string' : '泛音音符请使用拍泛音 T.H.');
+   const wasOn = typeof isStringRightTap === 'function' ? isStringRightTap(c, s) : !!(curFx?.rightTap || c.rightTap);
+   if(forceOff && !wasOn) return true;
+   const on = !forceOff && !wasOn;
+   host.change(() => {
+    c.fx ??= {};
+    if(c.rightTap){
+     if(typeof migrateColumnRightTap === 'function') migrateColumnRightTap(c, on ? -1 : s);
+     else delete c.rightTap;
+    }
+    c.fx[s] ??= {};
+    if(on){
+     c.fx[s].rightTap = true;
+     if(c.fx[s].link === 'tap'){ delete c.fx[s].link; delete c.fx[s].legato; }
+     if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
+    }else{
+     delete c.fx[s].rightTap;
+    }
+   }, false);
+   host.audition(c, false);
+   host.notify(on
+    ? (isEn() ? `Right-Hand Tap (R.H.T.) enabled on string ${s + 1}` : `已为 ${s + 1} 弦开启右手点弦 R.H.T.`)
+    : (isEn() ? `Right-Hand Tap removed on string ${s + 1}` : `已取消 ${s + 1} 弦右手点弦`));
+   return true;
+  }
+  const wasAny = typeof hasAnyRightTap === 'function' ? hasAnyRightTap(c) : !!c.rightTap;
+  if(forceOff && !wasAny) return true;
+  const on = !forceOff && !wasAny;
   host.change(() => {
-   if(on) c.rightTap = true;
-   else delete c.rightTap;
+   if(on){
+    delete c.rightTap;
+    c.fx ??= {};
+    let anySet = false;
+    for(let j = 0; j < 6; j++){
+     if(c.f[j] == null) continue;
+     const jFx = c.fx[j];
+     if(jFx?.dead || jFx?.pitch != null || jFx?.harmonicType != null || jFx?.tapH) continue;
+     c.fx[j] ??= {};
+     c.fx[j].rightTap = true;
+     anySet = true;
+    }
+    if(!anySet) c.rightTap = true;
+   }else{
+    delete c.rightTap;
+    if(c.fx) for(let j = 0; j < 6; j++) if(c.fx[j]?.rightTap != null) delete c.fx[j].rightTap;
+   }
   }, false);
   host.audition(c, false);
   host.notify(on ? (isEn() ? 'Right-Hand Tap (R.H.T.) enabled' : '已开启右手点弦 R.H.T.') : (isEn() ? 'Right-Hand Tap removed' : '已取消右手点弦'));
@@ -4072,6 +4125,8 @@ function applyTechniqueInternal(host, id, opts = {}){
      if(!Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
     }else{
      c.tapH = true; delete c.tambora; doClearRoll(b, x, c);
+     if(c.rightTap && typeof migrateColumnRightTap === 'function') migrateColumnRightTap(c, s);
+     delete fx.rightTap;
      saveBeforeTHAt(fx, rawBaseFret, baseOpen, willBeOpenTH ? null : effBaseFret);
      delete fx.tremolo;
      delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;

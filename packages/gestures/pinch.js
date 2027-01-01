@@ -6,7 +6,9 @@ function pinchedChord(p,c,order,t,room,tempo,plan){
  if(!['pick','mute'].includes(c.mode)||order.length<2||c.spread!=null||c.brushTicks||c.roll||c.am||c.tapH||c.rightTap||c.slap||c.thumb)return
  if(order.some(s=>{
   let fx=c.fx?.[s]||{}
-  return fx.legato||fx.link||fx.glideIn||fx.slide||fx.dead||fx.tapH||fx.bend
+  return fx.legato||fx.link||fx.glideIn||fx.slide||fx.dead||fx.tapH||fx.bend||
+   (typeof isStringRightTap==='function'?isStringRightTap(c,s):!!fx.rightTap)||
+   (typeof isStringTapH==='function'?isStringTapH(c,s):false)
  }))return
  const pitchOf=s=>c.fx?.[s]?.pitch??(p.tuning[s]+p.capo+c.f[s])
  const bass=order.reduce((a,b)=>pitchOf(b)<pitchOf(a)?b:a)
