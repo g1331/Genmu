@@ -169,6 +169,7 @@
   for(const k of Object.keys(b.cols||{}))ticks.add(Number(k))
   for(const r of b.rhythm||[])if(r.x>=0&&r.x<b.len)ticks.add(r.x)
   for(const h of b.hits||[])if(h[0]>=0&&h[0]<b.len)ticks.add(h[0])
+  for(const se of b.sfx||[])if(se[0]>=0&&se[0]<b.len)ticks.add(se[0])
   const sorted=[...ticks].filter(t=>Number.isFinite(t)&&t>=0&&t<b.len).sort((a,c)=>a-c)
   const out=[]
   for(let j=0;j<sorted.length;j++){
@@ -177,7 +178,8 @@
    const r=b.rhythm?.find(k=>k.x===x)
    const len=Math.max(15,Math.min(next-x,r?.len||next-x))
    const hits=(b.hits||[]).filter(h=>h[0]===x)
-   out.push({x,len,gap:Math.max(0,(next-x)-len),r,c:b.cols?.[x]||null,hit:hits[0]||null,hits})
+   const sfx=(b.sfx||[]).filter(se=>se[0]===x)
+   out.push({x,len,gap:Math.max(0,(next-x)-len),r,c:b.cols?.[x]||null,hit:hits[0]||null,hits,sfx})
   }
   return out
  }
@@ -651,11 +653,19 @@
       lines.push('      <note><rest measure="yes"/><duration>'+bLen+'</duration><voice>1</voice></note>')
      }else{
       for(const item of timeline){
-       const {x,len,gap,hits}=item
+       const {x,len,gap,hits,sfx}=item
        const parts=splitDuration(len)
        let curPos=x
        parts.forEach((spec,pi)=>{
         flushTemposInRange(curPos,curPos+spec.dur)
+        if(pi===0&&(sfx?.length||b.annotations?.[x])){
+         const pWords=typeof formatGpBeatText==='function'
+          ?formatGpBeatText({userText:b.annotations?.[x]||'',sfxList:sfx?.length?sfx:null})
+          :String(b.annotations?.[x]||'')
+         if(pWords){
+          lines.push('      <direction placement="above"><direction-type><words>'+escXml(pWords)+'</words></direction-type></direction>')
+         }
+        }
         const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
         const dotsXml='<dot/>'.repeat(spec.dots)
         if(!hits.length||pi>0){

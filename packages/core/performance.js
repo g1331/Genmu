@@ -457,7 +457,9 @@ function performanceNotes(p,tm,from=0){
       const fb=pickHarmonicBankFallback(s,cMidi,velocity,layer,t,human)
       if(fb){
        id=fb.id;detune=fb.detune;gain=fb.gain*1.35;delay=0;fx.node=true
-       duration=Math.min(duration,fx.zone==='nut'?.42:.68)
+       const chimeCap=fx.zone==='nut'?.42:.68
+       duration=Math.min(duration,chimeCap)
+       fx.maxEnd=at+chimeCap
       }
       if(beat>=from-.00001){
        const tkId='tap'+((Math.floor(t/120)+s*3)%10)
@@ -475,15 +477,18 @@ function performanceNotes(p,tm,from=0){
       if(bank[spId])events.push({id:spId,beat,at:Math.max(from,at),end:Math.max(from,at)+.056,gain:.72*Math.pow(velocity/86,1.12)*(s>=4?1.18:1.0),delay:0,detune:140+human*45*Math.sin(t+s),s:6,fx:{slap:true,wood228SlapCrack:true,snapCrack:true}})
      }
     }
-    if(fx.nailClick&&!fx.dead&&beat>=from-.00001){
+    if(fx.nailClick&&!fx.dead){
      const leadSec=clamp(.021-.00005*(velocity-76),.015,.026)
      const clickAt=Math.max(from,at-leadSec)
+     fx.nailPlantAt=clickAt
      if(last[s]&&last[s].end>clickAt+.004&&last[s].at<clickAt-.005){
       last[s].end=Math.max(last[s].at+.018,clickAt+.004)
       last[s].damp='damp'
      }
-     const ncId='tap'+((Math.floor(t/120)+s*3)%7)
-     if(bank[ncId])events.push({id:ncId,beat,at:clickAt,end:clickAt+.024,gain:.24*Math.pow(velocity/82,.95),delay:0,detune:185+s*22,s:6,fx:{texture:true,low:s>=3?1650:2350,high:9600,nailPlant:true}})
+     if(beat>=from-.00001){
+      const ncId='tap'+((Math.floor(t/120)+s*3)%7)
+      if(bank[ncId])events.push({id:ncId,beat,at:clickAt,end:clickAt+.024,gain:.24*Math.pow(velocity/82,.95),delay:0,detune:185+s*22,s:6,fx:{texture:true,low:s>=3?1650:2350,high:9600,nailPlant:true}})
+     }
     }
     
     if(fx.pitch!=null){

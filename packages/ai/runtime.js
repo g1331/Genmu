@@ -43,7 +43,7 @@ function createHeadlessBankProxy() {
   // Allows performanceNotes / arrangeAll to run headlessly in Node without
   // loading ~60 MB of base64 audio sample banks.
   const synthEntry = Object.freeze([0, 0.25, 0.05, 0, '', 5.0]);
-  const basePattern = /^(?:[0-5]_\d+_[123]|rh_[0-5]_[234]_[123]|bo_\d+_\d+|bf_\d+_\d+|mu_[0-5]_\d+_[123]|tap\d+|slap\d+|body\d+|wood\d+|brush\d+|back\d+|hit_.*|kick_.*)$/;
+  const basePattern = /^(?:[0-5]_\d+_[123]|rh_[0-5]_[234]_[123]|bo_\d+_\d+|bf_\d+_\d+|mu_[0-5]_\d+_[123]|tap\d+|slap\d+|body\d+|wood\d+|brush\d+|back\d+|scrape\d+|hit_.*|kick_.*)$/;
   return new Proxy({}, {
     get(target, prop) {
       if (typeof prop !== 'string') return target[prop];

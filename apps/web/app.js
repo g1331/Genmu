@@ -575,12 +575,13 @@ function playVoice(e,buf,start,cycle=null){
 }
 async function audition(c,includeHit=false){
  let h=includeHit&&project.withBody&&current().hits?.find(h=>h[0]===pos.x)
+ let sfxAt=includeHit?(current().sfx||[]).filter(se=>se[0]===pos.x).map(se=>[0,...se.slice(1)]):[]
  if(running)halt()
- if(!h&&!c.f.some(n=>n!==null)){notify('当前列没有音符');return}
+ if(!h&&!sfxAt.length&&!c.f.some(n=>n!==null)){notify('当前列没有音符');return}
  context();let token=++previewSerial
  // Include the destination of the slide at its score tempo. Keep selected
  // string auditions out of any other voice or global tempo automation.
- let chord=clone(c),b={...bar(),cols:{0:chord},hits:h?[[0,...h.slice(1)]]:[]}
+ let chord=clone(c),b={...bar(),cols:{0:chord},hits:h?[[0,...h.slice(1)]]:[],...(sfxAt.length?{sfx:sfxAt}:{})}
  let activeTempo=60/960/(tm.at(tm.bars[pos.i].tick+pos.x+1)-nowAt())
  const barCapos=activeBarCapos(pos.i,pos.x),uniformCapo=isUniformCapoSafe(barCapos)
  const trSrc=typeof activeTrackOf==='function'?activeTrackOf(project)||project:project
@@ -1059,9 +1060,9 @@ $('backMute').onchange=()=>{
  if(running)start(Math.max(playOrigin,Number.isFinite(zero)?audio.currentTime-zero:playOrigin))
  else if(isDeadStroke(getCol())&&isBrush(getCol()))audition(getCol())
 }
-$('entry').onchange=()=>{let x=+$('entry').value;editFX(f=>{delete f.entryMs;if(x)f.entry=x;else delete f.entry})}
-$('vibrato').onclick=()=>editFX(f=>{f.vib=!f.vib})
-$('deadNote').onclick=()=>editFX(f=>{if(!f.dead)unlinkCell(pos.s);f.dead=!f.dead;if(!f.dead)delete f.autoDead})
+$('entry').onchange=()=>{let x=+$('entry').value;editFX(f=>{delete f.entryMs;if(x){f.entry=x;if(f.zone==='capo'||f.zone==='nut')delete f.zone}else delete f.entry})}
+$('vibrato').onclick=()=>editFX(f=>{f.vib=!f.vib;if(f.vib&&(f.zone==='capo'||f.zone==='nut'))delete f.zone})
+$('deadNote').onclick=()=>editFX(f=>{if(!f.dead)unlinkCell(pos.s);f.dead=!f.dead;if(!f.dead)delete f.autoDead;if(typeof reconcileP2NoteFx==='function')reconcileP2NoteFx(f)})
 $('handAction').onchange=()=>{let a=$('handAction').value;editFX(f=>{f.hold=a;f.grid=step})}
 function nailValue(v){
  const en=window.GenmuI18n?.getLang?.()==='en'
@@ -1113,12 +1114,17 @@ $('modes').onclick=e=>{
  if(mode==='mute'&&curCol?.am){
   change(()=>{
    curCol.fx??={}
+   const wasColMute=curCol.mode==='mute'
+   if(wasColMute)curCol.mode='pick'
    const nonDead=curCol.f.map((v,s)=>v!=null&&!curCol.fx?.[s]?.dead?s:-1).filter(s=>s>=0)
-   const allMuted=nonDead.length>0&&nonDead.every(s=>curCol.fx?.[s]?.mute)
+   const allMuted=nonDead.length>0&&nonDead.every(s=>wasColMute||curCol.fx?.[s]?.mute)
    for(const s of nonDead){
     curCol.fx[s]??={}
     if(allMuted)delete curCol.fx[s].mute
-    else curCol.fx[s].mute=true
+    else{
+     curCol.fx[s].mute=true
+     if(curCol.fx[s].zone==='capo'||curCol.fx[s].zone==='nut')delete curCol.fx[s].zone
+    }
    }
   })
   if(getCol().f.some(f=>f!=null))audition(getCol(),true)

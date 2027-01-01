@@ -332,11 +332,51 @@ function parseMidiEvents(bytes) {
       { snap: true, tremolo: 3 },
       { zone: 'capo', bend: [[0, 0], [1, 200]] },
       { zone: 'nut', mute: true },
+      { zone: 'capo', link: 'tap' },
+      { zone: 'nut', slide: 2 },
       { zone: 'invalidZone' },
     ];
     for (const badFx of badCombos) {
       const rBad = patchBars(p, [{ op: 'set_note', bar: 1, tick: 0, s: 0, f: 12, len: 960, fx: badFx }]);
       assert.equal(rBad.ok, false, `Contradictory raw fx must fail: ${JSON.stringify(badFx)}`);
+    }
+
+    // R1-P2-10: Headless runtime bank proxy must generate events for ALL 4 SFX kinds including scrape
+    const pHeadlessSfx = patchBars(createBlankScore({ title: 'HeadlessSfx', bars: 1, bpm: 100 }), [
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'golpe', value: 'finger' },
+      { op: 'set_technique', bar: 1, tick: 960, technique: 'bodyBrush', value: { durTicks: 960 } },
+      { op: 'set_technique', bar: 1, tick: 1920, technique: 'scrape', value: { direction: 'up', durTicks: 480 } },
+      { op: 'set_technique', bar: 1, tick: 2880, technique: 'choke' },
+    ]).project;
+    const hEvs = core.arrangeAll(pHeadlessSfx, core.timing(pHeadlessSfx), 0);
+    assert(hEvs.some(e => e.fx?.golpeHit), 'headless arrangeAll must emit golpeHit');
+    assert(hEvs.some(e => e.fx?.bodyBrush), 'headless arrangeAll must emit bodyBrush');
+    assert(hEvs.some(e => e.fx?.woundScrape), 'headless arrangeAll must emit woundScrape (scrape0..3 in proxy)');
+    assert(hEvs.some(e => e.fx?.chokeHit), 'headless arrangeAll must emit chokeHit');
+
+    // R1-P2-7 & R1-P2-8: Final planned events with resonate=true preserve nailClick pre-onset damping AND chime maxEnd
+    {
+      let pRes = createBlankScore({ title: 'ResNailChime', bars: 1, bpm: 100 });
+      pRes.resonate = true;
+      pRes.capo = 5; pRes.tracks[0].capo = 5;
+      pRes = patchBars(pRes, [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 0, len: 960 },
+        { op: 'set_note', bar: 1, tick: 960, s: 0, f: 0, len: 960, fx: { nailClick: true } },
+        { op: 'set_note', bar: 1, tick: 1920, s: 1, f: 0, len: 960, fx: { zone: 'capo' } },
+        { op: 'set_note', bar: 1, tick: 2880, s: 2, f: 0, len: 960, fx: { zone: 'nut' } },
+      ]).project;
+      const evs = core.arrangeAll(pRes, core.timing(pRes), 0);
+      const str0Notes = evs.filter(e => e.s === 0 && !e.fx?.model).sort((a, z) => a.at - z.at);
+      assert.equal(str0Notes.length, 2);
+      const plantClick = evs.find(e => e.fx?.nailPlant);
+      assert(plantClick, 'nailPlant event must be emitted');
+      assert(str0Notes[0].end <= plantClick.at + 0.006 && str0Notes[0].end < str0Notes[1].at - 0.008,
+        `R1-P2-7: nailClick must damp prior ringing note at plant (${plantClick.at.toFixed(4)}s), got prior.end=${str0Notes[0].end.toFixed(4)}s vs next.at=${str0Notes[1].at.toFixed(4)}s`);
+      assert.equal(str0Notes[0].damp, 'damp', 'R1-P2-7: prior note damp reason must be damp');
+      const capoChime = evs.find(e => e.s === 1 && e.fx?.wood228ChimeZone === 'capo');
+      const nutChime = evs.find(e => e.s === 2 && e.fx?.wood228ChimeZone === 'nut');
+      assert(capoChime && (capoChime.end - capoChime.at) <= 0.69, `R1-P2-8: behind-capo chime duration must stay <=0.68s with resonate=true, got ${(capoChime.end - capoChime.at).toFixed(3)}s`);
+      assert(nutChime && (nutChime.end - nutChime.at) <= 0.43, `R1-P2-8: behind-nut chime duration must stay <=0.42s with resonate=true, got ${(nutChime.end - nutChime.at).toFixed(3)}s`);
     }
   }
   console.log('  PASS  Part 1 (Muted AM, chime physics, 400+ pairwise fuzz matrix & negative validation)');
@@ -484,6 +524,80 @@ function parseMidiEvents(bytes) {
       assert((mxmlRt.bars[2].sfx || []).some(e => e[1] === 'choke'), 'MusicXML RT preserves choke');
     }
 
+    // 2c-extra. Codex Round 1 regressions:
+    //   R1-P1-1: SFX-only guitar track (single-track & multi-track) survives 3x GP7 & MusicXML RT
+    //   R1-P1-2: Overlay SFX inside a whole note creates zero collision and preserves 3840-tick duration in GP7 & MusicXML
+    //   R1-P2-5: All 4 accent levels on snap (ghost, none, normal=12, heavy=24) survive GP7 & MusicXML RT
+    //   R1-P2-6: 5760-tick brush duration (> barLen) preserved through validate, GP7 & MusicXML RT
+    //   R1-P2-11: Dedicated percussion track SFX survives GP7 & MusicXML RT
+    {
+      // R1-P1-1 single-track SFX-only
+      for (const [tech, val] of [['golpe', 'finger'], ['bodyBrush', { durTicks: 960 }], ['scrape', 'up'], ['choke', true]]) {
+        const pOnly = patchBars(createBlankScore({ title: 'SfxOnly', bars: 1, bpm: 100 }), [
+          { op: 'set_technique', bar: 1, tick: 480, technique: tech, value: val },
+        ]).project;
+        const g1 = gpRtOnce(pOnly), g3 = gpRtOnce(gpRtOnce(g1));
+        assert.equal(g3.tracks.length, 1, `R1-P1-1 single SFX-only (${tech}) must survive 3x GP7`);
+        assert.equal(g3.bars[0].sfx.length, 1);
+        assert.equal(g3.bars[0].sfx[0][0], 480);
+        const xmlOnly = core.exportMusicXML(pOnly);
+        const mxOnly = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(xmlOnly, 'utf8'), new core.alphaTab.Settings()), { name: 'MxOnly' });
+        assert.equal(mxOnly.bars[0].sfx.length, 1, `R1-P1-1 single SFX-only (${tech}) must survive MusicXML`);
+      }
+
+      // R1-P1-1 multi-track (guitar + SFX-only guitar + dedicated percussion with SFX)
+      let pMulti = createBlankScore({ title: 'MultiSfx', bars: 1, bpm: 100 });
+      pMulti = patchBars(pMulti, [{ op: 'set_note', bar: 1, tick: 0, s: 0, f: 0, len: 3840 }]).project;
+      const sfxGuitar = core.makeTrack('guitar', { id: 'tr_2', name: 'SFX Guitar', bars: [core.bar(4, 4)] });
+      sfxGuitar.bars[0].sfx = [[480, 'golpe', 84, 0, 0]];
+      const percTr = core.makeTrack('percussion', { id: 'tr_3', name: 'Body Perc', bars: [core.bar(4, 4)] });
+      percTr.bars[0].hits = [[0, 76, 'tap', 3, 2]];
+      percTr.bars[0].sfx = [[960, 'golpe', 88, 1, 0], [1920, 'brush', 78, 0, 960]];
+      pMulti.tracks.push(sfxGuitar, percTr);
+      core.syncActiveTrack(pMulti);
+      const gm1 = gpRtOnce(pMulti), gm3 = gpRtOnce(gpRtOnce(gm1));
+      assert.equal(gm3.tracks.length, 3, 'R1-P1-1 & R1-P2-11: multi-track guitar + SFX-only guitar + perc+SFX must keep all 3 tracks across 3x GP7');
+      assert.equal(gm3.tracks[1].bars[0].sfx?.[0]?.[1], 'golpe', 'R1-P1-1: 2nd SFX-only guitar track kept');
+      assert((gm3.tracks[2].bars[0].sfx || []).some(e => e[1] === 'golpe' && e[3] === 1), 'R1-P2-11: perc track golpe survived GP7');
+      assert((gm3.tracks[2].bars[0].sfx || []).some(e => e[1] === 'brush' && e[4] === 960), 'R1-P2-11: perc track brush survived GP7');
+      const mxMulti = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMulti), 'utf8'), new core.alphaTab.Settings()), { name: 'MxMulti' });
+      assert.equal(mxMulti.tracks.length, 3, 'R1-P1-1 & R1-P2-11: all 3 tracks must survive MusicXML');
+      assert((mxMulti.tracks[2].bars[0].sfx || []).some(e => e[1] === 'golpe' && e[3] === 1), 'R1-P2-11: perc track golpe survived MusicXML');
+
+      // R1-P1-2: Overlay SFX inside a whole note (tick 0 len 3840 + golpe at tick 480)
+      const pOv = patchBars(createBlankScore({ title: 'OverlayWhole', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 0, len: 3840 },
+        { op: 'set_technique', bar: 1, tick: 480, technique: 'golpe', value: 'finger' },
+      ]).project;
+      const inspOv = core.inspectRhythm(pOv.bars[0]);
+      assert.equal((inspOv.collisions || []).length, 0, `R1-P1-2: overlay SFX inside whole note must not collide: ${JSON.stringify(inspOv)}`);
+      const gOv1 = gpRtOnce(pOv);
+      assert.equal(gOv1.bars[0].cols[0].fx[0].len, 3840, 'R1-P1-2: GP7 RT must preserve full 3840-tick whole note under overlay golpe');
+      assert.equal(gOv1.bars[0].sfx?.[0]?.[0], 480, 'R1-P1-2: GP7 RT must preserve overlay golpe at tick 480');
+
+      // R1-P2-5: All 4 accent states on snap (ghost=-20, none=0, normal=12, heavy=24)
+      const pAcc = patchBars(createBlankScore({ title: 'SnapAccents', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960, fx: { snap: true, accent: -14 } },
+        { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960, fx: { snap: true } },
+        { op: 'set_note', bar: 1, tick: 1920, s: 0, f: 3, len: 960, fx: { snap: true, accent: 12 } },
+        { op: 'set_note', bar: 1, tick: 2880, s: 0, f: 3, len: 960, fx: { snap: true, accent: 24 } },
+      ]).project;
+      const gAcc = gpRtOnce(pAcc);
+      assert(gAcc.bars[0].cols[0].fx[0].snap && gAcc.bars[0].cols[0].fx[0].accent < -5, 'R1-P2-5: snap+ghost preserved');
+      assert(gAcc.bars[0].cols[960].fx[0].snap && (gAcc.bars[0].cols[960].fx[0].accent || 0) === 0, 'R1-P2-5: snap+none preserved');
+      assert(gAcc.bars[0].cols[1920].fx[0].snap && gAcc.bars[0].cols[1920].fx[0].accent === 12, `R1-P2-5: snap+normal accent=12 preserved, got ${gAcc.bars[0].cols[1920].fx[0].accent}`);
+      assert(gAcc.bars[0].cols[2880].fx[0].snap && gAcc.bars[0].cols[2880].fx[0].accent >= 20, 'R1-P2-5: snap+heavy preserved');
+
+      // R1-P2-6: 5760-tick brush duration (> barLen 3840) preserved across validate, GP7 & MusicXML
+      const pLongBr = patchBars(createBlankScore({ title: 'LongBrush', bars: 1, bpm: 100 }), [
+        { op: 'set_technique', bar: 1, tick: 0, technique: 'bodyBrush', value: { durTicks: 5760 } },
+      ]).project;
+      assert.equal(core.validate(JSON.parse(JSON.stringify(pLongBr))).bars[0].sfx[0][4], 5760);
+      assert.equal(gpRtOnce(pLongBr).bars[0].sfx[0][4], 5760, 'R1-P2-6: 5760-tick brush preserved through GP7 RT');
+      const mxLongBr = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pLongBr), 'utf8'), new core.alphaTab.Settings()), { name: 'MxLongBr' });
+      assert.equal(mxLongBr.bars[0].sfx[0][4], 5760, 'R1-P2-6: 5760-tick brush preserved through MusicXML RT');
+    }
+
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
     {
       const browserMidi = await launchBrowser();
@@ -607,6 +721,40 @@ function parseMidiEvents(bytes) {
         document.querySelector('[data-gtp-act="choke"]').click();
         const hasChoke = project.bars[1].sfx.some(e => e[0] === 2880 && e[1] === 'choke');
 
+        // R1-P1-3, R1-P2-4, R1-P2-9: Real browser editor transitions + validate() + imported mode='mute' AM unmute + SFX audition
+        pos.i = 0; pos.x = 2880; pos.s = 0; redraw();
+        // Zone behind-capo -> L.H. tap -> validate() AND L.H. tap -> Zone behind-capo -> validate()
+        GTPEditor.applyTechnique(null, 'zone', { shiftKey: true });
+        GTPEditor.applyTechnique(null, 'zone', { shiftKey: true }); // capo
+        GTPEditor.applyTechnique(null, 'lht');
+        validate(clone(project));
+        GTPEditor.applyTechnique(null, 'zone', { shiftKey: true });
+        GTPEditor.applyTechnique(null, 'zone', { shiftKey: true }); // capo over lht
+        validate(clone(project));
+        // Inspector #deadNote on chime -> validate()
+        document.getElementById('deadNote')?.click();
+        validate(clone(project));
+        document.getElementById('deadNote')?.click();
+        validate(clone(project));
+        // R1-P2-4: imported non-directional palm-muted AM (mode='mute', am=true) unmuted via #modes [data-m="mute"]
+        project.bars[0].cols[960] = { mode: 'mute', am: true, v: 90, f: [null, null, 2, 2, 0, null], fx: { 2: { len: 960, mute: true }, 3: { len: 960, mute: true }, 4: { len: 960, mute: true } } };
+        pos.i = 0; pos.x = 960; pos.s = 2; redraw();
+        document.querySelector('#modes [data-m="mute"]')?.click();
+        const impAmUnmutedMode = project.bars[0].cols[960].mode;
+        const impAmUnmutedFx = !!project.bars[0].cols[960].fx?.[2]?.mute;
+        const impAmStillAm = !!project.bars[0].cols[960].am;
+        validate(clone(project));
+        // Toggle mute back ON with a chime string present -> must clear chime & pass validate()
+        project.bars[0].cols[960].fx[2].zone = 'capo';
+        document.querySelector('#modes [data-m="mute"]')?.click();
+        validate(clone(project));
+        // R1-P2-9: Standalone bar-SFX audition does NOT warn "当前列没有音符"
+        pos.i = 1; pos.x = 960; pos.s = 0; redraw();
+        const statusEl = document.getElementById('toast') || document.getElementById('status');
+        if (statusEl) statusEl.textContent = '';
+        audition(getCol(), true);
+        const sfxAuditionRejected = (statusEl?.textContent || '').includes('没有音符');
+
         // Enable Staff+TAB to verify treble staff chime pitch + standalone SFX crosshead
         if (typeof toggleStaff === 'function') toggleStaff(true);
         redraw();
@@ -628,6 +776,7 @@ function parseMidiEvents(bytes) {
 
         return {
           deadAmPreserved, migratedMute, afterModeToggleOff, afterModeToggleOn,
+          impAmUnmutedMode, impAmUnmutedFx, impAmStillAm, sfxAuditionRejected,
           z1, z2, z3, z4, gArg0, gArg1, sArg0, sArg1, hasChoke,
           snapEls, nailEls, zoneEls, chimeEls, sfxEls,
           overflowX, enOverflowX,
@@ -640,6 +789,10 @@ function parseMidiEvents(bytes) {
       assert.equal(uiRes.migratedMute, true, 'UI mode=mute migrated to fx.mute on AM');
       assert.equal(uiRes.afterModeToggleOff, true, 'UI #modes mute toggle off preserves AM');
       assert.equal(uiRes.afterModeToggleOn, true, 'UI #modes mute toggle on preserves AM');
+      assert.equal(uiRes.impAmUnmutedMode, 'pick', 'R1-P2-4: imported mode=mute AM must migrate to pick on unmute');
+      assert.equal(uiRes.impAmUnmutedFx, false, 'R1-P2-4: imported mode=mute AM must clear fx.mute on unmute');
+      assert.equal(uiRes.impAmStillAm, true, 'R1-P2-4: imported mode=mute AM must retain am=true on unmute');
+      assert.equal(uiRes.sfxAuditionRejected, false, 'R1-P2-9: standalone bar SFX must audition cleanly');
       assert.equal(uiRes.z1, 'bridge');
       assert.equal(uiRes.z2, 'capo');
       assert.equal(uiRes.z3, 'nut');

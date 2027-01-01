@@ -1014,6 +1014,7 @@
         includeCols: false,
         includeRhythm: !isInlineBody,
         includeHits: true,
+        includeSfx: !isInlineBody,
         includeAnnotations: !isInlineBody
       });
 
@@ -1023,7 +1024,12 @@
         rest.isEmpty = false;
         voice.addBeat(rest);
       } else {
-        for (const item of timeline) {
+        for (let tj = 0; tj < timeline.length; tj++) {
+          const item = timeline[tj];
+          const nextItemX = tj + 1 < timeline.length ? timeline[tj + 1].x : b.len;
+          const sfxAtBeat = !isInlineBody && Array.isArray(b.sfx)
+            ? b.sfx.filter(se => se[0] >= item.x && se[0] < nextItemX).map(se => (se[0] === item.x ? se : [se[0], se[1], se[2], se[3], se[4], true]))
+            : [];
           const specs = splitDurationToGP(item.len, m.Duration);
           const bt = new m.Beat();
           bt.duration = specs[0].duration;
@@ -1031,8 +1037,15 @@
           bt.tupletNumerator = specs[0].tupletNumerator;
           bt.tupletDenominator = specs[0].tupletDenominator;
           bt.isEmpty = false;
-          if (!isInlineBody && b.annotations?.[item.x]) {
-            bt.text = String(b.annotations[item.x]);
+          if (!isInlineBody) {
+            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && se[0] === item.x);
+            if (golpeAtStart && m.GolpeType) {
+              bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
+            }
+            const percText = makeBeatText(b, item.x, null, '', {
+              sfxList: sfxAtBeat.length ? sfxAtBeat : null
+            });
+            if (percText) bt.text = percText;
           }
 
           if (item.hits && item.hits.length) {
@@ -1569,8 +1582,9 @@
                 if (fx.wideVib) note.vibrato = m.VibratoType.Wide;
                 else if (fx.vib || fx.neckVib || colHasNeckVib) note.vibrato = m.VibratoType.Slight;
                 if (fx.accent < -5) note.isGhost = true;
-                else if (fx.accent >= 20 || fx.snap) note.accentuated = m.AccentuationType.Heavy;
+                else if (fx.accent >= 20) note.accentuated = m.AccentuationType.Heavy;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
+                else if (fx.snap) note.accentuated = m.AccentuationType.Heavy;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 
                 // Harmonics (Natural, Artificial, Open-String Tap, Fretted Tap Artificial)

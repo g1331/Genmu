@@ -58,6 +58,8 @@ function replaceHitsAt(b,x,hits,len){
 }
 function replaceSfxAt(b,x,sfxList,len){
  const hadSfx=hasSfxAt(b,x)
+ const prevEvents=rhythmEvents(b)
+ const coveredByPrimary=prevEvents.some(e=>!e.secondary&&!e.rest&&e.x<x&&e.x+e.len>x)
  const next=[...(b.sfx||[]).filter(s=>s[0]!==x),...sfxList]
  b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(next,b.len||3840):next.sort((a,z)=>a[0]-z[0])
  if(!b.sfx.length)delete b.sfx
@@ -65,7 +67,7 @@ function replaceSfxAt(b,x,sfxList,len){
  const r=beatAt(b,x)
  if(hasPitch(b.cols[x])||hasHitAt(b,x)||r?.rest||r?.tie)return
  if(sfxList.length){
-  if(!r)writeBeat(b,x,fitNewBeatLen(b,x,len))
+  if(!r&&!coveredByPrimary)writeBeat(b,x,fitNewBeatLen(b,x,len))
  }else if(r)writeBeat(b,x,0)
 }
 function rhythmEvents(b){

@@ -1835,6 +1835,7 @@ function applyLinkTechnique(host, mode, opts = {}){
    const fx = n.c.fx[n.s] ??= {};
    fx.slide = nextKind === 'outDown' ? -Math.min(n.f, 3) : Math.min(24 - n.f, 3);
    fx.exit = true; fx.hold = 'lift'; fx.len = fx.len || host.getStep(); fx.slideLegato = false;
+   if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
   });
   host.previewNote(n.s, n.f, n.c);
   host.notify(nextKind === 'clear' ? '已取消滑出收音' : (nextKind === 'outDown' ? '已设为低音滑出 ↘' : '已设为高音滑出 ↗'));
@@ -1908,10 +1909,15 @@ function applyLinkTechnique(host, mode, opts = {}){
   delete landing.grace;
   if(targetKind === 'hammer' || targetKind === 'pull'){
    landing.link = targetKind; landing.legato = true;
+   if(landing.zone === 'capo' || landing.zone === 'nut') delete landing.zone;
   }else{
    f.slide = r.f - n.f; f.slideLegato = targetKind === 'slide';
+   if(f.zone === 'capo' || f.zone === 'nut') delete f.zone;
    delete landing.entry; delete landing.entryMs;
-   if(f.slideLegato) landing.glideIn = true; else delete landing.glideIn;
+   if(f.slideLegato){
+    landing.glideIn = true;
+    if(landing.zone === 'capo' || landing.zone === 'nut') delete landing.zone;
+   }else delete landing.glideIn;
   }
  });
  if(typeof hearConnection === 'function' && targetKind !== 'clear') hearConnection(n, r);
@@ -2154,7 +2160,10 @@ function applyTechniqueInternal(host, id, opts = {}){
   host.change(() => {
    c.fx ??= {}; c.fx[s] ??= {};
    delete c.fx[s].entryMs;
-   if(nextEntry) c.fx[s].entry = nextEntry; else delete c.fx[s].entry;
+   if(nextEntry){
+    c.fx[s].entry = nextEntry;
+    if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
+   }else delete c.fx[s].entry;
   }, false);
   host.audition(c, false);
   host.notify(nextEntry < 0 ? `低 ${-nextEntry} 品滑入 ↗` : nextEntry > 0 ? `高 ${nextEntry} 品滑入 ↘` : '已取消起音滑入');
@@ -2195,8 +2204,8 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.neckVib;
     for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
    }
-   if(nextKind === 'std'){ c.fx[s].vib = true; }
-   else if(nextKind === 'wide'){ c.fx[s].vib = true; c.fx[s].wideVib = true; }
+   if(nextKind === 'std'){ c.fx[s].vib = true; if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone; }
+   else if(nextKind === 'wide'){ c.fx[s].vib = true; c.fx[s].wideVib = true; if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone; }
    else if(nextKind === 'neck'){ c.neckVib = true; c.fx[s].neckVib = true; }
   }, false);
   host.audition(c, false);
@@ -2250,6 +2259,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    if(on){
     c.fx[s].link = 'tap'; c.fx[s].legato = true;
     delete c.fx[s].dead;
+    if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
    }else{
     if(c.fx[s].link === 'tap'){ delete c.fx[s].link; delete c.fx[s].legato; }
    }
@@ -2286,6 +2296,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    c.fx ??= {}; c.fx[s] ??= {};
    if(on){
     c.fx[s].wideVib = true; c.fx[s].vib = true;
+    if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
     delete c.neckVib;
     for(const fxObj of Object.values(c.fx || {})) delete fxObj.neckVib;
    }

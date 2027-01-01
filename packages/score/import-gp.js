@@ -152,7 +152,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
  const activeTuning=baseTuning.slice()
  const importedTuningCarry=[]
  let activeCapo=capo
- let held=Array(6),absolute=0,notes=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
+ let held=Array(6),absolute=0,notes=0,sfxCount=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
  const bars=[]
  for(let segment of g.tickLookup.masterBars){
   if(bars.length>=5000)break
@@ -310,6 +310,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
       if(sKind==='golpe'&&sTick===x)hasGolpeSfxAtX=true
       b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+      sfxCount++
      }
      b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
     }
@@ -535,11 +536,11 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    }
   }
  }
- return {bars,notes,withBody,pmBass,percussionSource,conts,tuningCarry:importedTuningCarry}
+ return {bars,notes,sfxCount,withBody,pmBass,percussionSource,conts,tuningCarry:importedTuningCarry}
 }
 function _importPercussionTrackData(g,staff,isBody=false){
  const bars=[]
- let hitCount=0
+ let hitCount=0,sfxCount=0
  for(const segment of g.tickLookup.masterBars){
   if(bars.length>=5000)break
   const k=segment.masterBar.index,b=_masterBarFromSegment(segment)
@@ -552,7 +553,18 @@ function _importPercussionTrackData(g,staff,isBody=false){
     for(const beat of voice.beats){
      const x=clamp(Math.round(beat.playbackStart),0,b.len-1)
      const tag=decodeScoreText(beat.text)
-     if(tag){b.annotations??={};b.annotations[x]=tag}
+     const parsed=tag&&typeof parseGpBeatText==='function'?parseGpBeatText(tag):{userText:tag,sfxList:null}
+     if(Array.isArray(parsed.sfxList)&&parsed.sfxList.length){
+      b.sfx??=[]
+      for(const entry of parsed.sfxList){
+       const [sKind,sVel,sArg,sDur,explicitTick]=entry
+       const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
+       b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+       sfxCount++
+      }
+      b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
+     }
+     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
      if(voice===firstVoice&&beat.playbackDuration>0&&!beat.isEmpty){
       b.rhythm.push({x,len:Math.min(b.len-x,beat.playbackDuration),den:beat.duration>0?beat.duration:1,
        dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest,tie:false})
@@ -580,13 +592,13 @@ function _importPercussionTrackData(g,staff,isBody=false){
   }
   bars.push(b)
  }
- return {bars,hitCount}
+ return {bars,hitCount,sfxCount}
 }
 function fromGP(score,staff,name,usePercussion=false){
  const a=alphaTab,midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
  g.generate()
  const data=_importGuitarTrackData(score,g,staff,{mergeScrollCapo:true,inlineBody:true,inlineCompanions:usePercussion})
- if(!data.notes)throw Error('这条轨道没有可演奏的吉他音符，请换一轨。')
+ if(!data.notes&&!data.sfxCount)throw Error('这条轨道没有可演奏的吉他音符，请换一轨。')
  const p=blank()
  p.title=(decodeScoreText(score.title)||decodeScoreText(name)||'未命名曲谱').slice(0,60)
  const trName=decodeScoreText(staff?.track?.name)
@@ -626,7 +638,7 @@ function fromGPProject(score,opts={}){
  const externalPercHits=new Map()
  for(const item of percEntries){
   const data=_importPercussionTrackData(g,item.staff,item.isBody)
-  if(!data.hitCount)continue
+  if(!data.hitCount&&!data.sfxCount)continue
   importedPercs.push({item,data})
   for(const b of data.bars){
    if(!b.hits?.length)continue
@@ -649,7 +661,7 @@ function fromGPProject(score,opts={}){
    externalPercHits
   })
   for(const c of data.conts)consumed.add(c.staff)
-  if(!data.notes)continue
+  if(!data.notes&&!data.sfxCount)continue
   const tr=makeTrack('guitar',{
    id:'tr_'+(tracks.length+1),
    name:(decodeScoreText(item.name)||'原声吉他').slice(0,60),

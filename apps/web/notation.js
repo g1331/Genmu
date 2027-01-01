@@ -100,6 +100,7 @@ function changeTouch(kind,n=stringNote(pos.i,pos.x,pos.s),r=nearby(n,1)){
   if(kind==='outUp'||kind==='outDown'){
    f.slide=kind==='outDown'?-Math.min(n.f,3):Math.min(36-n.f,3)
    f.exit=true;f.hold='lift';f.len=f.len||step;f.slideLegato=false
+   if(f.zone==='capo'||f.zone==='nut')delete f.zone
    return
   }
   if(!r)return
@@ -109,11 +110,15 @@ function changeTouch(kind,n=stringNote(pos.i,pos.x,pos.s),r=nearby(n,1)){
   delete landing.grace
   if(kind==='hammer'||kind==='pull'){
    landing.link=kind;landing.legato=true
+   if(landing.zone==='capo'||landing.zone==='nut')delete landing.zone
   }else{
    f.slide=r.f-n.f;f.slideLegato=kind==='slide'
+   if(f.zone==='capo'||f.zone==='nut')delete f.zone
    delete landing.entry;delete landing.entryMs
-   if(f.slideLegato)landing.glideIn=true
-   else delete landing.glideIn
+   if(f.slideLegato){
+    landing.glideIn=true
+    if(landing.zone==='capo'||landing.zone==='nut')delete landing.zone
+   }else delete landing.glideIn
   }
  })
  if(kind==='hammer'||kind==='pull'||kind==='slide'||kind==='shift')hearConnection(n,r)

@@ -154,7 +154,7 @@ function normalizeBarSfx(rawList,barLen=3840){
   let dur=0
   if(kind==='brush'||kind==='scrape'){
    const rawDur=entry[4]==null?480:Math.round(Number(entry[4]))
-   dur=clamp(Number.isFinite(rawDur)?rawDur:480,60,Math.min(15360,Math.max(60,Math.round(barLen))))
+   dur=clamp(Number.isFinite(rawDur)?rawDur:480,60,15360)
   }
   dedup.set(`${tx}:${kind}`,[tx,kind,vel,arg,dur])
  }
@@ -178,6 +178,14 @@ function reconcileP2NoteFx(fx){
   delete fx.bend
   delete fx.vib
   delete fx.wideVib
+  delete fx.link
+  delete fx.legato
+  delete fx.slide
+  delete fx.slideLegato
+  delete fx.glideIn
+  delete fx.exit
+  delete fx.motion
+  delete fx.travelMs
   delete fx.entry
   delete fx.entryMs
   delete fx.pitch

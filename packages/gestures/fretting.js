@@ -43,11 +43,15 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    let prior=held[e.s]
    if(prior){
     let move=e.at-prior.at
-    if(e.fx.link||e.fx.glideIn){
-     if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5)prior.end=e.at
+    if(e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>prior.at+.005){
+     stop(prior,e.fx.nailPlantAt+.004,'damp')
+    }else{
+     if(e.fx.link||e.fx.glideIn){
+      if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5)prior.end=e.at
+     }
+     if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08)prior.end=e.at
+     stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
     }
-    if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08)prior.end=e.at
-    stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
    }
    let action=e.fx.hold
    if(!e.mute&&!e.fx.slide&&!e.fx.short&&!e.fx.tambora){
@@ -61,6 +65,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
      else e.end=Math.min(final,Math.max(e.ringUntil??e.notatedEnd,Math.min(e.notatedEnd+.92,e.barEnd+.26)))
     }
    }
+   if(e.fx.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
    held[e.s]=e
   }
  }
@@ -125,7 +130,9 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
     let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)
     if(!a.shift&&dt>.014)a.shift={to:e.f,dt,until:e.at}
   }
-  if(a&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  if(a&&e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>a.at+.005&&a.end>e.fx.nailPlantAt+.004){
+   a.end=Math.max(a.at+.002,e.fx.nailPlantAt+.004);a.damp='damp'
+  }else if(a&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
   last[e.s]=e
  }
 }
