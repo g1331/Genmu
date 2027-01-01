@@ -121,6 +121,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
   // Build flat per-string timeline across [clampedFrom..clampedTo] for neighbor checks
   const stringNotes = Array.from({ length: 6 }, () => []);
+  const trackTl = typeof core.buildTuningTimeline === 'function' ? core.buildTuningTimeline(tr) : null;
   let absBarStart = 0;
   for (let i = 0; i < clampedFrom - 1; i++) absBarStart += bars[i].len;
 
@@ -157,6 +158,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       if (!c || !Array.isArray(c.f)) continue;
 
       const beatCapos = core.effectiveCapoAt(tr, bIdx, tick);
+      const beatTuning = core.effectiveTuningAt(tr, bIdx, tick, { settled: false, timeline: trackTl });
       const beatMeta = core.beatAt(b, tick);
       const fretted = [];
 
@@ -180,8 +182,8 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
         // 2. Fret out-of-range check
         if (!Number.isInteger(f) || f < 0 || f > MAX_PLAYABLE_FRET) {
-          const midi = tuning[s] + beatCapos[s] + (Number.isFinite(f) ? f : 0);
-          const alts = findAlternativePositions(midi, tuning, beatCapos, s);
+          const midi = beatTuning[s] + beatCapos[s] + (Number.isFinite(f) ? f : 0);
+          const alts = findAlternativePositions(midi, beatTuning, beatCapos, s);
           const altHint = alts.length
             ? `Try ${formatPositionHint(alts[0].s, alts[0].f)} for the same pitch (${midiToNoteName(midi)}).`
             : 'Adjust fret into 0..24 or use a different tuning/capo.';
@@ -237,7 +239,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         // Collect left-hand fretted notes (ignore open strings f === 0 and natural harmonics harmonicType === 1)
         const isNaturalHarmonic = fx.harmonicType === 1;
         if (Number.isInteger(f) && f > 0 && f <= MAX_PLAYABLE_FRET && !isNaturalHarmonic) {
-          fretted.push({ s, f, phys, midi: tuning[s] + beatCapos[s] + f });
+          fretted.push({ s, f, phys, midi: beatTuning[s] + beatCapos[s] + f });
         }
       }
 
@@ -256,9 +258,9 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
           // Build concrete re-fingering suggestion
           let suggestion = 'Re-voice one of the extreme notes onto an adjacent string to keep physical span <= 4 frets.';
-          const highAlts = findAlternativePositions(maxNote.midi, tuning, beatCapos, maxNote.s)
+          const highAlts = findAlternativePositions(maxNote.midi, beatTuning, beatCapos, maxNote.s)
             .filter(a => a.f === 0 || Math.abs(a.physicalFret - minNote.phys) <= 4);
-          const lowAlts = findAlternativePositions(minNote.midi, tuning, beatCapos, minNote.s)
+          const lowAlts = findAlternativePositions(minNote.midi, beatTuning, beatCapos, minNote.s)
             .filter(a => a.f === 0 || Math.abs(maxNote.phys - a.physicalFret) <= 4);
           if (highAlts.length) {
             suggestion = `Move ${midiToNoteName(maxNote.midi)} from ${formatPositionHint(maxNote.s, maxNote.f)} to ${formatPositionHint(highAlts[0].s, highAlts[0].f)} (physical fret ${highAlts[0].physicalFret}).`;
@@ -376,6 +378,7 @@ function extractPitchEventsFromProject(project, core) {
   }
   const bars = tr.bars || [];
   const tuning = Array.isArray(tr.tuning) && tr.tuning.length === 6 ? tr.tuning : [...core.std];
+  const tl = core.buildTuningTimeline(tr);
   const tm = core.timing({ ...project, bars });
   const events = [];
 
@@ -386,6 +389,8 @@ function extractPitchEventsFromProject(project, core) {
       if (!c || !Array.isArray(c.f)) continue;
       const tick = Number(xStr);
       const beatCapos = core.effectiveCapoAt(tr, i, tick);
+      const onsetTuning = core.effectiveTuningAt(tr, i, tick, { settled: false, exact: true, timeline: tl });
+      const settledTuning = core.effectiveTuningAt(tr, i, tick, { settled: true, exact: true, timeline: tl });
       const timeSec = tm.at(barTick + tick);
       const beatLen = core.beatAt(b, tick)?.len || 480;
       for (let s = 0; s < 6; s++) {
@@ -393,7 +398,7 @@ function extractPitchEventsFromProject(project, core) {
         if (f == null) continue;
         const fx = c.fx?.[s] || {};
         if (fx.dead) continue;
-        const midi = fx.pitch != null ? Math.round(fx.pitch) : (tuning[s] + beatCapos[s] + f);
+        const midi = Math.round(core.noteSoundingMidiAt(fx, f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]));
         const lenTicks = fx.len > 0 ? fx.len : beatLen;
         const durationSec = Math.max(0.05, tm.at(barTick + tick + lenTicks) - timeSec);
         events.push({
@@ -911,12 +916,72 @@ function resolveBeatCapos(baseCapos, sortedCapoChanges, beat, tick, opts, core) 
   return [...cur];
 }
 
+function normalizeTuningChangesInput(tuningChanges) {
+  if (!Array.isArray(tuningChanges) || !tuningChanges.length) return null;
+  const parsed = [];
+  for (const entry of tuningChanges) {
+    if (!Array.isArray(entry) || entry.length < 3) continue;
+    const tx = Number(entry[0]);
+    const s = Math.round(Number(entry[1]));
+    const midi = Math.round(Number(entry[2]));
+    const ramp = entry.length >= 4 && entry[3] != null ? Number(entry[3]) : 0;
+    if (!Number.isFinite(tx) || s < 0 || s > 5 || !Number.isFinite(midi) || midi < 15 || midi > 95) continue;
+    parsed.push([Math.round(tx), s, midi, Number.isFinite(ramp) && ramp > 0 ? Math.min(15360, Math.round(ramp)) : 0]);
+  }
+  parsed.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  return parsed.length ? parsed : null;
+}
+
+function resolveBeatTuning(baseTuning, sortedTuningChanges, beat, tick, opts, core, cachedTrack = null, cachedTl = null, cachedSynth = null, cachedSynthTl = null) {
+  let cur = [...baseTuning];
+  if (cachedTrack) {
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts?.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveTuningAt(cachedTrack, barIdx, tick, { settled: false, timeline: cachedTl });
+  } else if (opts && opts.track) {
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveTuningAt(opts.track, barIdx, tick, { settled: false });
+  } else if (opts && opts.project) {
+    const hasTracks = Array.isArray(opts.project.tracks) && opts.project.tracks.length > 0;
+    const trIdx = opts.trackIndex != null
+      ? core.clamp(Math.round(Number(opts.trackIndex)), 0, Math.max(0, (opts.project.tracks?.length || 1) - 1))
+      : (hasTracks && Number.isInteger(opts.project.activeTrack)
+        ? core.clamp(opts.project.activeTrack, 0, opts.project.tracks.length - 1)
+        : 0);
+    const tr = hasTracks ? opts.project.tracks[trIdx] : opts.project;
+    const barIdx = beat.bar != null
+      ? Math.max(0, Math.round(Number(beat.bar)) - 1)
+      : (opts.bar != null ? Math.max(0, Math.round(Number(opts.bar)) - 1) : 0);
+    cur = core.effectiveTuningAt(tr, barIdx, tick, { settled: false });
+  }
+  if (sortedTuningChanges) {
+    if (cachedSynth && cachedSynthTl && !cachedTrack) {
+      cur = core.effectiveTuningAt(cachedSynth, 0, tick, { settled: false, timeline: cachedSynthTl });
+    } else {
+      const synth = { tuning: cur, bars: [{ len: Math.max(245760, tick + 3840), tuningChanges: sortedTuningChanges }] };
+      cur = core.effectiveTuningAt(synth, 0, tick, { settled: false });
+    }
+  }
+  if (beat && beat.tuning !== undefined) {
+    cur = resolveTuning(beat.tuning, core);
+  }
+  if (opts && typeof opts.tuningAt === 'function') {
+    const res = opts.tuningAt(tick, beat);
+    if (res != null) cur = resolveTuning(res, core);
+  }
+  return [...cur];
+}
+
 function optimizeFingering(beats, opts = {}) {
   const {
     tuning = [64, 59, 55, 50, 45, 40],
     capos,
     capo = 0,
     capoChanges,
+    tuningChanges,
     maxSpan = 5,
     preferOpenStrings = true,
   } = opts || {};
@@ -928,6 +993,7 @@ function optimizeFingering(beats, opts = {}) {
   const resolvedTuning = resolveTuning(tuning, core);
   const resolvedCapos = core.normalizeCapos(capos !== undefined ? capos : capo, 0);
   const sortedCapoChanges = normalizeCapoChangesInput(capoChanges, core);
+  const sortedTuningChanges = normalizeTuningChangesInput(tuningChanges);
   const hasPerTickCapo = Boolean(
     sortedCapoChanges ||
     opts?.track ||
@@ -935,6 +1001,39 @@ function optimizeFingering(beats, opts = {}) {
     typeof opts?.capoAt === 'function' ||
     beats.some(b => b && (b.capo !== undefined || b.capos !== undefined))
   );
+  const hasPerTickTuning = Boolean(
+    sortedTuningChanges ||
+    opts?.track ||
+    opts?.project ||
+    typeof opts?.tuningAt === 'function' ||
+    beats.some(b => b && b.tuning !== undefined)
+  );
+
+  let cachedTuningTrack = null;
+  if (opts?.track) {
+    cachedTuningTrack = opts.track;
+  } else if (opts?.project) {
+    const hasTracks = Array.isArray(opts.project.tracks) && opts.project.tracks.length > 0;
+    const trIdx = opts.trackIndex != null
+      ? core.clamp(Math.round(Number(opts.trackIndex)), 0, Math.max(0, (opts.project.tracks?.length || 1) - 1))
+      : (hasTracks && Number.isInteger(opts.project.activeTrack)
+        ? core.clamp(opts.project.activeTrack, 0, opts.project.tracks.length - 1)
+        : 0);
+    cachedTuningTrack = hasTracks ? opts.project.tracks[trIdx] : opts.project;
+  }
+  const cachedTrackTl = cachedTuningTrack && typeof core.buildTuningTimeline === 'function'
+    ? core.buildTuningTimeline(cachedTuningTrack)
+    : null;
+  let cachedSynth = null;
+  let cachedSynthTl = null;
+  if (sortedTuningChanges && !cachedTuningTrack) {
+    const maxTick = beats.reduce((mx, b, idx) => {
+      const tk = b?.tick != null ? b.tick : (b?.beat != null ? Math.round((Number(b.beat) - 1) * 960) : idx * 480);
+      return Math.max(mx, Number.isFinite(tk) ? tk : 0);
+    }, 0);
+    cachedSynth = { tuning: resolvedTuning, bars: [{ len: Math.max(245760, maxTick + 3840), tuningChanges: sortedTuningChanges }] };
+    cachedSynthTl = typeof core.buildTuningTimeline === 'function' ? core.buildTuningTimeline(cachedSynth) : null;
+  }
 
   // Preprocess each beat: separate playable vs unplayable notes and build candidate voicings
   const prepared = beats.map((beat, bi) => {
@@ -945,7 +1044,10 @@ function optimizeFingering(beats, opts = {}) {
     const beatCapos = hasPerTickCapo
       ? resolveBeatCapos(resolvedCapos, sortedCapoChanges, beat, tick, opts, core)
       : resolvedCapos;
-    const effOpen = resolvedTuning.map((m, s) => m + beatCapos[s]);
+    const beatTuning = hasPerTickTuning
+      ? resolveBeatTuning(resolvedTuning, sortedTuningChanges, beat, tick, opts, core, cachedTuningTrack, cachedTrackTl, cachedSynth, cachedSynthTl)
+      : resolvedTuning;
+    const effOpen = beatTuning.map((m, s) => m + beatCapos[s]);
 
     const individuallyPlayable = [];
     const allNoteCandidates = [];
@@ -1000,7 +1102,7 @@ function optimizeFingering(beats, opts = {}) {
       voicings = generateBeatVoicings(
         playable,
         noteCandidates,
-        resolvedTuning,
+        beatTuning,
         beatCapos,
         maxSpan,
         preferOpenStrings
@@ -1018,7 +1120,7 @@ function optimizeFingering(beats, opts = {}) {
       voicings = generateBeatVoicings(
         playable,
         noteCandidates,
-        resolvedTuning,
+        beatTuning,
         beatCapos,
         maxSpan,
         preferOpenStrings
@@ -1037,7 +1139,7 @@ function optimizeFingering(beats, opts = {}) {
       }];
     }
 
-    return { tick, capos: beatCapos, playable, unplayable, conflicts, noteCandidates, voicings };
+    return { tick, capos: beatCapos, tuning: beatTuning, playable, unplayable, conflicts, noteCandidates, voicings };
   });
 
   if (prepared.length === 0) {
@@ -1224,6 +1326,7 @@ function optimizeFingering(beats, opts = {}) {
       tick: prep.tick,
       playable: prep.conflicts.length === 0,
       ...(hasPerTickCapo ? { capos: [...prep.capos] } : {}),
+      ...(hasPerTickTuning ? { tuning: [...prep.tuning] } : {}),
       anchorFret: v.anchorFret != null ? Math.round(v.anchorFret * 100) / 100 : null,
       span: v.span,
       notes: outNotes,

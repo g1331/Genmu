@@ -7,6 +7,22 @@
   'use strict';
 
   const SEP = ' · ';
+  const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const PC_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+  function parseNoteNameMidi(str) {
+    const m = String(str || '').trim().match(/^([A-Ga-g])([#♯b♭]?)(-?\d)$/);
+    if (!m) return null;
+    let pc = NOTE_PC[m[1].toUpperCase()];
+    if (pc == null) return null;
+    if (m[2] === '#' || m[2] === '♯') pc += 1;
+    else if (m[2] === 'b' || m[2] === '♭') pc -= 1;
+    const midi = (Number(m[3]) + 1) * 12 + pc;
+    return midi >= 15 && midi <= 95 ? midi : null;
+  }
+  function midiToNoteLabel(midi) {
+    const m = Math.max(15, Math.min(95, Math.round(midi)));
+    return PC_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+  }
   // Explicit Chinese fingerstyle slap/tap markers starting with '拍' (e.g. 拍泛音,
   // 拍弦, 拍板, 拍打, 拍击, standalone 拍 + separator/end), avoiding ordinary prose
   // such as 拍号变化 / 拍子 / 拍速变化 / 拍点.
@@ -44,8 +60,14 @@
       nearBridge: false,
       muteHigh: false,
       thumb: false,
+      tambora: false,
       boardSlap: false,
       roll: 0,
+      tremoloMap: null,
+      harmCapoShiftMap: null,
+      tuningChanges: [],
+      tuningCarry: [],
+      openTapStrings: null,
       rightTap: false,
       catchBrush: false,
       clearTop: false,
@@ -112,10 +134,78 @@
         entry.kind = 'canonical';
         continue;
       }
-      if ((m = seg.match(/^小轮扫\s*([23])$/))) {
+      if (seg === 'Tamb.') {
+        res.tambora = true;
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^小轮扫\s*([2345])$/))) {
         res.roll = +m[1];
         entry.kind = 'canonical';
         continue;
+      }
+      if ((m = seg.match(/^颤拨((?:[1-6]:(?:8|16|32))(?:,[1-6]:(?:8|16|32))*)$/))) {
+        res.tremoloMap ??= {};
+        for (const pair of m[1].split(',')) {
+          const [sStr, dStr] = pair.split(':');
+          const sIdx = Number(sStr) - 1;
+          const marks = dStr === '8' ? 1 : dStr === '16' ? 2 : 3;
+          if (sIdx >= 0 && sIdx <= 5) res.tremoloMap[sIdx] = marks;
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^空弦拍泛音([1-6](?:,[1-6])*)$/))) {
+        res.openTapStrings ??= [];
+        for (const sStr of m[1].split(',')) {
+          const sIdx = Number(sStr) - 1;
+          if (sIdx >= 0 && sIdx <= 5 && !res.openTapStrings.includes(sIdx)) res.openTapStrings.push(sIdx);
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^泛音夹((?:[1-6]:[+-]?\d+)(?:,[1-6]:[+-]?\d+)*)$/))) {
+        const cand = {};
+        let allValid = true;
+        for (const pair of m[1].split(',')) {
+          const [sStr, dStr] = pair.split(':');
+          const sIdx = Number(sStr) - 1;
+          const delta = Number(dStr);
+          if (sIdx >= 0 && sIdx <= 5 && Number.isInteger(delta) && delta !== 0 && delta >= -14 && delta <= 14) {
+            cand[sIdx] = delta;
+          } else {
+            allValid = false;
+            break;
+          }
+        }
+        if (allValid && Object.keys(cand).length) {
+          res.harmCapoShiftMap ??= {};
+          Object.assign(res.harmCapoShiftMap, cand);
+          entry.kind = 'canonical';
+          continue;
+        }
+      }
+      if ((m = seg.match(/^拧弦([1-6])(?:→|↘|↗|↝)([A-Ga-g][#♯b♭]?-?\d)(?:\((\d+)\))?(?:@(\d+))?$/))) {
+        const sIdx = Number(m[1]) - 1;
+        const targetMidi = parseNoteNameMidi(m[2]);
+        const rampTicks = m[3] != null ? Math.max(0, Math.min(15360, Number(m[3]))) : 0;
+        const explicitTick = m[4] != null ? Math.max(0, Number(m[4])) : null;
+        if (sIdx >= 0 && sIdx <= 5 && targetMidi != null) {
+          res.tuningChanges.push(explicitTick != null ? [sIdx, targetMidi, rampTicks, explicitTick] : [sIdx, targetMidi, rampTicks]);
+          entry.kind = 'tuningChange';
+          continue;
+        }
+      }
+      if ((m = seg.match(/^续拧([1-6]):(\d+(?:\.\d+)?)(?:(?:→|↘|↗|↝)(\d+(?:\.\d+)?)\((\d+)\))?$/))) {
+        const sIdx = Number(m[1]) - 1;
+        const fromMidi = Number(m[2]);
+        const toMidi = m[3] != null ? Number(m[3]) : fromMidi;
+        const remTicks = m[4] != null ? Math.max(0, Math.min(15360, Math.round(Number(m[4])))) : 0;
+        if (sIdx >= 0 && sIdx <= 5 && Number.isFinite(fromMidi) && fromMidi >= 15 && fromMidi <= 95 && Number.isFinite(toMidi) && toMidi >= 15 && toMidi <= 95) {
+          res.tuningCarry.push([sIdx, fromMidi, toMidi, remTicks]);
+          entry.kind = 'tuningChange';
+          continue;
+        }
       }
       if (seg === 'R.H.T.') {
         res.rightTap = true;
@@ -184,7 +274,10 @@
         if (/拍指板与面板|指板拍|拍板止弦/.test(sub)) {
           res.boardSlap = true;
         }
-        if ((m = sub.match(/小轮扫\s*([23])|(?:\bRas\.?\s*[×x]?\s*([23])\b)/))) {
+        if (/^(?:Tamb\.?|Tambora|敲琴桥)$/i.test(sub)) {
+          res.tambora = true;
+        }
+        if ((m = sub.match(/小轮扫\s*([2345])|(?:\bRas\.?\s*[×x]?\s*([2345])\b)/))) {
           res.roll = +(m[1] || m[2]);
         }
         if (/(?:^|\s)R\.H\.T\.(?:$|\s)/.test(sub) || sub === 'RHT') {
@@ -225,6 +318,9 @@
     for (const entry of entries) {
       if (entry.kind === 'user') {
         kept.push(entry.seg);
+      } else if (entry.kind === 'tuningChange') {
+        // Canonical peg-detuning tokens materialize on the bar even on rest beats.
+        continue;
       } else if (!hasNotes) {
         kept.push(entry.seg);
       } else if (entry.kind === 'amMod' && !res.am) {
@@ -251,6 +347,11 @@
       col = null,
       hasPickupSlide = false,
       singleString = false,
+      tremoloMap = null,
+      harmCapoShiftMap = null,
+      tuningChanges = null,
+      tuningCarry = null,
+      prevTuning = null,
     } = opts;
 
     const cleanUser = String(userText || '').trim();
@@ -259,6 +360,38 @@
 
     if (capoLabel && !existing.segments.includes(capoLabel)) {
       labels.push(capoLabel);
+    }
+    if (Array.isArray(tuningCarry) && tuningCarry.length) {
+      const fmtM = v => {
+        const n = Number(v);
+        return Math.abs(n - Math.round(n)) < 1e-4 ? String(Math.round(n)) : String(Number(n.toFixed(4)));
+      };
+      for (const tc of tuningCarry) {
+        if (!Array.isArray(tc) || tc.length < 4) continue;
+        const s = Math.max(0, Math.min(5, Math.round(Number(tc[0]) || 0)));
+        const fromM = Number(tc[1]);
+        const toM = Number(tc[2]);
+        const rem = Math.max(0, Math.min(15360, Math.round(Number(tc[3]) || 0)));
+        if (!Number.isFinite(fromM) || !Number.isFinite(toM)) continue;
+        const arrow = toM > fromM ? '↗' : toM < fromM ? '↘' : '→';
+        const tok = rem > 0
+          ? `续拧${s + 1}:${fmtM(fromM)}${arrow}${fmtM(toM)}(${rem})`
+          : `续拧${s + 1}:${fmtM(fromM)}`;
+        if (!existing.segments.includes(tok)) labels.push(tok);
+      }
+    }
+    if (Array.isArray(tuningChanges) && tuningChanges.length) {
+      for (const tc of tuningChanges) {
+        if (!Array.isArray(tc) || tc.length < 3) continue;
+        const s = Math.max(0, Math.min(5, Math.round(Number(tc[1]) || 0)));
+        const targetMidi = Math.max(15, Math.min(95, Math.round(Number(tc[2]) || 64)));
+        const ramp = Math.max(0, Math.min(15360, Math.round(Number(tc[3]) || 0)));
+        const prevM = tc[5] != null ? Number(tc[5]) : (Array.isArray(prevTuning) ? prevTuning[s] : null);
+        const arrow = ramp > 0 ? (prevM != null && targetMidi > prevM ? '↗' : prevM != null && targetMidi < prevM ? '↘' : '↝') : '→';
+        const explicitAt = tc[4] === true ? `@${Math.max(0, Math.round(Number(tc[0]) || 0))}` : '';
+        const tok = `拧弦${s + 1}${arrow}${midiToNoteLabel(targetMidi)}${ramp > 0 ? `(${ramp})` : ''}${explicitAt}`;
+        if (!existing.segments.includes(tok)) labels.push(tok);
+      }
     }
     if (cleanUser) {
       labels.push(cleanUser);
@@ -274,9 +407,10 @@
         if (col.nearBridge && !existing.nearBridge) labels.push('琴桥');
         if (col.muteHigh && !existing.muteHigh) labels.push('闷住高音');
       }
+      if (col.tambora && !existing.tambora) labels.push('Tamb.');
       if (col.thumb && !existing.thumb) labels.push('T.A.');
       if (col.boardSlap && !existing.boardSlap) labels.push('拍指板与面板');
-      if ((col.roll === 2 || col.roll === 3) && existing.roll !== col.roll) labels.push('小轮扫' + col.roll);
+      if (col.roll >= 2 && col.roll <= 5 && existing.roll !== col.roll) labels.push('小轮扫' + col.roll);
       if (col.rightTap && !existing.rightTap) labels.push('R.H.T.');
       if (col.catchBrush && !existing.catchBrush) labels.push('轻扫收弦');
       if (col.clearTop && !existing.clearTop) labels.push('短扫留低音');
@@ -284,6 +418,26 @@
       const hasNeckVib = !!(col.neckVib || (col.fx && Object.values(col.fx).some(fx => fx?.neckVib)));
       if (hasNeckVib && !existing.neckVib) labels.push('琴颈揉弦');
       if (col.graceSlide && !existing.graceSlide) labels.push('倚滑');
+    }
+
+    if (tremoloMap && Object.keys(tremoloMap).length && !existing.tremoloMap) {
+      const pairs = Object.keys(tremoloMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => `${s + 1}:${tremoloMap[s] === 1 ? 8 : tremoloMap[s] === 2 ? 16 : 32}`);
+      if (pairs.length) labels.push('颤拨' + pairs.join(','));
+    }
+
+    if (harmCapoShiftMap && Object.keys(harmCapoShiftMap).length && !existing.harmCapoShiftMap) {
+      const pairs = Object.keys(harmCapoShiftMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => {
+          const d = Math.round(Number(harmCapoShiftMap[s]) || 0);
+          return d !== 0 ? `${s + 1}:${d > 0 ? '+' + d : d}` : '';
+        })
+        .filter(Boolean);
+      if (pairs.length) labels.push('泛音夹' + pairs.join(','));
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {

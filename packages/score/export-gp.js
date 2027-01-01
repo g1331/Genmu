@@ -305,6 +305,8 @@
     const spiderBars = new Set();
     let hasTrackSpider = false;
     const midCapoBars = new Set();
+    const midTuningBars = new Set();
+    let hasTuningCarry = false;
     const bodyHitBars = new Set();
     let bodyHitCount = 0;
     let hasPercTrack = false;
@@ -313,9 +315,12 @@
     const fxKindsEn = new Set();
     const complexBendBars = new Set();
     let complexBendCount = 0;
+    const mixedTremBars = new Set();
+    let mixedTremCount = 0;
     const graceSpeedBars = new Set();
     let graceSpeedCount = 0;
     const multiVoiceBars = new Set();
+    const unrepCapoShiftBars = new Set();
     let customAcousticCount = 0;
 
     for (const tr of tracks) {
@@ -334,6 +339,7 @@
 
       const baseC = baseCaposLocal(tr);
       if (!isUniformLocal(baseC)) hasTrackSpider = true;
+      if (Array.isArray(tr.tuningCarry) && tr.tuningCarry.length) hasTuningCarry = true;
 
       let prevC = baseC;
       const prevSlideOutByString = new Array(6).fill(false);
@@ -354,6 +360,9 @@
             prevC = nextC;
           }
         }
+        if (Array.isArray(b.tuningChanges) && b.tuningChanges.length) {
+          midTuningBars.add(i + 1);
+        }
         if (tr.withBody && Array.isArray(b.hits) && b.hits.length) {
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
@@ -363,6 +372,7 @@
           const c = b.cols[x];
           if (!c) continue;
           if (c.am) { fxBars.add(i + 1); fxKindsZh.add('AM 指甲击弦'); fxKindsEn.add('AM Nail Attack'); }
+          if (c.tambora) { fxBars.add(i + 1); fxKindsZh.add('琴桥击弦 (Tamb.)'); fxKindsEn.add('Tambora'); }
           if (c.thumb) { fxBars.add(i + 1); fxKindsZh.add('TA 拇指击弦'); fxKindsEn.add('Thumb Attack (TA)'); }
           if (c.boardSlap) { fxBars.add(i + 1); fxKindsZh.add('指板拍'); fxKindsEn.add('Fretboard Slap'); }
           if (c.returnStyle === 'light') { fxBars.add(i + 1); fxKindsZh.add('轻闷扫'); fxKindsEn.add('Light Muted Brush'); }
@@ -373,11 +383,25 @@
           if (c.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
           if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
           const finiteLens = [];
+          const activeNonDeadTrem = [];
+          const beatCaposHere = effCapoAtLocal(tr, i, x);
+          const someExplicitTapHHere = Object.values(c.fx || {}).some(v => v?.tapH);
           for (let s = 0; s < 6; s++) {
             if (c.f?.[s] == null) continue;
             const fx = c.fx?.[s];
             const incomingSlideOut = prevSlideOutByString[s];
+            if (!fx?.dead) activeNonDeadTrem.push(fx?.tremolo || 0);
             if (fx) {
+              if (!fx.dead && fx.pitch != null) {
+                const isTapS = !!(fx.tapH || (c.tapH && !someExplicitTapHHere && (fx.harmonicType || fx.pitch != null)));
+                const isOpenProvS = !!(fx.beforeTH?.fret === 0 || fx.harmonicType === 1 || (fx.harmonicType === 4 && Number.isFinite(fx.touch) && Math.abs(fx.touch - c.f[s]) < 1));
+                const isFrettedTapS = isTapS && !isOpenProvS && (fx.harmonicType === 2 || (typeof stoppedHarmonic === 'function' && stoppedHarmonic(fx, (tr.tuning?.[s] ?? STD_TUNING[s]) + beatCaposHere[s], c.f[s])));
+                const isOpenHarmS = (isTapS && !isFrettedTapS) || (!isTapS && fx.harmonicType !== 2 && (fx.harmonicType === 1 || fx.pitch != null));
+                if (isOpenHarmS) {
+                  const combShift = Math.round((beatCaposHere[s] - baseC[s]) + (Number.isFinite(fx.capoShift) ? fx.capoShift : 0));
+                  if (combShift < -14 || combShift > 14) unrepCapoShiftBars.add(i + 1);
+                }
+              }
               if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
               if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
                 fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
@@ -403,8 +427,28 @@
           if (finiteLens.length >= 2 && (Math.max(...finiteLens) - Math.min(...finiteLens)) >= 60) {
             multiVoiceBars.add(i + 1);
           }
+          if (activeNonDeadTrem.length >= 2) {
+            const maxT = Math.max(...activeNonDeadTrem);
+            if (maxT > 0 && activeNonDeadTrem.some(v => v !== maxT)) {
+              mixedTremBars.add(i + 1);
+              mixedTremCount++;
+            }
+          }
         }
       }
+    }
+
+    if (unrepCapoShiftBars.size > 0) {
+      const barsArr = uniqueSortedBars(unrepCapoShiftBars);
+      items.push({
+        code: 'UNREPRESENTABLE_CAPO_SHIFT',
+        severity: 'error',
+        bars: barsArr,
+        titleZh: '空弦泛音累计变调夹偏移超出 GP7 表示范围',
+        titleEn: 'Cumulative Open-Harmonic Capo Shift Exceeds GP7 Range',
+        detailZh: `检测到空弦泛音相对轨头变调夹的累计偏移超出 ±14 品（${formatBarPreview(barsArr, false)}），无法在 Guitar Pro 7 中无损表示；请先调整轨头或小节变调夹再导出。`,
+        detailEn: `Detected open-string harmonic(s) whose combined capo shift relative to the track header exceeds ±14 frets (${formatBarPreview(barsArr, true)}), which cannot be represented losslessly in Guitar Pro 7; adjust track or bar capo before exporting.`
+      });
     }
 
     if (hasTrackSpider || spiderBars.size > 0) {
@@ -430,6 +474,19 @@
         titleEn: 'Mid-Song Capo Changes Flattened',
         detailZh: `Guitar Pro 单轨无法在曲中途移动变调夹（${formatBarPreview(barsArr, false)}）。导出时保留换夹文本标记，并将换夹后音符折算为相对轨头变调夹的品位以维持正确音高。`,
         detailEn: `Guitar Pro cannot move a capo mid-track (${formatBarPreview(barsArr, true)}). Text markers are preserved and frets after the change are offset relative to the track-header capo to keep accurate pitch.`
+      });
+    }
+
+    if (midTuningBars.size > 0) {
+      const barsArr = uniqueSortedBars(midTuningBars);
+      items.push({
+        code: 'MID_SONG_TUNING',
+        severity: 'warn',
+        bars: barsArr,
+        titleZh: '曲中动态拧弦以文本标记保留',
+        titleEn: 'Mid-Song Peg Detuning Preserved as Markers',
+        detailZh: `Guitar Pro 单轨不支持曲中动态变调拧弦（${formatBarPreview(barsArr, false)}）。导出时保留实际指板品位与拧弦文本标记，在 Guitar Pro 中按轨头调弦发声，回读至弦木可完整还原动态拧弦。`,
+        detailEn: `Guitar Pro does not natively support mid-track peg detuning (${formatBarPreview(barsArr, true)}). Actual TAB frets and peg-detune markers are preserved; Guitar Pro plays using track-header tuning, while re-importing into Genmu restores dynamic peg detuning losslessly.`
       });
     }
 
@@ -474,6 +531,20 @@
       });
     }
 
+    if (mixedTremCount > 0) {
+      const barsArr = uniqueSortedBars(mixedTremBars);
+      items.push({
+        code: 'MIXED_STRING_TREMOLO',
+        severity: 'warn',
+        count: mixedTremCount,
+        bars: barsArr,
+        titleZh: '同拍分弦颤拨在 Guitar Pro 中会作用于整拍',
+        titleEn: 'Per-String Tremolo Picking Becomes Beat-Wide in Guitar Pro',
+        detailZh: `检测到 ${mixedTremCount} 处同拍仅对部分琴弦启用颤拨（${formatBarPreview(barsArr, false)}）。Guitar Pro 的颤拨是整拍级属性，在 GP 中播放会作用于该拍所有琴弦；导出时已附带「颤拨」文本标记，回读至弦木可精确还原分弦颤拨。`,
+        detailEn: `Detected ${mixedTremCount} beat(s) with tremolo picking on only some strings (${formatBarPreview(barsArr, true)}). Guitar Pro tremolo picking is beat-wide so GP applies it to all strings on that beat; Genmu attaches a per-string marker so re-importing into Genmu restores per-string tremolo accurately.`
+      });
+    }
+
     if (graceSpeedCount > 0) {
       const barsArr = uniqueSortedBars(graceSpeedBars);
       items.push({
@@ -484,6 +555,18 @@
         titleEn: 'Custom Grace Note Timing Normalized',
         detailZh: `Guitar Pro (.gp) 仅按标准倚音时值（120 tick）回读倚音，${graceSpeedCount} 处自定义倚音速度（${formatBarPreview(barsArr, false)}）在导出后将归一化为标准倚音时值，倚音品位与衔接方式保持不变。`,
         detailEn: `Guitar Pro (.gp) normalizes grace-note playback duration to 120 ticks; ${graceSpeedCount} custom grace-note speed preset(s) (${formatBarPreview(barsArr, true)}) will normalize on export while preserving grace fret and transition style.`
+      });
+    }
+
+    if (hasTuningCarry) {
+      items.push({
+        code: 'TUNING_CARRY_FRACTIONAL',
+        severity: 'warn',
+        bars: [1],
+        titleZh: '切片跨小节微调/进行中拧弦在 GP 中无法原生表达',
+        titleEn: 'Fractional / Mid-Ramp Tuning Carry Is Not Native to Guitar Pro',
+        detailZh: '当前切片工程在第 1 小节起点带有跨小节拧弦延续状态（tuningCarry，含小数音高或进行中滑变）。Guitar Pro 的轨头定弦仅支持整数半音，原生回放会四舍五入；导出时已在第 1 拍附带「续拧」标记，回读至弦木可精确还原。',
+        detailEn: 'This sliced score carries an active mid-ramp or fractional tuning state (tuningCarry) into Bar 1. Guitar Pro track headers only support integer semitone tunings, so GP playback rounds it; Genmu attaches a carry marker on Beat 1 so re-importing into Genmu restores the exact carry.'
       });
     }
 
@@ -634,7 +717,16 @@
     return expected != null && Math.abs(semiDelta - expected) < 0.6;
   }
 
+  const NODE_OFFSET_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28, 3: 31 };
   function harmonicOffsetForPitch(pitchMidi, baseMidi, touchFret, baseFret) {
+    if (Number.isFinite(touchFret) && Number.isFinite(baseFret) && touchFret > baseFret) {
+      const off = Math.round(touchFret - baseFret);
+      if (NODE_OFFSET_SEMI[off] != null) {
+        if (!Number.isFinite(pitchMidi) || !Number.isFinite(baseMidi) || Math.abs((pitchMidi - baseMidi) - NODE_OFFSET_SEMI[off]) <= 1.0) {
+          return off;
+        }
+      }
+    }
     if (Number.isFinite(pitchMidi) && Number.isFinite(baseMidi)) {
       const semi = Math.round(pitchMidi - baseMidi);
       if (semi === 12) return 12;
@@ -657,6 +749,7 @@
       includeRhythm = true,
       includeHits = false,
       includeCapoChanges = false,
+      includeTuningChanges = false,
       includeAnnotations = false
     } = opts;
     const ticks = new Set([0]);
@@ -672,6 +765,102 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
+    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
+    const exactGpSpan = span => {
+      if (span < 60) return false;
+      const parts = splitDurationToGP(span, FAKE_DUR);
+      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
+    };
+    const canEmitExactSpan = (x, nextX) => {
+      const avail = nextX - x;
+      if (avail < 60) return false;
+      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
+        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+        if (enc) {
+          r = { x, len: Math.min(avail, (enc.x + enc.len) - x), tie: true };
+        }
+      }
+      const len = Math.max(15, Math.min(avail, r?.len || avail));
+      const gap = Math.max(0, avail - len);
+      if (!exactGpSpan(len)) return false;
+      if (gap > 0 && (gap < 15 || !exactGpSpan(gap))) return false;
+      return true;
+    };
+    const canSplitAtTick = (sortedArr, tx) => {
+      if (!Number.isFinite(tx) || tx <= 0 || tx >= b.len) return false;
+      if (sortedArr.includes(tx)) return true;
+      let prevT = 0;
+      let nextT = b.len;
+      for (const t of sortedArr) {
+        if (t < tx) prevT = t;
+        else if (t > tx) { nextT = t; break; }
+      }
+      return canEmitExactSpan(prevT, tx) && canEmitExactSpan(tx, nextT);
+    };
+    const tryInjectTick = (sortedArr, tx) => {
+      if (ticks.has(tx)) return true;
+      if (!canSplitAtTick(sortedArr, tx)) return false;
+      ticks.add(tx);
+      sortedArr.push(tx);
+      sortedArr.sort((a, c) => a - c);
+      return true;
+    };
+
+    const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
+    // Preserve every string's finite fx[s].len endpoint (and overlapping companion-beat end boundaries)
+    // whenever multi-duration strings or mid-bar peg/capo changes require clean GP tie splitting.
+    if (includeCols) {
+      const hasBarChange = !!(b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length));
+      const colTicks = Object.keys(b.cols || {}).map(Number).filter(Number.isFinite).sort((a, z) => a - z);
+      const activeFiniteSpans = [];
+      for (const x0 of colTicks) {
+        const c = b.cols[x0];
+        if (!c?.fx) continue;
+        const rAt = includeRhythm ? b.rhythm?.find(r => r.x === x0) : undefined;
+        const finEnds = new Set();
+        const finLens = new Set();
+        for (let s = 0; s < 6; s++) {
+          if (c.f?.[s] == null) continue;
+          const fx = c.fx[s];
+          if (fx && fx.len > 0 && !fx.writtenRing) {
+            finLens.add(fx.len);
+            const endT = x0 + fx.len;
+            if (endT > x0 && endT < b.len) {
+              finEnds.add(endT);
+              activeFiniteSpans.push({ start: x0, end: endT });
+            }
+          }
+        }
+        const hasLaterColBeforeEnd = [...finEnds].some(endT => colTicks.some(tx => tx > x0 && tx < endT));
+        const hasDiffFromRhythm = !!(rAt && [...finEnds].some(endT => endT !== x0 + rAt.len));
+        if ((!rAt && (hasBarChange || finLens.size > 1 || hasLaterColBeforeEnd)) || (rAt && (finLens.size > 1 || hasLaterColBeforeEnd || hasDiffFromRhythm))) {
+          for (const endT of [...finEnds].sort((a, z) => a - z)) {
+            tryInjectTick(baseSorted, endT);
+          }
+        }
+      }
+      if (includeRhythm && Array.isArray(b.rhythm) && activeFiniteSpans.length) {
+        const rEnds = new Set();
+        for (const r of b.rhythm) {
+          if (!r || r.rest || !(r.len > 0)) continue;
+          const rEnd = r.x + r.len;
+          if (rEnd > 0 && rEnd < b.len && activeFiniteSpans.some(sp => sp.start < rEnd && sp.end > rEnd)) {
+            rEnds.add(rEnd);
+          }
+        }
+        for (const endT of [...rEnds].sort((a, z) => a - z)) {
+          tryInjectTick(baseSorted, endT);
+        }
+      }
+    }
+    if (includeTuningChanges && Array.isArray(b.tuningChanges)) {
+      const pegTicks = [...new Set(b.tuningChanges.map(e => Math.round(e[0])))].sort((a, z) => a - z);
+      for (const tx of pegTicks) {
+        tryInjectTick(baseSorted, tx);
+      }
+    }
     if (includeAnnotations) {
       for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
     }
@@ -680,10 +869,17 @@
     for (let j = 0; j < sorted.length; j++) {
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
-      const r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      const colAt = includeCols ? (b.cols?.[x] || null) : null;
+      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
+        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+        if (enc) {
+          r = { x, len: Math.min(next - x, (enc.x + enc.len) - x), tie: true };
+        }
+      }
       const len = Math.max(15, Math.min(next - x, r?.len || (next - x)));
       const hitsAt = (b.hits || []).filter(h => h[0] === x);
-      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: includeCols ? (b.cols?.[x] || null) : null, hits: hitsAt });
+      out.push({ x, len, gap: Math.max(0, (next - x) - len), r, c: colAt, hits: hitsAt });
     }
     return out;
   }
@@ -712,7 +908,12 @@
         capoLabel: capoLabel || '',
         col: c || null,
         hasPickupSlide,
-        singleString: !!extra.singleString
+        singleString: !!extra.singleString,
+        tremoloMap: extra.tremoloMap || null,
+        harmCapoShiftMap: extra.harmCapoShiftMap || null,
+        tuningChanges: extra.tuningChanges || null,
+        tuningCarry: extra.tuningCarry || null,
+        prevTuning: extra.prevTuning || null
       });
     }
     const labels = [];
@@ -732,6 +933,17 @@
     if (c?.neckVib || (c?.fx && Object.values(c.fx).some(fx => fx?.neckVib))) labels.push('琴颈揉弦');
     if (c?.graceSlide) labels.push('倚滑');
     if (hasPickupSlide) labels.push('起音即滑');
+    if (extra.harmCapoShiftMap && Object.keys(extra.harmCapoShiftMap).length) {
+      const pairs = Object.keys(extra.harmCapoShiftMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => {
+          const d = Math.round(Number(extra.harmCapoShiftMap[s]) || 0);
+          return d !== 0 ? `${s + 1}:${d > 0 ? '+' + d : d}` : '';
+        })
+        .filter(Boolean);
+      if (pairs.length) labels.push('泛音夹' + pairs.join(','));
+    }
     return labels.join(' · ');
   }
 
@@ -1035,6 +1247,7 @@
       // Track last note per string across bars for H/P origins and cross-beat/cross-bar ties
       const prevNoteByString = Array(6).fill(null);
       const heldByString = Array(6).fill(null);
+      const trackTl = typeof buildTuningTimeline === 'function' ? buildTuningTimeline(trSrc) : null;
       let lastBeatTies = [];
       let absBarStart = 0;
       let curBpm = baseBpm;
@@ -1064,7 +1277,8 @@
           includeCols: true,
           includeRhythm: true,
           includeHits: false,
-          includeCapoChanges: true
+          includeCapoChanges: true,
+          includeTuningChanges: true
         });
         if (!timeline.length) {
           const rest = new m.Beat();
@@ -1076,8 +1290,10 @@
           lastBeatTies = [];
         } else {
           let chordApplied = false;
-          for (const item of timeline) {
+          for (let tlIdx = 0; tlIdx < timeline.length; tlIdx++) {
+            const item = timeline[tlIdx];
             const { x, len, gap, r, c } = item;
+            const nextTlTick = tlIdx + 1 < timeline.length ? timeline[tlIdx + 1].x : b.len;
             const absTick = absBarStart + x;
             if (Array.isArray(masterBars[i]?.tempo)) {
               for (const [tx, tv] of masterBars[i].tempo) {
@@ -1109,7 +1325,79 @@
               ? c.f.map((f, s) => (f != null ? s : -1)).filter(s => s >= 0)
               : [];
 
-            const textStr = makeBeatText(b, x, c, capoAnno, { singleString: activeStrings.length === 1 });
+            const curTuning = typeof effectiveTuningAt === 'function'
+              ? effectiveTuningAt(trSrc, i, x, { settled: true, timeline: trackTl })
+              : rawTuning;
+            const prevTuningAtTick = typeof effectiveTuningAt === 'function'
+              ? effectiveTuningAt(trSrc, i, x, { excludeAt: true, timeline: trackTl })
+              : rawTuning;
+            const tuningChangesAtBeat = [];
+            if (Array.isArray(b.tuningChanges)) {
+              for (const e of b.tuningChanges) {
+                const tx = Math.round(e[0]);
+                if (tx === x) {
+                  tuningChangesAtBeat.push(e);
+                } else if (tx > x && tx < nextTlTick) {
+                  const prevAtTx = typeof effectiveTuningAt === 'function'
+                    ? effectiveTuningAt(trSrc, i, tx, { excludeAt: true, timeline: trackTl })[e[1]]
+                    : prevTuningAtTick[e[1]];
+                  tuningChangesAtBeat.push([tx, e[1], e[2], e[3] || 0, true, prevAtTx]);
+                }
+              }
+            }
+
+            const nonDeadStrings = activeStrings.filter(s => !c?.fx?.[s]?.dead);
+            const tremVals = nonDeadStrings.map(s => c?.fx?.[s]?.tremolo || 0);
+            const maxTrem = tremVals.length ? Math.max(...tremVals) : 0;
+            const uniformTrem = maxTrem > 0 && tremVals.every(v => v === maxTrem);
+            let tremoloMap = null;
+            if (maxTrem > 0 && !uniformTrem) {
+              tremoloMap = {};
+              for (const s of nonDeadStrings) {
+                if (c?.fx?.[s]?.tremolo >= 1) tremoloMap[s] = c.fx[s].tremolo;
+              }
+            }
+
+            const someExplicitTapH = activeStrings.some(str => c?.fx?.[str]?.tapH);
+            let harmCapoShiftMap = null;
+            for (const s of activeStrings) {
+              const rawFretS = c.f[s];
+              const fxS = c.fx?.[s] || {};
+              if (fxS.dead) continue;
+              const openMidiS = curTuning[s] + curCapos[s];
+              const isTapHarmS = !!(fxS.tapH || (c.tapH && !someExplicitTapH && (fxS.harmonicType || fxS.pitch != null)));
+              const isOpenTapProvS = !!(
+                fxS.beforeTH?.fret === 0 ||
+                fxS.harmonicType === 1 ||
+                (fxS.harmonicType === 4 && Number.isFinite(fxS.touch) && Math.abs(fxS.touch - rawFretS) < 1)
+              );
+              const isFrettedTapAHS = isTapHarmS && !isOpenTapProvS && (
+                fxS.harmonicType === 2 ||
+                (typeof stoppedHarmonic === 'function'
+                  ? stoppedHarmonic(fxS, openMidiS, rawFretS)
+                  : (fxS.pitch != null && rawFretS > 0 && !isOpenHarmonicPartial(fxS.pitch - openMidiS, rawFretS)))
+              );
+              const isOpenNodeHarmS = (isTapHarmS && !isFrettedTapAHS) || (!isTapHarmS && fxS.harmonicType !== 2 && (fxS.harmonicType === 1 || fxS.pitch != null));
+              if (isOpenNodeHarmS) {
+                const effShift = Math.round((curCapos[s] - headerCapos[s]) + (Number.isFinite(fxS.capoShift) ? fxS.capoShift : 0));
+                if (effShift < -14 || effShift > 14) {
+                  throw new Error(`Cannot export open harmonic on track "${tr.name}" bar ${i + 1} string ${s + 1}: combined capo shift ${effShift > 0 ? '+' + effShift : effShift} exceeds Guitar Pro's representable -14..+14 range relative to track header capo ${headerCapos[s]}. Adjust track or bar capo before exporting.`);
+                }
+                if (effShift !== 0) {
+                  harmCapoShiftMap ??= {};
+                  harmCapoShiftMap[s] = effShift;
+                }
+              }
+            }
+
+            const textStr = makeBeatText(b, x, c, capoAnno, {
+              singleString: activeStrings.length === 1,
+              tremoloMap,
+              harmCapoShiftMap,
+              tuningChanges: tuningChangesAtBeat,
+              tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
+              prevTuning: prevTuningAtTick
+            });
             if (textStr) bt.text = textStr;
 
             if (activeStrings.length) {
@@ -1146,6 +1434,17 @@
               }
 
               bt.dynamics = velToDynamic(c.v, m.DynamicValue);
+              if (c.roll >= 2 && c.roll <= 5 && m.Rasgueado) {
+                bt.rasgueado = c.roll === 2 ? m.Rasgueado.Mi
+                  : c.roll === 3 ? m.Rasgueado.AmiTriplet
+                  : c.roll === 4 ? m.Rasgueado.Eami
+                  : m.Rasgueado.Eamii;
+              }
+              if (maxTrem >= 1 && m.TremoloPickingEffect) {
+                const tp = new m.TremoloPickingEffect();
+                tp.marks = uClamp(maxTrem, 1, 3);
+                bt.tremoloPicking = tp;
+              }
               const pitchedStrings = activeStrings.filter(s => !c.fx?.[s]?.dead);
               const arpDir = pitchedStrings.length > 1 && (c.arpeggio === 'down' || c.arpeggio === 'up') ? c.arpeggio : null;
               const brushMode = !c.arpeggio && (c.mode === 'down' || c.mode === 'up') ? c.mode : null;
@@ -1172,23 +1471,29 @@
               if (c.slap || c.boardSlap) bt.slap = true;
               if (c.mode === 'mute') bt.isPalmMute = true;
 
-              const someExplicitTapH = activeStrings.some(str => c.fx?.[str]?.tapH);
               const colHasNeckVib = !!(c.neckVib || activeStrings.some(str => c.fx?.[str]?.neckVib));
               const curBeatTies = [];
 
               for (const s of activeStrings) {
                 const rawFret = c.f[s];
                 const fx = c.fx?.[s] || {};
-                const openMidiAtBeat = rawTuning[s] + curCapos[s];
+                const openMidiAtBeat = curTuning[s] + curCapos[s];
                 const isTapHarm = !!(fx.tapH || (c.tapH && !someExplicitTapH && (fx.harmonicType || fx.pitch != null)));
-                const isFrettedTapAH = isTapHarm && (
-                  fx.harmonicType === 2 ||
-                  (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret))
+                const isOpenTapProvenance = !!(
+                  fx.beforeTH?.fret === 0 ||
+                  fx.harmonicType === 1 ||
+                  (fx.harmonicType === 4 && Number.isFinite(fx.touch) && Math.abs(fx.touch - rawFret) < 1)
                 );
-                // Offset fret by mid-song capo delta relative to track header capo so pitch stays accurate
+                const isFrettedTapAH = isTapHarm && !isOpenTapProvenance && (
+                  fx.harmonicType === 2 ||
+                  (typeof stoppedHarmonic === 'function'
+                    ? stoppedHarmonic(fx, openMidiAtBeat, rawFret)
+                    : (fx.pitch != null && rawFret > 0 && !isOpenHarmonicPartial(fx.pitch - openMidiAtBeat, rawFret)))
+                );
+                // Offset fret by mid-song capo delta relative to track header; preserve physical harmonic nodes & TAB frets across mid-song peg detuning
                 const capoDelta = curCapos[s] - headerCapos[s];
-                const keepNode = capoDelta !== 0 && (fx.harmonicType === 1 || (isTapHarm && !isFrettedTapAH));
-                const exportFret = keepNode ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
+                const isOpenNodeHarm = (isTapHarm && !isFrettedTapAH) || (!isTapHarm && fx.harmonicType !== 2 && (fx.harmonicType === 1 || fx.pitch != null));
+                const exportFret = isOpenNodeHarm ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
 
                 const note = new m.Note();
                 note.string = 6 - s;
@@ -1219,7 +1524,7 @@
                   note.harmonicValue = harmonicOffsetForPitch(fx.pitch, openMidiAtBeat + rawFret, fx.touch, rawFret);
                 } else if (fx.harmonicType === 1 || fx.pitch != null) {
                   note.harmonicType = m.HarmonicType.Natural;
-                  note.harmonicValue = fx.touch ?? exportFret;
+                  note.harmonicValue = fx.verifyNode ? 12 : (fx.touch ?? exportFret);
                 }
 
                 // Bends (fit arbitrary Genmu curves to alphaTab <=4-point standard GPIF bends)
@@ -1249,20 +1554,38 @@
 
                 bt.addNote(note);
                 prevNoteByString[s] = note;
-                const noteLen = fx.len != null ? fx.len : len;
+                const fullWrittenLen = fx.len != null ? fx.len : (r?.len || len);
                 const tieInfo = {
                   s,
                   fret: note.fret,
-                  endAbsTick: noteLen > 0 ? absTick + noteLen : Infinity
+                  endAbsTick: fullWrittenLen > 0 ? absTick + fullWrittenLen : Infinity
                 };
                 heldByString[s] = tieInfo;
                 curBeatTies.push(tieInfo);
               }
+              // Keep unexpired finite per-string sustains alive across companion-string attacks
+              const activeSet = new Set(activeStrings);
+              for (let hs = 0; hs < 6; hs++) {
+                if (activeSet.has(hs)) continue;
+                const h = heldByString[hs];
+                if (!h || !Number.isFinite(h.endAbsTick) || h.endAbsTick <= absTick) continue;
+                const tieNote = new m.Note();
+                tieNote.string = 6 - hs;
+                tieNote.fret = h.fret;
+                tieNote.isTieDestination = true;
+                const prevN = prevNoteByString[hs];
+                if (prevN && prevN.slideOutType && prevN.slideOutType !== m.SlideOutType.None) {
+                  tieNote.slideOutType = prevN.slideOutType;
+                  prevN.slideOutType = m.SlideOutType.None;
+                }
+                bt.addNote(tieNote);
+                prevNoteByString[hs] = tieNote;
+              }
               lastBeatTies = curBeatTies;
-            } else if (r?.tie) {
-              // Native GP tie continuation (intra-bar or cross-bar)
+            } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {
+              // Native GP tie continuation (intra-bar, cross-bar, or mid-beat peg/capo marker split)
               const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
-              const tieTargets = finiteHeld.length ? finiteHeld : lastBeatTies;
+              const tieTargets = finiteHeld.length ? finiteHeld : (r?.tie ? lastBeatTies : []);
               for (const h of tieTargets) {
                 const note = new m.Note();
                 note.string = 6 - h.s;
@@ -1275,7 +1598,7 @@
                 }
                 bt.addNote(note);
                 prevNoteByString[h.s] = note;
-                if (heldByString[h.s] && Number.isFinite(heldByString[h.s].endAbsTick)) {
+                if (r?.tie && heldByString[h.s] && Number.isFinite(heldByString[h.s].endAbsTick)) {
                   heldByString[h.s].endAbsTick = Math.max(heldByString[h.s].endAbsTick, absTick + len);
                 }
               }

@@ -904,14 +904,19 @@ function buildCommands(host){
     if(!global.PracticeKit?.exportMidi){ host.notify('MIDI 导出模块尚未加载'); return; }
     try{
      const blob = global.PracticeKit.exportMidi(p, host.getTiming());
+     const midiWarns = global.PracticeKit.exportMidi.lastWarnings || global.PracticeKit.encodeMidiBytes?.lastWarnings || [];
+     const warnParts = [];
+     if(midiWarns.some(w => w.code === 'MIDI_CHANNEL_LIMIT')) warnParts.push('超出 15 条旋律 MIDI 通道上限（部分轨道共享通道）');
+     if(midiWarns.some(w => w.code === 'MIDI_WIDE_PITCH_BEND')) warnParts.push('含超 ±12 半音宽幅弯音');
+     const warnSuffix = warnParts.length ? `（警告：${warnParts.join('；')}）` : '';
      const fname = `${safeFilename(p.title)}.mid`;
      if(typeof global.saveExportFile === 'function'){
       const res = await global.saveExportFile(blob, fname, { filterName: 'Standard MIDI', extensions: ['mid', 'midi'], mime: 'audio/midi' });
       if(res?.cancelled){ host.notify('已取消导出 MIDI。'); return; }
-      host.notify(res?.path ? `已导出多轨 MIDI：${res.path}` : '已导出多轨 MIDI 文件');
+      host.notify((res?.path ? `已导出多轨 MIDI：${res.path}` : '已导出多轨 MIDI 文件') + warnSuffix);
      }else{
       host.saveFile(blob, fname);
-      host.notify('已导出多轨 MIDI 文件');
+      host.notify('已导出多轨 MIDI 文件' + warnSuffix);
      }
     }catch(e){ host.notify('导出 MIDI 失败：' + e.message); }
    },

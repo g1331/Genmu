@@ -24,13 +24,18 @@ function activeBarCapos(barIdx=pos.i,tick=pos.x){
  if(Array.isArray(project.capos)&&project.capos.length===6)return [...project.capos]
  return Array(6).fill(project.capo||0)
 }
+function activeBarTuning(barIdx=pos.i,tick=pos.x){
+ if(typeof effectiveTuningAt==='function')return effectiveTuningAt(project,barIdx,tick,{settled:true})
+ return Array.isArray(project?.tuning)&&project.tuning.length===6?[...project.tuning]:[...std]
+}
 function isUniformCapoSafe(capos){
  return typeof isUniformCapo==='function'?isUniformCapo(capos):(!Array.isArray(capos)||capos.every(v=>v===capos[0]))
 }
-function formatTuningHeader(barCapos){
+function formatTuningHeader(barCapos,barTuning=activeBarTuning(pos.i,pos.x)){
  const isEn=typeof GenmuI18n!=='undefined'&&GenmuI18n?.getLang?.()==='en'
- const isStd=project.tuning.join()==std.join()
- const base=(isStd?(isEn?'Standard  ':'标准调弦  '):'')+project.tuning.map(pitch).reverse().join(' ')
+ const isStd=barTuning.join()==std.join()
+ const pegChanged=barTuning.join()!==project.tuning.join()
+ const base=(isStd?(isEn?'Standard  ':'标准调弦  '):'')+barTuning.map(pitch).reverse().join(' ')+(pegChanged?(isEn?' (Peg)':'（拧弦）'):'')
  let capoText=''
  if(typeof formatCapoLabel==='function'){
   capoText=formatCapoLabel(barCapos,{en:isEn})
@@ -44,12 +49,13 @@ function formatTuningHeader(barCapos){
 }
 function syncNeckCapo(){
  const barCapos=activeBarCapos(pos.i,pos.x)
+ const barTuning=activeBarTuning(pos.i,pos.x)
  const tuningEl=$('tuning')
  if(tuningEl){
-  const nextText=formatTuningHeader(barCapos)
+  const nextText=formatTuningHeader(barCapos,barTuning)
   if(tuningEl.textContent!==nextText)tuningEl.textContent=nextText
  }
- const capoKey=barCapos.join(',')+'|'+project.tuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')
+ const capoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(isAbsoluteFretMode()?'abs':'rel')
  if(capoKey!==_lastNeckCapoKey)paintNeck()
 }
 function putDisplayFret(displayVal){
@@ -74,8 +80,8 @@ $('frets').onclick=()=>setFrets(!extended)
 function paintNeck(){
  let box=$('neck'),canvas=box.querySelector('canvas'),w=box.clientWidth,h=box.clientHeight-28,scale=devicePixelRatio||1
  if(w<60||h<5)return
- const barCapos=activeBarCapos(pos.i,pos.x),absMode=isAbsoluteFretMode()
- _lastNeckCapoKey=barCapos.join(',')+'|'+project.tuning.join(',')+'|'+(absMode?'abs':'rel')
+ const barCapos=activeBarCapos(pos.i,pos.x),barTuning=activeBarTuning(pos.i,pos.x),absMode=isAbsoluteFretMode()
+ _lastNeckCapoKey=barCapos.join(',')+'|'+barTuning.join(',')+'|'+(absMode?'abs':'rel')
  canvas.width=w*scale;canvas.height=(h+28)*scale
  let ctx=canvas.getContext('2d');ctx.scale(scale,scale)
  box.querySelectorAll('button,span.fnum').forEach(el=>el.remove())
@@ -105,7 +111,7 @@ function paintNeck(){
   const neckEn=window.GenmuI18n?.getLang?.()==='en'
   let num=document.createElement('span');num.className='fnum';num.style.left=mid+'px';num.textContent=f||(neckEn?'Open':'空弦');box.append(num)
   for(let s=0;s<6;s++){
-   const strCapo=barCapos[s]||0,effOpen=project.tuning[s]+strCapo
+   const strCapo=barCapos[s]||0,effOpen=barTuning[s]+strCapo
    const behind=f>0&&strCapo>0&&f<=strCapo
    const relFret=f>0&&!behind?(f-strCapo):0
    let btn=document.createElement('button');btn.style.cssText='left:'+x+'px;width:'+(r-x)+'px;top:'+s*h/6+'px';btn.className=f?(behind?'behindCapo':''):'open';btn.id='f'+s+'_'+f
@@ -115,7 +121,7 @@ function paintNeck(){
    }else if(f===0){
     btn.title=neckEn?('String '+(s+1)+' Open'+(strCapo>0?' (Capo '+strCapo+')':'')+' · '+pitch(effOpen)):((s+1)+' 弦 空弦'+(strCapo>0?'（Capo '+strCapo+'）':'')+' · '+pitch(effOpen))
    }else if(strCapo>0){
-    btn.title=neckEn?('String '+(s+1)+' Rel Fret '+relFret+' (Board '+f+') · '+pitch(project.tuning[s]+f)):((s+1)+' 弦 相对 '+relFret+' 品（指板 '+f+' 品）· '+pitch(project.tuning[s]+f))
+    btn.title=neckEn?('String '+(s+1)+' Rel Fret '+relFret+' (Board '+f+') · '+pitch(barTuning[s]+f)):((s+1)+' 弦 相对 '+relFret+' 品（指板 '+f+' 品）· '+pitch(barTuning[s]+f))
    }else{
     btn.title=neckEn?('String '+(s+1)+' Fret '+f+' · '+pitch(effOpen+f)):((s+1)+' 弦 '+f+' 品 · '+pitch(effOpen+f))
    }
@@ -388,19 +394,24 @@ function refresh(){
  lengthControl.value=[0,240,480,960,1920,3840].includes(duration)?duration:-1
  lengthControl.disabled=c.f[pos.s]===null&&!rest&&!hitOnly
  const barCapos=activeBarCapos(pos.i,pos.x)
+ const barTuning=activeBarTuning(pos.i,pos.x)
  const strCapo=barCapos[pos.s]||0
- const isAH=octaveHarmonic(effect,project.tuning[pos.s]+strCapo,c.f[pos.s])
+ const strOpen=(barTuning[pos.s]??std[pos.s])+strCapo
+ const isAH=typeof stoppedHarmonic==='function'?stoppedHarmonic(effect,strOpen,c.f[pos.s]):octaveHarmonic(effect,strOpen,c.f[pos.s])
  $('ah').classList.toggle('on',isAH&&!effect.tapH)
  $('ah').disabled=c.f[pos.s]==null||!!(c.slap||c.tapH||c.am||c.roll||c.mode==='mute'||effect.mute||effect.dead||effect.slide||effect.glideIn||effect.link||effect.legato||effect.bend)
- let f=c.f[pos.s],m=c.fx?.[pos.s]?.pitch??(project.tuning[pos.s]+strCapo+f)
+ let f=c.f[pos.s],m=c.fx?.[pos.s]?.pitch??(strOpen+f)
  const absDisplay=isAbsoluteFretMode()&&strCapo>0&&f!=null&&f>0
  const dispFret=absDisplay?f+strCapo:f
  $('detail').textContent=en
   ?(boardStroke(c)?'Fretboard & Top Slap':c.returnStyle==='light'&&isDeadStroke(c)?'Light Muted':f===null?'Empty Beat':c.fx?.[pos.s]?.dead?'Dead Note':(absDisplay?'Board ':'')+'Fret '+dispFret+' · '+(c.fx?.[pos.s]?.pitch?'Harm ':'')+pitch(m)+(Math.floor(m/12)-1))
   :(boardStroke(c)?'指板末端与面板同拍':c.returnStyle==='light'&&isDeadStroke(c)?'轻闷扫':f===null?'空白谱格':c.fx?.[pos.s]?.dead?'制音':(absDisplay?'指板 ':'')+dispFret+' 品  ·  '+(c.fx?.[pos.s]?.pitch?'泛音 ':'')+pitch(m)+(Math.floor(m/12)-1))
- if(isAH)$('detail').textContent=en
-  ?('Fret '+dispFret+(effect.tapH?' · Tap ':' · Touch ')+(dispFret+12)+(effect.tapH?' · T.H. ':' · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
-  :('按 '+dispFret+(effect.tapH?' · 拍 ':' · 触 ')+(dispFret+12)+(effect.tapH?' 品 · T.H. ':' 品 · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+ if(isAH){
+  const ahTouch=effect.touch!=null&&effect.touch>f?(absDisplay?effect.touch+strCapo:effect.touch):(dispFret+12)
+  $('detail').textContent=en
+   ?('Fret '+dispFret+(effect.tapH?' · Tap ':' · Touch ')+ahTouch+(effect.tapH?' · T.H. ':' · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+   :('按 '+dispFret+(effect.tapH?' · 拍 ':' · 触 ')+ahTouch+(effect.tapH?' 品 · T.H. ':' 品 · A.H. ')+pitch(m)+(Math.floor(m/12)-1))
+ }
  else if(effect.verifyNode)$('detail').textContent+=en?' · Verify node':' · 触点待核'
  document.querySelectorAll('[data-m]').forEach(el=>el.classList.toggle('on',!c.am&&el.dataset.m===c.mode))
  syncNeckCapo()
@@ -572,8 +583,61 @@ async function audition(c,includeHit=false){
  let chord=clone(c),b={...bar(),cols:{0:chord},hits:h?[[0,...h.slice(1)]]:[]}
  let activeTempo=60/960/(tm.at(tm.bars[pos.i].tick+pos.x+1)-nowAt())
  const barCapos=activeBarCapos(pos.i,pos.x),uniformCapo=isUniformCapoSafe(barCapos)
- let p={...project,bpm:activeTempo,bars:[b],capo:uniformCapo?barCapos[0]:0}
- if(uniformCapo)delete p.capos;else p.capos=[...barCapos]
+ const trSrc=typeof activeTrackOf==='function'?activeTrackOf(project)||project:project
+ let p
+ if(chord._pegPreview){
+  const pv=chord._pegPreview
+  delete chord._pegPreview
+  const pvBase=Array.isArray(pv.tuning)&&pv.tuning.length===6?pv.tuning:[...(project.tuning||std)]
+  const pvCarry=[]
+  for(let s=0;s<6;s++){
+   if(Math.abs(pvBase[s]-Math.round(pvBase[s]))>1e-6)pvCarry.push([s,pvBase[s],pvBase[s],0])
+  }
+  b.tuningChanges=[[0,pv.s,Math.round(pv.targetMidi),Math.max(0,Math.round(pv.rampTicks||0))]]
+  p={...project,bpm:activeTempo,tuning:pvBase.map(v=>clamp(Math.round(v),15,95)),bars:[b],capo:0}
+  if(pvCarry.length)p.tuningCarry=pvCarry;else delete p.tuningCarry
+  delete p.capos
+ }else{
+  const audTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(trSrc,pos.i,pos.x,{settled:false,exact:true}):[...(project.tuning||std)]
+  const audCarry=[]
+  const audChanges=[]
+  if(typeof buildTuningTimeline==='function'){
+   const tl=buildTuningTimeline(trSrc)
+   const absStart=(tl.barStarts[pos.i]||0)+pos.x
+   const maxSpan=3840
+   const trBars=Array.isArray(trSrc.bars)?trSrc.bars:[]
+   for(let bi=pos.i;bi<trBars.length;bi++){
+    const bStart=tl.barStarts[bi]||0
+    if(bStart>=absStart+maxSpan)break
+    const tcs=trBars[bi]?.tuningChanges
+    if(!Array.isArray(tcs))continue
+    for(const e of tcs){
+     const absT=bStart+Math.round(Number(e[0])||0)
+     if(absT>=absStart&&absT<absStart+maxSpan){
+      audChanges.push([absT-absStart,e[1],e[2],e[3]||0])
+     }
+    }
+   }
+   for(let s=0;s<6;s++){
+    const hasAt0=audChanges.some(e=>e[0]===0&&e[1]===s)
+    if(hasAt0){
+     const inM=tl.openMidiAtTick(s,absStart,{settled:false,excludeAt:true})
+     if(Math.abs(inM-Math.round(audTuning[s]))>1e-6)audCarry.push([s,inM,inM,0])
+    }else{
+     const act=tl.activeRampAtTick(s,absStart)
+     if(act){
+      audCarry.push([s,audTuning[s],act.toMidi,Math.max(1,Math.round(act.endTick-absStart))])
+     }else if(Math.abs(audTuning[s]-Math.round(audTuning[s]))>1e-6){
+      audCarry.push([s,audTuning[s],audTuning[s],0])
+     }
+    }
+   }
+  }
+  if(audChanges.length)b.tuningChanges=audChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
+  p={...project,bpm:activeTempo,tuning:audTuning.map(v=>clamp(Math.round(v),15,95)),bars:[b],capo:uniformCapo?barCapos[0]:0}
+  if(audCarry.length)p.tuningCarry=audCarry;else delete p.tuningCarry
+  if(uniformCapo)delete p.capos;else p.capos=[...barCapos]
+ }
  if(chord.pairDemo){
   const {s,f,x,v,fx}=chord.pairDemo
   delete chord.pairDemo
@@ -830,17 +894,17 @@ function clearRoll(c){
  delete c.roll
  let a=current().annotations
  if(a?.[pos.x]){
-  a[pos.x]=a[pos.x].replace(/小轮扫[23]/g,'').trim()
+  a[pos.x]=a[pos.x].replace(/小轮扫[2345]/g,'').trim()
   if(!a[pos.x])delete a[pos.x]
  }
 }
 $('roll').onchange=()=>{
  let count=+$('roll').value,c=getCol()
  change(()=>{
-  if(count){c.roll=count;if(c.mode==='pick')c.mode='down'}
+  if(count){c.roll=count;if(c.mode==='pick')c.mode='down';delete c.tambora}
   else delete c.roll
   let a=current().annotations??={}
-  let tag=(a[pos.x]||'').replace(/小轮扫[23]/g,'').trim()
+  let tag=(a[pos.x]||'').replace(/小轮扫[2345]/g,'').trim()
   if(count)tag=(tag+' 小轮扫'+count).trim()
   if(tag)a[pos.x]=tag;else delete a[pos.x]
  })

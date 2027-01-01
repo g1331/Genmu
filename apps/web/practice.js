@@ -1109,6 +1109,7 @@ function normalizeTracksForMidi(p){
      ...tr,
      bars: p.bars || tr.bars,
      tuning: p.tuning || tr.tuning || STD_TUNING,
+     tuningCarry: p.tuningCarry ?? tr.tuningCarry,
      capo: p.capo ?? tr.capo ?? 0,
      capos: activeCapos,
      withBody: tr.kind === 'percussion' ? true : (p.withBody ?? tr.withBody),
@@ -1123,6 +1124,7 @@ function normalizeTracksForMidi(p){
   name: p.title || 'Steel Acoustic Guitar',
   kind: 'guitar',
   tuning: p.tuning || STD_TUNING,
+  tuningCarry: p.tuningCarry,
   capo: p.capo || 0,
   capos: Array.isArray(p.capos) ? p.capos : undefined,
   volume: 85,
@@ -1203,55 +1205,123 @@ function encodeMidiBytes(project, tm){
  chunks.push(buildMidiTrackChunk(metaEvents));
 
  // ---- Musical & Percussion Tracks ----
- let nextMelodicCh = 0;
- function allocMelodicChannel(){
-  if(nextMelodicCh === DRUM_CHANNEL) nextMelodicCh++;
-  const ch = nextMelodicCh <= 15 ? nextMelodicCh++ : 0;
-  return ch === DRUM_CHANNEL ? 0 : ch;
- }
+ const MELODIC_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+ const chPool = new Map(MELODIC_CHANNELS.map(ch => [ch, { spans: [], hasBend: false, bendMaxSemi: 0, ownerTrack: -1, notes: [] }]));
+ const midiWarnings = [];
+ encodeMidiBytes.lastWarnings = midiWarnings;
+ const spansOverlap = (aList, bList) => {
+  for(const a of aList){
+   for(const b of bList){
+    if(a.start < b.end && b.start < a.end) return true;
+   }
+  }
+  return false;
+ };
+ const overlapTicks = (aList, bList) => {
+  let tot = 0;
+  for(const a of aList){
+   for(const b of bList){
+    const lo = Math.max(a.start, b.start), hi = Math.min(a.end, b.end);
+    if(hi > lo) tot += (hi - lo);
+   }
+  }
+  return tot;
+ };
+ const allocChannelForSpans = (spans, wantsBend, trackIdx, preferSameTrack = false) => {
+  // 1. Prefer a completely unused melodic channel
+  for(const ch of MELODIC_CHANNELS){
+   const st = chPool.get(ch);
+   if(!st.spans.length && !st.hasBend && st.ownerTrack < 0) return { ch, reused: false, conflict: false };
+  }
+  if(!wantsBend){
+   // 2a. Non-bending: prefer non-bending channel with zero overlap, then idle previously-bending channel with zero overlap
+   for(const ch of MELODIC_CHANNELS){
+    const st = chPool.get(ch);
+    if(!st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
+   }
+   for(const ch of MELODIC_CHANNELS){
+    const st = chPool.get(ch);
+    if(st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
+   }
+  }else{
+   // 2b. Bending: prefer a channel with zero time overlap (existing bending channel first to spare non-bending pool)
+   for(const ch of MELODIC_CHANNELS){
+    const st = chPool.get(ch);
+    if(st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
+   }
+   for(const ch of MELODIC_CHANNELS){
+    const st = chPool.get(ch);
+    if(!st.hasBend && !spansOverlap(st.spans, spans)) return { ch, reused: true, conflict: false };
+   }
+  }
+  // 3. Hard MIDI 1.0 15-channel ceiling reached: pick minimum-overlap channel and report MIDI_CHANNEL_LIMIT
+  let bestCh = MELODIC_CHANNELS[MELODIC_CHANNELS.length - 1];
+  let bestScore = Infinity;
+  for(const ch of MELODIC_CHANNELS){
+   const st = chPool.get(ch);
+   const ov = overlapTicks(st.spans, spans);
+   const crossTrackPenalty = (preferSameTrack && st.ownerTrack !== trackIdx) ? 1e9 : 0;
+   const typePenalty = wantsBend ? (!st.hasBend ? 5e8 : 0) : (st.hasBend ? 5e8 : 0);
+   const sc = ov + crossTrackPenalty + typePenalty;
+   if(sc < bestScore){ bestScore = sc; bestCh = ch; }
+  }
+  return { ch: bestCh, reused: true, conflict: true };
+ };
 
  // Shared Channel-10 dedup set (key: `${midiTick}:${drumNote}`) so dedicated
  // percussion tracks and guitar inline body hits both export cleanly while
  // avoiding duplicate same-tick same-note hits.
  const seenPercHits = new Set();
  const companionPercBars = [];
+ const trackPlans = [];
 
+ // Pass 1: Analyze every track & finalize global channel allocation BEFORE encoding any track
  for(let ti = 0; ti < tracks.length; ti++){
   const tr = tracks[ti];
   const bars = tr.bars || masterBars;
 
   if(tr.kind === 'percussion'){
-   const events = [
-    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || 'Guitar Percussion')) },
-    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | DRUM_CHANNEL, 7, uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127)] },
-    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef, seenPercHits),
-   ];
-   chunks.push(buildMidiTrackChunk(events));
+   trackPlans.push({ kind: 'percussion', ti, tr, bars });
    continue;
   }
 
   // Guitar track
-  const ch = allocMelodicChannel();
   const tuning = tr.tuning || project.tuning || STD_TUNING;
   const volCC = uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127);
   const panCC = uClamp(Math.round(((tr.pan ?? 0) + 100) / 200 * 127), 0, 127);
 
-  const events = [
-   { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || `Guitar ${ti + 1}`)) },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | ch, GUITAR_PROGRAM_STEEL] },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 7, volCC] },
-   { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | ch, 10, panCC] },
-  ];
-
-  // Gather per-string pitched notes in absolute Genmu ticks to resolve non-overlapping note-offs
-  const perString = Array.from({ length: 6 }, () => []);
+  // Gather per-string pitched notes in absolute Genmu ticks using canonical buildTuningTimeline
+  const rawPerString = Array.from({ length: 6 }, () => []);
+  const deadOnsets = Array.from({ length: 6 }, () => []);
   const capoSource = tr.bars ? tr : { ...tr, bars };
+  const tuningSource = capoSource;
+  const tl = typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tuningSource) : null;
+  const openAt = (s, absTick, opts) => tl
+   ? tl.openMidiAtTick(s, absTick, opts)
+   : (tuning[s] ?? STD_TUNING[s]);
+  const barStops = [];
+  const tremRestStops = [];
   let barTick = 0;
   let hasHits = false;
 
   for(let barIdx = 0; barIdx < bars.length; barIdx++){
    const b = bars[barIdx];
    if(b.hits?.length) hasHits = true;
+   if(Array.isArray(b.stops)){
+    for(const sx of b.stops){
+     if(Number.isFinite(sx) && sx >= 0 && sx < b.len) barStops.push(barTick + sx);
+    }
+   }
+   if(Array.isArray(b.rhythm)){
+    for(const r of b.rhythm){
+     if(r && r.rest && Number.isFinite(r.x) && r.x >= 0 && r.x < b.len){
+      const colAtRest = b.cols?.[r.x];
+      if(!colAtRest || !Array.isArray(colAtRest.f) || !colAtRest.f.some(v => v != null)){
+       tremRestStops.push(barTick + r.x);
+      }
+     }
+    }
+   }
    const sortedCols = Object.entries(b.cols || {})
     .map(([k, c]) => [Number(k), c])
     .sort((a, z) => a[0] - z[0]);
@@ -1264,52 +1334,378 @@ function encodeMidiBytes(project, tm){
      const fret = c.f[s];
      if(fret == null) continue;
      const fx = c.fx?.[s] || {};
-     if(fx.dead) continue;
-     const openMidi = (tuning[s] ?? STD_TUNING[s]) + (beatCapos[s] || 0);
-     let rawPitch;
-     if(fx.pitch != null){
-      rawPitch = fx.pitch;
-     }else if(fx.harmonicType === 2){
-      rawPitch = openMidi + fret + 12;
-     }else if(fx.harmonicType === 1){
-      const nhOffset = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 }[fret];
-      rawPitch = openMidi + (nhOffset ?? fret);
-     }else{
-      rawPitch = openMidi + fret;
+     if(fx.dead){
+      deadOnsets[s].push(barTick + x);
+      continue;
      }
-     const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
      const vel = uClamp(Math.round(fx.force ?? c.v ?? 76), 1, 127);
      const writtenLen = fx.len || beatObj?.len || 480;
-     perString[s].push({
+     rawPerString[s].push({
       startGenmu: barTick + x,
       lenGenmu: Math.max(60, writtenLen),
-      midiPitch,
+      fret,
+      fx,
       vel,
+      beatCapo: beatCapos[s] || 0,
+      isTambora: !!c.tambora,
+      isRoll: !!(c.roll >= 2),
+      isBoardSlap: !!c.boardSlap,
      });
     }
    }
    barTick += b.len;
   }
+  barStops.sort((a, z) => a - z);
+  tremRestStops.sort((a, z) => a - z);
+  for(let s = 0; s < 6; s++) deadOnsets[s].sort((a, z) => a - z);
+
+  const AH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28, 3: 31 };
+  const NH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 };
+  const resolveSemiAboveOpen = (s, parentStartG, fret, fx, beatCapo) => {
+   const capoShift = Number.isFinite(fx.capoShift) ? fx.capoShift : 0;
+   if(fx.pitch != null){
+    const settledBase = openAt(s, parentStartG, { settled: true });
+    if(typeof harmonicSemitonesAboveOpen === 'function'){
+     return capoShift + harmonicSemitonesAboveOpen(fx, fret, settledBase + beatCapo + capoShift);
+    }
+    return fx.pitch - (settledBase + beatCapo);
+   }
+   if(fx.harmonicType === 2){
+    const nodeOff = (fx.touch != null && fx.touch > fret) ? (fx.touch - fret) : 12;
+    return capoShift + fret + (AH_SEMI[Math.round(nodeOff)] ?? 12);
+   }
+   if(fx.harmonicType === 1){
+    return capoShift + (NH_SEMI[fret] ?? fret);
+   }
+   return capoShift + fret;
+  };
+
+  // Resolve bounded per-string note intervals first (including rests & dead notes),
+  // expand tremolo inside bounded window using parent's fixed harmonic interval,
+  // and collect exact pitch-bend trajectories per note.
+  const finalPerString = Array.from({ length: 6 }, () => []);
+  const strNeedsBend = new Array(6).fill(false);
+  const strMaxSemi = new Array(6).fill(0);
 
   for(let s = 0; s < 6; s++){
-   const notes = perString[s];
-   for(let j = 0; j < notes.length; j++){
-    const cur = notes[j];
-    const next = notes[j + 1];
+   const rawNotes = rawPerString[s];
+   rawNotes.sort((a, z) => a.startGenmu - z.startGenmu);
+   const expanded = [];
+   for(let j = 0; j < rawNotes.length; j++){
+    const cur = rawNotes[j];
+    const next = rawNotes[j + 1];
     let endGenmu = cur.startGenmu + cur.lenGenmu;
     if(next && endGenmu > next.startGenmu){
-     endGenmu = Math.max(cur.startGenmu + 30, next.startGenmu);
+     endGenmu = Math.max(cur.startGenmu + 15, next.startGenmu);
     }
+    for(const dTick of deadOnsets[s]){
+     if(dTick > cur.startGenmu && dTick < endGenmu){
+      endGenmu = Math.max(cur.startGenmu + 15, dTick);
+      break;
+     }
+    }
+    for(const stTick of barStops){
+     if(stTick > cur.startGenmu && stTick < endGenmu){
+      endGenmu = Math.max(cur.startGenmu + 15, stTick);
+      break;
+     }
+    }
+    const semiAboveOpen = resolveSemiAboveOpen(s, cur.startGenmu, cur.fret, cur.fx, cur.beatCapo);
+    let tremEndGenmu = endGenmu;
+    for(const rtTick of tremRestStops){
+     if(rtTick > cur.startGenmu && rtTick < tremEndGenmu){
+      tremEndGenmu = Math.max(cur.startGenmu + 15, rtTick);
+      break;
+     }
+    }
+    const availLen = tremEndGenmu - cur.startGenmu;
+    const tremMarks = (!cur.isTambora && !cur.isRoll && !cur.isBoardSlap && !cur.fx.tapH &&
+     (cur.fx.tremolo === 1 || cur.fx.tremolo === 2 || cur.fx.tremolo === 3))
+     ? cur.fx.tremolo
+     : 0;
+    const subTicks = tremMarks === 1 ? 480 : tremMarks === 2 ? 240 : tremMarks === 3 ? 120 : 0;
+    if(tremMarks && availLen > subTicks + 15){
+     const cnt = uClamp(Math.floor((availLen + 15) / subTicks), 2, 64);
+     for(let k = 0; k < cnt; k++){
+      const subStart = cur.startGenmu + k * subTicks;
+      const subEnd = k === cnt - 1 ? tremEndGenmu : Math.min(tremEndGenmu, cur.startGenmu + (k + 1) * subTicks);
+      if(subEnd <= subStart) break;
+      const subVel = uClamp(Math.round(cur.vel * (k % 3 === 0 ? 1 : k % 3 === 1 ? 0.87 : 0.92)), 1, 127);
+      expanded.push({ startGenmu: subStart, endGenmu: subEnd, semiAboveOpen, beatCapo: cur.beatCapo, vel: subVel });
+     }
+    }else{
+     expanded.push({ startGenmu: cur.startGenmu, endGenmu: tremMarks ? tremEndGenmu : endGenmu, semiAboveOpen, beatCapo: cur.beatCapo, vel: cur.vel });
+    }
+   }
+
+   const segs = tl ? tl.byStr[s] : [];
+   for(const n of expanded){
+    const onsetBase = openAt(s, n.startGenmu, { settled: false });
+    const rawPitch = onsetBase + n.beatCapo + n.semiAboveOpen;
+    const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
+    const initSemi = rawPitch - midiPitch;
+    const overlapping = segs.filter(seg =>
+     (seg.endTick > seg.startTick && seg.endTick > n.startGenmu && seg.startTick < n.endGenmu) ||
+     (seg.endTick <= seg.startTick && seg.startTick > n.startGenmu && seg.startTick < n.endGenmu)
+    );
+    const pbPoints = [];
+    if(Math.abs(initSemi) > 1e-4 || overlapping.length){
+     strNeedsBend[s] = true;
+     const sampleTicks = new Set([n.startGenmu, n.endGenmu]);
+     for(const seg of overlapping){
+      if(seg.endTick <= seg.startTick){
+       sampleTicks.add(seg.startTick);
+      }else{
+       const segLo = Math.max(n.startGenmu, seg.startTick);
+       const segHi = Math.min(n.endGenmu, seg.endTick);
+       const steps = 8;
+       for(let k = 0; k <= steps; k++){
+        sampleTicks.add(segLo + ((segHi - segLo) * k) / steps);
+       }
+      }
+     }
+     const sortedT = [...sampleTicks].sort((a, z) => a - z);
+     for(const gTick of sortedT){
+      const openNow = openAt(s, gTick, { settled: false });
+      const semiDelta = (rawPitch + (openNow - onsetBase)) - midiPitch;
+      if(Math.abs(semiDelta) > strMaxSemi[s]) strMaxSemi[s] = Math.abs(semiDelta);
+      pbPoints.push({ gTick, semiDelta });
+     }
+    }
+    finalPerString[s].push({
+     startGenmu: n.startGenmu,
+     endGenmu: n.endGenmu,
+     midiPitch,
+     vel: n.vel,
+     pbPoints,
+    });
+   }
+  }
+
+  // Isolate bending strings across the global 15-melodic-channel pool with interval reuse.
+  const nonBendSpans = [];
+  for(let s = 0; s < 6; s++){
+   if(!strNeedsBend[s]){
+    for(const n of finalPerString[s]) nonBendSpans.push({ start: n.startGenmu, end: n.endGenmu });
+   }
+  }
+  const hasNonBendingNotes = nonBendSpans.length > 0;
+  const hasAnyBending = strNeedsBend.some(Boolean);
+  let baseCh = 0;
+  if(hasNonBendingNotes || !hasAnyBending){
+   const alloc = allocChannelForSpans(nonBendSpans, false, ti, false);
+   baseCh = alloc.ch;
+   const st = chPool.get(baseCh);
+   st.spans.push(...nonBendSpans);
+   if(st.ownerTrack < 0) st.ownerTrack = ti;
+   if(alloc.conflict){
+    midiWarnings.push({ code: 'MIDI_CHANNEL_LIMIT', trackIndex: ti, channel: baseCh, message: `Track ${ti + 1} exceeded 15 melodic MIDI channels.` });
+   }
+  }
+
+  const strChannel = new Array(6).fill(baseCh);
+  for(let s = 0; s < 6; s++){
+   if(!strNeedsBend[s]) continue;
+   const sSpans = finalPerString[s].map(n => ({ start: n.startGenmu, end: n.endGenmu }));
+   const alloc = allocChannelForSpans(sSpans, true, ti, true);
+   strChannel[s] = alloc.ch;
+   const st = chPool.get(alloc.ch);
+   st.spans.push(...sSpans);
+   st.hasBend = true;
+   st.bendMaxSemi = Math.max(st.bendMaxSemi, strMaxSemi[s]);
+   if(st.ownerTrack < 0) st.ownerTrack = ti;
+   if(alloc.conflict){
+    midiWarnings.push({ code: 'MIDI_CHANNEL_LIMIT', trackIndex: ti, string: s, channel: alloc.ch, message: `Track ${ti + 1} string ${s + 1} exceeded 15 simultaneous melodic MIDI channels.` });
+   }
+  }
+
+  for(let s = 0; s < 6; s++){
+   const cCh = strChannel[s];
+   const st = chPool.get(cCh);
+   for(const n of finalPerString[s]){
+    st.notes.push({
+     trackIdx: ti,
+     onTick: genmuToMidiTick(n.startGenmu),
+     volCC,
+     panCC,
+     hasPb: n.pbPoints.length > 0,
+    });
+   }
+  }
+
+  trackPlans.push({
+   kind: 'guitar',
+   ti,
+   tr,
+   bars,
+   volCC,
+   panCC,
+   hasHits,
+   finalPerString,
+   strChannel,
+   baseCh,
+   hasNonBendingNotes,
+   hasAnyBending,
+  });
+ }
+
+ // Pass 2: Finalize single global pitch-bend sensitivity & ownership-boundary controller state per channel
+ const globalChPbRange = new Map();
+ const chOnsetOwners = new Map(); // ch -> Map(midiTick -> Set<trackIdx>) for cross-track handoff ordering
+ const trackBoundaryCCs = new Map(); // trackIdx -> array of { tick, ch, initProgram, initRpn, rangeSemis, volCC, panCC, resetPb }
+ const pushBoundary = (trackIdx, item) => {
+  if(!trackBoundaryCCs.has(trackIdx)) trackBoundaryCCs.set(trackIdx, []);
+  trackBoundaryCCs.get(trackIdx).push(item);
+ };
+
+ for(const ch of MELODIC_CHANNELS){
+  const st = chPool.get(ch);
+  if(st.ownerTrack < 0) continue;
+  const onsetMap = new Map();
+  for(const item of st.notes){
+   if(!onsetMap.has(item.onTick)) onsetMap.set(item.onTick, new Set());
+   onsetMap.get(item.onTick).add(item.trackIdx);
+  }
+  chOnsetOwners.set(ch, onsetMap);
+  const rangeSemis = st.hasBend ? uClamp(Math.ceil(Math.max(2, st.bendMaxSemi)), 2, 96) : 2;
+  globalChPbRange.set(ch, rangeSemis);
+  if(st.hasBend && rangeSemis > 12){
+   midiWarnings.push({ code: 'MIDI_WIDE_PITCH_BEND', trackIndex: st.ownerTrack, channel: ch, semitones: rangeSemis, message: `Channel ${ch} requires ±${rangeSemis} semitones pitch-bend sensitivity.` });
+  }
+  const ownerPlan = trackPlans.find(tp => tp.ti === st.ownerTrack);
+  st.notes.sort((a, z) => (a.onTick - z.onTick) || (a.trackIdx - z.trackIdx));
+  if(!st.notes.length){
+   pushBoundary(st.ownerTrack, {
+    tick: 0, ch, initProgram: true, initRpn: st.hasBend, rangeSemis,
+    volCC: ownerPlan ? ownerPlan.volCC : 108,
+    panCC: ownerPlan ? ownerPlan.panCC : 64,
+    resetPb: false,
+   });
+   continue;
+  }
+  let curOwner = -1;
+  let curVol = -1;
+  let curPan = -1;
+  let initialized = false;
+  for(const item of st.notes){
+   if(!initialized){
+    initialized = true;
+    curOwner = item.trackIdx;
+    curVol = item.volCC;
+    curPan = item.panCC;
+    pushBoundary(item.trackIdx, {
+     tick: 0, ch, initProgram: true, initRpn: st.hasBend, rangeSemis,
+     volCC: item.volCC, panCC: item.panCC, resetPb: false,
+    });
+   }else if(item.trackIdx !== curOwner){
+    const needCtrl = item.volCC !== curVol || item.panCC !== curPan;
+    const resetPb = st.hasBend && !item.hasPb;
+    if(needCtrl || resetPb){
+     pushBoundary(item.trackIdx, {
+      tick: item.onTick, ch, initProgram: false, initRpn: false, rangeSemis,
+      volCC: needCtrl ? item.volCC : null,
+      panCC: needCtrl ? item.panCC : null,
+      resetPb,
+     });
+    }
+    curOwner = item.trackIdx;
+    curVol = item.volCC;
+    curPan = item.panCC;
+   }
+  }
+ }
+
+ // Pass 3: Emit track chunks using finalized global channel sensitivity & boundary controllers
+ for(const plan of trackPlans){
+  const { ti, tr, bars } = plan;
+  if(plan.kind === 'percussion'){
+   const events = [
+    { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || 'Guitar Percussion')) },
+    { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | DRUM_CHANNEL, 7, uClamp(Math.round((tr.volume ?? 85) / 100 * 127), 0, 127)] },
+    ...collectPercEvents(bars, tr.pmBass ?? project.pmBass, orderRef, seenPercHits),
+   ];
+   chunks.push(buildMidiTrackChunk(events));
+   continue;
+  }
+
+  const events = [
+   { tick: 0, prio: 0, order: orderRef.n++, bytes: metaEvent(0x03, utf8Bytes(tr.name || `Guitar ${ti + 1}`)) },
+  ];
+
+  const emitPB = (cCh, tick, semis, prio) => {
+   const rangeSemis = globalChPbRange.get(cCh) || 2;
+   const v14 = uClamp(Math.round(8192 + (semis / rangeSemis) * 8191), 0, 16383);
+   events.push({ tick, prio, order: orderRef.n++, bytes: [0xE0 | cCh, v14 & 0x7F, (v14 >> 7) & 0x7F] });
+  };
+
+  for(const bd of (trackBoundaryCCs.get(ti) || [])){
+   const prio = bd.tick === 0 ? 1 : 1.5;
+   if(bd.initProgram){
+    events.push({ tick: 0, prio: 1, order: orderRef.n++, bytes: [0xC0 | bd.ch, GUITAR_PROGRAM_STEEL] });
+   }
+   if(bd.volCC != null){
+    events.push({ tick: bd.tick, prio, order: orderRef.n++, bytes: [0xB0 | bd.ch, 7, bd.volCC] });
+   }
+   if(bd.panCC != null){
+    events.push({ tick: bd.tick, prio, order: orderRef.n++, bytes: [0xB0 | bd.ch, 10, bd.panCC] });
+   }
+   if(bd.initRpn){
+    events.push(
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 101, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 100, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 6, bd.rangeSemis] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 38, 0] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 101, 127] },
+     { tick: 0, prio: 1, order: orderRef.n++, bytes: [0xB0 | bd.ch, 100, 127] }
+    );
+   }
+   if(bd.resetPb){
+    emitPB(bd.ch, bd.tick, 0, 2.4);
+   }
+  }
+
+  for(let s = 0; s < 6; s++){
+   const cCh = plan.strChannel[s];
+   const notes = plan.finalPerString[s];
+   const onsetMap = chOnsetOwners.get(cCh);
+   for(let j = 0; j < notes.length; j++){
+    const cur = notes[j];
     const onTick = genmuToMidiTick(cur.startGenmu);
-    const offTick = Math.max(onTick + 15, genmuToMidiTick(endGenmu));
-    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | ch, cur.midiPitch, cur.vel] });
-    events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | ch, cur.midiPitch, 0] });
+    let offTick = Math.max(onTick + 1, genmuToMidiTick(cur.endGenmu));
+    // If another track takes over the same channel at this exact offTick, complete outgoing
+    // NoteOff & PB reset 1 MIDI tick earlier so cross-track MTrk merge order never clobbers onset PB.
+    const nextOwners = onsetMap?.get(offTick);
+    if(nextOwners && [...nextOwners].some(oti => oti !== ti) && offTick > onTick + 1){
+     offTick -= 1;
+    }
+    if(cur.pbPoints.length){
+     emitPB(cCh, onTick, cur.pbPoints[0].semiDelta, 2.6);
+    }
+    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | cCh, cur.midiPitch, cur.vel] });
+    if(cur.pbPoints.length){
+     let lastTick = onTick;
+     let lastSemi = cur.pbPoints[0].semiDelta;
+     for(let pi = 1; pi < cur.pbPoints.length; pi++){
+      const pt = cur.pbPoints[pi];
+      const mTick = uClamp(genmuToMidiTick(pt.gTick), onTick, offTick);
+      if(mTick === lastTick && Math.abs(pt.semiDelta - lastSemi) < 1e-4) continue;
+      if(mTick === onTick) continue;
+      const prio = mTick >= offTick ? 1.8 : 2.5;
+      emitPB(cCh, mTick, pt.semiDelta, prio);
+      lastTick = mTick;
+      lastSemi = pt.semiDelta;
+     }
+     events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | cCh, cur.midiPitch, 0] });
+     emitPB(cCh, offTick, 0, 2.5);
+    }else{
+     events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | cCh, cur.midiPitch, 0] });
+    }
    }
   }
 
   chunks.push(buildMidiTrackChunk(events));
 
-  if(hasHits && (tr.withBody ?? project.withBody) !== false){
+  if(plan.hasHits && (tr.withBody ?? project.withBody) !== false){
    companionPercBars.push({ bars, pmBass: tr.pmBass ?? project.pmBass });
   }
  }
@@ -1352,6 +1748,7 @@ function encodeMidiBytes(project, tm){
 
 function exportMidi(project, tm){
  const bytes = encodeMidiBytes(project, tm);
+ exportMidi.lastWarnings = [...(encodeMidiBytes.lastWarnings || [])];
  if(typeof Blob !== 'undefined'){
   return new Blob([bytes], { type: 'audio/midi' });
  }

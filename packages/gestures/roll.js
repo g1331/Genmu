@@ -2,38 +2,49 @@
 // staggered finger extensions. Intersections are resolved per string, so a
 // bass can be released while a higher string is still under the fingers.
 function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
- if(!c.roll||order.length<2||c.tapH||c.am||c.slap||c.mode==='mute')return null
+ if(!c.roll||order.length<2||c.tapH||c.am||c.slap||c.tambora||c.mode==='mute')return null
  const strings=order.filter(s=>c.f[s]!=null&&!c.fx?.[s]?.dead&&!c.fx?.[s]?.mute&&!c.fx?.[s]?.link&&!c.fx?.[s]?.glideIn&&!c.fx?.[s]?.slide)
  if(strings.length<2)return null
- const count=c.roll,lo=strings[0],span=Math.abs(strings.at(-1)-lo),width=span/5
+ const count=clamp(Math.round(c.roll),2,5),lo=strings[0],span=Math.abs(strings.at(-1)-lo),width=span/5
  const harmonic=strings.every(s=>c.fx?.[s]?.pitch!=null)
  const variation=amount*Math.sin(beat*14.1+lo*1.2)
- const weights=count===3?[.43,.71,1]:[.53,1]
+ const weights=count===5?[.36,.52,.70,.92,1]:count===4?[.38,.56,.78,1]:count===3?[.43,.71,1]:[.53,1]
  const available=Math.max(.002,next-beat)
- let len=(count===3?.078+.058*width:.040+.042*width)*(harmonic?1.43:1)*(1+.045*variation)
+ const baseLen=count===5?(.136+.072*width):count===4?(.108+.064*width):count===3?(.078+.058*width):(.040+.042*width)
+ let len=baseLen*(harmonic?1.43:1)*(1+.045*variation)
  len*=clamp((tickSec/.92)**.58,.55,1.2)
  if(c.brushTicks>65)len*=1.10
- len=Math.min(len,available*.52)
+ const maxFrac=count===5?.72:count===4?.64:.52
+ len=Math.min(len,available*maxFrac)
  if(len<.012)return null
  let lead=Math.min(len*(harmonic?.81:.61),firstAt-from,Math.max(0,(firstAt-previousAt)*.49))
  let start=Math.max(from,firstAt-Math.max(0,lead))
  const contacts=new Map(),individual=[]
+ const shifts=count===5?[0,.19+.015*variation,.38,.575-.015*variation,.78]
+  :count===4?[0,.245+.018*variation,.495-.015*variation,.745]
+  :count===3?[0,.36+.025*variation,.705]:[0,.54]
+ const sweeps=count===5?[.19,.185,.185,.19,.21]
+  :count===4?[.23,.22,.22,.24]
+  :count===3?[.30,.284,.295]:[.40,.46]
+ const baseUp=c.mode==='up'
  for(let [i,s] of strings.entries()){
   const x=Math.abs(s-lo)/span,actions=[]
   for(let k=0;k<count;k++){
-   const u=k/(count-1)
+   const isReturn5=(count===5&&k===4)
+   const passUp=isReturn5?!baseUp:baseUp
+   const px=isReturn5?(1-x):x
    // Leading fingertips graze the near side. On wide ordinary strokes the
    // wrist has advanced beyond the outer bass by the index finger's pass.
-   let near=count===3&&k===2&&width>.7&&!harmonic&&strings.length>=5?.12:0
-   let far=span<3?1:k===count-1?1:k===0?.64:.88
-   if(x<near||x>far)continue
-   let arc=(x-near)/(far-near),speedup=arc*(1.26-.26*arc)
-   let shift=(count===3?[0,.36+.025*variation,.705]:[0,.54])[k]
-   let sweep=(count===3?[.30,.284,.295]:[.40,.46])[k]
+   let near=count>=3&&k===count-1&&!isReturn5&&width>.7&&!harmonic&&strings.length>=5?.12:0
+   let far=span<3?1:k===count-1?1:k===0?.64:k===1&&count>=4?.78:.88
+   if(px<near||px>far)continue
+   let arc=(px-near)/(far-near),speedup=arc*(1.26-.26*arc)
+   let shift=shifts[k]
+   let sweep=sweeps[k]
    const at=start+len*(shift+sweep*speedup)
    const depth=weights[k]*(.78+.22*Math.sin(Math.PI*(.13+.76*arc)))
    const dwell=Math.min(.16*len,(.0022+.0045*depth)*(s>=3?1.21:.83))
-   actions.push({k,at,depth,release:at+dwell,s,arc})
+   actions.push({k,at,depth,release:at+dwell,s,arc,passUp})
   }
   for(let [i,step] of actions.entries()){
    step.next=actions[i+1]?.at
@@ -56,10 +67,11 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
   const initial=e.gain
   for(let point of a){
    const {k,at,release,depth,arc,final}=point
+   const strokeUp=point.passUp!=null?point.passUp:up
    let seed=13*e.s+5*k+Math.round(e.beat*37)
    let noise=(.038+.063*depth)*endIntensity*(final?.70:1)*(e.s>=3?1:.73)
    const len=Math.min(final?.019:Math.max(.004,point.next-at-.001),.011+.010*depth)
-   let id=(up?'back':'brush')+(seed%(up?6:8))
+   let id=(strokeUp?'back':'brush')+(seed%(strokeUp?6:8))
    contactLayer(events,beat,at,id,noise,(e.s-2)*-84+(k-1)*61+amount*65*Math.sin(seed),len,e.s>=3?310:710,final?5400:5650)
    events.at(-1).delay=.007+.0021*(seed%7)
    if(!final){
@@ -72,10 +84,10 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
      let gain=initial*depth*(.037+.20*voiced)*(plan.harmonic?.62:1)
      events.push({...e,at:release,end:release+tail,mute:true,sweep:false,gain,
       velocity:e.velocity*depth*.50,nominal:tail,buzz:0,
-      fx:{node:e.fx.node,pitch:e.fx.pitch,graze:true,short:true,strict:true,fan:k+1,up,brush:.31+depth*.38}})
+      fx:{node:e.fx.node,pitch:e.fx.pitch,graze:true,short:true,strict:true,fan:k+1,up:strokeUp,brush:.31+depth*.38}})
     }
    }else{
-    e.at=release;e.fx.fan=k+1;e.fx.fanRelease=true
+    e.at=release;e.fx.fan=k+1;e.fx.fanRelease=true;e.fx.up=strokeUp
     const ge=graceByStr.get(e.s)
     if(ge){
      const rem=Math.max(.004,next-release)
@@ -102,9 +114,10 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
   const a=pass[0],z=pass.at(-1)
   if(!a)continue
   let id=(Math.floor(beat*61)+2*k+order[0])%6
-  contactLayer(events,beat,a.at,'back'+id,(k===plan.count-1?.061:.083)*endIntensity,55*k-100,
+  const passScale=plan.count>=4?(3/plan.count):1
+  contactLayer(events,beat,a.at,'back'+id,(k===plan.count-1?.061:.083)*endIntensity*passScale,55*k-100,
    Math.max(.026,z.at-a.at+.022),150,3500)
-  if(k<plan.count-1)contactLayer(events,beat,a.at,'wood'+[2,5,1,2,5,1][id],endIntensity*(.048+.047*k),114+33*k,Math.min(.093,plan.len*.68),86,910)
+  if(k<plan.count-1)contactLayer(events,beat,a.at,'wood'+[2,5,1,2,5,1][id],endIntensity*passScale*(.048+.035*k),114+33*k,Math.min(.093,plan.len*.68),86,910)
  }
 }
 

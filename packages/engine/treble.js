@@ -7,9 +7,9 @@ function planTreble(notes,p){
   if(e.s>=6)continue
   const f=e.fx,s=e.s,prev=lanes[s],fret=e.f
   lanes[s]=e
-  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked){
+  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.tambora||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked){
    if(wood&&!f.dead&&f.pitch==null&&!f.handTap&&!(f.pressure!=null&&!f.am&&!f.tapH&&!f.caught&&!f.fan&&!e.path)){
-    const allowWood=!e.mute&&!f.am&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path
+    const allowWood=!e.mute&&!f.am&&!f.tambora&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path
     wood228CleanEvent(e,prev?.id,{setWood228:allowWood})
    }
    continue
@@ -83,10 +83,11 @@ function planTreble(notes,p){
  // eases off and changes its excursion each time it returns to rest.
 function vibPoints(e,dur){
  const f=e.fx,neck=f.neckVib||e.neckTail,wide=f.wideVib||e.tailWideVib
- if(!neck&&(e.mute||f.dead||f.pitch!=null||(e.lastFret??e.f)===0&&!f.vib&&!wide))return []
+ const frettedHarm=(e.lastFret??e.f)>0&&(f.harmonicType===2||(f.tapH&&e.f>0))
+ if(!neck&&(e.mute||f.dead||(f.pitch!=null&&!frettedHarm)||(e.lastFret??e.f)===0&&!f.vib&&!wide))return []
  const tail=e.tailVib||e.tailWideVib||e.neckTail||f.entry&&(f.vib||f.wideVib)
- const start=tail?Math.max(e.vibStart||0,e.path?.at(-1)?.at||0):0
- const limit=Math.min(8,e.path&&!tail?e.path[0].begin:dur)
+ const start=tail?Math.max(e.vibStart||0,e.path?.at(-1)?.at||0,e.harmSlides?.at(-1)?.at||0):0
+ const limit=Math.min(8,(e.path&&!tail)?e.path[0].begin:(e.harmSlides&&!tail)?e.harmSlides[0].begin:dur)
  const avail=limit-start
  if(avail<.165)return []
  const r=random((Math.round(e.beat*2887)+74903+(neck?0:19*(e.lastFret??e.f)))>>>0)

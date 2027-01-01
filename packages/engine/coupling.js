@@ -13,6 +13,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  let brush=0,brushLow=0,palm=0,nail=0,buzz=0,knock=0,fretNoise=0,lp=0,air=0,randomUnit=random(844)
  const baseCapo=typeof baseCaposOf==='function'?baseCaposOf(p):(Array.isArray(p.capos)&&p.capos.length===6?[...p.capos]:Array(6).fill(p.capo||0))
  const curCapo=[...baseCapo]
+ const curTuning=typeof baseTuningOf==='function'?baseTuningOf(p):[...(p.tuning||std)]
  const capoSchedule=[]
  if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)&&typeof effectiveCapoAt==='function'){
   let prev=baseCapo
@@ -42,7 +43,39 @@ function resonanceTrack(p,events,from,end,probe,tm){
    }
   }
  }
- const openMidi=Array.from({length:6},(_,s)=>p.tuning[s]+curCapo[s])
+ const tuningSchedule=[]
+ if(tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)&&typeof buildTuningTimeline==='function'){
+  const tl=buildTuningTimeline(p,tm)
+  if(tl.hasChanges){
+   for(let s=0;s<6;s++){
+    curTuning[s]=tl.openMidiAtSec(s,from)
+    for(const seg of tl.byStr[s]){
+     if(seg.endSec<=from+.00001)continue
+     if(seg.startSec>=end)break
+     if(seg.endSec<=seg.startSec+.002){
+      if(seg.startSec>=from&&seg.startSec<end){
+       tuningSchedule.push({at:Math.max(0,Math.round((seg.startSec-from)*sr)),peg:{s,midi:seg.toMidi,smooth:false}})
+      }
+     }else{
+      const knots=Array.isArray(seg.secKnots)&&seg.secKnots.length>=2?seg.secKnots:[[seg.startSec,seg.fromMidi],[seg.endSec,seg.toMidi]]
+      for(let ki=0;ki<knots.length-1;ki++){
+       const [t0,m0]=knots[ki],[t1,m1]=knots[ki+1]
+       const segSpan=t1-t0
+       if(segSpan<=.0001)continue
+       const steps=clamp(Math.ceil(segSpan/.025),1,64)
+       for(let k=1;k<=steps;k++){
+        const u=k/steps,tSec=t0+segSpan*u
+        if(tSec<from||tSec>=end)continue
+        tuningSchedule.push({at:Math.max(0,Math.round((tSec-from)*sr)),peg:{s,midi:m0+(m1-m0)*u,smooth:true}})
+       }
+      }
+     }
+    }
+   }
+   tuningSchedule.sort((a,b)=>a.at-b.at)
+  }
+ }
+ const openMidi=Array.from({length:6},(_,s)=>curTuning[s]+curCapo[s])
  function set(k,hz,d){
   let a=2*Math.PI*Math.min(7350,hz)/sr;cs[k]=Math.cos(a);sn[k]=Math.sin(a);decay[k]=Math.exp(-d/sr)
  }
@@ -75,7 +108,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  // The close microphone already captures the string. Preserve bridge transfer
  // while reducing the second copy of the direct modes and nail attack.
  let micFirst=false
- const timeline=[...capoSchedule],rubbing=[],rubGain=(p.rub??43)/43
+ const timeline=[...capoSchedule,...tuningSchedule],rubbing=[],rubGain=(p.rub??43)/43
  // Approximate travelling fingertip on the winding. Spacing in mm per wrap.
  function scrape(e,to,until,dt,pressure){
   if(!rubGain||dt<=0||e.f===to)return
@@ -105,10 +138,11 @@ function resonanceTrack(p,events,from,end,probe,tm){
    let dt=e.motion.length
    scrape(e,e.f+e.fx.slide,e.motion.endAt,dt,1)
    const evOpen=e.midiOpen??openMidi[e.s]
-   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,pitch:evOpen+e.f+step.offset})
+   const baseOffset=(e.fx.pitch!=null?e.fx.pitch:(evOpen+e.f))-evOpen
+   for(let step of e.motion.steps)timeline.push({at:Math.round((e.motion.endAt-from-dt*(1-step.u))*sr),friction:1,s:e.s,speed:step.speed,offset:baseOffset+step.offset})
   }
  }
- timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||Number(!!a.e)-Number(!!b.e))
+ timeline.sort((a,b)=>a.at-b.at||(b.capo?1:0)-(a.capo?1:0)||(b.peg?1:0)-(a.peg?1:0)||Number(!!a.e)-Number(!!b.e))
  // Wound strings struck across the windings. Resolve the short steel
  // partials separately from the four longer bridge modes. A new touch or
  // position change interrupts the same string's motion.
@@ -144,6 +178,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  let cursor=0,index=0
+ const activeOffset=[0,0,0,0,0,0]
  function chunk(length){
   let buf=context().createBuffer(1,length,sr),out=buf.getChannelData(0)
   const guarded=p.guard
@@ -152,13 +187,26 @@ function resonanceTrack(p,events,from,end,probe,tm){
     let entry=timeline[index++]
     if(entry.capo){
      for(let s=0;s<6;s++){
-      const nextOpen=p.tuning[s]+entry.capo[s]
+      const nextOpen=curTuning[s]+entry.capo[s]
       if(openMidi[s]!==nextOpen){
        curCapo[s]=entry.capo[s]
        openMidi[s]=nextOpen
+       activeOffset[s]=0
        for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.12;q[i]*=.12}
        tune(s,openMidi[s])
       }
+     }
+     continue
+    }
+    if(entry.peg){
+     const {s,midi,smooth}=entry.peg
+     const prevOpen=openMidi[s]
+     curTuning[s]=midi
+     openMidi[s]=curTuning[s]+curCapo[s]
+     if(stop[s]<=cursor)activeOffset[s]=0
+     if(Math.abs(openMidi[s]-prevOpen)>.0001){
+      if(!smooth)for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.35;q[i]*=.35}
+      tune(s,openMidi[s]+activeOffset[s])
      }
      continue
     }
@@ -166,15 +214,17 @@ function resonanceTrack(p,events,from,end,probe,tm){
      // A finger passing a fret gives a short, partly muted bridge impulse.
      let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
      v[B+1]+=tap;v[B+3]-=.84*tap
+     const nextPitch=openMidi[entry.s]+entry.offset
      if(continuous&&entry.s===0){
-      if(continuous227&2)changeLength(q,v,2**((lastPitch-entry.pitch)/12),H)
-      lastPitch=entry.pitch
+      if(continuous227&2)changeLength(q,v,2**((lastPitch-nextPitch)/12),H)
+      lastPitch=nextPitch
      }
-     tune(entry.s,entry.pitch);continue}
+     activeOffset[entry.s]=entry.offset
+     tune(entry.s,nextPitch);continue}
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
+      activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -191,7 +241,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      if(n.damp==='lift'){activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
      }
      continue
     }
@@ -218,14 +268,16 @@ function resonanceTrack(p,events,from,end,probe,tm){
     }
     excite(e,cursor);let contact=fx.contact??1
     let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
-    const frequencyKey=fx.pitch??((e.midiOpen??openMidi[s])+e.f)
+    const baseOpen=e.midiOpen??openMidi[s]
+    const frequencyKey=fx.pitch??(baseOpen+e.f)
+    activeOffset[s]=frequencyKey-baseOpen
     const moving=continuous&&movingFinger(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal
      if(moving&&held&&(continuous227&2))changeLength(q,v,2**((lastPitch-frequencyKey)/12),H)
      lastPitch=frequencyKey
     }
-    tune(s,frequencyKey)
+    tune(s,openMidi[s]+activeOffset[s])
     stop[s]=Math.round((e.end-from)*sr);target[s]=e.mute?1:0
     // The thumb bounces off the wound string. A written choke still wins.
     // Keep the same oscillator state through release, without a second attack.

@@ -193,7 +193,7 @@ function clipboardBars(k){
      if(typeof clearTrackBarContent==='function')clearTrackBarContent(project.bars[i])
      else{
       const b=project.bars[i]
-      b.cols={};b.name='';delete b.hits;delete b.rhythm;delete b.stops;delete b.annotations;delete b.capoChanges
+      b.cols={};b.name='';delete b.hits;delete b.rhythm;delete b.stops;delete b.annotations;delete b.capoChanges;delete b.tuningChanges
      }
     }
     pos.i=clamp(lo,0,project.bars.length-1);pos.x=0

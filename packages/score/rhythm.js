@@ -147,8 +147,8 @@ function durationShift(b,x,len){
  if(!delta)return null
  const from=x+oldSpan
  const ticks=[...Object.keys(b.cols),...Object.keys(b.annotations||{}),
-  ...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.rhythm||[]).map(r=>r.x),
-  ...(b.hits||[]).map(h=>h[0])].map(Number)
+  ...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.tuningChanges||[]).map(c=>c[0]),
+  ...(b.rhythm||[]).map(r=>r.x),...(b.hits||[]).map(h=>h[0])].map(Number)
  // A second voice inside the edited beat stays in place. Don't collapse it
  // onto the following beat or silently turn it into a primary voice.
  if(ticks.some(t=>t>x&&t<from&&t>=x+len))return {blocked:true}
@@ -197,7 +197,7 @@ function carryColumn(b,x,size){
  for(const r of beats.slice().reverse())if(r.x>=x&&r.x<split&&r.x+r.len>split)split=r.x
  split=Math.max(x,split)
  const next=bar(b.n,b.d)
- for(const k of ['cols','hits','stops','rhythm','annotations','capoChanges'])if(b[k])next[k]=clone(b[k])
+ for(const k of ['cols','hits','stops','rhythm','annotations','capoChanges','tuningChanges'])if(b[k])next[k]=clone(b[k])
  applyTimeMap(next,t=>t>=split?t-split:null)
  applyTimeMap(b,t=>t>=split?null:t>=x?t+size:t)
  if(!x)b.name=''
@@ -227,5 +227,12 @@ function applyTimeMap(b,map){
    return a==null?[]:[[a,cs]]
   })
   if(!b.capoChanges.length)delete b.capoChanges
+ }
+ if(b.tuningChanges){
+  b.tuningChanges=b.tuningChanges.flatMap(([t,s,m,r])=>{
+   const a=map(t)
+   return a==null?[]:[[a,s,m,r??0]]
+  })
+  if(!b.tuningChanges.length)delete b.tuningChanges
  }
 }

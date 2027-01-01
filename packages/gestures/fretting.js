@@ -50,7 +50,7 @@ function resolveFingers(p,events,cuts,final){
     stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
    }
    let action=e.fx.hold
-   if(!e.mute&&!e.fx.slide&&!e.fx.short){
+   if(!e.mute&&!e.fx.slide&&!e.fx.short&&!e.fx.tambora){
     if(action==='lift'||action==='damp'){
      e.end=Math.min(final,e.notatedEnd);e.damp=action
     }else if(action==='hold'||e.fx.writtenRing)e.end=final

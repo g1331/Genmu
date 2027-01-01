@@ -427,8 +427,9 @@
 
    for(const x of sortedTicks){
     const tickSlices=byTick.get(x)
-    // Group by (dur, requiredVoice) while keeping unlinked same-dur notes together
-    const byDur=new Map()
+    // Group by (dur, tremolo, tapH) so beat-wide MusicXML/alphaTab articulations
+    // (<tremolo>, <tap/>) never bleed onto unmarked simultaneous companion strings.
+    const byBucket=new Map()
     for(const sl of tickSlices){
      let reqV=-1
      if(sl.isTieFromPrevBar&&sl.note.assignedVoice>=0){
@@ -437,12 +438,13 @@
       reqV=sl.note.linkPrev.assignedVoice
      }
      sl._reqVoice=reqV
-     if(!byDur.has(sl.dur))byDur.set(sl.dur,[])
-     byDur.get(sl.dur).push(sl)
+     const bKey=`${sl.dur}|${sl.note.fx?.tremolo||0}|${sl.note.fx?.tapH?1:0}`
+     if(!byBucket.has(bKey))byBucket.set(bKey,{dur:sl.dur,slices:[]})
+     byBucket.get(bKey).slices.push(sl)
     }
 
     const groups=[]
-    for(const [dur,dSlices] of byDur.entries()){
+    for(const {dur,slices:dSlices} of byBucket.values()){
      dSlices.sort((a,c)=>a.s-c.s)
      const distinctReq=[...new Set(dSlices.map(sl=>sl._reqVoice).filter(v=>v>=0))].sort((a,c)=>a-c)
      if(distinctReq.length<=1){
@@ -560,6 +562,7 @@
    const isPerc=tr.kind==='percussion'
    const tuning=Array.isArray(tr.tuning)&&tr.tuning.length===6?tr.tuning:[64,59,55,50,45,40]
    const bars=tr.bars||masterBars
+   const trackTl=!isPerc&&typeof buildTuningTimeline==='function'?buildTuningTimeline(tr):null
    const guitarPlan=isPerc?null:planGuitarTrack(bars,masterBars)
 
    lines.push('  <part id="'+pid+'">')
@@ -680,6 +683,41 @@
      const voices=guitarPlan.barVoices[i]
      const emittedLabelsAtTick=new Set()
      const dynByTick=new Map()
+     const anchorSet=new Set()
+     if(Array.isArray(b.tuningChanges)){
+      for(const tc of b.tuningChanges){
+       const tx=Math.round(Number(tc?.[0]))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
+      }
+     }
+     if(Array.isArray(b.capoChanges)){
+      for(const cc of b.capoChanges){
+       const tx=Math.round(Number(cc?.[0]))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
+      }
+     }
+     if(b.annotations){
+      for(const k of Object.keys(b.annotations)){
+       const tx=Math.round(Number(k))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen&&!b.cols?.[tx])anchorSet.add(tx)
+      }
+     }
+     const labelAnchorTicks=[...anchorSet].sort((a,z)=>a-z)
+     const splitSpanAtAnchors=(startTick,totalDur,anchors)=>{
+      const endTick=startTick+totalDur
+      const cuts=anchors.filter(tx=>tx>startTick&&tx<endTick)
+      if(!cuts.length)return splitDuration(totalDur)
+      const out=[]
+      let pos=startTick
+      for(const cut of cuts){
+       if(cut>pos){
+        out.push(...splitDuration(cut-pos))
+        pos=cut
+       }
+      }
+      if(endTick>pos)out.push(...splitDuration(endTick-pos))
+      return out
+     }
 
      const buildTickLabels=(x,c)=>{
       const labels=[]
@@ -688,11 +726,39 @@
        const midLbl=labelCapo(beatCapos,{en:true,isMidChange:true})
        if(midLbl&&!labels.includes(midLbl))labels.push(midLbl)
       }
+      if(i===0&&x===0&&Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length){
+       const fmtM=v=>{const n=Number(v);return Math.abs(n-Math.round(n))<1e-4?String(Math.round(n)):String(Number(n.toFixed(4)))}
+       for(const tc of tr.tuningCarry){
+        if(!Array.isArray(tc)||tc.length<4)continue
+        const s=Math.max(0,Math.min(5,Math.round(Number(tc[0])||0)))
+        const fromM=Number(tc[1]),toM=Number(tc[2])
+        const rem=Math.max(0,Math.min(15360,Math.round(Number(tc[3])||0)))
+        if(!Number.isFinite(fromM)||!Number.isFinite(toM))continue
+        const arrow=toM>fromM?'↗':toM<fromM?'↘':'→'
+        const tok=rem>0?('续拧'+(s+1)+':'+fmtM(fromM)+arrow+fmtM(toM)+'('+rem+')'):('续拧'+(s+1)+':'+fmtM(fromM))
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
+      if(Array.isArray(b.tuningChanges)&&b.tuningChanges.length){
+       const prevT=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,x,{excludeAt:true,timeline:trackTl}):tuning
+       for(const tc of b.tuningChanges){
+        if(Math.round(tc[0])!==x)continue
+        const s=Math.max(0,Math.min(5,Math.round(tc[1]||0)))
+        const tMidi=Math.max(15,Math.min(95,Math.round(tc[2]||tuning[s])))
+        const ramp=Math.max(0,Math.round(tc[3]||0))
+        const arrow=ramp>0?(tMidi>prevT[s]?'↗':tMidi<prevT[s]?'↘':'↝'):'→'
+        const tpt=midiToPitch(tMidi)
+        const nStr=tpt.step+(tpt.alter>0?'♯':tpt.alter<0?'♭':'')+tpt.octave
+        const tok='拧弦'+(s+1)+arrow+nStr+(ramp>0?'('+ramp+')':'')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
       if(b.annotations?.[x])labels.push(b.annotations[x])
       if(c?.am&&!labels.some(t=>/AM/.test(t)))labels.push(c.mode==='down'?'AM↓':c.mode==='up'?'AM↑':'AM')
       if(c?.am&&c.glance&&!labels.some(t=>/轻触/.test(t)))labels.push('轻触')
       if(c?.am&&c.nearBridge&&!labels.some(t=>/琴桥/.test(t)))labels.push('琴桥')
       if(c?.am&&c.muteHigh&&!labels.some(t=>/闷住高音/.test(t)))labels.push('闷住高音')
+      if(c?.tambora&&!labels.some(t=>/Tamb/.test(t)))labels.push('Tamb.')
       if(c?.thumb&&!labels.some(t=>/TA|拇指/.test(t)))labels.push('T.A.')
       if(c?.boardSlap&&!labels.some(t=>/板拍|指板/.test(t)))labels.push('拍指板与面板')
       if(c?.roll&&!labels.some(t=>/轮扫/.test(t)))labels.push('小轮扫'+c.roll)
@@ -701,6 +767,16 @@
       if(c?.clearTop&&!labels.some(t=>/短扫留低音/.test(t)))labels.push('短扫留低音')
       if(c?.neckVib&&!labels.some(t=>/琴颈揉弦/.test(t)))labels.push('琴颈揉弦')
       if(c?.returnStyle==='light'&&!labels.some(t=>/轻闷扫/.test(t)))labels.push('轻闷扫')
+      if(c?.fx){
+       const openTapStrs=[]
+       for(let s=0;s<6;s++){
+        if(c.f?.[s]!=null&&c.fx[s]?.tapH&&c.fx[s]?.beforeTH?.fret===0)openTapStrs.push(s+1)
+       }
+       if(openTapStrs.length){
+        const tok='空弦拍泛音'+openTapStrs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
       const hit=(b.hits||[]).find(h=>h[0]===x)
       if(hit){
        const hLbl=hit[2]==='pm'?'PM':hit[2]==='slap'?'拍弦':hit[2]==='tap'?'敲板':'拍箱'
@@ -711,7 +787,7 @@
 
      const emitVoice1RestGap=(startTick,gapDur)=>{
       let cur=startTick
-      for(const gs of splitDuration(gapDur)){
+      for(const gs of splitSpanAtAnchors(startTick,gapDur,labelAnchorTicks)){
        flushTemposInRange(cur,cur+gs.dur)
        if(!emittedLabelsAtTick.has(cur)&&!b.cols?.[cur]){
         const labels=buildTickLabels(cur,null)
@@ -735,8 +811,13 @@
 
       if(!events.length){
        if(vi===0){
-        flushTemposInRange(0,bLen)
-        lines.push('      <note><rest measure="yes"/><duration>'+bLen+'</duration><voice>1</voice></note>')
+        if(labelAnchorTicks.length>0||buildTickLabels(0,null).length>0){
+         emitVoice1RestGap(0,bLen)
+         flushTemposInRange(bLen,bLen+1)
+        }else{
+         flushTemposInRange(0,bLen)
+         lines.push('      <note><rest measure="yes"/><duration>'+bLen+'</duration><voice>1</voice></note>')
+        }
        }else{
         lines.push('      <forward><duration>'+bLen+'</duration><voice>'+vNum+'</voice></forward>')
        }
@@ -754,8 +835,9 @@
         cursor=g.x
        }
 
-       const parts=splitDuration(g.dur)
+       const parts=vi===0?splitSpanAtAnchors(g.x,g.dur,labelAnchorTicks):splitDuration(g.dur)
        const beatCapos=getBarCapos(tr,i,g.x)
+       const beatTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(tr,i,g.x,{settled:true,timeline:trackTl}):tuning
        const onsetSlices=g.slices.filter(sl=>sl.isOnset)
        const repCol=onsetSlices.length?onsetSlices[0].note.col:g.slices[0].note.col
 
@@ -766,11 +848,11 @@
         const partEnd=cursor+spec.dur
         if(vi===0)flushTemposInRange(partStart,partEnd)
 
-        if(isFirstPart&&onsetSlices.length&&!emittedLabelsAtTick.has(g.x)){
-         const labels=buildTickLabels(g.x,repCol)
+        if(!emittedLabelsAtTick.has(partStart)&&((isFirstPart&&onsetSlices.length)||(vi===0&&!b.cols?.[partStart]))){
+         const labels=buildTickLabels(partStart,isFirstPart&&onsetSlices.length?repCol:null)
          if(labels.length){
           lines.push('      <direction placement="above"><direction-type><words>'+escXml(labels.join(' · '))+'</words></direction-type></direction>')
-          emittedLabelsAtTick.add(g.x)
+          emittedLabelsAtTick.add(partStart)
          }
         }
 
@@ -809,7 +891,7 @@
          graceList.forEach((sl,gi)=>{
           const n=sl.note,s=n.s,f=n.f,fx=n.fx||{}
           const gf=Math.max(0,Math.min(36,Math.round(fx.grace.fret)))
-          const gMidi=tuning[s]+beatCapos[s]+gf
+          const gMidi=beatTuning[s]+beatCapos[s]+gf
           const gpt=midiToPitch(gMidi)
           const gKind=fx.grace.kind||'hp'
           const num=String(s+1)
@@ -836,7 +918,7 @@
 
         g.slices.forEach((sl,ni)=>{
          const n=sl.note,s=n.s,f=n.f,fx=n.fx||{},c=n.col||{}
-         const baseMidi=tuning[s]+beatCapos[s]+f
+         const baseMidi=beatTuning[s]+beatCapos[s]+f
          const isArtHarm=fx.harmonicType===2
          const isNatHarm=!isArtHarm&&(fx.harmonicType===1||fx.pitch!=null)
          const midi=isArtHarm?baseMidi:(fx.pitch!=null?fx.pitch:baseMidi)
@@ -905,9 +987,16 @@
 
          nots.push('<technical>'+tech.join('')+'</technical>')
 
-         // Paired Vibrato (start + stop on onset note so wavy-line never leaks unclosed)
-         if(isFirstPart&&sl.isOnset&&(fx.vib||fx.wideVib||fx.neckVib)){
-          nots.push('<ornaments><wavy-line type="start" number="'+num+'"/><wavy-line type="stop" number="'+num+'"/></ornaments>')
+         // Ornaments: paired Vibrato + single-note Tremolo merged into one valid <ornaments>
+         if(isFirstPart&&sl.isOnset){
+          const orns=[]
+          if(fx.vib||fx.wideVib||fx.neckVib){
+           orns.push('<wavy-line type="start" number="'+num+'"/><wavy-line type="stop" number="'+num+'"/>')
+          }
+          if(fx.tremolo>=1&&fx.tremolo<=3&&!fx.dead){
+           orns.push('<tremolo type="single">'+Math.round(fx.tremolo)+'</tremolo>')
+          }
+          if(orns.length)nots.push('<ornaments>'+orns.join('')+'</ornaments>')
          }
 
          // Articulations (heavy accent, accent, staccato)

@@ -89,6 +89,22 @@ function validate(p){
    }).sort((a,c)=>a[0]-c[0])
    if(!b.capoChanges.length)delete b.capoChanges
   }
+  if(b.tuningChanges===undefined||b.tuningChanges===null){
+   delete b.tuningChanges
+  }else{
+   check(Array.isArray(b.tuningChanges)&&b.tuningChanges.length<=64)
+   const dedup=new Map()
+   for(const entry of b.tuningChanges){
+    check(Array.isArray(entry)&&(entry.length===3||entry.length===4))
+    check(num(entry[0],0,b.len-1)&&Number.isInteger(entry[1])&&num(entry[1],0,5)&&Number.isInteger(entry[2])&&num(entry[2],15,95))
+    const ramp=entry.length>=4&&entry[3]!=null?entry[3]:0
+    check(num(ramp,0,15360))
+    const norm=[Math.round(entry[0]),entry[1],entry[2],Math.round(ramp)]
+    dedup.set(`${norm[0]}:${norm[1]}`,norm)
+   }
+   b.tuningChanges=[...dedup.values()].sort((a,c)=>(a[0]-c[0])||(a[1]-c[1]))
+   if(!b.tuningChanges.length)delete b.tuningChanges
+  }
   if(b.rhythm)check(Array.isArray(b.rhythm)&&b.rhythm.length<8192&&b.rhythm.every(r=>num(r.x,0,b.len)&&num(r.len,0,Math.max(3840,b.len))&&num(r.den,1,512)&&num(r.dots,0,4)))
   if(b.hits)check(Array.isArray(b.hits)&&b.hits.length<2048&&b.hits.every(([x,v,type='body',loc=0,contact=1])=>Number.isInteger(loc)&&num(loc,0,4)&&Number.isInteger(contact)&&num(contact,0,4)&&num(x,0,b.len)&&num(v,1,127)&&['body','slap','tap','pm'].includes(type)))
   check(b.cols&&typeof b.cols==='object'&&!Array.isArray(b.cols))
@@ -100,7 +116,8 @@ function validate(p){
    check(c&&typeof c==='object'&&!Array.isArray(c))
    if(c.boardSlap!=null)check(typeof c.boardSlap==='boolean')
    if(c.returnStyle!=null)check(['light','normal'].includes(c.returnStyle))
-   if(c.roll!=null)check(c.roll===2||c.roll===3)
+   if(c.roll!=null)check(c.roll===2||c.roll===3||c.roll===4||c.roll===5)
+   if(c.tambora!=null)check(typeof c.tambora==='boolean')
    if(c.catchBrush!=null)check(typeof c.catchBrush==='boolean')
    if(c.clearTop!=null)check(typeof c.clearTop==='boolean')
    if(c.rightTap!=null)check(typeof c.rightTap==='boolean')
@@ -120,7 +137,14 @@ function validate(p){
      const fx=c.fx[sk]
      check(fx&&typeof fx==='object'&&!Array.isArray(fx))
      checkNoBadKeys(fx)
-     for(let k of ['pitch','slide','accent','len'])check(fx[k]==null||num(fx[k],-100,10000000))
+     for(let k of ['slide','accent','len'])check(fx[k]==null||num(fx[k],-100,10000000))
+     if(fx.pitch!=null)check(num(fx.pitch,0,127))
+     if(fx.capoShift!=null){
+      check(Number.isInteger(fx.capoShift)&&fx.capoShift!==0&&num(fx.capoShift,-14,14))
+      const isOpenHarmShift=fx.pitch!=null&&!fx.dead&&fx.harmonicType!==2&&!(fx.tapH&&fx.beforeTH?.fret!==0&&fx.harmonicType!==1&&fx.harmonicType!==4)
+      check(isOpenHarmShift)
+     }
+     if(fx.verifyNode!=null)check(typeof fx.verifyNode==='boolean'&&(!fx.verifyNode||(fx.harmonicType===1&&num(fx.pitch,15,127)&&!fx.dead)))
      if(fx.travelMs!=null)check(num(fx.travelMs,0,650))
      if(fx.entry!=null)check(Number.isInteger(fx.entry)&&num(fx.entry,-3,3))
      if(fx.entryMs!=null)check(num(fx.entryMs,0,650))
@@ -132,6 +156,12 @@ function validate(p){
      if(fx.short!=null)check(typeof fx.short==='boolean')
      if(fx.wideVib!=null)check(typeof fx.wideVib==='boolean')
      if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')
+     if(fx.tremolo!=null)check(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)
+     if(fx.touch!=null)check(Number.isInteger(fx.touch)&&num(fx.touch,0,36))
+     if(fx.harmonicType===2&&c.f[+sk]!=null){
+      const effTouch=fx.touch??(c.f[+sk]+12)
+      check(Number.isInteger(effTouch)&&effTouch>c.f[+sk]&&num(effTouch,1,36))
+     }
      if(fx.grace!=null){
       check(typeof fx.grace==='object'&&!Array.isArray(fx.grace))
       check(Number.isInteger(fx.grace.fret)&&num(fx.grace.fret,0,36))
@@ -172,6 +202,14 @@ function validate(p){
   check(tr.name.length<=80)
   check(tr.kind==='guitar'||tr.kind==='percussion')
   check(Array.isArray(tr.tuning)&&tr.tuning.length===6&&tr.tuning.every(n=>Number.isInteger(n)&&num(n,15,95)))
+  if(tr.tuningCarry===undefined||tr.tuningCarry===null){
+   delete tr.tuningCarry
+  }else{
+   check(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length<=6)
+   for(const c of tr.tuningCarry){
+    check(Array.isArray(c)&&c.length===4&&Number.isInteger(c[0])&&num(c[0],0,5)&&num(c[1],15,95)&&num(c[2],15,95)&&Number.isInteger(c[3])&&num(c[3],0,15360))
+   }
+  }
   validateCaposField(tr)
   check(num(tr.capo,0,30))
   check(num(tr.volume,0,100))
