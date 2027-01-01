@@ -437,13 +437,33 @@ async function checkZeroOverflow(page, label) {
       const r = pad?.getBoundingClientRect();
       const kr = key?.getBoundingClientRect();
       const hitEl = kr ? document.elementFromPoint(kr.left + kr.width / 2, kr.top + kr.height / 2) : null;
+      const palTechLbl = document.querySelector('#gtp-pal-grid-fingerstyle .gtp-pal-btn .lbl');
+      const palLblVisible = !!(palTechLbl && palTechLbl.getBoundingClientRect().height > 6 && palTechLbl.textContent.trim().length > 0);
+      // Verify default-folded groups (articulation & bar) are visible in horizontal mobile ribbon
+      const foldedAccentW = document.querySelector('#gtpPalette [data-gtp-act="accent"]')?.getBoundingClientRect().width || 0;
+      const foldedBarCopyW = document.querySelector('#gtpPalette [data-gtp-act="bar:copy"]')?.getBoundingClientRect().width || 0;
+      // Toggle to icon-only on phone and verify main stays single-column (full-width score, never 156px side column!)
+      document.querySelector('#gtpPalette [data-gtp-label-mode]')?.click();
+      const mainColsIconOnly = getComputedStyle(document.querySelector('main')).gridTemplateColumns.trim().split(/\s+/).length;
+      const stageWIconOnly = Math.round(document.getElementById('scoreStage')?.getBoundingClientRect().width || 0);
+      document.querySelector('#gtpPalette [data-gtp-label-mode]')?.click();
       return {
         inViewport: !!(r && r.bottom <= window.innerHeight + 1 && r.top >= 0 && r.height > 60),
         keyHittable: !!(hitEl && pad?.contains(hitEl)),
+        palLblVisible,
+        foldedAccentW,
+        foldedBarCopyW,
+        mainColsIconOnly,
+        stageWIconOnly,
       };
     });
     assert.equal(phoneHit.inViewport, true, '390x844 phone #gtpTouchPad must sit visibly inside viewport');
     assert.equal(phoneHit.keyHittable, true, '390x844 phone #gtpTouchPad digit key must be directly hittable via elementFromPoint');
+    assert.equal(phoneHit.palLblVisible, true, '390x844 phone horizontal palette ribbon must show visible technique labels');
+    assert(phoneHit.foldedAccentW >= 30 && phoneHit.foldedBarCopyW >= 30, `390x844 mobile ribbon must expose folded articulation & bar groups (accent=${phoneHit.foldedAccentW}, barCopy=${phoneHit.foldedBarCopyW})`);
+    assert.equal(phoneHit.mainColsIconOnly, 1, `390x844 phone icon-only mode must keep single-column main grid, got ${phoneHit.mainColsIconOnly}`);
+    assert(phoneHit.stageWIconOnly >= 380, `390x844 phone icon-only mode must keep full-width score stage, got ${phoneHit.stageWIconOnly}px`);
+    await checkZeroOverflow(phonePage, 'Phone 390x844 labeled palette + TouchPad');
     await phoneGeoCtx.close();
     console.log('  PASS  [5/6] 390x844 phone portrait geometric reachability (#gtpTouchPad inside viewport & hittable)');
 

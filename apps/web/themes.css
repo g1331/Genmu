@@ -1429,7 +1429,17 @@ html[data-ui-theme="light"] .pk-speed-badge {
    -------------------------------------------------------------------------- */
 main {
   background: var(--ui-canvas);
-  grid-template-columns: 168px minmax(0, 1fr) 280px;
+  grid-template-columns: 180px minmax(0, 1fr) 280px;
+}
+
+@media (min-width: 961px) {
+  main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
+    grid-template-columns: 168px minmax(0, 1fr) 280px;
+  }
+
+  body.hideRightInsp main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
 }
 
 main:has(> #gtpPalette.collapsed:not([hidden])) {
@@ -1441,7 +1451,7 @@ body.hideLeftPal main {
 }
 
 body.hideRightInsp main {
-  grid-template-columns: 168px minmax(0, 1fr);
+  grid-template-columns: 180px minmax(0, 1fr);
 }
 
 body.hideRightInsp main:has(> #gtpPalette.collapsed:not([hidden])) {
@@ -2006,11 +2016,65 @@ body.standLocked #toast {
   white-space: nowrap;
 }
 
+.gtp-pal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.gtp-pal-mode {
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-elevated);
+  color: var(--ui-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  flex: none;
+  cursor: pointer;
+}
+
+.gtp-pal-mode:hover {
+  background: var(--ui-hover);
+  color: var(--ui-text);
+  border-color: var(--ui-border-strong);
+}
+
+.gtp-pal-mode[aria-pressed="true"] {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent-border);
+  color: var(--ui-accent);
+}
+
+html[data-ui-theme="light"] .gtp-pal-mode {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+html[data-ui-theme="light"] .gtp-pal-mode[aria-pressed="true"] {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent-border);
+  color: var(--ui-accent);
+}
+
+.gtp-pal-head {
+  padding: 0 7px 0 9px;
+  gap: 4px;
+}
+
+.gtp-pal-title {
+  font-size: 12px;
+}
+
 .gtpPalToggle,
 .gtp-pal-toggle,
 .palToggle {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border-radius: 5px;
   color: var(--ui-text-secondary);
@@ -2160,7 +2224,74 @@ html[data-ui-theme="light"] .palGrid {
 }
 
 .gtp-pal-btn.dimmed {
+  opacity: 1;
+}
+
+.gtp-pal-btn.dimmed .gtp-pal-ico {
   opacity: 0.40;
+}
+
+.gtp-pal-btn.dimmed .lbl {
+  opacity: 0.68;
+}
+
+.gtp-pal-btn.on .lbl {
+  opacity: 1;
+}
+
+html[data-ui-theme="light"] .gtp-pal-btn.on .lbl {
+  color: #7c3800;
+}
+
+.gtp-pal-btn.has-lbl {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 3px 1px 2px;
+  gap: 2px;
+}
+
+.gtp-pal-btn.has-lbl svg.gtp-pal-ico {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.gtp-pal-btn .lbl {
+  display: block;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.08;
+  font-weight: 500;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.gtp-palette.lang-en .gtp-pal-btn .lbl,
+html[lang="en"] .gtp-pal-btn .lbl {
+  font-size: 9.5px;
+  letter-spacing: -0.01em;
+}
+
+.gtp-palette.icon-only .gtp-pal-btn .lbl {
+  display: none;
+}
+
+.gtp-palette.icon-only .gtp-pal-btn.has-lbl {
+  height: 28px;
+  padding: 0;
+  gap: 0;
+}
+
+.gtp-palette.icon-only .gtp-pal-btn.has-lbl svg.gtp-pal-ico {
+  width: 18px;
+  height: 18px;
 }
 
 .gtpBtn:hover,
@@ -2223,6 +2354,8 @@ html[data-ui-theme="light"] .palGrid {
 #gtpPalette.collapsed .palGroupTitle,
 #gtpPalette.collapsed .gtpLabel,
 .gtp-palette.collapsed .gtp-pal-btn .lbl,
+.gtp-palette.collapsed .gtp-pal-mode,
+#gtpPalette.collapsed .gtp-pal-mode,
 #gtpPalette.collapsed .palLabel,
 #gtpPalette.collapsed .gtpHint,
 #gtpPalette.collapsed .palKey {
@@ -2244,10 +2377,12 @@ html[data-ui-theme="light"] .palGrid {
 
 #gtpPalette.collapsed .gtpBtn,
 .gtp-palette.collapsed .gtp-pal-btn,
+.gtp-palette.collapsed .gtp-pal-btn.has-lbl,
 #gtpPalette.collapsed .palBtn {
   width: 34px;
   height: 29px;
   padding: 0;
+  gap: 0;
   margin-inline: auto;
 }
 
@@ -4504,13 +4639,28 @@ dialog:has(.gtp-capo-modal) {
     width: 44px;
   }
   main {
+    grid-template-columns: 180px minmax(0, 1fr) 268px;
+  }
+  main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
     grid-template-columns: 164px minmax(0, 1fr) 268px;
   }
   body.hideLeftPal main {
     grid-template-columns: minmax(0, 1fr) 268px;
   }
   body.hideRightInsp main {
+    grid-template-columns: 180px minmax(0, 1fr);
+  }
+  body.hideRightInsp main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
     grid-template-columns: 164px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 961px) and (max-width: 1220px) {
+  main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
+    grid-template-columns: 156px minmax(0, 1fr) 244px;
+  }
+  body.hideRightInsp main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
+    grid-template-columns: 156px minmax(0, 1fr);
   }
 }
 
@@ -4563,7 +4713,7 @@ dialog:has(.gtp-capo-modal) {
     width: 46px;
   }
   main {
-    grid-template-columns: 156px minmax(0, 1fr) 244px;
+    grid-template-columns: 172px minmax(0, 1fr) 244px;
   }
   main:has(> #gtpPalette.collapsed:not([hidden])) {
     grid-template-columns: 44px minmax(0, 1fr) 244px;
@@ -4572,7 +4722,7 @@ dialog:has(.gtp-capo-modal) {
     grid-template-columns: minmax(0, 1fr) 244px;
   }
   body.hideRightInsp main {
-    grid-template-columns: 156px minmax(0, 1fr);
+    grid-template-columns: 172px minmax(0, 1fr);
   }
   .mixerRow,
   .trackStrip {
@@ -4677,8 +4827,10 @@ dialog:has(.gtp-capo-modal) {
   }
   main,
   main:has(> #gtpPalette.collapsed:not([hidden])),
+  main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])),
   body.hideLeftPal main,
-  body.hideRightInsp main {
+  body.hideRightInsp main,
+  body.hideRightInsp main:has(> #gtpPalette.icon-only:not(.collapsed):not([hidden])) {
     grid-template-columns: minmax(0, 1fr);
   }
   aside.panel {
@@ -4737,6 +4889,17 @@ dialog:has(.gtp-capo-modal) {
     display: flex;
     flex-wrap: nowrap;
     gap: 4px;
+  }
+
+  #gtpPalette:not(.collapsed) .gtp-pal-group.folded .gtp-pal-grid {
+    display: flex;
+  }
+
+  #gtpPalette:not(.icon-only) .gtp-pal-btn.has-lbl {
+    min-width: 42px;
+    height: 38px;
+    padding: 2px 5px;
+    flex: none;
   }
 
   #gtpPalette.collapsed .gtpPalBody,
@@ -5865,6 +6028,12 @@ body.scoreReading .scoreViewport {
 }
 
 @media (pointer: coarse) {
+  .gtp-pal-mode,
+  .gtp-pal-toggle {
+    min-height: 30px;
+    min-width: 30px;
+  }
+
   .transport .icon,
   .scoreQuickTools .icon {
     min-width: 34px;

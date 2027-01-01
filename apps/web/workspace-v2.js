@@ -2543,6 +2543,17 @@
         run: () => GTPEditor.setTouchPadOpen(!GTPEditor.isTouchPadOpen(), true)
       });
     }
+    if (window.CommandKit?.registerCommand && window.GTPEditor?.setPaletteLabeled) {
+      CommandKit.registerCommand({
+        id: 'palette-label-mode',
+        cat: '视图',
+        enCat: 'View',
+        label: '切换记号面板图文 / 纯图标模式',
+        enLabel: 'Toggle Notation Palette Labels / Icons Only',
+        keywords: 'palette label icon text symbol compact 记号面板 图文 纯图标 短签',
+        run: () => GTPEditor.setPaletteLabeled(!GTPEditor.isPaletteLabeled(), true)
+      });
+    }
     if (window.CommandKit?.registerCommand && window.GenmuI18n) {
       CommandKit.registerCommand({
         id: 'lang-toggle',
