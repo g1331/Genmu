@@ -13,12 +13,18 @@ const hands=[
  {name:'指甲',low:.13,detail:.67,snap:1.07,cut:12600,attack:.00018,damp:1.07},
  {name:'指关节',low:.6,detail:1.1,snap:.53,cut:5900,attack:.00044,damp:1.16}
 ]
-function hitInfo(h){let tap=h[2]==='tap';return {spot:h[3]??(tap?3:0),hand:h[4]??(tap?2:1),v:h[1]}}
+function hitInfo(h){
+ let tap=h[2]==='tap',pm=h[2]==='pm'
+ let tone=typeof normalizeHitTone==='function'?normalizeHitTone(h[5]):null
+ return {spot:h[3]??(pm?2:tap?3:0),hand:h[4]??(pm?0:tap?2:1),v:h[1],tone}
+}
 function hitEvent(h,j,beat,human,from){
- let {spot,hand,v}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
+ let {spot,hand,v,tone}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
  let id=slap?'slap'+(j*3%7):['hit',spot,hand,variant,v<55?0:v<93?1:2].join('_')
  let at=Math.max(from,beat+human*.003*Math.sin(j*2.27))
- return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx:{body:true,hitSpot:spot,hitHand:hand}}
+ let fx={body:true,hitSpot:spot,hitHand:hand}
+ if(tone)fx.hitTone=tone
+ return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx}
 }
 const impacts=new Map()
 async function impactBuffer(id){

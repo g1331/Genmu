@@ -189,6 +189,25 @@ function voice(ctx,b,e,buf,zero){
  if(fx.airTake&&!fx.leftVoice)onset=.003+.004*(1-(fx.edge??.47))
  if(fx.leftVoice)onset=fx.link==="hammer"?.00065:.00125
  if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004
+ const hitTone=!rawDiag&&fx.hitTone&&(fx.body||fx.hit||fx.slap)?fx.hitTone:null
+ const htTrans=hitTone&&hitTone.transient!=null?(clamp(hitTone.transient,0,100)-50)/50:0
+ const htLow=hitTone&&hitTone.low!=null?(clamp(hitTone.low,0,100)-50)/50:0
+ const htRes=hitTone&&hitTone.resonance!=null?(clamp(hitTone.resonance,0,100)-50)/50:0
+ const htDecay=hitTone&&hitTone.decay!=null?(clamp(hitTone.decay,0,100)-50)/50:0
+ if(hitTone){
+  if(htTrans<0)onset=.0004+(-htTrans)*.0038
+  else if(htTrans>0)onset=Math.max(.0002,.0004*(1-.5*htTrans))
+  if(htDecay<0){
+   const dScale=Math.pow(.24,-htDecay)
+   dur=Math.max(onset+.012,Math.min(dur,dur*dScale))
+   release=Math.max(.012,release*Math.pow(.32,-htDecay))
+  }else if(htDecay>0){
+   const dScale=1+.85*htDecay
+   const maxPlay=Math.max(.04,(buf?.duration||.36)-.004)
+   release=Math.min(maxPlay*.30,release*(1+.55*htDecay))
+   dur=Math.min(Math.max(onset+.02,maxPlay-release),dur*dScale)
+  }
+ }
  if(fx.wood228SnapPizz)onset=.0008
  if(fx.wood228Ponticello&&!fx.leftVoice)onset=.0010
  if(fx.wood228ChimeZone)onset=.0016
@@ -424,7 +443,27 @@ function voice(ctx,b,e,buf,zero){
    env.gain.exponentialRampToValueAtTime(e.gain*(fx.pitch!=null?.81:e.f===0?.62:.45),start+dur)
   }else env.gain.setValueAtTime(e.gain,start+dur)
  }
- if(e.live&&hard&&e.damp==='lift'){
+ if(hitTone&&htDecay!==0){
+  env.gain.cancelScheduledValues(start)
+  env.gain.setValueAtTime(0,start)
+  if(e.gain>0){
+   const peakGain=Math.max(.000001,e.gain)
+   env.gain.linearRampToValueAtTime(peakGain,start+onset)
+   if(htDecay<0){
+    const holdAt=start+Math.min(.006,dur*.22)
+    const tailRatio=Math.max(.02,.03+.55*(1+htDecay))
+    env.gain.setValueAtTime(peakGain,Math.max(start+onset,holdAt))
+    env.gain.exponentialRampToValueAtTime(Math.max(.000001,peakGain*tailRatio),start+dur)
+    env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+   }else{
+    const liftStart=start+Math.min(.016,dur*.18)
+    const tailBoost=1+1.35*htDecay
+    env.gain.setValueAtTime(peakGain,Math.max(start+onset,liftStart))
+    env.gain.linearRampToValueAtTime(peakGain*tailBoost,start+dur)
+    env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+   }
+  }
+ }else if(e.live&&hard&&e.damp==='lift'){
   env.gain.setTargetAtTime(0,start+dur,release*.22)
   env.gain.setValueAtTime(0,start+dur+release)
  }else if(fx.catchTime&&hard){
@@ -525,6 +564,31 @@ function voice(ctx,b,e,buf,zero){
   push.connect(target);target=push
  }
  if(!rawDiag&&fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
+ if(hitTone&&(htLow!==0||htTrans!==0||htRes!==0)){
+  let head=target
+  if(htRes!==0){
+   const pk=ctx.createBiquadFilter()
+   pk.type='peaking';pk.frequency.value=215;pk.Q.value=2.1;pk.gain.value=htRes*4.2
+   pk.connect(head);head=pk
+  }
+  if(htTrans!==0){
+   const hs=ctx.createBiquadFilter()
+   hs.type='highshelf';hs.frequency.value=3000
+   if(htTrans>0){
+    hs.gain.setValueAtTime(htTrans*10.5,start)
+    hs.gain.setTargetAtTime(htTrans*8.0,start+.010,.018)
+   }else{
+    hs.gain.value=htTrans*9.0
+   }
+   hs.connect(head);head=hs
+  }
+  if(htLow!==0){
+   const ls=ctx.createBiquadFilter()
+   ls.type='lowshelf';ls.frequency.value=125;ls.gain.value=htLow*8.5
+   ls.connect(head);head=ls
+  }
+  target=head
+ }
  if(!rawDiag)attachFretContact(ctx,env,target,e,buf,start,offset)
  else env.connect(target)
  v.start(start,offset);v.stop(start+dur+release)

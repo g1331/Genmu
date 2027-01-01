@@ -322,6 +322,8 @@
     const multiVoiceBars = new Set();
     const unrepCapoShiftBars = new Set();
     let customAcousticCount = 0;
+    let customHitToneCount = 0;
+    let customAutoPercCount = 0;
 
     for (const tr of tracks) {
       const bars = tr.bars || [];
@@ -332,6 +334,12 @@
           if (hits.length) {
             bodyHitBars.add(i + 1);
             bodyHitCount += hits.length;
+            for (const h of hits) {
+              if (h[5] && (typeof normalizeHitTone === 'function' ? normalizeHitTone(h[5]) : Object.keys(h[5]).length > 0)) {
+                customAcousticCount++;
+                customHitToneCount++;
+              }
+            }
           }
         }
         continue;
@@ -375,11 +383,21 @@
         if (tr.withBody && Array.isArray(b.hits) && b.hits.length) {
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
+          for (const h of b.hits) {
+            if (h[5] && (typeof normalizeHitTone === 'function' ? normalizeHitTone(h[5]) : Object.keys(h[5]).length > 0)) {
+              customAcousticCount++;
+              customHitToneCount++;
+            }
+          }
         }
         const sortedTicks = [...new Set(Object.keys(b.cols || {}).map(Number))].filter(Number.isFinite).sort((a, z) => a - z);
         for (const x of sortedTicks) {
           const c = b.cols[x];
           if (!c) continue;
+          if (c.autoPerc !== undefined && c.autoPerc !== true && c.autoPerc !== 100) {
+            customAcousticCount++;
+            customAutoPercCount++;
+          }
           if (c.am) { fxBars.add(i + 1); fxKindsZh.add('AM 指甲击弦'); fxKindsEn.add('AM Nail Attack'); }
           if (c.tambora) { fxBars.add(i + 1); fxKindsZh.add('琴桥击弦 (Tamb.)'); fxKindsEn.add('Tambora'); }
           if (c.thumb) { fxBars.add(i + 1); fxKindsZh.add('TA 拇指击弦'); fxKindsEn.add('Thumb Attack (TA)'); }
@@ -506,6 +524,8 @@
 
     if (hasPercTrack || bodyHitCount > 0) {
       const barsArr = uniqueSortedBars(bodyHitBars);
+      const toneNoteZh = customHitToneCount > 0 ? `（含 ${customHitToneCount} 处逐击瞬态/低频/共鸣/衰减微调）` : '';
+      const toneNoteEn = customHitToneCount > 0 ? ` (including ${customHitToneCount} per-hit timbre override(s))` : '';
       items.push({
         code: 'BODY_PERCUSSION_5X5',
         severity: 'warn',
@@ -513,8 +533,8 @@
         bars: barsArr,
         titleZh: '5×5 琴箱敲击 / PM 底鼓简化为通用打击音符',
         titleEn: '5×5 Guitar Body Percussion Mapped to Generic MIDI Kit',
-        detailZh: `检测到 ${bodyHitCount} 处琴箱敲击或打击轨${barsArr.length ? `（${formatBarPreview(barsArr, false)}）` : ''}。导出至 .gp 后会映射为标准 MIDI 打击音符（36/38/42/45），无法保留弦木 25 种琴体触点音色差异。`,
-        detailEn: `Detected ${bodyHitCount} body hit(s) / percussion track${barsArr.length ? ` (${formatBarPreview(barsArr, true)})` : ''}. Mapped to generic GM drum notes (36/38/42/45); Genmu's 25-position acoustic body timbres cannot be represented in .gp.`
+        detailZh: `检测到 ${bodyHitCount} 处琴箱敲击或打击轨${toneNoteZh}${barsArr.length ? `（${formatBarPreview(barsArr, false)}）` : ''}。导出至 .gp 后会映射为标准 MIDI 打击音符（36/38/42/45），无法保留弦木 25 种琴体触点音色差异与逐击微调。`,
+        detailEn: `Detected ${bodyHitCount} body hit(s) / percussion track${toneNoteEn}${barsArr.length ? ` (${formatBarPreview(barsArr, true)})` : ''}. Mapped to generic GM drum notes (36/38/42/45); Genmu's 25-position acoustic body timbres and per-hit tone shaping cannot be represented in .gp.`
       });
     }
 
@@ -599,14 +619,16 @@
 
     const toneDiff = Object.keys(TONE_DEFAULTS).some(k => project?.[k] != null && Math.round(project[k]) !== TONE_DEFAULTS[k]);
     if (customAcousticCount > 0 || toneDiff) {
+      const percExtraZh = (customAutoPercCount > 0 || customHitToneCount > 0) ? '、自动打击层门控与逐击音色微调' : '';
+      const percExtraEn = (customAutoPercCount > 0 || customHitToneCount > 0) ? ', auto-percussion layer gating, and per-hit timbre shaping' : '';
       items.push({
         code: 'WOOD228_ACOUSTIC_PARAMS',
         severity: 'info',
         count: customAcousticCount,
         titleZh: '原木 2.28 物理声学参数不随 .gp 保存',
         titleEn: 'Wood 2.28 Acoustic Parameters Are Not Stored in .gp',
-        detailZh: '打品强度、滑音曲线/用时、单音指甲比例及木房声学参数仅存在于 .genmu.json 工程中；Guitar Pro 会按其自带音源默认回放。',
-        detailEn: 'Per-note fret buzz, slide curves/travel time, flesh-to-nail ratio, and Wood 2.28 room acoustics only live in .genmu.json; Guitar Pro plays using its own soundbank.'
+        detailZh: `打品强度、滑音曲线/用时、单音指甲比例${percExtraZh}及木房声学参数仅存在于 .genmu.json 工程中；Guitar Pro 会按其自带音源默认回放。`,
+        detailEn: `Per-note fret buzz, slide curves/travel time, flesh-to-nail ratio${percExtraEn}, and Wood 2.28 room acoustics only live in .genmu.json; Guitar Pro plays using its own soundbank.`
       });
     }
 

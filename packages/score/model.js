@@ -125,6 +125,34 @@ const NH_FRET_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
 const VALID_PLUCK_ZONES=['bridge','capo','nut']
 const VALID_BAR_SFX_KINDS=['golpe','brush','scrape','choke']
+const HIT_TONE_KEYS=['transient','low','resonance','decay']
+const HIT_TONE_DEFAULT=50
+function normalizeHitTone(raw){
+ if(raw==null||typeof raw!=='object'||Array.isArray(raw))return null
+ const out={}
+ let nonNeutral=false
+ for(const k of HIT_TONE_KEYS){
+  if(raw[k]==null)continue
+  const n=Number(raw[k])
+  if(!Number.isFinite(n))continue
+  const v=clamp(Math.round(n),0,100)
+  if(v!==HIT_TONE_DEFAULT){out[k]=v;nonNeutral=true}
+ }
+ return nonNeutral?out:null
+}
+function hitToneValues(raw){
+ const pick=k=>{
+  const n=raw?.[k]
+  return typeof n==='number'&&Number.isFinite(n)?clamp(Math.round(n),0,100):HIT_TONE_DEFAULT
+ }
+ return {transient:pick('transient'),low:pick('low'),resonance:pick('resonance'),decay:pick('decay')}
+}
+function columnAutoPercLevel(c){
+ if(!c||c.autoPerc===undefined||c.autoPerc===null||c.autoPerc===true)return 1
+ if(c.autoPerc===false)return 0
+ if(typeof c.autoPerc==='number'&&Number.isFinite(c.autoPerc))return clamp(c.autoPerc,0,100)/100
+ return 1
+}
 const BEHIND_NUT_CHIME_MIDI=[86,83,80,88,84,81]
 function shortStringChimeMidi(s,openBaseMidi,effCapo,zone){
  const si=clamp(Math.round(Number(s)||0),0,5)
@@ -712,6 +740,11 @@ if(typeof window!=='undefined'){
  window.hasExplicitPerStringTapH=hasExplicitPerStringTapH
  window.isStringTapH=isStringTapH
  window.hasAnyTapH=hasAnyTapH
+ window.HIT_TONE_KEYS=HIT_TONE_KEYS
+ window.HIT_TONE_DEFAULT=HIT_TONE_DEFAULT
+ window.normalizeHitTone=normalizeHitTone
+ window.hitToneValues=hitToneValues
+ window.columnAutoPercLevel=columnAutoPercLevel
 }
 if(typeof globalThis!=='undefined'){
  globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
@@ -732,6 +765,11 @@ if(typeof globalThis!=='undefined'){
  globalThis.hasExplicitPerStringTapH=hasExplicitPerStringTapH
  globalThis.isStringTapH=isStringTapH
  globalThis.hasAnyTapH=hasAnyTapH
+ globalThis.HIT_TONE_KEYS=HIT_TONE_KEYS
+ globalThis.HIT_TONE_DEFAULT=HIT_TONE_DEFAULT
+ globalThis.normalizeHitTone=normalizeHitTone
+ globalThis.hitToneValues=hitToneValues
+ globalThis.columnAutoPercLevel=columnAutoPercLevel
 }
 const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}

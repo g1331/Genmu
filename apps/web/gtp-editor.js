@@ -3172,6 +3172,7 @@ function clearNoteAndBeatFx(host){
   if(c.slap){ c.slap = false; changed = true; }
   if(c.boardSlap){ delete c.boardSlap; changed = true; }
   if(c.returnStyle){ delete c.returnStyle; changed = true; }
+  if(c.autoPerc !== undefined){ delete c.autoPerc; changed = true; }
   if(c.thumb){ delete c.thumb; changed = true; }
   if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)){ delete c.tapH; changed = true; }
   if(c.roll){ doClearRoll(b, x, c); changed = true; }

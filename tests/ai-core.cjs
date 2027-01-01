@@ -1243,6 +1243,191 @@ test('per-string two-hand techniques (fx.rightTap, fx.tapH, L.H. tap, plain pluc
   assert.strictEqual(core.isStringTapH(pTh.bars[0].cols[0], 1), false);
 });
 
+test('Issue #52: autoPerc & per-event hit tone validation, security bounds, patch/read, CLI & GP export', () => {
+  const core = loadGenmuCore();
+  const { runCli } = require('../tools/genmu-cli.cjs');
+
+  // 1) validate.js accepts valid autoPerc (boolean and 0..100) and rejects invalid values
+  for (const okVal of [false, true, 0, 35, 100]) {
+    const p = createBlankScore({ bars: 1 });
+    p.bars[0].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { dead: true, len: 480 } }, autoPerc: okVal };
+    assert.doesNotThrow(() => core.validate(core.clone(p)), `Expected autoPerc=${JSON.stringify(okVal)} to pass`);
+  }
+  for (const badVal of [null, '50', -1, 101, NaN, Infinity, {}, []]) {
+    const p = createBlankScore({ bars: 1 });
+    p.bars[0].cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { dead: true, len: 480 } }, autoPerc: badVal };
+    assert.throws(() => core.validate(p), `Expected invalid autoPerc=${JSON.stringify(badVal)} to throw`);
+  }
+
+  // 2) validate.js accepts legacy 2-5 element tuples untouched and strictly validates h[5]
+  const pLegacy = createBlankScore({ bars: 1 });
+  pLegacy.withBody = true;
+  pLegacy.bars[0].hits = [
+    [0, 72],
+    [480, 78, 'pm'],
+    [960, 70, 'body', 1],
+    [1440, 82, 'tap', 3, 2],
+    [1920, 80, 'body', 0, 1, { transient: 50, low: 50, resonance: 50, decay: 50 }],
+    [2400, 84, 'pm', 2, 0, { transient: 85, low: 25, resonance: 90, decay: 15 }],
+  ];
+  const validated = core.validate(core.clone(pLegacy));
+  assert.strictEqual(validated.bars[0].hits[0].length, 2, 'Legacy 2-element hit preserved');
+  assert.strictEqual(validated.bars[0].hits[3].length, 5, 'Legacy 5-element hit preserved');
+  assert.strictEqual(validated.bars[0].hits[4].length, 5, 'Neutral h[5] omitted cleanly');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(validated.bars[0].hits[5][5])), { transient: 85, low: 25, resonance: 90, decay: 15 });
+
+  // Reject unknown keys, out-of-range values, wrong types, and prototype pollution in h[5]
+  const badTones = [
+    { unknownKey: 50 },
+    { low: -1 },
+    { transient: 101 },
+    { decay: NaN },
+    { resonance: '80' },
+    [50, 50, 50, 50],
+    42,
+    JSON.parse('{"__proto__":{"polluted":true}}'),
+    JSON.parse('{"constructor":50}'),
+    JSON.parse('{"prototype":50}'),
+  ];
+  for (const bt of badTones) {
+    const pBad = createBlankScore({ bars: 1 });
+    pBad.withBody = true;
+    pBad.bars[0].hits = [[0, 80, 'body', 0, 1, bt]];
+    assert.throws(() => core.validate(pBad), `Expected bad h[5] ${JSON.stringify(bt)} to throw`);
+  }
+
+  // 3) AI patchBars: set_hit, set_technique('autoPerc'), set_beat, and readBars round-trip
+  let p = createBlankScore({ bars: 1 });
+  const r1 = patchBars(p, [
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 0,
+      len: 480,
+      mode: 'down',
+      autoPerc: 25,
+      notes: [
+        { s: 3, f: 0, fx: { dead: true } },
+        { s: 4, f: 0, fx: { dead: true } },
+      ],
+    },
+    {
+      op: 'set_hit',
+      bar: 1,
+      tick: 0,
+      kind: 'pm',
+      velocity: 88,
+      spot: 2,
+      hand: 0,
+      transient: 80,
+      low: 90,
+      resonance: 30,
+      decay: 20,
+    },
+    {
+      op: 'set_hit',
+      bar: 1,
+      tick: 480,
+      kind: 'body',
+      velocity: 75,
+      spot: 0,
+      hand: 1,
+      transient: 50,
+      low: 50,
+      resonance: 50,
+      decay: 50,
+    },
+  ]);
+  assert.strictEqual(r1.ok, true, `Patch failed: ${(r1.errors || []).join('; ')}`);
+  p = r1.project;
+  assert.strictEqual(p.bars[0].cols[0].autoPerc, 25);
+  assert.deepStrictEqual(p.bars[0].hits[0][5], { transient: 80, low: 90, resonance: 30, decay: 20 });
+  assert.strictEqual(p.bars[0].hits[1].length, 5, 'Neutral set_hit omits h[5]');
+
+  const rb1 = readBars(p, { fromBar: 1, toBar: 1 });
+  const beat0 = rb1.bars[0].beats.find(bt => bt.tick === 0);
+  const beat480 = rb1.bars[0].beats.find(bt => bt.tick === 480);
+  assert.strictEqual(beat0.autoPerc, 25);
+  assert.deepStrictEqual(beat0.hits[0].tone, { transient: 80, low: 90, resonance: 30, decay: 20 });
+  assert.strictEqual(beat480.hits[0].tone, undefined, 'Neutral hit omits tone in readBars');
+
+  // set_technique('autoPerc') set & clear
+  const r2 = patchBars(p, [{ op: 'set_technique', bar: 1, tick: 0, technique: 'autoPerc', value: false }]);
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(r2.project.bars[0].cols[0].autoPerc, false);
+  assert.strictEqual(readBars(r2.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, false);
+
+  const r3 = patchBars(r2.project, [{ op: 'set_technique', bar: 1, tick: 0, technique: 'autoPerc', enabled: false }]);
+  assert.strictEqual(r3.ok, true);
+  assert.strictEqual(r3.project.bars[0].cols[0].autoPerc, undefined);
+  assert.strictEqual(readBars(r3.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, undefined);
+
+  // PR #57 P1-2 regression: preserve fractional autoPerc values (0.4, 37.5, 99.6) without rounding to 0 or 100
+  for (const frac of [0.4, 37.5, 99.6]) {
+    const pBeatFrac = patchBars(createBlankScore({ bars: 1 }), [{
+      op: 'set_beat',
+      bar: 1,
+      tick: 0,
+      len: 480,
+      mode: 'down',
+      autoPerc: frac,
+      notes: [{ s: 4, f: 0, fx: { dead: true } }, { s: 5, f: 0, fx: { dead: true } }],
+    }]);
+    assert.strictEqual(pBeatFrac.ok, true, `set_beat fractional autoPerc=${frac} should succeed`);
+    assert.strictEqual(pBeatFrac.project.bars[0].cols[0].autoPerc, frac);
+    assert.strictEqual(readBars(pBeatFrac.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, frac);
+
+    const pTechFrac = patchBars(pBeatFrac.project, [{
+      op: 'set_technique',
+      bar: 1,
+      tick: 0,
+      technique: 'autoPerc',
+      value: frac,
+    }]);
+    assert.strictEqual(pTechFrac.ok, true, `set_technique fractional autoPerc=${frac} should succeed`);
+    assert.strictEqual(pTechFrac.project.bars[0].cols[0].autoPerc, frac);
+    assert.strictEqual(readBars(pTechFrac.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, frac);
+
+    // Event gains must match a directly constructed validated score (and 0.4 must NOT be suppressed to 0)
+    const direct = createBlankScore({ bars: 1 });
+    direct.bars[0].cols[0] = {
+      mode: 'down',
+      v: 76,
+      f: [null, null, null, null, 0, 0],
+      fx: { 4: { dead: true, len: 480 }, 5: { dead: true, len: 480 } },
+      autoPerc: frac,
+    };
+    const vDirect = core.validate(core.clone(direct));
+    const vPatched = core.validate(core.clone(pTechFrac.project));
+    const evDirect = core.arrangeAll(vDirect, core.timing(vDirect), 0).filter(e => e.s === 6 && e.fx?.autoPercScaled);
+    const evPatched = core.arrangeAll(vPatched, core.timing(vPatched), 0).filter(e => e.s === 6 && e.fx?.autoPercScaled);
+    assert(evDirect.length > 0 && evPatched.length === evDirect.length, `Expected non-zero autoPerc events for frac=${frac}`);
+    for (let k = 0; k < evDirect.length; k++) {
+      assert.strictEqual(evPatched[k].gain, evDirect[k].gain, `Gain mismatch for fractional autoPerc=${frac}`);
+    }
+  }
+
+  // Reject invalid patch inputs atomically
+  const rBadTone = patchBars(p, [{ op: 'set_hit', bar: 1, tick: 0, kind: 'body', transient: 120 }]);
+  assert.strictEqual(rBadTone.ok, false);
+  const rBadAuto = patchBars(p, [{ op: 'set_technique', bar: 1, tick: 0, technique: 'autoPerc', value: 150 }]);
+  assert.strictEqual(rBadAuto.ok, false);
+
+  // 4) GP7 export downgrade warnings include WOOD228_ACOUSTIC_PARAMS & BODY_PERCUSSION_5X5 details
+  const gpRes = core.exportGP(p);
+  const codes = gpRes.warnings.items.map(w => w.code);
+  assert(codes.includes('BODY_PERCUSSION_5X5'), 'Expected BODY_PERCUSSION_5X5 downgrade warning');
+  assert(codes.includes('WOOD228_ACOUSTIC_PARAMS'), 'Expected WOOD228_ACOUSTIC_PARAMS downgrade warning');
+  const woodWarn = gpRes.warnings.items.find(w => w.code === 'WOOD228_ACOUSTIC_PARAMS');
+  assert(/auto-percussion|timbre/i.test(woodWarn.detailEn), 'WOOD228_ACOUSTIC_PARAMS should mention autoPerc/timbre');
+
+  // AutoPerc alone (without hits) still emits WOOD228_ACOUSTIC_PARAMS
+  const pAutoOnly = createBlankScore({ bars: 1 });
+  pAutoOnly.bars[0].cols[0] = { mode: 'pick', v: 78, f: [0, null, null, null, null, null], fx: { 0: { dead: true, len: 480 } }, autoPerc: 0 };
+  const gpAutoOnly = core.exportGP(pAutoOnly);
+  assert(gpAutoOnly.warnings.items.some(w => w.code === 'WOOD228_ACOUSTIC_PARAMS'), 'autoPerc alone triggers WOOD228_ACOUSTIC_PARAMS');
+});
+
 (async () => {
   try {
     const renderer = createRenderer();
@@ -1259,6 +1444,29 @@ test('per-string two-hand techniques (fx.rightTap, fx.tapH, L.H. tap, plain pluc
   } catch (err) {
     failed++;
     console.error('  FAIL  render-offline.js padTailSec bounds');
+    console.error('       ', err && err.stack ? err.stack : err);
+  }
+  try {
+    const { runCli } = require('../tools/genmu-cli.cjs');
+    let pCli = createBlankScore({ bars: 1 });
+    pCli = patchBars(pCli, [
+      { op: 'set_beat', bar: 1, tick: 0, len: 480, autoPerc: 0, notes: [{ s: 4, f: 0, fx: { dead: true } }] },
+      { op: 'set_hit', bar: 1, tick: 0, kind: 'pm', velocity: 84, transient: 85, low: 70 },
+    ]).project;
+    let outStr = '';
+    const code = await runCli(['read', 'dummy.genmu.json'], {
+      deps: { loadScoreFile: async () => pCli },
+      stdout: { write(s) { outStr += s; } },
+      stderr: { write() {} },
+    });
+    assert.strictEqual(code, 0);
+    assert(outStr.includes('autoPerc=0%'), `Expected autoPerc=0% in CLI read output:\n${outStr}`);
+    assert(outStr.includes('"transient":85'), `Expected hit tone in CLI read output:\n${outStr}`);
+    passed++;
+    console.log('  PASS  genmu-cli read human output includes autoPerc and hit tone');
+  } catch (err) {
+    failed++;
+    console.error('  FAIL  genmu-cli read human output for Issue #52');
     console.error('       ', err && err.stack ? err.stack : err);
   }
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);

@@ -384,6 +384,12 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <label class="field"><span>落点</span><select aria-label="滑音落点" id="landing" title="设置所选弦的滑音落点。选中其它弦时，作用于本列所有滑弦。"><option value="legato">落点不拨</option><option value="pick">落点重拨</option><option disabled="" value="exit">滑出收音</option><option disabled="" value="mixed">各弦不同</option></select></label><label class="field"><span>滑动曲线</span><select id="motion" title="作用于本列有滑音的琴弦，选择滑音起点可编辑"><option value="auto">自然加减速</option><option value="steady">手指匀速</option><option value="early">先快后慢</option><option value="late">先慢后快</option><option value="pickup">起拍急滑</option></select></label><label class="field"><span>滑动用时</span><select aria-label="滑动用时" id="travelMs" title="滑动用时，最长受两音间隔限制"><option value="0">自动用时</option><option value="55">55 毫秒</option><option value="100">100 毫秒</option><option value="160">160 毫秒</option><option value="240">240 毫秒</option><option value="350">350 毫秒</option><option value="500">500 毫秒</option></select></label><div class="choices slideActionRow"><button id="soloSlide" title="只试听本列有滑音的弦及其目标音">只听滑弦</button><button type="button" id="graceSlideBtn" title="将本列滑音作为轻盈快速的装饰连滑演奏">装饰连滑</button></div>
 <div class="cap">敲击<small>当前列</small></div>
 <label class="field"><span>类型</span><select aria-label="敲击类型" id="hit" title="给当前列添加敲击"><option value="">无敲击</option><option value="pm">PM 掌根敲音孔上方</option><option value="body">拍琴箱</option><option value="tap">敲面板</option><option value="slap">拍弦</option></select></label><button class="box" id="configureHit" title="选择琴箱位置、接触部位和力度">敲击设置</button>
+<div class="autoPercRow" id="autoPercRow" hidden>
+<div class="slider" title="控制制音/闷音/拍弦/AM 自动生成的拍弦与琴体响应层强度；0% 可关闭自动打击层避免与显式敲击叠响">
+<span class="row"><label for="autoPerc">自动打击层</label><button type="button" id="autoPercToggle" class="box" aria-pressed="false" title="一键关闭或恢复当前拍的自动打击层">停用</button><output class="value" id="autoPercV">100%</output></span>
+<input aria-label="当前拍自动打击层比例" id="autoPerc" type="range" min="0" max="100" step="1" value="100"/>
+</div>
+</div>
 <div class="cap">拍箱轨<small>全曲</small></div><div class="choices"><button aria-pressed="false" id="body" title="开关拍箱轨">拍箱轨</button>
 <button aria-pressed="false" id="pmBass" title="把未指定手法的 body hit 暂按掌根敲音孔上方演奏">底鼓用 PM</button></div>
 <label class="slider"><span class="row">拍箱音量<output class="value" id="hitVolumeV"></output></span><input aria-label="拍箱轨音量" id="hitVolume" title="拍箱轨音量" type="range"/></label>

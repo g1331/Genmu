@@ -3765,6 +3765,30 @@ dialog:has(.strike) > .row {
   border-color: var(--ui-accent-border);
 }
 
+.hitToneBox {
+  background: var(--ui-elevated);
+  border-color: var(--ui-border);
+}
+
+.hitToneSummary {
+  color: var(--ui-text);
+}
+
+.hitToneBody {
+  border-top-color: var(--ui-border);
+}
+
+.hitToneBadge,
+.autoPercRow #autoPercToggle.on {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  border-color: var(--ui-accent-border);
+}
+
+.autoPercRow {
+  border-top-color: var(--ui-border);
+}
+
 .guide h3 {
   color: var(--ui-accent);
 }

@@ -347,9 +347,12 @@ function formatHumanOutput(cmd, data) {
             .map((n) => `s${n.s + 1}f${n.f}(${n.note || n.midi})${formatNoteTags(n, bt)}`)
             .join(' ');
           const modeStr = bt.mode && bt.mode !== 'pick' && bt.mode !== 'mute' ? ` mode=${bt.mode}` : '';
+          const autoPercStr = bt.autoPerc !== undefined
+            ? ` autoPerc=${bt.autoPerc === false ? 'off' : `${bt.autoPerc}%`}`
+            : '';
           const hitsStr = Array.isArray(bt.hits) && bt.hits.length ? ` hits=${JSON.stringify(bt.hits)}` : '';
           const sfxStr = Array.isArray(bt.sfx) && bt.sfx.length ? ` sfx=${JSON.stringify(bt.sfx)}` : '';
-          lines.push(`  tick=${bt.tick} len=${bt.len}${modeStr} ${bt.rest ? 'REST' : notesStr || '(empty)'}${hitsStr}${sfxStr}`);
+          lines.push(`  tick=${bt.tick} len=${bt.len}${modeStr}${autoPercStr} ${bt.rest ? 'REST' : notesStr || '(empty)'}${hitsStr}${sfxStr}`);
         }
       }
       return lines.join('\n');

@@ -571,6 +571,193 @@ function mkBase(title, opts = {}) {
     assert.equal(rMix.qCount, 0, 'Mixed S6+S1 R.H.T. must use 0 quarantined takes');
     assert.equal(rAllFour.qCount, 0, '4-technique mixed beat must use 0 quarantined takes');
 
+    // -----------------------------------------------------------------------
+    // [9] Issue #52: Composite Percussion Timbre (h[5]) & Auto-Percussion Gating (c.autoPerc)
+    // -----------------------------------------------------------------------
+    console.log('[9/9] Issue #52: c.autoPerc gating, h[5] hitTone DSP (low/transient/decay/resonance), & zero regression');
+
+    function bandEnergy(mono, sr, t0, t1, fLo, fHi, stepHz = 25) {
+      let sumSq = 0, cnt = 0;
+      for (let f = fLo; f <= fHi; f += stepHz) {
+        const m = dftMagAt(mono, sr, t0, t1, f);
+        sumSq += m * m;
+        cnt++;
+      }
+      return Math.sqrt(sumSq / Math.max(1, cnt));
+    }
+
+    // 9a. Auto-percussion gating on dead+slap+PM beat & AM+dead beat
+    const mkCompositeDeadPm = autoPercVal => {
+      const p = mkBase('AutoPerc_DeadPM', { bars: 1, bpm: 120 });
+      p.withBody = true;
+      p.resonate = false;
+      p.bars[0].cols[0] = {
+        mode: 'down',
+        v: 92,
+        slap: true,
+        f: [null, null, null, 0, 0, 0],
+        fx: { 3: { len: 480, dead: true }, 4: { len: 480, dead: true }, 5: { len: 480, dead: true } },
+        ...(autoPercVal !== undefined ? { autoPerc: autoPercVal } : {}),
+      };
+      p.bars[0].hits = [[0, 86, 'pm', 2, 0]];
+      p.tracks[0].withBody = true;
+      return p;
+    };
+    const pAuto100 = mkCompositeDeadPm(undefined);
+    const pAuto50 = mkCompositeDeadPm(50);
+    const pAuto0 = mkCompositeDeadPm(0);
+    const pAutoFalse = mkCompositeDeadPm(false);
+
+    const autoAudit = await page.evaluate(({ p100, p50, p0 }) => {
+      const inspect = proj => {
+        const tm = timing(proj);
+        const evs = arrangeAll(proj, tm);
+        return {
+          deadStr: evs.filter(e => e.s < 6 && e.fx?.dead).length,
+          pmHits: evs.filter(e => e.s === 6 && e.fx?.pm).length,
+          autoSlapBody: evs.filter(e => e.s === 6 && e.stringDerived && (e.fx?.slap || e.fx?.hand || (e.fx?.texture && !e.fx?.hit))).length,
+        };
+      };
+      return { a100: inspect(p100), a50: inspect(p50), a0: inspect(p0) };
+    }, { p100: pAuto100, p50: pAuto50, p0: pAuto0 });
+    assert(autoAudit.a100.autoSlapBody >= 3, `Default dead+slap must emit auto percussion layers (got ${autoAudit.a100.autoSlapBody})`);
+    assert.equal(autoAudit.a0.autoSlapBody, 0, 'autoPerc:0 must suppress all auto-generated slap/body layers');
+    assert.equal(autoAudit.a0.deadStr, autoAudit.a100.deadStr, 'autoPerc:0 must preserve dead string voices');
+    assert.equal(autoAudit.a0.pmHits, autoAudit.a100.pmHits, 'autoPerc:0 must preserve explicit PM hit');
+
+    const rAuto100 = await renderRaw(pAuto100, 0.2);
+    const rAuto50 = await renderRaw(pAuto50, 0.2);
+    const rAuto0 = await renderRaw(pAuto0, 0.2);
+    const rAutoFalse = await renderRaw(pAutoFalse, 0.2);
+    const hfAuto100 = bandEnergy(rAuto100.M, rAuto100.sr, 0.0, 0.08, 1800, 6500, 150);
+    const hfAuto50 = bandEnergy(rAuto50.M, rAuto50.sr, 0.0, 0.08, 1800, 6500, 150);
+    const hfAuto0 = bandEnergy(rAuto0.M, rAuto0.sr, 0.0, 0.08, 1800, 6500, 150);
+    const autoDeltaDb = toDbfs(hfAuto0) - toDbfs(hfAuto100);
+    console.log(`  autoPerc (dead+slap+PM): HF(1.8-6.5k) 100%=${toDbfs(hfAuto100).toFixed(2)} dB | 50%=${toDbfs(hfAuto50).toFixed(2)} dB | 0%=${toDbfs(hfAuto0).toFixed(2)} dB (Δ=${autoDeltaDb.toFixed(2)} dB)`);
+    assert(hfAuto100 > hfAuto50 && hfAuto50 > hfAuto0, 'autoPerc 100 -> 50 -> 0 must monotonically reduce auto slap/body energy');
+    assert(autoDeltaDb <= -2.0, `autoPerc:0 must measurably remove auto-slap energy (got Δ=${autoDeltaDb.toFixed(2)} dB)`);
+    let falseVsZeroMax = 0;
+    for (let i = 0; i < Math.min(rAuto0.M.length, rAutoFalse.M.length); i++) {
+      falseVsZeroMax = Math.max(falseVsZeroMax, Math.abs(rAuto0.M[i] - rAutoFalse.M[i]));
+    }
+    assert(falseVsZeroMax < 1e-4, `autoPerc:false and autoPerc:0 must render identically (maxDiff=${falseVsZeroMax})`);
+
+    // 9b. Per-event hit timbre shaping (low, transient, decay, resonance)
+    const mkHitToneScore = (toneObj, { resonate = false, kind = 'body', spot = 0, hand = 1 } = {}) => {
+      const p = mkBase('HitTone', { bars: 1, bpm: 120 });
+      p.withBody = true;
+      p.resonate = resonate;
+      p.bars[0].hits = [toneObj ? [0, 92, kind, spot, hand, toneObj] : [0, 92, kind, spot, hand]];
+      p.tracks[0].withBody = true;
+      return p;
+    };
+
+    // Low (0 vs 50 vs 100) -> sub-180 Hz energy
+    const rLow0 = await renderRaw(mkHitToneScore({ low: 0 }), 0.2);
+    const rLow50 = await renderRaw(mkHitToneScore(null), 0.2);
+    const rLow100 = await renderRaw(mkHitToneScore({ low: 100 }), 0.2);
+    const eLow0 = bandEnergy(rLow0.M, rLow0.sr, 0.0, 0.14, 55, 175, 15);
+    const eLow50 = bandEnergy(rLow50.M, rLow50.sr, 0.0, 0.14, 55, 175, 15);
+    const eLow100 = bandEnergy(rLow100.M, rLow100.sr, 0.0, 0.14, 55, 175, 15);
+    const lowDeltaDb = toDbfs(eLow100) - toDbfs(eLow0);
+    console.log(`  hitTone.low (<180Hz): 0=${toDbfs(eLow0).toFixed(2)} dB | 50=${toDbfs(eLow50).toFixed(2)} dB | 100=${toDbfs(eLow100).toFixed(2)} dB (Δ=${lowDeltaDb >= 0 ? '+' : ''}${lowDeltaDb.toFixed(2)} dB)`);
+    assert(eLow0 < eLow50 && eLow50 < eLow100 && lowDeltaDb >= 6.0, `hitTone.low must monotonically shift <180 Hz energy by >=6 dB (got ${lowDeltaDb.toFixed(2)} dB)`);
+
+    // Transient (0 vs 50 vs 100) -> >2.5 kHz attack energy
+    const rTr0 = await renderRaw(mkHitToneScore({ transient: 0 }, { spot: 3, hand: 3 }), 0.2);
+    const rTr50 = await renderRaw(mkHitToneScore(null, { spot: 3, hand: 3 }), 0.2);
+    const rTr100 = await renderRaw(mkHitToneScore({ transient: 100 }, { spot: 3, hand: 3 }), 0.2);
+    const eTr0 = bandEnergy(rTr0.M, rTr0.sr, 0.0, 0.035, 2600, 9000, 250);
+    const eTr50 = bandEnergy(rTr50.M, rTr50.sr, 0.0, 0.035, 2600, 9000, 250);
+    const eTr100 = bandEnergy(rTr100.M, rTr100.sr, 0.0, 0.035, 2600, 9000, 250);
+    const trDeltaDb = toDbfs(eTr100) - toDbfs(eTr0);
+    console.log(`  hitTone.transient (>2.5kHz): 0=${toDbfs(eTr0).toFixed(2)} dB | 50=${toDbfs(eTr50).toFixed(2)} dB | 100=${toDbfs(eTr100).toFixed(2)} dB (Δ=${trDeltaDb >= 0 ? '+' : ''}${trDeltaDb.toFixed(2)} dB)`);
+    assert(eTr0 < eTr50 && eTr50 < eTr100 && trDeltaDb >= 6.0, `hitTone.transient must monotonically shift >2.5 kHz energy by >=6 dB (got ${trDeltaDb.toFixed(2)} dB)`);
+
+    // Decay (0 vs 50 vs 100) -> tail RMS ratio ([90ms..260ms] / [0..35ms])
+    const rDec0 = await renderRaw(mkHitToneScore({ decay: 0 }), 0.2);
+    const rDec50 = rLow50;
+    const rDec100 = await renderRaw(mkHitToneScore({ decay: 100 }), 0.2);
+    const tailRatioDb = r => {
+      const atk = rms(r.M, 0, Math.round(0.035 * r.sr));
+      const tail = rms(r.M, Math.round(0.090 * r.sr), Math.round(0.260 * r.sr));
+      return toDbfs(tail) - toDbfs(atk);
+    };
+    const trDec0 = tailRatioDb(rDec0), trDec50 = tailRatioDb(rDec50), trDec100 = tailRatioDb(rDec100);
+    const decDeltaDb = trDec100 - trDec0;
+    console.log(`  hitTone.decay (tail/atk): 0=${trDec0.toFixed(2)} dB | 50=${trDec50.toFixed(2)} dB | 100=${trDec100.toFixed(2)} dB (Δ=${decDeltaDb >= 0 ? '+' : ''}${decDeltaDb.toFixed(2)} dB, peak100=${rDec100.peak.toFixed(3)})`);
+    assert(trDec0 < trDec50 && trDec50 < trDec100 && decDeltaDb >= 10.0, `hitTone.decay must monotonically shift tail/attack ratio by >=10 dB (got ${decDeltaDb.toFixed(2)} dB)`);
+    assert(rDec100.peak < 0.98 && rLow100.peak < 0.98 && rTr100.peak < 0.98, 'Extreme hitTone boosts must not clip');
+
+    // Resonance (0 vs 50 vs 100) -> sympathetic body/string modal coupling (coupling.js)
+    const rRes0 = await renderRaw(mkHitToneScore({ resonance: 0 }, { resonate: true, spot: 1, hand: 1 }), 0.2, true);
+    const rRes50 = await renderRaw(mkHitToneScore(null, { resonate: true, spot: 1, hand: 1 }), 0.2, true);
+    const rRes100 = await renderRaw(mkHitToneScore({ resonance: 100 }, { resonate: true, spot: 1, hand: 1 }), 0.2, true);
+    const cRms0 = rms(rRes0.M, Math.round(0.04 * rRes0.sr), Math.round(0.50 * rRes0.sr));
+    const cRms50 = rms(rRes50.M, Math.round(0.04 * rRes50.sr), Math.round(0.50 * rRes50.sr));
+    const cRms100 = rms(rRes100.M, Math.round(0.04 * rRes100.sr), Math.round(0.50 * rRes100.sr));
+    const resDeltaDb = toDbfs(cRms100) - toDbfs(cRms0);
+    console.log(`  hitTone.resonance (coupling RMS): 0=${toDbfs(cRms0).toFixed(2)} dB | 50=${toDbfs(cRms50).toFixed(2)} dB | 100=${toDbfs(cRms100).toFixed(2)} dB (Δ=${resDeltaDb >= 0 ? '+' : ''}${resDeltaDb.toFixed(2)} dB)`);
+    assert(cRms0 < cRms50 && cRms50 < cRms100 && resDeltaDb >= 8.0, `hitTone.resonance must monotonically scale sympathetic coupling by >=8 dB (got ${resDeltaDb.toFixed(2)} dB)`);
+
+    // 9c. Zero regression when new fields are neutral/omitted (exact event identity + bit-near PCM identity)
+    const pBaseLeg = mkCompositeDeadPm(undefined);
+    const pNeutralExplicit = mkCompositeDeadPm(100);
+    pNeutralExplicit.bars[0].hits = [[0, 86, 'pm', 2, 0, { transient: 50, low: 50, resonance: 50, decay: 50 }]];
+    const eventIdentity = await page.evaluate(({ a, b }) => {
+      const ser = p => {
+        const vp = validate(clone(p));
+        const evs = arrangeAll(vp, timing(vp), 0);
+        return JSON.stringify(evs.map(e => ({
+          id: typeof e.id === 'string' ? e.id : 'model',
+          s: e.s, at: e.at, end: e.end, gain: e.gain, detune: e.detune, delay: e.delay, fx: e.fx,
+        })));
+      };
+      return ser(a) === ser(b);
+    }, { a: pBaseLeg, b: pNeutralExplicit });
+    assert.equal(eventIdentity, true, 'Omitted vs neutral 50/100 must schedule bit-for-bit identical events');
+    const rBaseLeg = await renderRaw(pBaseLeg, 0.2);
+    const rNeutExp = await renderRaw(pNeutralExplicit, 0.2);
+    let maxBitDiff = 0, diffSq = 0;
+    const cmpLen = Math.min(rBaseLeg.M.length, rNeutExp.M.length);
+    for (let i = 0; i < cmpLen; i++) {
+      const d = rBaseLeg.M[i] - rNeutExp.M[i];
+      maxBitDiff = Math.max(maxBitDiff, Math.abs(d));
+      diffSq += d * d;
+    }
+    const zeroRegRms = Math.sqrt(diffSq / Math.max(1, cmpLen));
+    console.log(`  Zero-regression check (omitted vs neutral 50/100): eventsIdentical=${eventIdentity}, diffRms=${zeroRegRms.toExponential(2)}, maxAbsDiff=${maxBitDiff.toExponential(2)}`);
+    assert(zeroRegRms < 1e-4, `Neutral/default parameters must produce unchanged audio (diffRms=${zeroRegRms})`);
+
+    // 9d. Defensive check: hitVolume=0 and e.gain=0 with custom decay (<50 and >50) must not throw WebAudio RangeError
+    for (const decVal of [10, 90]) {
+      const pZeroVol = mkHitToneScore({ decay: decVal });
+      pZeroVol.hitVolume = 0;
+      pZeroVol.tracks[0].hitVolume = 0;
+      const rZeroVol = await renderRaw(pZeroVol, 0.2);
+      assert(rms(rZeroVol.M) < 1e-6, `hitVolume=0 with decay=${decVal} must render silently without error`);
+    }
+    const zeroGainRes = await page.evaluate(async () => {
+      const out = [];
+      for (const decVal of [10, 90]) {
+        const sr = 48000, frames = Math.ceil(0.5 * sr);
+        const oc = new OfflineAudioContext(2, frames, sr);
+        const p = blank(); p.withBody = true; p.room = 0; p.resonate = false;
+        const b = bus(oc, p);
+        const e = hitEvent([0, 80, 'body', 0, 1, { decay: decVal }], 0, 0, 0, 0);
+        e.gain = 0;
+        const buf = await decode(e.id);
+        voice(oc, b, e, buf, 0.01);
+        const rendered = await oc.startRendering();
+        const ch = rendered.getChannelData(0);
+        let peak = 0;
+        for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+        out.push(peak);
+      }
+      return out;
+    });
+    assert.deepEqual(zeroGainRes, [0, 0], `e.gain=0 with custom decay must not throw and must stay silent (got ${zeroGainRes})`);
+
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');
   } finally {

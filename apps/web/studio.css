@@ -245,13 +245,28 @@ dialog:has(.strike)>.row{border-top:1px solid var(--line);padding:14px 22px}
 .strike .segment button:hover{border-color:var(--gold)}
 .strike .slider{display:block;margin:0 0 15px}
 .strike #force{width:100%;margin-top:6px}
+.hitToneBox{margin:0 0 14px;border:1px solid #353b40;border-radius:6px;background:#161a1d;overflow:hidden}
+.hitToneSummary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px;cursor:pointer;font-size:13px;font-weight:600;color:#cfd8de;user-select:none}
+.hitToneBadge{font:11px var(--mono);padding:1px 6px;border-radius:999px;background:#463524;color:#ffcd8f;border:1px solid #bb834a}
+.hitToneBody{padding:6px 11px 10px;border-top:1px solid #2b3035}
+.hitToneGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+.hitToneSlider{margin:0!important;font-size:12px;min-width:0}
+.hitToneSlider input{width:100%;margin-top:3px}
+.hitToneFoot{display:flex;justify-content:flex-end;margin-top:8px}
+#resetHitTone{height:26px;padding:0 10px;font-size:12px}
+.autoPercRow{margin-top:8px;padding-top:6px;border-top:1px solid var(--line)}
+.autoPercRow .slider{margin-top:2px}
+.autoPercRow .row{gap:6px;align-items:center}
+.autoPercRow #autoPercToggle{height:22px;padding:0 7px;font-size:11px;flex-shrink:0}
+.autoPercRow #autoPercToggle.on{background:#483725;color:var(--gold);border-color:#bb834a}
 .hitBatch{display:flex;align-items:center;gap:4px;margin-top:19px;color:#bcc4c9;font-size:12px}
 .strike #tryHit{color:var(--gold)}
 @media(max-width:760px){
  .strike{display:flex;flex-direction:column}
  .instrument{max-height:none;width:min(100%,440px)}
- .hitSetup{width:100%;padding:14px}
+ .hitSetup{width:100%;padding:14px;box-sizing:border-box}
  .strike .segment{margin-bottom:12px}
+ .hitToneGrid{grid-template-columns:minmax(0,1fr)}
  .hitSummary{gap:6px;justify-content:center}
  dialog:has(.strike)>.row{position:sticky;bottom:0;background:#1c2024}
 }

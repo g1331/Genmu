@@ -495,7 +495,23 @@ function refresh(){
  const en=window.GenmuI18n?.getLang?.()==='en'
  $('meter').textContent=b.n+'/'+b.d;$('location').textContent=en?('Bar '+(pos.i+1)+' · String '+(pos.s+1)):('第 '+(pos.i+1)+' 小节 · '+(pos.s+1)+' 弦')
  let hit=b.hits?.find(h=>h[0]===pos.x);$('hit').value=hit?hit[2]||'body':''
- let isPM=hit&&(hit[2]==='pm'||(project.pmBass&&((!hit[2]&&hit[3]==null)||(hit[2]==='tap'&&b.annotations?.[pos.x]==='底'))))
+ if($('autoPercRow')){
+  const hasNotesHere=hasPitch(c)
+  const hasDeadOrPercStroke=hasNotesHere&&(!!c.am||!!c.slap||!!c.boardSlap||!!c.thumb||c.mode==='mute'||c.f.some((fv,si)=>fv!=null&&c.fx?.[si]?.dead)||!!hit||c.autoPerc!==undefined)
+  $('autoPercRow').hidden=!hasDeadOrPercStroke
+  if(hasDeadOrPercStroke){
+   const pct=Math.round((typeof columnAutoPercLevel==='function'?columnAutoPercLevel(c):1)*100)
+   range('autoPerc',pct)
+   if($('autoPercV'))$('autoPercV').textContent=pct===0?(en?'Off':'关'):(pct+'%')
+   if($('autoPercToggle')){
+    const off=pct===0
+    $('autoPercToggle').classList.toggle('on',off)
+    $('autoPercToggle').setAttribute('aria-pressed',String(off))
+    $('autoPercToggle').textContent=off?(en?'Off':'已关'):(en?'Mute':'停用')
+   }
+  }
+ }
+ let isPM=hit&&(hit[2]==='pm'||(project.pmBass&&(((!hit[2]||hit[2]==='body')&&hit[3]==null)||(hit[2]==='tap'&&b.annotations?.[pos.x]==='底'))))
  let config=hit&&hit[2]!=='slap'&&!isPM?hitInfo(hit):null
  const rawAnn=String(b.annotations?.[pos.x]||'').replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g,'').trim()
  $('annotation').textContent=rawAnn
@@ -558,7 +574,7 @@ function refresh(){
  }
  $('amDown').disabled=$('am').disabled=!c.f.some(n=>n!==null);$('th').disabled=!c.tapH&&!c.f.some((n,s)=>[5,7,12,19].includes(n)||c.fx?.[s]?.harmonicType===2)
  if(!c.tapH&&Object.values(c.fx||{}).some(v=>v.harmonicType===2))$('th').disabled=true
- $('configureHit').disabled=!!isPM
+ $('configureHit').disabled=false
  const hitEn=window.GENMU_STRIKE_EN
  $('configureHit').textContent=isPM?(en?'Palm · Soundhole':'掌根 · 音孔上方'):config?(en&&hitEn?hitEn.spots[config.spot].name+' · '+hitEn.hands[config.hand].name:spots[config.spot].name+' · '+hands[config.hand].name):(en?'Hit Setup…':'敲击设置')
  let effect=c.fx?.[pos.s]||{}
@@ -1073,6 +1089,34 @@ $('hit').onchange=()=>{
   if(type)project.withBody=true
  })
  if(type)audition(column(),true)
+}
+if($('autoPerc')){
+ $('autoPerc').oninput=()=>{
+  const pct=clamp(Math.round(+$('autoPerc').value),0,100)
+  const en=window.GenmuI18n?.getLang?.()==='en'
+  range('autoPerc',pct)
+  if($('autoPercV'))$('autoPercV').textContent=pct===0?(en?'Off':'关'):(pct+'%')
+ }
+ $('autoPerc').onchange=()=>{
+  const pct=clamp(Math.round(+$('autoPerc').value),0,100)
+  change(()=>{
+   const col=current().cols[pos.x]
+   if(!col)return
+   if(pct>=100)delete col.autoPerc
+   else col.autoPerc=pct
+  })
+  audition(column(),true)
+ }
+}
+if($('autoPercToggle'))$('autoPercToggle').onclick=()=>{
+ change(()=>{
+  const col=current().cols[pos.x]
+  if(!col)return
+  const cur=typeof columnAutoPercLevel==='function'?columnAutoPercLevel(col):1
+  if(cur<=0)delete col.autoPerc
+  else col.autoPerc=0
+ })
+ audition(column(),true)
 }
 for(let id of ['resonate','pmBass'])$(id).onclick=()=>{let was=running;change(()=>{if(id==='resonate')project.resonate=project.resonate===false;else{project.pmBass=!project.pmBass;project.withBody=true}});if(was)start()}
 function auditionSlides(){
