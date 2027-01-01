@@ -472,6 +472,29 @@ const SHOTS=process.argv.includes('--screenshots')
   await click('#tryHit')
   await click('#ok')
   assert.deepEqual(await ev(()=>current().hits.find(h=>h[0]===480)),[480,84,'pm',2,0,{low:85,decay:15}])
+  // PR #57 Round 2 regression: legacy implicit PM hits (pmBass=true with [x,v] or [x,v,'body']) stay PM and isolate batch apply from explicit body hits
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.withBody=true;score.pmBass=true
+   b.hits=[[0,88],[480,76,'body'],[960,72,'body',0,1]]
+   for(const x of [0,480,960])writeBeat(b,x,480)
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   selectCell(0,0,0);redraw()
+  })
+  await click('#configureHit')
+  assert.deepEqual(await ev(()=>[+document.querySelector('#spots .on').dataset.loc,+document.querySelector('#hands .on').dataset.hand]),[2,0])
+  await click('#hitToneDetails summary')
+  await ev(()=>{
+   const el=$('hitToneTransient');el.value='80'
+   el.dispatchEvent(new Event('input',{bubbles:true}))
+   el.dispatchEvent(new Event('change',{bubbles:true}))
+   $('applyHits').checked=true
+  })
+  await click('#ok')
+  assert.deepEqual(await ev(()=>current().hits),[
+   [0,88,'pm',2,0,{transient:80}],
+   [480,76,'pm',2,0,{transient:80}],
+   [960,72,'body',0,1]
+  ])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

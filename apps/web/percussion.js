@@ -22,8 +22,14 @@ function strikeDialog(){
  const spotName=j=>en?GENMU_STRIKE_EN.spots[j].name:spots[j].name
  const spotDesc=j=>en?GENMU_STRIKE_EN.spots[j].desc:spots[j].desc
  const handName=j=>en?GENMU_STRIKE_EN.hands[j].name:hands[j].name
- let h=current().hits?.find(h=>h[0]===pos.x),hitKind=h?h[2]||'body':'body'
- let {spot,hand,v}=hitInfo(h||[0,68,'body']),variant=0
+ const isEffectivePmHit=(hit,bar)=>{
+  if(!hit)return false
+  const kind=hit[2]||'body'
+  return kind==='pm'||(!!project.pmBass&&((kind==='body'&&hit[3]==null)||(kind==='tap'&&bar?.annotations?.[hit[0]]==='底')))
+ }
+ let h=current().hits?.find(h=>h[0]===pos.x)
+ const hitKind=h?(isEffectivePmHit(h,current())?'pm':(h[2]||'body')):'body'
+ let {spot,hand,v}=hitInfo(h?(hitKind==='pm'?[h[0],h[1],'pm',2,0,h[5]]:h):[0,68,'body']),variant=0
  let tone=typeof hitToneValues==='function'?hitToneValues(h?.[5]):{transient:50,low:50,resonance:50,decay:50}
  const hasInitialTone=!!(typeof normalizeHitTone==='function'&&normalizeHitTone(tone))
  const toneSpecs=[
@@ -49,9 +55,11 @@ function strikeDialog(){
   const normTone=typeof normalizeHitTone==='function'?normalizeHitTone(tone):null
   change(()=>{
    if($('applyHits').checked){
-    for(let b of project.bars)for(let e of b.hits||[])if((e[2]||'body')===hitKind){
+    for(let b of project.bars)for(let e of b.hits||[]){
+     const eKind=isEffectivePmHit(e,b)?'pm':(e[2]||'body')
+     if(eKind!==hitKind)continue
      if(hitKind==='body'||hitKind==='tap'){e[3]=spot;e[4]=hand}
-     else if(hitKind==='pm'){e[3]=2;e[4]=0}
+     else if(hitKind==='pm'){e[2]='pm';e[3]=2;e[4]=0}
      if(normTone){
       if(e[2]==null)e[2]=hitKind
       if(e[3]==null)e[3]=hitKind==='pm'?2:hitKind==='tap'?3:0

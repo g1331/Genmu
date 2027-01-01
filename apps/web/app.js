@@ -511,7 +511,7 @@ function refresh(){
    }
   }
  }
- let isPM=hit&&(hit[2]==='pm'||(project.pmBass&&((!hit[2]&&hit[3]==null)||(hit[2]==='tap'&&b.annotations?.[pos.x]==='底'))))
+ let isPM=hit&&(hit[2]==='pm'||(project.pmBass&&(((!hit[2]||hit[2]==='body')&&hit[3]==null)||(hit[2]==='tap'&&b.annotations?.[pos.x]==='底'))))
  let config=hit&&hit[2]!=='slap'&&!isPM?hitInfo(hit):null
  const rawAnn=String(b.annotations?.[pos.x]||'').replace(/(?:^|\s*·?\s*)小轮扫[2345](?=\s|$|·)/g,'').trim()
  $('annotation').textContent=rawAnn
