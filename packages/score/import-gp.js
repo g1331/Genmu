@@ -315,12 +315,19 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
     }
     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
+    const hasSfxOnBeat=!!(Array.isArray(parsed.sfxList)&&parsed.sfxList.length)
+    const isNonRestSfxSlot=bt.isRest&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
-     b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
-      dots:bt.dots||0,tuplet:bt.tupletNumerator>1?bt.tupletNumerator:0,rest:bt.isRest,
-      tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
+     const prevR=b.rhythm.length?b.rhythm[b.rhythm.length-1]:null
+     if(bt.isRest&&parsed.sfxKeepRing&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
+      prevR.len=Math.min(sl.maxX-prevR.x,prevR.len+effDur)
+     }else{
+      b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
+       dots:bt.dots||0,tuplet:bt.tupletNumerator>1?bt.tupletNumerator:0,rest:isNonRestSfxSlot?false:bt.isRest,
+       tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
+     }
     }
-    if(bt.isRest&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
+    if(bt.isRest&&!isNonRestSfxSlot&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
     let am=parsed.am
     let pm=parsed.pm
     let tapText=parsed.slapPrefix&&bt.notes.some(n=>n.harmonicType)

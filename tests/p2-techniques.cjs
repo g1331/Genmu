@@ -697,6 +697,133 @@ function parseMidiEvents(bytes) {
       assert(gOddMulti.tracks[0].bars[0].sfx?.some(e => e[0] === 479 && e[1] === 'scrape'), 'R2-P2-3: guitar scrape at tick 479 preserved');
       assert(gOddMulti.tracks[1].bars[0].sfx?.some(e => e[0] === 137 && e[1] === 'golpe' && e[3] === 1), 'R2-P2-3: perc golpe at tick 137 preserved');
       assert(gOddMulti.tracks[1].bars[0].sfx?.some(e => e[0] === 479 && e[1] === 'brush'), 'R2-P2-3: perc brush at tick 479 preserved');
+
+      // --- Codex Round 3 Regressions (R3-P1-1, R3-P1-2, R3-P2-1, R3-P2-2, R3-P2-3, R3-P2-4) ---
+      // R3-P1-1: Parameterized whole-note & whole-rest overlays across omitted notes, notes:[], and hits+sfx
+      const r3Variants = [
+        { name: 'omitted-notes', op: { op: 'set_beat', bar: 1, tick: 480, len: 480, sfx: ['golpe'] } },
+        { name: 'empty-notes', op: { op: 'set_beat', bar: 1, tick: 480, len: 480, notes: [], sfx: ['golpe'] } },
+        { name: 'hits+sfx', op: { op: 'set_beat', bar: 1, tick: 480, len: 480, hits: ['pm'], sfx: ['golpe'] } },
+      ];
+      for (const v of r3Variants) {
+        const pWN = patchBars(createBlankScore({ title: `R3WN_${v.name}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 3840 },
+          v.op,
+        ]).project;
+        assert.equal((core.inspectRhythm(pWN.bars[0]).collisions || []).length, 0, `R3-P1-1 (${v.name} on whole note): 0 collisions`);
+        const gWN = gpRtOnce(pWN);
+        assert.equal(gWN.bars[0].cols[0].fx[0].len, 3840, `R3-P1-1 (${v.name} on whole note): GP7 RT keeps 3840-tick note`);
+        assert.equal(gWN.bars[0].sfx?.[0]?.[0], 480, `R3-P1-1 (${v.name} on whole note): GP7 RT keeps golpe at 480`);
+        const mxWN = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pWN), 'utf8'), new core.alphaTab.Settings()), { name: 'MxR3WN' });
+        assert.equal(mxWN.bars[0].cols[0].fx[0].len, 3840, `R3-P1-1 (${v.name} on whole note): MusicXML RT keeps 3840-tick note`);
+
+        const pWR = patchBars(createBlankScore({ title: `R3WR_${v.name}`, bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 0, rest: true, len: 3840 },
+          v.op,
+        ]).project;
+        assert.equal((core.inspectRhythm(pWR.bars[0]).collisions || []).length, 0, `R3-P1-1 (${v.name} on whole rest): 0 collisions`);
+        const gWR = gpRtOnce(pWR);
+        assert.equal((core.inspectRhythm(gWR.bars[0]).collisions || []).length, 0, `R3-P1-1 (${v.name} on whole rest): GP7 RT 0 collisions`);
+        assert.equal(gWR.bars[0].sfx?.[0]?.[0], 480, `R3-P1-1 (${v.name} on whole rest): GP7 RT keeps golpe at 480`);
+      }
+
+      // R3-P1-2: Off-grid standalone SFX ticks & off-grid len must NEVER shift subsequent pitched notes across 3x GP7 RT
+      for (const oddT of [1, 17, 77, 137, 319, 479]) {
+        const pDrift = patchBars(createBlankScore({ title: `R3Drift_${oddT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: oddT, len: 480, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const g1 = gpRtOnce(pDrift), g2 = gpRtOnce(g1), g3 = gpRtOnce(g2);
+        assert.equal(g3.bars[0].sfx?.[0]?.[0], oddT, `R3-P1-2 (tick ${oddT}): 3x GP7 RT preserves SFX tick`);
+        assert(g3.bars[0].cols[960] && g3.bars[0].cols[960].f[0] === 3, `R3-P1-2 (tick ${oddT}): pitched note at tick 960 drifted! cols=${Object.keys(g3.bars[0].cols)}`);
+        assert.equal(g3.bars[0].cols[960].fx[0].len, 960, `R3-P1-2 (tick ${oddT}): pitched note length 960 preserved`);
+      }
+      const pOddLen = patchBars(createBlankScore({ title: 'R3OddLen', bars: 1, bpm: 100 }), [
+        { op: 'set_beat', bar: 1, tick: 0, len: 137, sfx: ['golpe'] },
+        { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+      ]).project;
+      const gOddLen = gpRtOnce(gpRtOnce(pOddLen));
+      assert.equal(gOddLen.bars[0].sfx?.[0]?.[0], 0, 'R3-P1-2 (len 137): golpe at 0 preserved');
+      assert(gOddLen.bars[0].cols[960] && gOddLen.bars[0].cols[960].f[0] === 5, 'R3-P1-2 (len 137): note at tick 960 did not drift');
+
+      // R3-P2-1: Standalone non-choke SFX must NOT become string-stopping rests; explicit rest+SFX MUST keep stop
+      const pRingSfx = patchBars(createBlankScore({ title: 'R3RingSfx', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+        { op: 'set_beat', bar: 1, tick: 960, len: 2880, sfx: ['brush'] },
+      ]).project;
+      const evNat = core.arrangeAll(pRingSfx, core.timing(pRingSfx), 0).find(e => e.s === 0);
+      const gRing = gpRtOnce(gpRtOnce(pRingSfx));
+      const mxRing = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pRingSfx), 'utf8'), new core.alphaTab.Settings()), { name: 'MxR3Ring' });
+      const evGp = core.arrangeAll(gRing, core.timing(gRing), 0).find(e => e.s === 0);
+      const evMx = core.arrangeAll(mxRing, core.timing(mxRing), 0).find(e => e.s === 0);
+      assert.equal(gRing.bars[0].rhythm.find(r => r.x === 960)?.rest, false, 'R3-P2-1: GP7 standalone brush must stay rest=false');
+      assert.equal(mxRing.bars[0].rhythm.find(r => r.x === 960)?.rest, false, 'R3-P2-1: MusicXML standalone brush must stay rest=false');
+      assert(!(gRing.bars[0].stops || []).includes(960), 'R3-P2-1: GP7 standalone brush must not add stop at 960');
+      assert(!(mxRing.bars[0].stops || []).includes(960), 'R3-P2-1: MusicXML standalone brush must not add stop at 960');
+      assert(evGp && Math.abs(evGp.end - evNat.end) < 0.05 && !evGp.damp, `R3-P2-1: GP7 string sustain must match native (${evGp?.end?.toFixed(3)} vs ${evNat?.end?.toFixed(3)}, damp=${evGp?.damp})`);
+      assert(evMx && Math.abs(evMx.end - evNat.end) < 0.05 && !evMx.damp, `R3-P2-1: MusicXML string sustain must match native (${evMx?.end?.toFixed(3)} vs ${evNat?.end?.toFixed(3)}, damp=${evMx?.damp})`);
+
+      // Compound 2400-tick standalone brush (splits 1920+480) must also preserve sustain across 3x GP7 & MusicXML
+      const pCompBrush = patchBars(createBlankScore({ title: 'R3CompBrush', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 1440 },
+        { op: 'set_beat', bar: 1, tick: 1440, len: 2400, sfx: ['brush'] },
+      ]).project;
+      const gComp3 = gpRtOnce(gpRtOnce(gpRtOnce(pCompBrush)));
+      const mxComp = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pCompBrush), 'utf8'), new core.alphaTab.Settings()), { name: 'MxCompBrush' });
+      assert(!(gComp3.bars[0].stops || []).length, `R3-P2-1: 2400-tick compound brush GP7 3x must have no stops, got ${JSON.stringify(gComp3.bars[0].stops)}`);
+      assert(!(mxComp.bars[0].stops || []).length, `R3-P2-1: 2400-tick compound brush MusicXML must have no stops, got ${JSON.stringify(mxComp.bars[0].stops)}`);
+      assert(!gComp3.bars[0].annotations || !Object.values(gComp3.bars[0].annotations).includes('留音'), 'R3-P2-1: internal keep-ring marker must not leak into annotations');
+
+      // Explicit written rest + SFX MUST preserve rest=true, b.stops, and string cutoff (~0.60s)
+      const pRestStop = patchBars(createBlankScore({ title: 'R3RestStop', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+        { op: 'set_beat', bar: 1, tick: 960, rest: true, len: 2880 },
+        { op: 'set_technique', bar: 1, tick: 960, technique: 'golpe' },
+      ]).project;
+      const gRestStop = gpRtOnce(pRestStop);
+      const mxRestStop = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pRestStop), 'utf8'), new core.alphaTab.Settings()), { name: 'MxRestStop' });
+      const evGpStop = core.arrangeAll(gRestStop, core.timing(gRestStop), 0).find(e => e.s === 0);
+      const evMxStop = core.arrangeAll(mxRestStop, core.timing(mxRestStop), 0).find(e => e.s === 0);
+      assert.equal(gRestStop.bars[0].rhythm.find(r => r.x === 960)?.rest, true, 'R3-P2-1: explicit rest+golpe must stay rest=true in GP7');
+      assert((gRestStop.bars[0].stops || []).includes(960), 'R3-P2-1: explicit rest+golpe must keep b.stops=[960] in GP7');
+      assert(evGpStop && evGpStop.damp === 'rest' && evGpStop.end < 0.65, `R3-P2-1: GP7 explicit rest+golpe must cut string at ~0.60s, got end=${evGpStop?.end} damp=${evGpStop?.damp}`);
+      assert(evMxStop && evMxStop.damp === 'rest' && evMxStop.end < 0.65, `R3-P2-1: MusicXML explicit rest+golpe must cut string at ~0.60s, got end=${evMxStop?.end} damp=${evMxStop?.damp}`);
+      // Ordinary user annotation '休止' on a non-SFX beat must be preserved untouched
+      const pUserRestTxt = patchBars(createBlankScore({ title: 'R3UserRestTxt', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+        { op: 'set_beat', bar: 1, tick: 0, annotation: '休止' },
+      ]).project;
+      assert.equal(gpRtOnce(pUserRestTxt).bars[0].annotations?.[0], '休止', 'R3-P2-1: user prose "休止" without SFX must stay intact');
+
+      // R3-P2-2: Direct fx.link via set_note and set_beat (same-bar & cross-bar) clears source chime
+      const pDirNoteHp = patchBars(createBlankScore({ title: 'R3DirNoteHp', bars: 2, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 2880, s: 0, f: 3, len: 960, fx: { zone: 'nut' } },
+        { op: 'set_note', bar: 2, tick: 0, s: 0, f: 5, len: 960, fx: { link: 'hammer', legato: true } },
+      ]).project;
+      assert.equal(pDirNoteHp.bars[0].cols[2880].fx[0].zone, undefined, 'R3-P2-2: cross-bar direct set_note fx.link=hammer must clear source chime');
+      const pDirBeatHp = patchBars(createBlankScore({ title: 'R3DirBeatHp', bars: 1, bpm: 100 }), [
+        { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960, fx: { zone: 'nut' } },
+        { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [{ s: 0, f: 5, fx: { link: 'hammer', legato: true } }] },
+      ]).project;
+      assert.equal(pDirBeatHp.bars[0].cols[0].fx[0].zone, undefined, 'R3-P2-2: direct set_beat fx.link=hammer must clear source chime');
+
+      // R3-P2-3: Explicit incoming FX on set_note clears old incompatible chime instead of silently dropping
+      for (const fxPatch of [{ mute: true }, { snap: true }, { tremolo: 1 }, { vib: true }]) {
+        const pUpd = patchBars(createBlankScore({ title: 'R3ChimeOverride', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 3840, fx: { zone: 'nut' } },
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 3840, fx: fxPatch },
+        ]).project;
+        const stored = pUpd.bars[0].cols[0].fx[0];
+        const key = Object.keys(fxPatch)[0];
+        assert.equal(stored.zone, undefined, `R3-P2-3: incoming ${key} must clear prior nut chime`);
+        assert.equal(stored[key], fxPatch[key], `R3-P2-3: incoming ${key} must be stored, got ${JSON.stringify(stored)}`);
+      }
+
+      // R3-P2-4: set_beat accepts zone:'normal' cleanly and passes final validation
+      const pNormZone = patchBars(createBlankScore({ title: 'R3ZoneNormal', bars: 1, bpm: 100 }), [
+        { op: 'set_beat', bar: 1, tick: 0, notes: [{ s: 0, f: 3, fx: { zone: 'normal' } }] },
+      ]).project;
+      assert.equal(pNormZone.bars[0].cols[0].fx[0].zone, undefined, 'R3-P2-4: set_beat zone="normal" must normalize to unset zone');
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)

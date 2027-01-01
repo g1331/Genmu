@@ -843,6 +843,33 @@ function patchBars(project, ops, { trackIndex } = {}) {
         }
 
         if (incomingFx) {
+          const incomingBreaksChime = !!(
+            incomingFx.mute === true ||
+            incomingFx.snap === true ||
+            (incomingFx.tremolo != null && incomingFx.tremolo !== false && incomingFx.tremolo !== 0) ||
+            incomingFx.vib === true ||
+            incomingFx.wideVib === true ||
+            (Array.isArray(incomingFx.bend) && incomingFx.bend.length > 0) ||
+            (incomingFx.slide != null && incomingFx.slide !== 0 && incomingFx.slide !== false) ||
+            incomingFx.glideIn === true ||
+            (incomingFx.link != null && incomingFx.link !== false && incomingFx.link !== '') ||
+            (incomingFx.entry != null && incomingFx.entry !== 0) ||
+            incomingFx.harmonicType != null ||
+            incomingFx.pitch != null ||
+            incomingFx.tapH === true
+          );
+          if (incomingBreaksChime && (curFx.zone === 'capo' || curFx.zone === 'nut') && !hasOwn(incomingFx, 'zone')) {
+            delete curFx.zone;
+          }
+          if (incomingFx.snap === true) {
+            if (!hasOwn(incomingFx, 'tremolo') && curFx.tremolo != null) delete curFx.tremolo;
+            if (!hasExplicitHarmonic && (curFx.pitch != null || curFx.harmonicType != null || curFx.tapH)) {
+              clearHarmonicFx(curFx);
+              delete curFx.tapH;
+              delete curFx.beforeTH;
+              delete curFx.wasFrettedTH;
+            }
+          }
           Object.assign(curFx, incomingFx);
         }
         if (op.ai && typeof op.ai === 'object' && !Array.isArray(op.ai)) {
@@ -854,14 +881,6 @@ function patchBars(project, ops, { trackIndex } = {}) {
         const openMidi = beatTuning[s] + effCapos[s];
 
         // Raw effect mutual exclusion for tremolo / tapH vs rasgueado / tambora
-        if (incomingFx) {
-          const p2Err = validateRawP2Fx(incomingFx);
-          if (p2Err) { fail(idx, p2Err); break; }
-          if (hasOwn(incomingFx, 'zone') && (incomingFx.zone === null || incomingFx.zone === '' || incomingFx.zone === 'normal')) {
-            delete incomingFx.zone;
-            delete curFx.zone;
-          }
-        }
         if (incomingFx && hasOwn(incomingFx, 'tremolo') && incomingFx.tremolo != null) {
           delete c.tambora;
           if (c.roll) {
@@ -1187,6 +1206,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
         if (typeof core.reconcileP2NoteFx === 'function') {
           core.reconcileP2NoteFx(curFx);
         }
+        if (!curFx.dead && (curFx.link === 'hammer' || curFx.link === 'pull' || curFx.glideIn)) {
+          const curNodeLink = getNoteNode(bars, br.barIdx, tick, s);
+          const prevNodeLink = curNodeLink ? findNearbyNote(bars, curNodeLink, -1) : null;
+          if (prevNodeLink && (prevNodeLink.fx?.zone === 'capo' || prevNodeLink.fx?.zone === 'nut')) {
+            delete prevNodeLink.c.fx[s].zone;
+          }
+        }
         if (curFx.snap === false) delete curFx.snap;
         if (curFx.nailClick === false) delete curFx.nailClick;
         if (incomingFx?.dead) {
@@ -1482,6 +1508,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
           fail(idx, 'set_beat "sfx" must be an array or null.');
           break;
         }
+        const hasIncomingHits = Array.isArray(op.hits) && op.hits.some(h => {
+          const k = typeof h === 'string' ? h : (Array.isArray(h) ? (h[1] || 'body') : (h?.kind || 'body'));
+          return k !== 'none';
+        });
 
         if (op.rest === true) {
           for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
@@ -1577,6 +1607,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
               if (nodeB) {
                 const openB = beatTuningB[ns] + effCaposB[ns];
                 const prvB = findNearbyNote(bars, nodeB, -1);
+                if (nodeB.fx?.zone === 'capo' || nodeB.fx?.zone === 'nut') {
+                  unlinkStringNote(bars, br.barIdx, tick, ns);
+                } else if (!nodeB.fx?.dead && (nodeB.fx?.link === 'hammer' || nodeB.fx?.link === 'pull' || nodeB.fx?.glideIn)) {
+                  if (prvB && (prvB.fx?.zone === 'capo' || prvB.fx?.zone === 'nut')) {
+                    delete prvB.c.fx[ns].zone;
+                  }
+                }
                 if (prvB && prvB.fx?.slide && !prvB.fx.exit && prvB.fx.slideLegato) {
                   const pOpenB = core.effectiveTuningAt(tr, prvB.i, prvB.x, { settled: true })[ns] + core.effectiveCapoAt(tr, prvB.i, prvB.x)[ns];
                   if (!core.harmonicsCanSlide(prvB.fx, prvB.f, pOpenB, nodeB.fx, nodeB.f, openB)) {
@@ -1588,9 +1625,16 @@ function patchBars(project, ops, { trackIndex } = {}) {
             const beatLen = Math.round(op.len ?? core.beatAt(b, tick)?.len ?? Math.min(480, b.len - tick));
             core.writeBeat(b, tick, beatLen, false);
           } else {
+            for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
             delete b.cols[tick];
-            if (op.len != null) core.writeBeat(b, tick, Math.round(op.len), false);
-            else core.writeBeat(b, tick, 0, false);
+            const coveredByPrimary = core.rhythmEvents(b).some(e => !e.secondary && e.x < tick && e.x + e.len > tick);
+            if (coveredByPrimary) {
+              core.writeBeat(b, tick, 0, false);
+            } else if (op.len != null && (hasIncomingHits || op.sfx === undefined)) {
+              core.writeBeat(b, tick, Math.round(op.len), false);
+            } else {
+              core.writeBeat(b, tick, 0, false);
+            }
           }
         } else {
           const c = b.cols[tick];
@@ -1606,12 +1650,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
           if (op.len !== undefined) {
             const roundedLen = Math.round(op.len);
             const existingR = core.beatAt(b, tick);
-            const hasIncomingHits = Array.isArray(op.hits) && op.hits.some(h => {
-              const k = typeof h === 'string' ? h : (Array.isArray(h) ? (h[1] || 'body') : (h?.kind || 'body'));
-              return k !== 'none';
-            });
-            const deferToSfx = !core.hasPitch(c) && !existingR && !hasIncomingHits && op.sfx !== undefined;
-            if (!deferToSfx) {
+            const coveredByPrimary = !core.hasPitch(c) && !existingR &&
+              core.rhythmEvents(b).some(e => !e.secondary && e.x < tick && e.x + e.len > tick);
+            const skipPrimaryWrite = !core.hasPitch(c) && !existingR && (
+              (coveredByPrimary && (op.sfx !== undefined || hasIncomingHits)) ||
+              (!coveredByPrimary && !hasIncomingHits && op.sfx !== undefined)
+            );
+            if (!skipPrimaryWrite) {
               const isRest = !core.hasPitch(c) && !!existingR?.rest;
               core.writeBeat(b, tick, roundedLen, isRest);
               if (c && core.hasPitch(c)) {

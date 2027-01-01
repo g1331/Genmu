@@ -164,7 +164,7 @@ function reconcileP2NoteFx(fx){
  if(!fx||typeof fx!=='object')return fx
  if(fx.snap===false)delete fx.snap
  if(fx.nailClick===false)delete fx.nailClick
- if(fx.zone==null||fx.zone==='')delete fx.zone
+ if(fx.zone==null||fx.zone===''||fx.zone==='normal')delete fx.zone
  if(fx.dead){
   delete fx.snap
   delete fx.nailClick

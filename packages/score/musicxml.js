@@ -817,9 +817,15 @@
         if(!labels.includes(tok))labels.push(tok)
        }
       }
+      const isWrittenRestAt=(barObj,tickX)=>!!(
+       (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
+       (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
+      )
+      let hasSfxAtX=false
       if(Array.isArray(b.sfx)){
        for(const se of b.sfx){
         if(Math.round(se[0])!==x)continue
+        hasSfxAtX=true
         const [,kind,vel=80,arg=0,dur=0]=se
         const vSuf=(Number.isFinite(vel)&&Math.round(vel)!==80)?(':v'+Math.max(1,Math.min(127,Math.round(vel)))):''
         let tok=''
@@ -830,6 +836,9 @@
         if(tok&&!labels.includes(tok))labels.push(tok)
        }
       }
+      if(!c&&hasSfxAtX&&isWrittenRestAt(b,x)&&!labels.includes('休止')){
+       labels.push('休止')
+      }
       const hit=(b.hits||[]).find(h=>h[0]===x)
       if(hit){
        const hLbl=hit[2]==='pm'?'PM':hit[2]==='slap'?'拍弦':hit[2]==='tap'?'敲板':'拍箱'
@@ -838,12 +847,19 @@
       return labels
      }
 
+     const isWrittenRestAtBar=(barObj,tickX)=>!!(
+      (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
+      (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
+     )
      const emitVoice1RestGap=(startTick,gapDur)=>{
       let cur=startTick
       for(const gs of splitSpanAtAnchors(startTick,gapDur,labelAnchorTicks)){
        flushTemposInRange(cur,cur+gs.dur)
        if(!emittedLabelsAtTick.has(cur)&&!b.cols?.[cur]){
         const labels=buildTickLabels(cur,null)
+        if(!labels.length&&!isWrittenRestAtBar(b,cur)&&Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&rk.x<cur&&rk.x+rk.len>cur&&(b.sfx||[]).some(se=>Math.round(se[0])>=rk.x&&Math.round(se[0])<rk.x+rk.len))){
+         labels.push('留音')
+        }
         if(labels.length){
          lines.push('      <direction placement="above"><direction-type><words>'+escXml(labels.join(' · '))+'</words></direction-type></direction>')
          emittedLabelsAtTick.add(cur)

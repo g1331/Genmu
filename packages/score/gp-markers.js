@@ -69,6 +69,8 @@
       nailClickStrings: null,
       zoneMap: null,
       sfxList: [],
+      sfxRest: false,
+      sfxKeepRing: false,
       tuningChanges: [],
       tuningCarry: [],
       openTapStrings: null,
@@ -273,6 +275,11 @@
         entry.kind = 'barSfx';
         continue;
       }
+      if (seg === '留音') {
+        res.sfxKeepRing = true;
+        entry.kind = 'barSfx';
+        continue;
+      }
       if (seg === 'R.H.T.') {
         res.rightTap = true;
         entry.kind = 'canonical';
@@ -378,6 +385,15 @@
       if (maybeMuteHigh) res.muteHigh = true;
     }
 
+    if (res.sfxList.length > 0) {
+      for (const entry of entries) {
+        if (entry.kind === 'user' && entry.seg === '休止') {
+          res.sfxRest = true;
+          entry.kind = 'barSfx';
+        }
+      }
+    }
+
     // Reassemble clean userText: strip canonical tokens only when they were
     // actually materialized into structured beat/note fields.
     const kept = [];
@@ -419,6 +435,8 @@
       nailClickStrings = null,
       zoneMap = null,
       sfxList = null,
+      sfxRest = false,
+      sfxKeepRing = false,
       tuningChanges = null,
       tuningCarry = null,
       prevTuning = null,
@@ -549,6 +567,13 @@
         else if (kind === 'choke') tok = `切音止弦${vSuf}${atSuf}`;
         if (tok && !existing.segments.includes(tok)) labels.push(tok);
       }
+    }
+
+    if (sfxRest && Array.isArray(sfxList) && sfxList.length && !existing.sfxRest && !labels.includes('休止')) {
+      labels.push('休止');
+    }
+    if (sfxKeepRing && !existing.sfxKeepRing && !labels.includes('留音')) {
+      labels.push('留音');
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {
