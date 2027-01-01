@@ -162,9 +162,9 @@ function harmonicSemitonesAboveOpen(fx,fret,settledOpenFallback=null){
   const semi=HARMONIC_NODE_SEMITONES[off]
   if(semi!=null)return fret+semi
  }
- if(fx.harmonicType===1||isOpenTap||(!fx.harmonicType&&fx.pitch!=null)){
+ if((fx.harmonicType===1&&!fx.verifyNode)||isOpenTap||(!fx.harmonicType&&!fx.verifyNode&&fx.pitch!=null)){
   const nf=(Number.isFinite(fx.touch)&&fx.touch>0&&Math.abs(fx.touch-fret)<1)?Math.round(fx.touch):Math.round(fret)
-  if(NH_FRET_SEMITONES[nf]!=null&&(fx.harmonicType===1||isOpenTap||settledOpenFallback==null||Math.abs((fx.pitch-settledOpenFallback)-NH_FRET_SEMITONES[nf])<=2.5)){
+  if(NH_FRET_SEMITONES[nf]!=null&&((fx.harmonicType===1&&!fx.verifyNode)||isOpenTap||settledOpenFallback==null||Math.abs((fx.pitch-settledOpenFallback)-NH_FRET_SEMITONES[nf])<=2.5)){
    return NH_FRET_SEMITONES[nf]
   }
  }

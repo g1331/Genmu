@@ -1612,7 +1612,7 @@ function parseMidiEvents(bytes) {
             pBadVal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [null, null, null, null, null, 2], fx: { 5: { len: 960, capoShift: 999 } } };
             core.validate(pBadVal);
           }, 'validate() must reject unbounded/non-open-harmonic fx.capoShift (R6-P2-02)');
-          // Ambiguous 3rd-party GP5 N.H. (fret=7, harmonicValue=12) retains alphaTab realValue=52 + verifyNode=true
+          // R7-P1-05: Ambiguous 3rd-party GP5 N.H. (fret=7, harmonicValue=12, realValue=52) retains 52 & verifyNode across import, readBars, performanceNotesAll, RT1, RT3; explicit nh resolves to 59
           {
             const a = core.alphaTab, m = a.model;
             const sc = new m.Score();
@@ -1626,14 +1626,161 @@ function parseMidiEvents(bytes) {
             const bytes = new a.exporter.Gp7Exporter().export(sc, new a.Settings());
             const reloaded = a.importer.ScoreLoader.loadScoreFromBytes(bytes, new a.Settings());
             const impAmb = core.fromGPProject(reloaded, { name: 'amb_nh' });
-            assert.equal(impAmb.bars[0].cols[0].fx[5].verifyNode, true);
-            assert.equal(impAmb.bars[0].cols[0].fx[5].pitch, 52);
+            const ambRt1 = gpRtOnce(impAmb);
+            const ambRt3 = gpRtOnce(gpRtOnce(ambRt1));
+            for (const [tag, ap] of [['initial', impAmb], ['RT1', ambRt1], ['RT3', ambRt3]]) {
+              assert.equal(ap.bars[0].cols[0].f[5], 7, `Ambiguous GP5 N.H. ${tag} must keep fret 7 (R7-P1-05)`);
+              assert.equal(ap.bars[0].cols[0].fx[5].verifyNode, true, `Ambiguous GP5 N.H. ${tag} must keep verifyNode=true (R7-P1-05)`);
+              assert.equal(ap.bars[0].cols[0].fx[5].pitch, 52, `Ambiguous GP5 N.H. ${tag} must keep stored pitch 52 (R7-P1-05)`);
+              const rbAmb = readBars(ap, { fromBar: 1, toBar: 1 }).bars[0].beats[0].notes[0];
+              assert.equal(rbAmb.midi, 52, `Ambiguous GP5 N.H. ${tag} readBars().midi must be 52 (got ${rbAmb.midi}, R7-P1-05)`);
+              const perfAmb = core.performanceNotesAll(ap, core.timing(ap), 0).find(e => e.s === 5);
+              assert.equal(perfAmb?.fx?.pitch, 52, `Ambiguous GP5 N.H. ${tag} performanceNotesAll pitch must be 52 (got ${perfAmb?.fx?.pitch}, R7-P1-05)`);
+            }
+            const resolvedNh = patchBars(impAmb, [{ op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'nh' }]).project;
+            assert.equal(resolvedNh.bars[0].cols[0].fx[5].verifyNode, undefined, 'Explicit nh must clear verifyNode (R7-P1-05)');
+            assert.equal(resolvedNh.bars[0].cols[0].fx[5].pitch, 59, 'Explicit nh on fret 7 must resolve to 59 (R7-P1-05)');
+          }
+
+          // ---- Round 7 Node Regressions (R7-P1-02, R7-P1-03, R7-P1-04) ----
+          // R7-P1-02: Explicit set_note harmonic metadata (with/without explicit pitch & explicit harmonic removal) matches set_technique on shifted N.H.
+          {
+            let pShNh2 = createBlankScore({ title: 'ShiftedNH2', bars: 1, bpm: 100 });
+            pShNh2 = patchBars(pShNh2, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+            ]).project;
+            const impNh2 = gpRtOnce(pShNh2);
+            assert.equal(impNh2.bars[0].cols[960].fx[5].capoShift, 2);
+            // A.H. with explicit pitch=61 must fold fret 7+2=9 and survive RT1..RT3 as 61
+            const snAhExp = patchBars(impNh2, [{
+              op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960,
+              fx: { harmonicType: 2, touch: null, pitch: 61 },
+            }]);
+            assert.equal(snAhExp.ok, true, `set_note A.H. with consistent explicit pitch=61 must succeed (got ${snAhExp.errors}, R7-P1-02)`);
+            assert.equal(snAhExp.project.bars[0].cols[960].f[5], 9);
+            assert.equal(snAhExp.project.bars[0].cols[960].fx[5].capoShift, undefined);
+            for (const [tag, rtp] of [['RT1', gpRtOnce(snAhExp.project)], ['RT3', gpRtOnce(gpRtOnce(gpRtOnce(snAhExp.project)))]]) {
+              const m = readBars(rtp, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0].midi;
+              assert.equal(m, 61, `set_note A.H. explicit pitch=61 ${tag} must stay 61 (got ${m}, R7-P1-02)`);
+            }
+            // Inconsistent explicit pitch=65 must fail
+            assert.equal(patchBars(impNh2, [{
+              op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960,
+              fx: { harmonicType: 2, touch: null, pitch: 65 },
+            }]).ok, false, 'Inconsistent explicit A.H. pitch=65 must fail (R7-P1-02)');
+            // Explicit harmonic removal on shifted N.H. must fold fret 7+2=9 (MIDI 49) across RT1..RT3
+            const snRem = patchBars(impNh2, [{
+              op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960,
+              fx: { harmonicType: null, tapH: false, touch: null, pitch: null },
+            }]);
+            assert.equal(snRem.ok, true);
+            assert.equal(snRem.project.bars[0].cols[960].f[5], 9);
+            assert.equal(snRem.project.bars[0].cols[960].fx[5].capoShift, undefined);
+            for (const [tag, rtp] of [['RT1', gpRtOnce(snRem.project)], ['RT3', gpRtOnce(gpRtOnce(gpRtOnce(snRem.project)))]]) {
+              const m = readBars(rtp, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0].midi;
+              assert.equal(m, 49, `set_note explicit N.H. removal ${tag} must stay 49 (got ${m}, R7-P1-02)`);
+            }
+            // Unrepresentable negative capoShift=-10 under Capo 10 header must reject both explicit pitch A.H. and explicit removal
+            let pShNhNeg = createBlankScore({ title: 'ShiftedNHNeg10', bars: 1, bpm: 100 });
+            pShNhNeg.capo = 10;
+            core.syncActiveTrack(pShNhNeg);
+            pShNhNeg = patchBars(pShNhNeg, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+            ]).project;
+            const impNhNeg = gpRtOnce(pShNhNeg);
+            assert.equal(impNhNeg.bars[0].cols[960].fx[5].capoShift, -10);
+            assert.equal(patchBars(impNhNeg, [{
+              op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960,
+              fx: { harmonicType: 2, touch: null, pitch: 59 },
+            }]).ok, false, 'set_note A.H. with explicit pitch on capoShift=-10 (dest=-3) must fail (R7-P1-02)');
+            assert.equal(patchBars(impNhNeg, [{
+              op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960,
+              fx: { harmonicType: null, tapH: false, touch: null, pitch: null },
+            }]).ok, false, 'set_note explicit N.H. removal on capoShift=-10 (dest=-3) must fail (R7-P1-02)');
+          }
+
+          // R7-P1-03: Shifted N.H. (+2 & +1) -> stopped T.H. (+12) -> T.H. off restores original physical node 7, capoShift, harmonicType=1, and MIDI pitch
+          for (const [shiftVal, expMidi] of [[2, 61], [1, 60]]) {
+            let pRev = createBlankScore({ title: `RevNH_${shiftVal}`, bars: 1, bpm: 100 });
+            pRev = patchBars(pRev, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, shiftVal]] },
+            ]).project;
+            const impRev = gpRtOnce(pRev);
+            const toggled = patchBars(impRev, [
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 12 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false },
+            ]);
+            assert.equal(toggled.ok, true);
+            const rCol = toggled.project.bars[0].cols[960];
+            assert.equal(rCol.f[5], 7, `Shift +${shiftVal} N.H.->stopped T.H.->off must restore node 7 (got ${rCol.f[5]}, R7-P1-03)`);
+            assert.equal(rCol.fx[5].harmonicType, 1);
+            assert.equal(rCol.fx[5].capoShift, shiftVal);
+            assert.equal(rCol.fx[5].pitch, expMidi);
+            for (const [tag, rtp] of [['RT1', gpRtOnce(toggled.project)], ['RT3', gpRtOnce(gpRtOnce(gpRtOnce(toggled.project)))]]) {
+              assert.equal(rtp.bars[0].cols[960].f[5], 7, `Shift +${shiftVal} ${tag} must stay node 7 (R7-P1-03)`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].pitch, expMidi, `Shift +${shiftVal} ${tag} must stay ${expMidi} (R7-P1-03)`);
+            }
+          }
+
+          // R7-P1-04: Combined export shifts at +-14 succeed (including multi-string), while +-15/+-16 (and multi-string with one >14) throw explicit representability error & warn
+          {
+            let pCombBase = createBlankScore({ title: 'CombShift', bars: 1, bpm: 100 });
+            pCombBase = patchBars(pCombBase, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_note', bar: 1, tick: 960, s: 4, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 4, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+            ]).project;
+            const impComb = gpRtOnce(pCombBase);
+            // Exact +14 on both strings -> succeeds and survives RT1..RT3 at MIDI 73 & 78
+            const p14 = patchBars(impComb, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 12]] }]).project;
+            const rt14_1 = gpRtOnce(p14);
+            const rt14_3 = gpRtOnce(gpRtOnce(rt14_1));
+            for (const [tag, rtp] of [['RT1', rt14_1], ['RT3', rt14_3]]) {
+              assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 73, `Combined +14 str 6 ${tag} must be 73 (R7-P1-04)`);
+              assert.equal(rtp.bars[0].cols[960].fx[4].pitch, 78, `Combined +14 str 5 ${tag} must be 78 (R7-P1-04)`);
+            }
+            // +15 and +16 (including multi-string where string 5 is +2 and string 6 is +15) must report & throw
+            const p15 = patchBars(impComb, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, [0, 0, 0, 0, 0, 13]]] }]).project;
+            const w15 = core.inspectGpExportWarnings(p15);
+            assert(w15.items.some(it => it.code === 'UNREPRESENTABLE_CAPO_SHIFT'), 'inspectGpExportWarnings must report UNREPRESENTABLE_CAPO_SHIFT for +15 (R7-P1-04)');
+            assert.throws(() => core.exportGPBytes(p15), /representable -14\.\.\+14/i, 'exportGPBytes must throw on combined shift +15 (R7-P1-04)');
+            const p16 = patchBars(impComb, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 14]] }]).project;
+            assert.throws(() => core.exportGPBytes(p16), /representable -14\.\.\+14/i, 'exportGPBytes must throw on combined shift +16 (R7-P1-04)');
+            // Negative boundary: -14 succeeds, -15 throws
+            let pNegComb = createBlankScore({ title: 'CombNeg', bars: 1, bpm: 100 });
+            pNegComb.capo = 2; core.syncActiveTrack(pNegComb);
+            pNegComb = patchBars(pNegComb, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+            ]).project;
+            let impNeg2 = gpRtOnce(pNegComb); // capo: 2, capoShift: -2
+            impNeg2.capo = 12; core.syncActiveTrack(impNeg2);
+            const pNeg14 = patchBars(impNeg2, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] }]).project; // delta=-12 + -2 = -14
+            const rtNeg14 = gpRtOnce(gpRtOnce(gpRtOnce(pNeg14)));
+            assert.equal(rtNeg14.bars[0].cols[960].fx[5].pitch, 57, `Combined -14 RT3 must stay 57 (R7-P1-04)`);
+            impNeg2.capo = 13; core.syncActiveTrack(impNeg2);
+            const pNeg15 = patchBars(impNeg2, [{ op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] }]).project; // delta=-13 + -2 = -15
+            assert.throws(() => core.exportGPBytes(pNeg15), /representable -14\.\.\+14/i, 'exportGPBytes must throw on combined shift -15 (R7-P1-04)');
           }
         }
       }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6/R7 regressions verified');
   }
 
   // =========================================================================
@@ -2283,6 +2430,49 @@ function parseMidiEvents(bytes) {
       const mixHarmHasAH7 = /A\.H\.\s*\+7/.test(mixHarmSvgText);
       const mixHarmHasWrongTH7 = /T\.H\.\s*\+7/.test(mixHarmSvgText);
       p.bars.pop();
+
+      // R7-P1-01 & R7-P1-03 (editor): Shift+T.H. on shifted N.H. (+2 -> fret 9, valid, cycle off restores node 7 + shift +2; -10 under Capo 10 -> rejected & untouched)
+      const bEdSh = bar(4, 4);
+      bEdSh.cols[960] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 7], fx: { 5: { len: 960, harmonicType: 1, touch: 7, capoShift: 2, pitch: 61 } } };
+      p.bars.push(bEdSh);
+      const edShIdx = p.bars.length - 1;
+      const savedCapoEd = p.capo;
+      p.capo = 0; syncActiveTrack(p);
+      pos.i = edShIdx; pos.x = 960; pos.s = 5; redraw();
+      const edShiftPosOk = GTPEditor.applyTechnique(null, 'th', { shiftKey: true });
+      const edShiftPosState = {
+        f: bEdSh.cols[960].f[5],
+        ht: bEdSh.cols[960].fx[5]?.harmonicType,
+        pitch: bEdSh.cols[960].fx[5]?.pitch,
+        capoShift: bEdSh.cols[960].fx[5]?.capoShift,
+      };
+      let edShiftPosValid = false;
+      try { validate(clone(p)); edShiftPosValid = true; } catch (_) {}
+      // Cycle Shift+T.H. through remaining nodes back to OFF -> must restore N.H. 7 with capoShift:+2 & pitch 61
+      for (let step = 0; step < 6 && bEdSh.cols[960].fx[5]?.tapH; step++) {
+        GTPEditor.applyTechnique(null, 'th', { shiftKey: true });
+      }
+      const edShiftRestored = {
+        f: bEdSh.cols[960].f[5],
+        ht: bEdSh.cols[960].fx[5]?.harmonicType,
+        pitch: bEdSh.cols[960].fx[5]?.pitch,
+        capoShift: bEdSh.cols[960].fx[5]?.capoShift,
+      };
+      // Negative unrepresentable shift -10 under Capo 10 header -> must return false & leave note untouched & valid
+      p.capo = 10; syncActiveTrack(p);
+      bEdSh.cols[960] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 7], fx: { 5: { len: 960, harmonicType: 1, touch: 7, capoShift: -10, pitch: 59 } } };
+      pos.i = edShIdx; pos.x = 960; pos.s = 5; redraw();
+      const edShiftNegOk = GTPEditor.applyTechnique(null, 'th', { shiftKey: true });
+      const edShiftNegState = {
+        f: bEdSh.cols[960].f[5],
+        ht: bEdSh.cols[960].fx[5]?.harmonicType,
+        pitch: bEdSh.cols[960].fx[5]?.pitch,
+        capoShift: bEdSh.cols[960].fx[5]?.capoShift,
+      };
+      let edShiftNegValid = false;
+      try { validate(clone(p)); edShiftNegValid = true; } catch (_) {}
+      p.bars.pop();
+      p.capo = savedCapoEd;
       syncActiveTrack(p);
       pos.i = 0; pos.x = 0; pos.s = 0; redraw();
 
@@ -2302,6 +2492,7 @@ function parseMidiEvents(bytes) {
         ht4ShiftBadOk, ht4TransBadOk, ht4Trans7Ok, ht4Trans7State, ht4ShiftGoodOk, ht4ShiftGoodState, fracShiftRejected,
         highThNormalOk, highThRollKept, clearRollRestoredPick, capturedPreviewTuning,
         mixHarmHasAH7, mixHarmHasWrongTH7, canvasTlBuilds,
+        edShiftPosOk, edShiftPosState, edShiftPosValid, edShiftRestored, edShiftNegOk, edShiftNegState, edShiftNegValid,
       };
     });
 
@@ -2393,7 +2584,14 @@ function parseMidiEvents(bytes) {
     assert.equal(uiRes.mixHarmHasAH7, true, 'Mixed A.H.+7 / T.H.+5 chord must display A.H. +7 badge (R3-P2-05)');
     assert.equal(uiRes.mixHarmHasWrongTH7, false, 'Mixed A.H.+7 / T.H.+5 chord must NOT mislabel A.H.+7 as T.H.+7 (R3-P2-05)');
     assert(uiRes.canvasTlBuilds <= 3, `ScoreCanvas redraw must reuse cached trackTl instead of rebuilding per fret (got ${uiRes.canvasTlBuilds}, R3-P2-07)`);
-    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3 regressions & zero overflow verified');
+    assert.equal(uiRes.edShiftPosOk, true, 'Editor Shift+T.H. on shifted N.H.+2 must succeed (R7-P1-01)');
+    assert.deepEqual(uiRes.edShiftPosState, { f: 9, ht: 2, pitch: 61, capoShift: undefined }, 'Editor Shift+T.H. on shifted N.H.+2 must fold to fret 9, ht=2, pitch=61, no capoShift (R7-P1-01)');
+    assert.equal(uiRes.edShiftPosValid, true, 'Editor Shift+T.H. result must pass validate() (R7-P1-01)');
+    assert.deepEqual(uiRes.edShiftRestored, { f: 7, ht: 1, pitch: 61, capoShift: 2 }, 'Editor Shift+T.H. cycle off must restore N.H. 7 + capoShift=2 + pitch=61 (R7-P1-03)');
+    assert.equal(uiRes.edShiftNegOk, false, 'Editor Shift+T.H. on unrepresentable shift -10 (dest=-3) must return false (R7-P1-01)');
+    assert.deepEqual(uiRes.edShiftNegState, { f: 7, ht: 1, pitch: 59, capoShift: -10 }, 'Rejected editor Shift+T.H. must leave shifted N.H. untouched (R7-P1-01)');
+    assert.equal(uiRes.edShiftNegValid, true, 'Rejected editor Shift+T.H. project must remain valid (R7-P1-01)');
+    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3/R7 regressions & zero overflow verified');
 
     // =========================================================================
     // PART 4: Real OfflineAudioContext wood228 Acoustic Measurements

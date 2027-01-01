@@ -320,6 +320,7 @@
     const graceSpeedBars = new Set();
     let graceSpeedCount = 0;
     const multiVoiceBars = new Set();
+    const unrepCapoShiftBars = new Set();
     let customAcousticCount = 0;
 
     for (const tr of tracks) {
@@ -383,12 +384,24 @@
           if (c.graceSlide) { fxBars.add(i + 1); fxKindsZh.add('倚滑'); fxKindsEn.add('Grace Slide'); }
           const finiteLens = [];
           const activeNonDeadTrem = [];
+          const beatCaposHere = effCapoAtLocal(tr, i, x);
+          const someExplicitTapHHere = Object.values(c.fx || {}).some(v => v?.tapH);
           for (let s = 0; s < 6; s++) {
             if (c.f?.[s] == null) continue;
             const fx = c.fx?.[s];
             const incomingSlideOut = prevSlideOutByString[s];
             if (!fx?.dead) activeNonDeadTrem.push(fx?.tremolo || 0);
             if (fx) {
+              if (!fx.dead && fx.pitch != null) {
+                const isTapS = !!(fx.tapH || (c.tapH && !someExplicitTapHHere && (fx.harmonicType || fx.pitch != null)));
+                const isOpenProvS = !!(fx.beforeTH?.fret === 0 || fx.harmonicType === 1 || (fx.harmonicType === 4 && Number.isFinite(fx.touch) && Math.abs(fx.touch - c.f[s]) < 1));
+                const isFrettedTapS = isTapS && !isOpenProvS && (fx.harmonicType === 2 || (typeof stoppedHarmonic === 'function' && stoppedHarmonic(fx, (tr.tuning?.[s] ?? STD_TUNING[s]) + beatCaposHere[s], c.f[s])));
+                const isOpenHarmS = (isTapS && !isFrettedTapS) || (!isTapS && fx.harmonicType !== 2 && (fx.harmonicType === 1 || fx.pitch != null));
+                if (isOpenHarmS) {
+                  const combShift = Math.round((beatCaposHere[s] - baseC[s]) + (Number.isFinite(fx.capoShift) ? fx.capoShift : 0));
+                  if (combShift < -14 || combShift > 14) unrepCapoShiftBars.add(i + 1);
+                }
+              }
               if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
               if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
                 fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
@@ -423,6 +436,19 @@
           }
         }
       }
+    }
+
+    if (unrepCapoShiftBars.size > 0) {
+      const barsArr = uniqueSortedBars(unrepCapoShiftBars);
+      items.push({
+        code: 'UNREPRESENTABLE_CAPO_SHIFT',
+        severity: 'error',
+        bars: barsArr,
+        titleZh: '空弦泛音累计变调夹偏移超出 GP7 表示范围',
+        titleEn: 'Cumulative Open-Harmonic Capo Shift Exceeds GP7 Range',
+        detailZh: `检测到空弦泛音相对轨头变调夹的累计偏移超出 ±14 品（${formatBarPreview(barsArr, false)}），无法在 Guitar Pro 7 中无损表示；请先调整轨头或小节变调夹再导出。`,
+        detailEn: `Detected open-string harmonic(s) whose combined capo shift relative to the track header exceeds ±14 frets (${formatBarPreview(barsArr, true)}), which cannot be represented losslessly in Guitar Pro 7; adjust track or bar capo before exporting.`
+      });
     }
 
     if (hasTrackSpider || spiderBars.size > 0) {
@@ -1354,6 +1380,9 @@
               const isOpenNodeHarmS = (isTapHarmS && !isFrettedTapAHS) || (!isTapHarmS && fxS.harmonicType !== 2 && (fxS.harmonicType === 1 || fxS.pitch != null));
               if (isOpenNodeHarmS) {
                 const effShift = Math.round((curCapos[s] - headerCapos[s]) + (Number.isFinite(fxS.capoShift) ? fxS.capoShift : 0));
+                if (effShift < -14 || effShift > 14) {
+                  throw new Error(`Cannot export open harmonic on track "${tr.name}" bar ${i + 1} string ${s + 1}: combined capo shift ${effShift > 0 ? '+' + effShift : effShift} exceeds Guitar Pro's representable -14..+14 range relative to track header capo ${headerCapos[s]}. Adjust track or bar capo before exporting.`);
+                }
                 if (effShift !== 0) {
                   harmCapoShiftMap ??= {};
                   harmCapoShiftMap[s] = effShift;
@@ -1495,7 +1524,7 @@
                   note.harmonicValue = harmonicOffsetForPitch(fx.pitch, openMidiAtBeat + rawFret, fx.touch, rawFret);
                 } else if (fx.harmonicType === 1 || fx.pitch != null) {
                   note.harmonicType = m.HarmonicType.Natural;
-                  note.harmonicValue = fx.touch ?? exportFret;
+                  note.harmonicValue = fx.verifyNode ? 12 : (fx.touch ?? exportFret);
                 }
 
                 // Bends (fit arbitrary Genmu curves to alphaTab <=4-point standard GPIF bends)

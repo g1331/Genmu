@@ -2563,7 +2563,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     fx.pitch = sounding;
     fx.harmonicType = 1;
     fx.touch = f;
-    delete fx.tapH; delete fx.beforeTH; delete fx.beforeAH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.dead;
+    delete fx.verifyNode; delete fx.tapH; delete fx.beforeTH; delete fx.beforeAH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.dead;
    }
    if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
    reconcileEdHarmSlidesAt(s);
@@ -2631,7 +2631,14 @@ function applyTechniqueInternal(host, id, opts = {}){
      const prev = fx.beforeAH;
      delete fx.beforeAH;
      if(prev.kind === 'nh'){
-      if(NH_OFFSETS[effF] != null){ fx.harmonicType = 1; fx.touch = effF; fx.pitch = open + NH_OFFSETS[effF]; }
+      const nf = prev.nodeFret !== undefined ? prev.nodeFret : effF;
+      const nhShift = prev.capoShift !== undefined ? Math.round(prev.capoShift) : 0;
+      if(NH_OFFSETS[nf] != null){
+       c.f[s] = nf;
+       fx.harmonicType = 1; fx.touch = nf;
+       if(nhShift !== 0) fx.capoShift = nhShift; else delete fx.capoShift;
+       fx.pitch = open + nhShift + NH_OFFSETS[nf];
+      }
      }else if(prev.kind === 'ah'){
       const off = prev.nodeOff || 12;
       if(effF + off <= 36){
@@ -2650,10 +2657,10 @@ function applyTechniqueInternal(host, id, opts = {}){
      }
     }
    }else{
-    if(!isAH && !fx.tapH && fx.pitch != null && shift === 0){
-     if(fx.harmonicType === 1) fx.beforeAH = { kind: 'nh' };
-     else if(fx.harmonicType === 2) fx.beforeAH = { kind: 'ah', nodeOff: typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, f, open) : 12 };
-     else fx.beforeAH = { kind: 'raw', semiAbove: fx.pitch - open, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
+    if(!isAH && !fx.tapH && fx.pitch != null){
+     if(fx.harmonicType === 1) fx.beforeAH = { kind: 'nh', nodeFret: f, ...(shift !== 0 ? { capoShift: shift } : {}) };
+     else if(fx.harmonicType === 2 && shift === 0) fx.beforeAH = { kind: 'ah', nodeOff: typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, f, open) : 12 };
+     else if(shift === 0) fx.beforeAH = { kind: 'raw', semiAbove: fx.pitch - open, harmonicType: fx.harmonicType, touch: fx.touch, verifyNode: fx.verifyNode };
     }
     if(shift !== 0) c.f[s] = effF;
     delete fx.verifyNode; delete fx.dead; delete fx.tapH; delete fx.beforeTH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.capoShift;
@@ -2718,9 +2725,13 @@ function applyTechniqueInternal(host, id, opts = {}){
      }
      delete fx.capoShift;
     }else if(prev.kind === 'nh'){
-     const fv = col.f[j];
+     const fv = prev.nodeFret !== undefined ? prev.nodeFret : col.f[j];
+     const nhShift = prev.capoShift !== undefined ? Math.round(prev.capoShift) : shift;
      if(fv != null && NH_OFFSETS[fv] != null){
-      fx.harmonicType = 1; fx.touch = fv; fx.pitch = openJ + shift + NH_OFFSETS[fv];
+      col.f[j] = fv;
+      fx.harmonicType = 1; fx.touch = fv;
+      if(nhShift !== 0) fx.capoShift = nhShift; else delete fx.capoShift;
+      fx.pitch = openJ + nhShift + NH_OFFSETS[fv];
      }else{
       delete fx.harmonicType; delete fx.pitch; delete fx.touch; delete fx.capoShift;
      }
@@ -2753,7 +2764,8 @@ function applyTechniqueInternal(host, id, opts = {}){
      const off = typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(fx, fv, openJ) : 12;
      fx.beforeTH = { kind: 'ah', nodeOff: off || 12 };
     }else if(fx.harmonicType === 1){
-     fx.beforeTH = { kind: 'nh' };
+     const nhShift = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
+     fx.beforeTH = { kind: 'nh', nodeFret: fv, ...(nhShift !== 0 ? { capoShift: nhShift } : {}) };
     }else{
      fx.beforeTH = { kind: 'raw', semiAbove: fx.pitch - openJ, harmonicType: fx.harmonicType, touch: fx.touch };
     }
@@ -2778,14 +2790,21 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(shiftKey && !forceOff && c.f[s] != null && !c.fx?.[s]?.dead){
    const curFx = c.fx?.[s] || {};
    const isOpenCanonical = !!(curFx.tapH && curFx.beforeTH?.fret === 0);
-   const baseFret = isOpenCanonical ? 0 : c.f[s];
-   const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s] + (Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0);
-   const avail = TH_NODE_CYCLE.filter(off => baseFret + off <= 36);
+   const rawBaseFret = isOpenCanonical ? 0 : c.f[s];
+   const shift = Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0;
+   const baseOpen = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
+   const willBeOpenTH = rawBaseFret === 0;
+   const effBaseFret = willBeOpenTH ? 0 : Math.round(rawBaseFret + shift);
+   if(!willBeOpenTH && (effBaseFret < 0 || effBaseFret > 36)){
+    host.notify(isEn() ? `Cannot convert harmonic to fret ${effBaseFret} under current track capo; update capo first` : `当前轨头变调夹下无法转换至 ${effBaseFret} 品，请先调整变调夹`);
+    return false;
+   }
+   const avail = TH_NODE_CYCLE.filter(off => effBaseFret + off <= 36);
    const isCurShiftTH = !!(curFx.tapH && (isOpenCanonical || curFx.harmonicType === 2));
    const curOff = isCurShiftTH
     ? (isOpenCanonical ? c.f[s]
-       : (typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(curFx, baseFret, open)
-          : (curFx.touch != null && curFx.touch > baseFret ? (curFx.touch - baseFret) : 12)))
+       : (typeof harmonicNodeOffset === 'function' ? harmonicNodeOffset(curFx, effBaseFret, baseOpen)
+          : (curFx.touch != null && curFx.touch > effBaseFret ? (curFx.touch - effBaseFret) : 12)))
     : 0;
    if(!isCurShiftTH && !avail.length){
     host.notify(isEn() ? 'Fret too high for Tapped Harmonic (touch > 36)' : '当前品位过高，无可用拍泛音触点（需 ≤36 品）');
@@ -2803,22 +2822,26 @@ function applyTechniqueInternal(host, id, opts = {}){
    host.change(() => {
     c.fx ??= {}; const fx = c.fx[s] ??= {};
     if(!nextOff){
-     restoreTapFxAt(c, s, open);
+     restoreTapFxAt(c, s, baseOpen);
      if(!Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
     }else{
      c.tapH = true; delete c.tambora; doClearRoll(b, x, c);
-     saveBeforeTHAt(fx, baseFret, open);
+     saveBeforeTHAt(fx, rawBaseFret, baseOpen);
      delete fx.tremolo;
      fx.tapH = true;
-     if(baseFret === 0){
+     if(willBeOpenTH){
       c.f[s] = nextOff;
       fx.harmonicType = 1;
       fx.touch = nextOff;
-      fx.pitch = open + (AH_NODE_SEMITONES[nextOff] || 12);
+      delete fx.verifyNode;
+      fx.pitch = baseOpen + shift + (AH_NODE_SEMITONES[nextOff] || 12);
      }else{
+      c.f[s] = effBaseFret;
+      delete fx.capoShift;
+      delete fx.verifyNode;
       fx.harmonicType = 2;
-      fx.pitch = open + baseFret + (AH_NODE_SEMITONES[nextOff] || 12);
-      if(nextOff === 12) delete fx.touch; else fx.touch = uClamp(baseFret + nextOff, 0, 36);
+      fx.pitch = baseOpen + effBaseFret + (AH_NODE_SEMITONES[nextOff] || 12);
+      if(nextOff === 12) delete fx.touch; else fx.touch = uClamp(effBaseFret + nextOff, 0, 36);
      }
     }
     reconcileEdHarmSlidesAt(s);
@@ -2827,9 +2850,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    const en = isEn();
    host.notify(!nextOff
     ? (en ? 'Tapped Harmonic removed' : '已取消拍泛音')
-    : (baseFret === 0
+    : (willBeOpenTH
       ? (en ? `Open T.H. ◇${nextOff}` : `空弦拍泛音 T.H. ◇${nextOff}`)
-      : (en ? `Fretted T.H. +${nextOff} · Fret ${baseFret} ◇${baseFret + nextOff}` : `按弦拍泛音 T.H. +${nextOff} · 按 ${baseFret} 拍 ${baseFret + nextOff}◇`)));
+      : (en ? `Fretted T.H. +${nextOff} · Fret ${effBaseFret} ◇${effBaseFret + nextOff}` : `按弦拍泛音 T.H. +${nextOff} · 按 ${effBaseFret} 拍 ${effBaseFret + nextOff}◇`)));
    return true;
   }
 
@@ -2837,11 +2860,28 @@ function applyTechniqueInternal(host, id, opts = {}){
   const hasNaturalOrAH = c.f.some((fv, j) => (PRIMARY_NH_FRETS.includes(fv) || c.fx?.[j]?.harmonicType === 2) && !c.fx?.[j]?.dead);
   if(on){
    const stoppedPre = Object.values(c.fx || {}).some(v => v?.harmonicType === 2);
+   for(let j = 0; j < 6; j++){
+    const fv = c.f[j];
+    if(fv == null || c.fx?.[j]?.dead || c.fx?.[j]?.harmonicType === 2 || hasNaturalOrAH) continue;
+    if((j === s || c.f[s] == null) && fv > 0){
+     const shiftJ = Number.isFinite(c.fx?.[j]?.capoShift) ? Math.round(c.fx[j].capoShift) : 0;
+     const destFv = Math.round(fv + shiftJ);
+     if(destFv < 0 || destFv > 36){
+      host.notify(isEn() ? `Cannot convert harmonic to fret ${destFv} under current track capo; update capo first` : `当前轨头变调夹下无法转换至 ${destFv} 品，请先调整变调夹`);
+      return false;
+     }
+    }
+   }
    const hasAnyValidTarget = c.f.some((fv, j) => {
     if(fv == null || c.fx?.[j]?.dead) return false;
     if(c.fx?.[j]?.harmonicType === 2) return true;
     if(hasNaturalOrAH) return (!stoppedPre || !!c.fx?.[j]?.tapH) && PRIMARY_NH_FRETS.includes(fv);
-    if(j === s || c.f[s] == null) return fv === 0 || (fv + 12 <= 36);
+    if(j === s || c.f[s] == null){
+     if(fv === 0) return true;
+     const shiftJ = Number.isFinite(c.fx?.[j]?.capoShift) ? Math.round(c.fx[j].capoShift) : 0;
+     const destFv = Math.round(fv + shiftJ);
+     return destFv >= 0 && destFv + 12 <= 36;
+    }
     return false;
    });
    if(!hasAnyValidTarget){
@@ -2884,34 +2924,45 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(hasNaturalOrAH){
      if((stopped && !c.fx[j]?.tapH) || !PRIMARY_NH_FRETS.includes(fv)) return;
      const fx = c.fx[j] ??= {};
+     const shiftJ = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
      saveBeforeTHAt(fx, fv, openJ);
      delete fx.tremolo;
+     delete fx.verifyNode;
      fx.wasNatural = fx.pitch != null;
      fx.tapH = true;
      fx.harmonicType = 1;
      fx.touch = fv;
-     fx.pitch = openJ + NH_OFFSETS[fv];
+     fx.pitch = openJ + shiftJ + NH_OFFSETS[fv];
      reconcileEdHarmSlidesAt(j);
     }else if(j === s || c.f[s] == null){
      if(fv === 0){
       const fx = c.fx[j] ??= {};
       saveBeforeTHAt(fx, 0, openJ);
       delete fx.tremolo;
+      delete fx.verifyNode;
       c.f[j] = 12;
       fx.tapH = true;
       fx.harmonicType = 1;
       fx.touch = 12;
       fx.pitch = openJ + 12;
       reconcileEdHarmSlidesAt(j);
-     }else if(fv + 12 <= 36){
-      const fx = c.fx[j] ??= {};
-      saveBeforeTHAt(fx, fv, openJ);
-      delete fx.tremolo;
-      fx.wasFrettedTH = true;
-      fx.tapH = true;
-      fx.harmonicType = 2;
-      fx.pitch = openJ + fv + 12;
-      reconcileEdHarmSlidesAt(j);
+     }else{
+      const shiftJ = Number.isFinite(c.fx[j]?.capoShift) ? Math.round(c.fx[j].capoShift) : 0;
+      const destFv = Math.round(fv + shiftJ);
+      if(destFv >= 0 && destFv + 12 <= 36){
+       const fx = c.fx[j] ??= {};
+       saveBeforeTHAt(fx, fv, openJ);
+       delete fx.tremolo;
+       delete fx.capoShift;
+       delete fx.verifyNode;
+       c.f[j] = destFv;
+       fx.wasFrettedTH = true;
+       fx.tapH = true;
+       fx.harmonicType = 2;
+       delete fx.touch;
+       fx.pitch = openJ + destFv + 12;
+       reconcileEdHarmSlidesAt(j);
+      }
      }
     }
    });

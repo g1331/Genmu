@@ -818,47 +818,57 @@ function patchBars(project, ops, { trackIndex } = {}) {
 
         // 1. Reconcile fret-dependent harmonic metadata
         if (hasExplicitHarmonic) {
-          if (!hasOwn(incomingFx, 'pitch') || incomingFx.pitch == null) {
-            const effHarmType = curFx.harmonicType;
-            if (effHarmType === 2) {
-              if (hasOwn(incomingFx, 'capoShift') && incomingFx.capoShift != null) {
-                fail(idx, 'fx.capoShift is only valid on open-node harmonics.');
+          if (hasOwn(incomingFx, 'harmonicType') && incomingFx.harmonicType == null) delete curFx.harmonicType;
+          if (hasOwn(incomingFx, 'pitch') && incomingFx.pitch == null) delete curFx.pitch;
+          if (hasOwn(incomingFx, 'touch') && incomingFx.touch == null) delete curFx.touch;
+          if (hasOwn(incomingFx, 'tapH') && !incomingFx.tapH) delete curFx.tapH;
+          const effHarmType = curFx.harmonicType;
+          const explicitPitch = (hasOwn(incomingFx, 'pitch') && incomingFx.pitch != null) ? incomingFx.pitch : null;
+          if (effHarmType === 2) {
+            if (hasOwn(incomingFx, 'capoShift') && incomingFx.capoShift != null) {
+              fail(idx, 'fx.capoShift is only valid on open-node harmonics.');
+              break;
+            }
+            const rawTouchOff = curFx.touch != null ? Math.round(curFx.touch - f) : 12;
+            let effF = f;
+            if (!fretChanged && prevCapoShift !== 0) {
+              effF = Math.round(f + prevCapoShift);
+              if (effF < 0 || effF > 36) {
+                fail(idx, `Cannot convert harmonic with capoShift=${prevCapoShift} to fret ${effF}; update bar/track capo first.`);
                 break;
               }
-              const rawTouchOff = curFx.touch != null ? Math.round(curFx.touch - f) : 12;
-              let effF = f;
-              if (!fretChanged && prevCapoShift !== 0) {
-                effF = Math.round(f + prevCapoShift);
-                if (effF < 0 || effF > 36) {
-                  fail(idx, `Cannot convert harmonic with capoShift=${prevCapoShift} to fret ${effF}; update bar/track capo first.`);
-                  break;
-                }
-                c.f[s] = effF;
-                if (curFx.touch != null) curFx.touch = effF + rawTouchOff;
-              }
-              delete curFx.capoShift;
-              const nodeOff = curFx.touch != null ? Math.round(curFx.touch - effF) : 12;
-              if (nodeOff <= 0 || core.HARMONIC_NODE_SEMITONES[nodeOff] == null) {
-                fail(idx, `Invalid artificial harmonic node offset ${nodeOff} for fret ${effF}.`);
-                break;
-              }
-              if (effF + nodeOff > 36) {
-                fail(idx, `Harmonic touch fret ${effF + nodeOff} exceeds maximum 36.`);
-                break;
-              }
-              const semi = core.HARMONIC_NODE_SEMITONES[nodeOff] ?? 12;
-              curFx.pitch = openMidi + effF + semi;
-              if (nodeOff !== 12) curFx.touch = effF + nodeOff;
-              else delete curFx.touch;
-              delete curFx.verifyNode;
-              if (!curFx.tapH) {
-                delete curFx.tapH;
-                delete curFx.beforeTH;
-                delete curFx.wasFrettedTH;
-              }
-              delete curFx.wasNatural;
-              delete curFx.dead;
-            } else if (effHarmType === 1) {
+              c.f[s] = effF;
+              if (curFx.touch != null) curFx.touch = effF + rawTouchOff;
+            }
+            delete curFx.capoShift;
+            const nodeOff = curFx.touch != null ? Math.round(curFx.touch - effF) : 12;
+            if (nodeOff <= 0 || core.HARMONIC_NODE_SEMITONES[nodeOff] == null) {
+              fail(idx, `Invalid artificial harmonic node offset ${nodeOff} for fret ${effF}.`);
+              break;
+            }
+            if (effF + nodeOff > 36) {
+              fail(idx, `Harmonic touch fret ${effF + nodeOff} exceeds maximum 36.`);
+              break;
+            }
+            const semi = core.HARMONIC_NODE_SEMITONES[nodeOff] ?? 12;
+            const expectedPitch = openMidi + effF + semi;
+            if (explicitPitch != null && Math.round(explicitPitch) !== expectedPitch) {
+              fail(idx, `Inconsistent artificial harmonic fx.pitch=${explicitPitch} for fret ${effF} (expected ${expectedPitch}).`);
+              break;
+            }
+            curFx.pitch = expectedPitch;
+            if (nodeOff !== 12) curFx.touch = effF + nodeOff;
+            else delete curFx.touch;
+            delete curFx.verifyNode;
+            if (!curFx.tapH) {
+              delete curFx.tapH;
+              delete curFx.beforeTH;
+              delete curFx.wasFrettedTH;
+            }
+            delete curFx.wasNatural;
+            delete curFx.dead;
+          } else if (effHarmType === 1) {
+            if (explicitPitch == null) {
               const off = NH_OFFSETS[f];
               if (off != null) {
                 const activeShift = Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0;
@@ -869,6 +879,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 }
                 curFx.pitch = candP;
                 curFx.touch = f;
+                if (!incomingFx.verifyNode) delete curFx.verifyNode;
                 if (!curFx.tapH) {
                   delete curFx.tapH;
                   delete curFx.beforeTH;
@@ -881,41 +892,60 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 delete curFx.beforeTH;
                 delete curFx.wasFrettedTH;
               }
-            } else if (effHarmType === 4) {
-              const nodeFret = curFx.touch != null ? curFx.touch : f;
-              const off = NH_OFFSETS[nodeFret];
-              if (off != null) {
-                const activeShift = Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0;
-                const candP = openMidi + activeShift + off;
-                if (candP < 15 || candP > 127) {
-                  fail(idx, `Harmonic pitch ${candP} out of valid MIDI range 15..127.`);
-                  break;
-                }
-                c.f[s] = nodeFret;
-                curFx.pitch = candP;
-                curFx.touch = nodeFret;
-                curFx.tapH = true;
-                c.tapH = true;
-                curFx.beforeTH ??= { kind: 'open', fret: 0 };
-                delete curFx.wasNatural;
-                delete curFx.dead;
-              } else {
-                fail(idx, `Invalid open tapped harmonic node ${nodeFret}.`);
+            } else {
+              if (explicitPitch < 0 || explicitPitch > 127) {
+                fail(idx, `Harmonic pitch ${explicitPitch} out of valid MIDI range 0..127.`);
                 break;
               }
-            } else if (incomingFx.harmonicType == null && incomingFx.tapH === false) {
-              if (!fretChanged && prevTapH && prevBeforeTH && typeof prevBeforeTH === 'object' && prevBeforeTH.fret !== undefined) {
-                const dest = Math.round(prevBeforeTH.fret + prevCapoShift);
+              if (!incomingFx.verifyNode && hasOwn(incomingFx, 'touch')) delete curFx.verifyNode;
+              if (!curFx.tapH) {
+                delete curFx.beforeTH;
+                delete curFx.wasFrettedTH;
+              }
+            }
+          } else if (effHarmType === 4) {
+            const nodeFret = curFx.touch != null ? curFx.touch : f;
+            const off = NH_OFFSETS[nodeFret];
+            if (off != null) {
+              const activeShift = Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0;
+              const candP = openMidi + activeShift + off;
+              if (candP < 15 || candP > 127) {
+                fail(idx, `Harmonic pitch ${candP} out of valid MIDI range 15..127.`);
+                break;
+              }
+              if (explicitPitch != null && Math.round(explicitPitch) !== candP) {
+                fail(idx, `Inconsistent open tapped harmonic fx.pitch=${explicitPitch} for node ${nodeFret} (expected ${candP}).`);
+                break;
+              }
+              c.f[s] = nodeFret;
+              curFx.pitch = candP;
+              curFx.touch = nodeFret;
+              curFx.tapH = true;
+              c.tapH = true;
+              curFx.beforeTH ??= { kind: 'open', fret: 0 };
+              delete curFx.verifyNode;
+              delete curFx.wasNatural;
+              delete curFx.dead;
+            } else {
+              fail(idx, `Invalid open tapped harmonic node ${nodeFret}.`);
+              break;
+            }
+          } else if (explicitPitch == null && !curFx.tapH) {
+            if (!fretChanged) {
+              const hasOpenBefore = !!(prevTapH && prevBeforeTH && typeof prevBeforeTH === 'object' && prevBeforeTH.fret !== undefined);
+              if (hasOpenBefore || prevCapoShift !== 0) {
+                const baseF = hasOpenBefore ? prevBeforeTH.fret : f;
+                const dest = Math.round(baseF + prevCapoShift);
                 if (dest < 0 || dest > 36) {
-                  fail(idx, `Cannot restore open note with capoShift=${prevCapoShift} to fret ${dest} (outside 0..36); update bar/track capo first.`);
+                  fail(idx, `Cannot restore note with capoShift=${prevCapoShift} to fret ${dest} (outside 0..36); update bar/track capo first.`);
                   break;
                 }
                 c.f[s] = dest;
               }
-              clearHarmonicFx(curFx);
-              delete curFx.beforeTH;
-              delete curFx.wasFrettedTH;
             }
+            clearHarmonicFx(curFx);
+            delete curFx.beforeTH;
+            delete curFx.wasFrettedTH;
           } else if (!curFx.tapH) {
             delete curFx.beforeTH;
             delete curFx.wasFrettedTH;
@@ -1566,9 +1596,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 }
                 delete fx.capoShift;
               } else if (prev.kind === 'nh') {
-                const fv = col.f[j];
+                const fv = prev.nodeFret !== undefined ? prev.nodeFret : col.f[j];
+                const nhShift = prev.capoShift !== undefined ? Math.round(prev.capoShift) : shift;
                 if (fv != null && NH_OFFSETS[fv] != null) {
-                  fx.harmonicType = 1; fx.touch = fv; fx.pitch = openJ + shift + NH_OFFSETS[fv];
+                  col.f[j] = fv;
+                  fx.harmonicType = 1; fx.touch = fv;
+                  if (nhShift !== 0) fx.capoShift = nhShift; else delete fx.capoShift;
+                  fx.pitch = openJ + nhShift + NH_OFFSETS[fv];
                 } else {
                   delete fx.harmonicType; delete fx.pitch; delete fx.touch; delete fx.capoShift;
                 }
@@ -1896,6 +1930,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   c.fx[ts].pitch = candP;
                   c.fx[ts].harmonicType = 1;
                   c.fx[ts].touch = f;
+                  delete c.fx[ts].verifyNode;
                   delete c.fx[ts].tapH;
                   delete c.fx[ts].beforeTH;
                   delete c.fx[ts].beforeAH;
@@ -2034,7 +2069,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                             const prevOff = core.harmonicNodeOffset(c.fx[j], fv, open) || 12;
                             c.fx[j].beforeTH = { kind: 'ah', nodeOff: prevOff };
                           } else if (c.fx[j].harmonicType === 1) {
-                            c.fx[j].beforeTH = { kind: 'nh' };
+                            c.fx[j].beforeTH = { kind: 'nh', nodeFret: fv, ...(capoShift !== 0 ? { capoShift } : {}) };
                           } else {
                             c.fx[j].beforeTH = { kind: 'raw', semiAbove: c.fx[j].pitch - open, harmonicType: c.fx[j].harmonicType, touch: c.fx[j].touch };
                           }
@@ -2054,12 +2089,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
                         c.fx[j].pitch = open + semi;
                         c.fx[j].harmonicType = 1;
                         c.fx[j].touch = off;
+                        delete c.fx[j].verifyNode;
                       } else if (op.value === undefined && c.fx[j].harmonicType === 2 && c.fx[j].pitch != null) {
                         // Preserve existing artificial harmonic pitch and node offset!
                       } else if (op.value === undefined && NH_OFFSETS[fv] != null && c.fx[j].harmonicType !== 2) {
                         c.fx[j].pitch = open + NH_OFFSETS[fv];
                         c.fx[j].harmonicType = 1;
                         c.fx[j].touch = fv;
+                        delete c.fx[j].verifyNode;
                       } else {
                         const off = nodeOff ?? 12;
                         const semi = core.HARMONIC_NODE_SEMITONES[off] ?? 12;
@@ -2068,6 +2105,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                         c.fx[j].pitch = (tuning[j] + effCapos[j]) + destFv + semi;
                         c.fx[j].harmonicType = 2;
                         delete c.fx[j].capoShift;
+                        delete c.fx[j].verifyNode;
                         if (off !== 12) c.fx[j].touch = destFv + off;
                         else delete c.fx[j].touch;
                       }
