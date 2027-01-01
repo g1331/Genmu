@@ -49,6 +49,9 @@ function slideJoins(a,e){
    !a.fx.short&&!['damp','lift'].includes(a.fx.hold)&&
    (!a.fx.len||Math.abs(a.notatedEnd-e.beat)<.055)))return false
  if(a.fx.pitch==null&&e.fx.pitch==null)return true
+ if(typeof harmonicsCanSlide==='function'){
+  return harmonicsCanSlide(a.fx,a.f,a.midiOpen??0,e.fx,e.f,e.midiOpen??0)
+ }
  const da=harmonicSlideDelta(a),de=harmonicSlideDelta(e)
  return da!=null&&da===de
 }
@@ -117,7 +120,7 @@ function collectSlides(notes){
     v.harmSlides.push({
      begin:Math.max(0,n.motion.endAt-n.motion.length-v.at),
      at:Math.max(0,n.motion.endAt-v.at),
-     fromSemis:(n.fx.pitch??0)-(v.fx.pitch??0),
+     fromSemis:n.f-v.f,
      step:n.fx.slide,
      style:n.motion.style
     })

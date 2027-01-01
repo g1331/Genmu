@@ -216,12 +216,17 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   }
   const pendingBarTuning=[]
   const flushPendingTuning=upToTick=>{
-   for(let pi=pendingBarTuning.length-1;pi>=0;pi--){
-    if(pendingBarTuning[pi].tick<=upToTick){
-     activeTuning[pendingBarTuning[pi].s]=pendingBarTuning[pi].midi
-     pendingBarTuning.splice(pi,1)
+   pendingBarTuning.sort((a,c)=>a.tick-c.tick)
+   let write=0
+   for(let pi=0;pi<pendingBarTuning.length;pi++){
+    const item=pendingBarTuning[pi]
+    if(item.tick<=upToTick){
+     activeTuning[item.s]=item.midi
+    }else{
+     pendingBarTuning[write++]=item
     }
    }
+   pendingBarTuning.length=write
   }
   for(const sl of slices){
    const src=sl.src,delta=sl.delta
@@ -432,6 +437,9 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   }
   flushPendingTuning(Infinity)
   bars.push(b);absolute+=b.len
+ }
+ if(bars.some(b=>b.tuningChanges?.length)&&typeof reconcileTrackHarmonics==='function'){
+  reconcileTrackHarmonics({tuning:baseTuning,capo:capo||0,bars})
  }
  const pmBass=bars.some(b=>b.hits?.some(h=>!h[2]&&b.annotations?.[h[0]]?.startsWith('底')))
  if(/弦木 2\.(?:[6789]|1[012])/.test(score.instructions||'')&&bars.length===106){

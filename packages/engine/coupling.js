@@ -177,6 +177,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  let cursor=0,index=0
+ const activeOffset=[0,0,0,0,0,0]
  function chunk(length){
   let buf=context().createBuffer(1,length,sr),out=buf.getChannelData(0)
   const guarded=p.guard
@@ -189,6 +190,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
       if(openMidi[s]!==nextOpen){
        curCapo[s]=entry.capo[s]
        openMidi[s]=nextOpen
+       activeOffset[s]=0
        for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.12;q[i]*=.12}
        tune(s,openMidi[s])
       }
@@ -200,9 +202,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
      const prevOpen=openMidi[s]
      curTuning[s]=midi
      openMidi[s]=curTuning[s]+curCapo[s]
+     if(stop[s]<=cursor)activeOffset[s]=0
      if(Math.abs(openMidi[s]-prevOpen)>.0001){
       if(!smooth)for(let j=0;j<H;j++){let i=s*H+j;v[i]*=.35;q[i]*=.35}
-      tune(s,openMidi[s])
+      tune(s,openMidi[s]+activeOffset[s])
      }
      continue
     }
@@ -214,11 +217,12 @@ function resonanceTrack(p,events,from,end,probe,tm){
       if(continuous227&2)changeLength(q,v,2**((lastPitch-entry.pitch)/12),H)
       lastPitch=entry.pitch
      }
+     activeOffset[entry.s]=entry.pitch-openMidi[entry.s]
      tune(entry.s,entry.pitch);continue}
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
+      activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -235,7 +239,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      if(n.damp==='lift'){activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
      }
      continue
     }
@@ -262,14 +266,16 @@ function resonanceTrack(p,events,from,end,probe,tm){
     }
     excite(e,cursor);let contact=fx.contact??1
     let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
-    const frequencyKey=fx.pitch??((e.midiOpen??openMidi[s])+e.f)
+    const baseOpen=e.midiOpen??openMidi[s]
+    const frequencyKey=fx.pitch??(baseOpen+e.f)
+    activeOffset[s]=frequencyKey-baseOpen
     const moving=continuous&&movingFinger(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal
      if(moving&&held&&(continuous227&2))changeLength(q,v,2**((lastPitch-frequencyKey)/12),H)
      lastPitch=frequencyKey
     }
-    tune(s,frequencyKey)
+    tune(s,openMidi[s]+activeOffset[s])
     stop[s]=Math.round((e.end-from)*sr);target[s]=e.mute?1:0
     // The thumb bounces off the wound string. A written choke still wins.
     // Keep the same oscillator state through release, without a second attack.

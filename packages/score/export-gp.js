@@ -725,43 +725,57 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
-    const injectedTuningTicks = [];
-    if (includeTuningChanges && Array.isArray(b.tuningChanges)) {
-      const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
-      for (const [tx] of b.tuningChanges) {
-        if (!Number.isFinite(tx) || tx < 0 || tx >= b.len) continue;
-        if (ticks.has(tx)) continue;
-        const onGrid = (tx % 60 === 0 || tx % 80 === 0);
-        if (!onGrid) continue;
-        const nearExisting = baseSorted.some(t => Math.abs(t - tx) < 60) || (b.len - tx) < 60;
-        if (nearExisting) continue;
-        ticks.add(tx);
-        baseSorted.push(tx);
-        baseSorted.sort((a, c) => a - c);
-        injectedTuningTicks.push(tx);
+    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
+    const exactGpSpan = span => {
+      if (span < 60) return false;
+      const parts = splitDurationToGP(span, FAKE_DUR);
+      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
+    };
+    const canSplitAtTick = (sortedArr, tx) => {
+      if (!Number.isFinite(tx) || tx <= 0 || tx >= b.len) return false;
+      if (sortedArr.includes(tx)) return true;
+      let prevT = 0;
+      let nextT = b.len;
+      for (const t of sortedArr) {
+        if (t < tx) prevT = t;
+        else if (t > tx) { nextT = t; break; }
       }
-    }
-    // Preserve finite fx[s].len endpoints when a mid-beat peg/capo marker splits a note
-    // in a bar that does not carry an explicit b.rhythm array.
-    if (includeCols && (injectedTuningTicks.length || (includeCapoChanges && b.capoChanges?.length))) {
+      return exactGpSpan(tx - prevT) && exactGpSpan(nextT - tx);
+    };
+    const tryInjectTick = (sortedArr, tx) => {
+      if (ticks.has(tx)) return true;
+      if (!canSplitAtTick(sortedArr, tx)) return false;
+      ticks.add(tx);
+      sortedArr.push(tx);
+      sortedArr.sort((a, c) => a - c);
+      return true;
+    };
+
+    const baseSorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
+    // Preserve every string's finite fx[s].len endpoint when a bar lacks explicit b.rhythm
+    if (includeCols && (b.tuningChanges?.length || (includeCapoChanges && b.capoChanges?.length))) {
       for (const [k, c] of Object.entries(b.cols || {})) {
         const x0 = Number(k);
         if (!Number.isFinite(x0) || !c?.fx) continue;
         if (includeRhythm && b.rhythm?.some(r => r.x === x0)) continue;
-        let maxFinEnd = 0;
+        const finEnds = new Set();
         for (let s = 0; s < 6; s++) {
           if (c.f?.[s] == null) continue;
           const fx = c.fx[s];
           if (fx && fx.len > 0 && !fx.writtenRing) {
-            maxFinEnd = Math.max(maxFinEnd, x0 + fx.len);
+            const endT = x0 + fx.len;
+            if (endT > x0 && endT < b.len) finEnds.add(endT);
           }
         }
-        if (maxFinEnd > x0 && maxFinEnd < b.len) {
-          const splitInside = [...ticks].some(tx => tx > x0 && tx < maxFinEnd);
-          if (splitInside && (maxFinEnd % 60 === 0 || maxFinEnd % 80 === 0)) {
-            ticks.add(maxFinEnd);
-          }
+        for (const endT of [...finEnds].sort((a, z) => a - z)) {
+          tryInjectTick(baseSorted, endT);
         }
+      }
+    }
+    if (includeTuningChanges && Array.isArray(b.tuningChanges)) {
+      const pegTicks = [...new Set(b.tuningChanges.map(e => Math.round(e[0])))].sort((a, z) => a - z);
+      for (const tx of pegTicks) {
+        tryInjectTick(baseSorted, tx);
       }
     }
     if (includeAnnotations) {
@@ -1429,7 +1443,7 @@
                 }
                 bt.addNote(note);
                 prevNoteByString[h.s] = note;
-                if (heldByString[h.s] && Number.isFinite(heldByString[h.s].endAbsTick)) {
+                if (r?.tie && heldByString[h.s] && Number.isFinite(heldByString[h.s].endAbsTick)) {
                   heldByString[h.s].endAbsTick = Math.max(heldByString[h.s].endAbsTick, absTick + len);
                 }
               }

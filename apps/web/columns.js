@@ -153,8 +153,11 @@ function spliceColumn(remove){
  }
  if(remove&&size<=0)return
  change(()=>{
+  const tr=typeof activeTrackOf==='function'?activeTrackOf(project)||project:project
+  const harmSnap=typeof snapshotSettledHarmonics==='function'&&tr?.bars?.some(tb=>tb?.tuningChanges?.length)?snapshotSettledHarmonics(tr):null
   if(remove)removeContents(b,x)
   barSplice(b,x,size,remove)
+  if(harmSnap&&harmSnap.size&&typeof reconcileSettledHarmonics==='function')reconcileSettledHarmonics(tr,harmSnap)
  },false)
 }
 function bindColumns(){

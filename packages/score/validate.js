@@ -151,6 +151,10 @@ function validate(p){
      if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')
      if(fx.tremolo!=null)check(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)
      if(fx.touch!=null)check(Number.isInteger(fx.touch)&&num(fx.touch,0,36))
+     if(fx.harmonicType===2&&c.f[+sk]!=null){
+      const effTouch=fx.touch??(c.f[+sk]+12)
+      check(Number.isInteger(effTouch)&&effTouch>c.f[+sk]&&num(effTouch,1,36))
+     }
      if(fx.grace!=null){
       check(typeof fx.grace==='object'&&!Array.isArray(fx.grace))
       check(Number.isInteger(fx.grace.fret)&&num(fx.grace.fret,0,36))
@@ -196,7 +200,7 @@ function validate(p){
   }else{
    check(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length<=6)
    for(const c of tr.tuningCarry){
-    check(Array.isArray(c)&&c.length===4&&Number.isInteger(c[0])&&num(c[0],0,5)&&num(c[1],15,95)&&Number.isInteger(c[2])&&num(c[2],15,95)&&Number.isInteger(c[3])&&num(c[3],1,15360))
+    check(Array.isArray(c)&&c.length===4&&Number.isInteger(c[0])&&num(c[0],0,5)&&num(c[1],15,95)&&num(c[2],15,95)&&Number.isInteger(c[3])&&num(c[3],0,15360))
    }
   }
   validateCaposField(tr)

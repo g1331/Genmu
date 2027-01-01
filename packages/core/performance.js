@@ -236,6 +236,14 @@ function performanceNotes(p,tm,from=0){
    for(let [j,s] of order.entries()){
     const strCapo=beatCapos[s],strBaseMidi=beatBaseTuning[s]
     let f=c.f[s],fx={...c.fx?.[s],am:!!c.am},mute=c.mode==='mute'||fx.mute||fx.dead
+    if(fx.pitch!=null){
+     // Derive exact onset pitch from physical harmonic interval BEFORE slideJoins()
+     const settledBase=tuningTl.hasChanges?tuningTl.openMidiAtTick(s,t,{settled:true}):strBaseMidi
+     const semiAbove=typeof harmonicSemitonesAboveOpen==='function'
+      ?harmonicSemitonesAboveOpen(fx,f,settledBase+strCapo)
+      :(fx.pitch-(settledBase+strCapo))
+     fx.pitch=strBaseMidi+strCapo+semiAbove
+    }
     if(c.tambora&&!mute&&!fx.am&&!fx.tapH)fx.tambora=true
     if(c.neckVib)fx.neckVib=true
     if(c.clearTop&&s<4&&!fx.writtenRing){fx.short=true;fx.hold??='lift'}
@@ -395,12 +403,6 @@ function performanceNotes(p,tm,from=0){
     }
     
     if(fx.pitch!=null){
-     // Stored harmonic pitch reflects settled tuning at the beat; derive exact onset pitch before ramp starts
-     if(tuningTl.hasChanges){
-      const settledBase=tuningTl.openMidiAtTick(s,t,{settled:true})
-      const onsetDelta=strBaseMidi-settledBase
-      if(Math.abs(onsetDelta)>1e-4)fx.pitch+=onsetDelta
-     }
      const woodHarm=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickHarmonic==='function'
       ?wood228PickHarmonic(s,f,fx,c,pBeat,last,t,human,velocity,layer,order,mute,handNote):null
      if(woodHarm){
@@ -537,7 +539,7 @@ function performanceNotes(p,tm,from=0){
     const rawTremSpan=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
     const nextStrCut=tremMarks?nextStringCutoffTick(s,t):Infinity
     const tremSpanTicks=tremMarks?Math.min(rawTremSpan,Math.max(0,nextStrCut-t)):0
-    if(tremMarks&&!fx.dead&&!c.roll&&!c.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks>tremSubTicks+15){
+    if(tremMarks&&!fx.dead&&!c.roll&&!fx.tapH&&!c.boardSlap&&!c.tambora&&tremSpanTicks>tremSubTicks+15){
      const strokeCount=clamp(Math.floor((tremSpanTicks+15)/tremSubTicks),2,64)
      const nextSubAt=tm.at(t+tremSubTicks)
      event.notatedEnd=nextSubAt
@@ -727,6 +729,8 @@ function _trackViewForPlayback(p,tr,ti,barCount){
   resonate:isPerc?false:p.resonate
  }
  if(capos)tv.capos=capos;else delete tv.capos
+ if(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length)tv.tuningCarry=tr.tuningCarry
+ else delete tv.tuningCarry
  return tv
 }
 function _applyTrackMix(events,tr,ti){

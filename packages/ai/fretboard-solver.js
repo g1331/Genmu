@@ -377,6 +377,7 @@ function extractPitchEventsFromProject(project, core) {
   }
   const bars = tr.bars || [];
   const tuning = Array.isArray(tr.tuning) && tr.tuning.length === 6 ? tr.tuning : [...core.std];
+  const tl = core.buildTuningTimeline(tr);
   const tm = core.timing({ ...project, bars });
   const events = [];
 
@@ -387,7 +388,8 @@ function extractPitchEventsFromProject(project, core) {
       if (!c || !Array.isArray(c.f)) continue;
       const tick = Number(xStr);
       const beatCapos = core.effectiveCapoAt(tr, i, tick);
-      const beatTuning = core.effectiveTuningAt(tr, i, tick, { settled: false });
+      const onsetTuning = core.effectiveTuningAt(tr, i, tick, { settled: false, exact: true, timeline: tl });
+      const settledTuning = core.effectiveTuningAt(tr, i, tick, { settled: true, exact: true, timeline: tl });
       const timeSec = tm.at(barTick + tick);
       const beatLen = core.beatAt(b, tick)?.len || 480;
       for (let s = 0; s < 6; s++) {
@@ -395,7 +397,7 @@ function extractPitchEventsFromProject(project, core) {
         if (f == null) continue;
         const fx = c.fx?.[s] || {};
         if (fx.dead) continue;
-        const midi = fx.pitch != null ? Math.round(fx.pitch) : (beatTuning[s] + beatCapos[s] + f);
+        const midi = Math.round(core.noteSoundingMidiAt(fx, f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]));
         const lenTicks = fx.len > 0 ? fx.len : beatLen;
         const durationSec = Math.max(0.05, tm.at(barTick + tick + lenTicks) - timeSec);
         events.push({

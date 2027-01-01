@@ -584,29 +584,60 @@ async function audition(c,includeHit=false){
  let activeTempo=60/960/(tm.at(tm.bars[pos.i].tick+pos.x+1)-nowAt())
  const barCapos=activeBarCapos(pos.i,pos.x),uniformCapo=isUniformCapoSafe(barCapos)
  const trSrc=typeof activeTrackOf==='function'?activeTrackOf(project)||project:project
- const audTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(trSrc,pos.i,pos.x,{settled:false,exact:true}):[...(project.tuning||std)]
- const audCarry=[]
- const audChanges=[]
- if(typeof buildTuningTimeline==='function'){
-  const tl=buildTuningTimeline(trSrc)
-  const absStart=(tl.barStarts[pos.i]||0)+pos.x
-  const maxSpan=3840
+ let p
+ if(chord._pegPreview){
+  const pv=chord._pegPreview
+  delete chord._pegPreview
+  const pvBase=Array.isArray(pv.tuning)&&pv.tuning.length===6?pv.tuning:[...(project.tuning||std)]
+  const pvCarry=[]
   for(let s=0;s<6;s++){
-   const act=tl.activeRampAtTick(s,absStart)
-   if(act&&act.startTick<absStart&&act.endTick>absStart){
-    audCarry.push([s,audTuning[s],act.toMidi,Math.max(1,Math.round(act.endTick-absStart))])
+   if(Math.abs(pvBase[s]-Math.round(pvBase[s]))>1e-6)pvCarry.push([s,pvBase[s],pvBase[s],0])
+  }
+  b.tuningChanges=[[0,pv.s,Math.round(pv.targetMidi),Math.max(0,Math.round(pv.rampTicks||0))]]
+  p={...project,bpm:activeTempo,tuning:pvBase.map(v=>clamp(Math.round(v),15,95)),bars:[b],capo:0}
+  if(pvCarry.length)p.tuningCarry=pvCarry;else delete p.tuningCarry
+  delete p.capos
+ }else{
+  const audTuning=typeof effectiveTuningAt==='function'?effectiveTuningAt(trSrc,pos.i,pos.x,{settled:false,exact:true}):[...(project.tuning||std)]
+  const audCarry=[]
+  const audChanges=[]
+  if(typeof buildTuningTimeline==='function'){
+   const tl=buildTuningTimeline(trSrc)
+   const absStart=(tl.barStarts[pos.i]||0)+pos.x
+   const maxSpan=3840
+   const trBars=Array.isArray(trSrc.bars)?trSrc.bars:[]
+   for(let bi=pos.i;bi<trBars.length;bi++){
+    const bStart=tl.barStarts[bi]||0
+    if(bStart>=absStart+maxSpan)break
+    const tcs=trBars[bi]?.tuningChanges
+    if(!Array.isArray(tcs))continue
+    for(const e of tcs){
+     const absT=bStart+Math.round(Number(e[0])||0)
+     if(absT>=absStart&&absT<absStart+maxSpan){
+      audChanges.push([absT-absStart,e[1],e[2],e[3]||0])
+     }
+    }
    }
-   for(const seg of tl.byStr[s]){
-    if(seg.startTick<absStart)continue
-    if(seg.startTick>=absStart+maxSpan)break
-    audChanges.push([Math.round(seg.startTick-absStart),s,Math.round(seg.toMidi),Math.max(0,Math.round(seg.endTick-seg.startTick))])
+   for(let s=0;s<6;s++){
+    const hasAt0=audChanges.some(e=>e[0]===0&&e[1]===s)
+    if(hasAt0){
+     const inM=tl.openMidiAtTick(s,absStart,{settled:false,excludeAt:true})
+     if(Math.abs(inM-Math.round(audTuning[s]))>1e-6)audCarry.push([s,inM,inM,0])
+    }else{
+     const act=tl.activeRampAtTick(s,absStart)
+     if(act){
+      audCarry.push([s,audTuning[s],act.toMidi,Math.max(1,Math.round(act.endTick-absStart))])
+     }else if(Math.abs(audTuning[s]-Math.round(audTuning[s]))>1e-6){
+      audCarry.push([s,audTuning[s],audTuning[s],0])
+     }
+    }
    }
   }
+  if(audChanges.length)b.tuningChanges=audChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
+  p={...project,bpm:activeTempo,tuning:audTuning.map(v=>clamp(Math.round(v),15,95)),bars:[b],capo:uniformCapo?barCapos[0]:0}
+  if(audCarry.length)p.tuningCarry=audCarry;else delete p.tuningCarry
+  if(uniformCapo)delete p.capos;else p.capos=[...barCapos]
  }
- if(audChanges.length)b.tuningChanges=audChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
- let p={...project,bpm:activeTempo,tuning:audTuning.map(v=>Math.round(v)),bars:[b],capo:uniformCapo?barCapos[0]:0}
- if(audCarry.length)p.tuningCarry=audCarry;else delete p.tuningCarry
- if(uniformCapo)delete p.capos;else p.capos=[...barCapos]
  if(chord.pairDemo){
   const {s,f,x,v,fx}=chord.pairDemo
   delete chord.pairDemo

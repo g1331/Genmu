@@ -27,7 +27,7 @@ const firstStringEngine=(()=>{
  }
  function eligible(e){
   const f=e.fx
-  return e.s===0&&!e.sweep&&!e.mute&&!e.path&&!f.entry&&!f.exit&&!f.link&&!f.slide&&
+  return e.s===0&&!e.sweep&&!e.mute&&!e.path&&!e.pegDetune&&!f.entry&&!f.exit&&!f.link&&!f.slide&&
    !f.glideIn&&!f.bend&&!f.vib&&!f.neckVib&&!e.tailVib&&!e.neckTail&&!f.natural&&!f.octaveNode&&
    !f.am&&!f.tapH&&!f.handTap&&!f.brush&&!f.rake&&!f.fan&&!f.dead&&!f.model&&!f.legato&&
    !f.caught&&!f.fullStop&&!f.leftVoice&&f.pitch==null&&f.pressure==null&&

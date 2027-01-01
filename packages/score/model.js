@@ -121,6 +121,7 @@ function formatCapoLabel(capos,opts={}){
  return groups.map(([f,strs])=>`C${f}(${fmtRanges(strs)})`).join(' + ')
 }
 const HARMONIC_NODE_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
+const NH_FRET_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
 function stoppedHarmonic(fx,openMidi,f){
  if(!fx||f==null||fx.pitch==null)return false
@@ -131,14 +132,54 @@ function stoppedHarmonic(fx,openMidi,f){
  }
  return false
 }
+function harmonicNodeOffset(fx,fret,openMidiFallback=null){
+ if(!fx||fret==null||fx.pitch==null)return null
+ const isStopped=fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret))
+ if(isStopped){
+  if(Number.isFinite(fx.touch)&&fx.touch>fret)return Math.round(fx.touch-fret)
+  if(fx.harmonicType===2&&fx.touch==null)return 12
+  if(openMidiFallback!=null){
+   const d=Math.round(fx.pitch-(openMidiFallback+fret))
+   if(d===12)return 12
+   if(d===19)return 7
+   if(d===24)return 5
+   if(d===28)return 9
+   if(d===31)return 3
+  }
+  return 12
+ }
+ if(Number.isFinite(fx.touch)&&fx.touch>0)return Math.round(fx.touch)
+ return Math.round(fret)
+}
+function harmonicSemitonesAboveOpen(fx,fret,settledOpenFallback=null){
+ if(!fx||fx.pitch==null||fret==null)return fret??0
+ const isStopped=fx.harmonicType===2||(fx.tapH&&fret>0&&fx.harmonicType!==1&&(fx.touch==null||fx.touch>fret))
+ if(isStopped){
+  const off=harmonicNodeOffset(fx,fret,settledOpenFallback)
+  const semi=HARMONIC_NODE_SEMITONES[off]
+  if(semi!=null)return fret+semi
+ }
+ if(fx.harmonicType===1||(!fx.harmonicType&&fx.pitch!=null)){
+  const nf=(Number.isFinite(fx.touch)&&fx.touch>0&&Math.abs(fx.touch-fret)<1)?Math.round(fx.touch):Math.round(fret)
+  if(NH_FRET_SEMITONES[nf]!=null&&(fx.harmonicType===1||settledOpenFallback==null||Math.abs((fx.pitch-settledOpenFallback)-NH_FRET_SEMITONES[nf])<=2.5)){
+   return NH_FRET_SEMITONES[nf]
+  }
+ }
+ return settledOpenFallback!=null?(fx.pitch-settledOpenFallback):12
+}
+function noteSoundingMidiAt(fx,fret,onsetOpen,settledOpen=onsetOpen){
+ if(fret==null)return null
+ if(!fx||fx.pitch==null)return onsetOpen+fret
+ return onsetOpen+harmonicSemitonesAboveOpen(fx,fret,settledOpen)
+}
 function harmonicsCanSlide(aFx,aFret,aOpen,bFx,bFret,bOpen){
  const aHarm=aFx?.pitch!=null,bHarm=bFx?.pitch!=null
  if(!aHarm&&!bHarm)return true
  if(aHarm!==bHarm)return false
  if(!stoppedHarmonic(aFx,aOpen,aFret)||!stoppedHarmonic(bFx,bOpen,bFret))return false
- const da=Math.round(aFx.pitch-(aOpen+aFret))
- const db=Math.round(bFx.pitch-(bOpen+bFret))
- return da===db
+ const oa=harmonicNodeOffset(aFx,aFret,aOpen)
+ const ob=harmonicNodeOffset(bFx,bFret,bOpen)
+ return oa!=null&&oa===ob
 }
 function baseTuningOf(source){
  if(Array.isArray(source?.tuning)&&source.tuning.length===6){
@@ -196,8 +237,8 @@ function buildTuningTimeline(source,tm=null){
    if(!Array.isArray(c)||c.length<4)continue
    const s=Math.round(Number(c[0]))
    const fromMidi=clamp(Number(c[1]),15,95)
-   const toMidi=clamp(Math.round(Number(c[2])),15,95)
-   const remTicks=clamp(Math.round(Number(c[3])||0),1,15360)
+   const toMidi=clamp(Number(c[2]),15,95)
+   const remTicks=clamp(Math.round(Number(c[3])||0),0,15360)
    if(s<0||s>5||!Number.isFinite(fromMidi)||!Number.isFinite(toMidi))continue
    const seg={startTick:0,endTick:remTicks,fromMidi,toMidi,isCarry:true}
    byStr[s].push(seg)
@@ -247,45 +288,41 @@ function buildTuningTimeline(source,tm=null){
   }
  }
  function openMidiAtTick(s,absTick,opts={}){
-  if(!hasChanges||!byStr[s].length)return base[s]
+  const segs=byStr[s]
+  if(!hasChanges||!segs.length)return base[s]
   const settled=!!opts.settled
   const excludeAt=!!opts.excludeAt
-  let val=base[s]
-  for(const seg of byStr[s]){
-   if(excludeAt){
-    if(seg.isCarry&&absTick===0)return seg.fromMidi
-    if(seg.startTick>=absTick)break
-    if(seg.endTick<=seg.startTick){
-     val=seg.toMidi
-    }else if(absTick>=seg.endTick){
-     val=seg.toMidi
-    }else{
-     val=settled?seg.toMidi:(seg.fromMidi+(seg.toMidi-seg.fromMidi)*((absTick-seg.startTick)/(seg.endTick-seg.startTick)))
-    }
-    continue
-   }
-   if(absTick<seg.startTick)break
-   if(seg.endTick<=seg.startTick){
-    val=seg.toMidi
-   }else if(settled){
-    val=seg.toMidi
-   }else if(absTick<=seg.startTick){
-    val=seg.fromMidi
-   }else if(absTick>=seg.endTick){
-    val=seg.toMidi
-   }else{
-    val=seg.fromMidi+(seg.toMidi-seg.fromMidi)*((absTick-seg.startTick)/(seg.endTick-seg.startTick))
-   }
+  if(excludeAt&&absTick===0){
+   return segs[0].isCarry?segs[0].fromMidi:base[s]
   }
-  return val
+  // Binary search for the last segment matching startTick < absTick (excludeAt) or startTick <= absTick
+  let lo=0,hi=segs.length-1,idx=-1
+  while(lo<=hi){
+   const mid=(lo+hi)>>1
+   const st=segs[mid].startTick
+   if(excludeAt?(st<absTick):(st<=absTick)){idx=mid;lo=mid+1}
+   else hi=mid-1
+  }
+  if(idx<0)return base[s]
+  const seg=segs[idx]
+  if(seg.endTick<=seg.startTick)return seg.toMidi
+  if(absTick>=seg.endTick)return seg.toMidi
+  if(settled)return seg.toMidi
+  if(absTick<=seg.startTick)return seg.fromMidi
+  return seg.fromMidi+(seg.toMidi-seg.fromMidi)*((absTick-seg.startTick)/(seg.endTick-seg.startTick))
  }
  function activeRampAtTick(s,absTick){
-  if(!hasChanges||!byStr[s].length)return null
-  for(const seg of byStr[s]){
-   if(seg.startTick>absTick)break
-   if(seg.endTick>seg.startTick&&absTick>=seg.startTick&&absTick<seg.endTick)return seg
+  const segs=byStr[s]
+  if(!hasChanges||!segs.length)return null
+  let lo=0,hi=segs.length-1,idx=-1
+  while(lo<=hi){
+   const mid=(lo+hi)>>1
+   if(segs[mid].startTick<=absTick){idx=mid;lo=mid+1}
+   else hi=mid-1
   }
-  return null
+  if(idx<0)return null
+  const seg=segs[idx]
+  return (seg.endTick>seg.startTick&&absTick>=seg.startTick&&absTick<seg.endTick)?seg:null
  }
  function openMidiAtSec(s,sec){
   if(!hasChanges||!byStr[s].length||!tm)return base[s]
@@ -354,7 +391,7 @@ function buildTuningTimeline(source,tm=null){
  return {base,byStr,barStarts,hasChanges,openMidiAtTick,activeRampAtTick,openMidiAtSec,pegDetuneForEvent}
 }
 function _evalTuningStateAt(source,barIdx=0,tick=null,opts={}){
- const tl=buildTuningTimeline(source)
+ const tl=opts.timeline||buildTuningTimeline(source)
  const bars=source?.bars||[]
  const end=Math.min(Number.isFinite(barIdx)?Math.max(0,Math.floor(barIdx)):0,Math.max(0,bars.length-1))
  const targetBarStart=tl.barStarts[end]||0
@@ -373,31 +410,78 @@ function effectiveTuningAt(source,barIdx=0,tick=null,opts={}){
 function snapshotSettledHarmonics(tr,strings=null){
  const bars=tr?.bars||[]
  const strSet=Array.isArray(strings)?new Set(strings):null
- const snap=[]
+ const tl=buildTuningTimeline(tr)
+ const snap=new Map()
  for(let bi=0;bi<bars.length;bi++){
   const b=bars[bi]
   if(!b?.cols)continue
+  const barStart=tl.barStarts[bi]||0
   for(const [xk,col] of Object.entries(b.cols)){
    const cx=Number(xk)
    if(!col?.fx)continue
+   const absTick=barStart+cx
    for(let s=0;s<6;s++){
     if(strSet&&!strSet.has(s))continue
     const fx=col.fx[s]
     if(fx&&fx.pitch!=null){
-     snap.push({bi,cx,s,oldSettled:effectiveTuningAt(tr,bi,cx,{settled:true})[s]})
+     snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))})
     }
    }
   }
  }
  return snap
 }
+function reconcileTrackHarmonics(tr,snap=null,strings=null){
+ const bars=tr?.bars||[]
+ const strSet=Array.isArray(strings)?new Set(strings):null
+ const tl=buildTuningTimeline(tr)
+ const hasSnap=snap instanceof Map
+ for(let bi=0;bi<bars.length;bi++){
+  const b=bars[bi]
+  if(!b?.cols)continue
+  const barStart=tl.barStarts[bi]||0
+  for(const [xk,col] of Object.entries(b.cols)){
+   const cx=Number(xk)
+   if(!col?.fx)continue
+   const absTick=barStart+cx
+   let capos=null
+   for(let s=0;s<6;s++){
+    if(strSet&&!strSet.has(s))continue
+    const fx=col.fx[s]
+    const fret=col.f?.[s]
+    if(!fx||fx.pitch==null||fret==null)continue
+    if(hasSnap&&!snap.has(fx))continue
+    const newSettled=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))
+    const isStructured=fx.harmonicType===1||fx.harmonicType===2||(fx.tapH&&fret>0)
+    if(isStructured){
+     if(!capos)capos=effectiveCapoAt(tr,bi,cx)
+     const settledOpen=newSettled+(capos[s]||0)
+     const semi=harmonicSemitonesAboveOpen(fx,fret,settledOpen)
+     fx.pitch=Math.round(settledOpen+semi)
+    }else if(hasSnap){
+     const delta=newSettled-snap.get(fx).oldSettled
+     if(delta!==0)fx.pitch+=delta
+    }
+   }
+  }
+ }
+}
 function reconcileSettledHarmonics(tr,snap){
+ if(!snap)return
+ if(snap instanceof Map){
+  if(!snap.size)return
+  reconcileTrackHarmonics(tr,snap)
+  return
+ }
  if(!Array.isArray(snap)||!snap.length)return
  const bars=tr?.bars||[]
+ const tl=buildTuningTimeline(tr)
  for(const item of snap){
-  const fx=bars[item.bi]?.cols?.[item.cx]?.fx?.[item.s]
+  const col=bars[item.bi]?.cols?.[item.cx]
+  const fx=col?.fx?.[item.s]
   if(!fx||fx.pitch==null)continue
-  const newSettled=effectiveTuningAt(tr,item.bi,item.cx,{settled:true})[item.s]
+  const absTick=(tl.barStarts[item.bi]||0)+item.cx
+  const newSettled=Math.round(tl.openMidiAtTick(item.s,absTick,{settled:true}))
   const delta=newSettled-item.oldSettled
   if(delta!==0)fx.pitch+=delta
  }
@@ -414,10 +498,15 @@ function formatTuningChangeLabel(entry,prevMidi=null,opts={}){
 }
 if(typeof window!=='undefined'){
  window.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
+ window.NH_FRET_SEMITONES=NH_FRET_SEMITONES
  window.stoppedHarmonic=stoppedHarmonic
+ window.harmonicNodeOffset=harmonicNodeOffset
+ window.harmonicSemitonesAboveOpen=harmonicSemitonesAboveOpen
+ window.noteSoundingMidiAt=noteSoundingMidiAt
  window.harmonicsCanSlide=harmonicsCanSlide
  window.baseTuningOf=baseTuningOf
  window.buildTuningTimeline=buildTuningTimeline
+ window.reconcileTrackHarmonics=reconcileTrackHarmonics
  window.effectiveTuningAt=effectiveTuningAt
  window.snapshotSettledHarmonics=snapshotSettledHarmonics
  window.reconcileSettledHarmonics=reconcileSettledHarmonics
@@ -818,8 +907,11 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
   }else{
    toInsert=ins.map(sb=>cloneMasterBarLayout(sb,copyMeta))
   }
+  const hadPegs=tr.bars.some(b=>b?.tuningChanges?.length)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length))
+  const harmSnap=hadPegs?snapshotSettledHarmonics(tr):null
   tr.bars.splice(pos,del,...toInsert)
   if(!tr.bars.length)tr.bars.push(bar())
+  if(harmSnap&&harmSnap.size)reconcileTrackHarmonics(tr,harmSnap)
  }
  _mirrorTrackToTop(p,p.tracks[activeIdx])
  return true
@@ -859,16 +951,25 @@ function sliceProject(p,lo,hi){
   const inheritedCapo=effectiveCapoAt(tr,a,0)
   if(isUniformCapo(inheritedCapo)){tr.capo=inheritedCapo[0];delete tr.capos}
   else{tr.capo=0;tr.capos=inheritedCapo}
-  const tuneState=_evalTuningStateAt(tr,a,0,{})
-  tr.tuning=tuneState.exact.map(v=>Math.round(v))
+  const tl=buildTuningTimeline(tr)
+  const queryAbs=tl.barStarts[a]||0
+  const exactNow=Array.from({length:6},(_,s)=>tl.openMidiAtTick(s,queryAbs,{settled:false}))
+  const exactIncoming=Array.from({length:6},(_,s)=>tl.openMidiAtTick(s,queryAbs,{settled:false,excludeAt:true}))
+  tr.tuning=exactNow.map(v=>clamp(Math.round(v),15,95))
   tr.bars=tr.bars.slice(a,z)
   const carry=[]
   for(let s=0;s<6;s++){
-   const r=tuneState.activeRamps[s]
-   if(r&&r.startAbs<tuneState.queryAbs&&r.endAbs>tuneState.queryAbs){
-    const hasOverride=Array.isArray(tr.bars[0].tuningChanges)&&tr.bars[0].tuningChanges.some(e=>e[0]===0&&e[1]===s)
-    if(!hasOverride){
-     carry.push([s,tuneState.exact[s],r.toMidi,Math.max(1,Math.round(r.endAbs-tuneState.queryAbs))])
+   const hasTick0Override=Array.isArray(tr.bars[0]?.tuningChanges)&&tr.bars[0].tuningChanges.some(e=>Math.round(e[0])===0&&Math.round(e[1])===s)
+   if(hasTick0Override){
+    if(Math.abs(exactIncoming[s]-tr.tuning[s])>1e-6){
+     carry.push([s,exactIncoming[s],exactIncoming[s],0])
+    }
+   }else{
+    const seg=tl.activeRampAtTick(s,queryAbs)
+    if(seg){
+     carry.push([s,exactNow[s],seg.toMidi,Math.max(1,Math.round(seg.endTick-queryAbs))])
+    }else if(Math.abs(exactNow[s]-tr.tuning[s])>1e-6){
+     carry.push([s,exactNow[s],exactNow[s],0])
     }
    }
   }

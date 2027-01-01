@@ -1219,10 +1219,19 @@
   // ------------------------------------------------------------------------
   // 5-Line Treble Clef Standard Staff Engraver (showStaff: true)
   // ------------------------------------------------------------------------
-  function drawStandardStaff(parent, bar, items, tuning, barCapos, staffTop, staffGap, barLeft, barRight, pal, isFS = false, poly = null, bars = null, barIdx = 0, track = null) {
+  function drawStandardStaff(parent, bar, items, tuning, barCapos, staffTop, staffGap, barLeft, barRight, pal, isFS = false, poly = null, bars = null, barIdx = 0, track = null, trackTl = null) {
     const capos = Array.isArray(barCapos) && barCapos.length === 6 ? barCapos : Array(6).fill(barCapos || 0);
-    const hasMidTuning = !!(track && Array.isArray(track.bars) && track.bars.some((tb, bi) => bi <= barIdx && tb?.tuningChanges?.length));
-    const tuningAtTick = (tx) => hasMidTuning ? _effectiveTuningAt(track, barIdx, tx, { settled: true }) : tuning;
+    const tl = trackTl || (track && typeof buildTuningTimeline === 'function' ? buildTuningTimeline(track) : null);
+    const resolveStaffNoteMidi = (bi, tx, col, s, fallbackCapos) => {
+      const fx = col.fx?.[s] || {};
+      const cCapos = track ? _effectiveCapoAt(track, bi, tx) : fallbackCapos;
+      const onsetT = track ? _effectiveTuningAt(track, bi, tx, { settled: false, exact: true, timeline: tl }) : tuning;
+      const settledT = track ? _effectiveTuningAt(track, bi, tx, { settled: true, exact: true, timeline: tl }) : tuning;
+      if (typeof noteSoundingMidiAt === 'function') {
+        return Math.round(noteSoundingMidiAt(fx, col.f[s], onsetT[s] + (cCapos[s] || 0), settledT[s] + (cCapos[s] || 0)));
+      }
+      return fx.pitch != null ? Math.round(fx.pitch) : Math.round(onsetT[s] + (cCapos[s] || 0) + col.f[s]);
+    };
     const staffBot = staffTop + 4 * staffGap;
     // 5 crisp horizontal staff lines
     for (let l = 0; l < 5; l++) {
@@ -1297,6 +1306,7 @@
           svgPath(parent, `M ${n.nx - 3.4} ${n.y - 3.2} L ${n.nx + 3.4} ${n.y + 3.2} M ${n.nx + 3.4} ${n.y - 3.2} L ${n.nx - 3.4} ${n.y + 3.2}`, pal.muted, 1.35);
         } else if (n.harmonic) {
           svgEl(parent, 'polygon', {
+            class: 'scStaffNoteHead',
             points: `${n.nx},${n.y - 3.8} ${n.nx + 4.4},${n.y} ${n.nx},${n.y + 3.8} ${n.nx - 4.4},${n.y}`,
             fill: pal.bg,
             stroke: isFS ? pal.ink : pal.accent,
@@ -1305,6 +1315,7 @@
         } else {
           const openHead = den <= 2;
           svgEl(parent, 'ellipse', {
+            class: 'scStaffNoteHead',
             cx: n.nx,
             cy: n.y,
             rx: den === 1 ? 5.2 : 4.4,
@@ -1414,13 +1425,11 @@
       if (e.tie && !_hasPitch(c)) {
         const prev = _findPrevSoundingForTie(bars, barIdx, e.x);
         if (prev) {
-          const prevTuning = track ? _effectiveTuningAt(track, prev.barIdx, prev.x, { settled: false }) : tuning;
-          const prevCapos = track ? _effectiveCapoAt(track, prev.barIdx, prev.x) : capos;
           const tieNotes = [];
           for (let s = 0; s < 6; s++) {
             if (prev.col.f[s] == null || prev.col.fx?.[s]?.dead) continue;
             const fx = prev.col.fx?.[s] || {};
-            const sounding = fx.pitch != null ? fx.pitch : (prevTuning[s] + (prevCapos[s] || 0) + prev.col.f[s]);
+            const sounding = resolveStaffNoteMidi(prev.barIdx, prev.x, prev.col, s, capos);
             const { diat } = midiToTreble(sounding);
             const y = staffBot - (diat - 30) * (staffGap / 2);
             tieNotes.push({ s, diat, acc: '', y, dead: false, harmonic: fx.pitch != null, fx, len: e.len || 480 });
@@ -1480,11 +1489,10 @@
       }
 
       const allNotes = [];
-      const curTuning = tuningAtTick(e.x);
       for (let s = 0; s < 6; s++) {
         if (c.f[s] == null) continue;
         const fx = c.fx?.[s] || {};
-        const sounding = fx.pitch != null ? fx.pitch : (curTuning[s] + (capos[s] || 0) + c.f[s]);
+        const sounding = resolveStaffNoteMidi(barIdx, e.x, c, s, capos);
         const { diat, acc } = midiToTreble(sounding);
         const y = staffBot - (diat - 30) * (staffGap / 2);
         allNotes.push({ s, diat, acc, y, dead: !!fx.dead, harmonic: fx.pitch != null, fx, len: fx.len || e.len || 480 });
@@ -1580,9 +1588,10 @@
     return '';
   }
 
-  function planTrackSystemAnnotations(track, ti, barGeoms, sysCtx, safeTm, absoluteFrets, isFS, pal, clampMinX, clampMaxX) {
+  function planTrackSystemAnnotations(track, ti, barGeoms, sysCtx, safeTm, absoluteFrets, isFS, pal, clampMinX, clampMaxX, trackTl = null) {
     const abovePacker = create2DPacker(12.5, 3.5);
     const belowPacker = create2DPacker(14.0, 3.5);
+    const tl = trackTl || (typeof buildTuningTimeline === 'function' ? buildTuningTimeline(track) : null);
     const strumArrows = [];
     const pmSpans = [];
     const harmItems = [];
@@ -1767,7 +1776,7 @@
           byPegTick.get(tx).push(entry);
         }
         for (const [tx, list] of byPegTick.entries()) {
-          const prevT = _effectiveTuningAt(track, barIdx, tx, { excludeAt: true });
+          const prevT = _effectiveTuningAt(track, barIdx, tx, { excludeAt: true, timeline: tl });
           const lbl = list.map(en => _formatTuningChangeLabel(en, prevT[en[1]])).filter(Boolean).join(' ');
           if (!lbl) continue;
           const rawCx = tickToCx.get(tx) ?? (barLeft + padLeft + (tx / Math.max(1, bar.len || 3840)) * Math.max(16, (barRight - barLeft) - padLeft - 8));
@@ -1783,7 +1792,7 @@
         const c = e.c;
         const cx = e.cx;
 
-        const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true });
+        const beatTuning = _effectiveTuningAt(track, barIdx, e.x, { settled: true, timeline: tl });
         const badge = (!e.rest && c) ? computeBeatHarmonicBadge(c, beatTuning, capos, absoluteFrets, isFS) : '';
         if (badge) {
           if (harmRun && harmRun.label === badge) {
@@ -3522,10 +3531,11 @@
           if (isGrand) yCursor += 16; // track name strip
           const isPerc = tr.kind === 'percussion';
           const showStd = view.showStaff && !isPerc;
+          const trackTl = !isPerc && typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tr) : null;
 
           // Pre-plan system above-TAB & below-TAB annotations using exact pixel X coordinates
           const annotPlan = !isPerc
-            ? planTrackSystemAnnotations(tr, ti, barGeoms, sysCtx, safeTm, !!view.absoluteFrets, isFS, pal, clampMinX, clampMaxX)
+            ? planTrackSystemAnnotations(tr, ti, barGeoms, sysCtx, safeTm, !!view.absoluteFrets, isFS, pal, clampMinX, clampMaxX, trackTl)
             : null;
           const hasDualInSys = !!annotPlan?.hasDualInSys;
 
@@ -3583,6 +3593,7 @@
             ti,
             isPerc,
             showStd,
+            trackTl,
             startY,
             staffTop,
             tabTop,
@@ -4036,7 +4047,7 @@
 
             // Engrave standard staff (if enabled)
             if (tl.showStd) {
-              drawStandardStaff(sysG, pt.bar, trackItems, tl.tr.tuning, barCapos, tl.staffTop, STAFF_GAP, barLeft, barRight, pal, isFS, poly, tl.tr.bars, barIdx, tl.tr);
+              drawStandardStaff(sysG, pt.bar, trackItems, tl.tr.tuning, barCapos, tl.staffTop, STAFF_GAP, barLeft, barRight, pal, isFS, poly, tl.tr.bars, barIdx, tl.tr, tl.trackTl);
             }
 
             // Engrave TAB or Percussion staff
