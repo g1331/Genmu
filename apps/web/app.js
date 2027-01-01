@@ -913,10 +913,15 @@ $('roll').onchange=()=>{
 function setNailStrike(mode){
  change(()=>{
   let c=getCol(),enable=!c.am||mode!==c.mode
+  if(enable&&c.mode==='mute'){
+   c.fx??={}
+   for(let s=0;s<6;s++){
+    if(c.f[s]!=null&&!c.fx[s]?.dead){c.fx[s]??={};c.fx[s].mute=true}
+   }
+  }
   c.am=enable;c.mode=mode
   if(enable){
    c.slap=false;c.thumb=false;delete c.boardSlap;delete c.returnStyle;clearRoll(c)
-   for(let f of Object.values(c.fx||{})){f.dead=false;f.mute=false}
   }
  })
  audition(getCol(),true)
@@ -1104,6 +1109,21 @@ $('insert').onclick=()=>{
 }
 $('modes').onclick=e=>{
  let mode=e.target.dataset.m;if(!mode)return
+ const curCol=current().cols[pos.x]
+ if(mode==='mute'&&curCol?.am){
+  change(()=>{
+   curCol.fx??={}
+   const nonDead=curCol.f.map((v,s)=>v!=null&&!curCol.fx?.[s]?.dead?s:-1).filter(s=>s>=0)
+   const allMuted=nonDead.length>0&&nonDead.every(s=>curCol.fx?.[s]?.mute)
+   for(const s of nonDead){
+    curCol.fx[s]??={}
+    if(allMuted)delete curCol.fx[s].mute
+    else curCol.fx[s].mute=true
+   }
+  })
+  if(getCol().f.some(f=>f!=null))audition(getCol(),true)
+  return
+ }
  defaultMode=mode;change(()=>{let c=current().cols[pos.x]??=column(mode,defaultV);c.am=false;c.slap=false;delete c.boardSlap;delete c.returnStyle;c.mode=mode;if(mode!=='up'&&mode!=='down')clearRoll(c);delete c.spread;delete c.brushTicks;for(let fx of Object.values(c.fx||{}))fx.mute=false})
  if(getCol().f.some(f=>f!=null))audition(getCol())
 }

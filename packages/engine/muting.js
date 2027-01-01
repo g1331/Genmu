@@ -12,7 +12,15 @@ function palmPluck(e,ctx,src,env,start,dur,onset){
  lp.frequency.setValueAtTime(3600+3900*bright-1300*pressure,start)
  lp.frequency.setTargetAtTime(Math.max(1.48*hz,750+740*bright-410*pressure),start+.011,.022)
  body.type='peaking';body.frequency.value=hz;body.Q.value=1.35;body.gain.value=.85+1.22*pressure
- src.connect(lp);lp.connect(body);body.connect(env)
+ if(fx.wood228AmPalm){
+  const nailPk=ctx.createBiquadFilter()
+  nailPk.type='peaking';nailPk.frequency.value=fx.nearBridge?3100:2450;nailPk.Q.value=1.1
+  nailPk.gain.setValueAtTime(4.2,start)
+  nailPk.gain.setTargetAtTime(0,start+.003,.010)
+  src.connect(nailPk);nailPk.connect(lp);lp.connect(body);body.connect(env)
+ }else{
+  src.connect(lp);lp.connect(body);body.connect(env)
+ }
  let hold=Math.max(onset,Math.min(dur*.32,.051-.025*pressure+.004*(e.s/5)))
  env.gain.setValueAtTime(e.gain,start+hold)
  env.gain.exponentialRampToValueAtTime(e.gain*(.135-.095*pressure),start+dur)

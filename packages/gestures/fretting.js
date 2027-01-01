@@ -1,6 +1,6 @@
 // Follow the left hand in score time. A note length is not proof of a lift.
 // A written rest, explicit release and same-string replacement outrank inference.
-function resolveFingers(p,events,cuts,final){
+function resolveFingers(p,events,cuts,final,chokes=[]){
  const held=Array(6),groups=new Map()
  const hasFinger=v=>Number.isInteger(v)&&v>=0
  
@@ -19,14 +19,14 @@ function resolveFingers(p,events,cuts,final){
   // Count a repeated fret as a possible barré. Estimate spread along a 648 mm neck.
   return new Set(frets).size<=4&&648*(2**(-min/12)-2**(-max/12))<=129
  }
- let boundaries=[...new Set([...groups.keys(),...cuts])].sort((a,b)=>a-b)
- const rests=new Set(cuts)
+ let boundaries=[...new Set([...groups.keys(),...cuts,...chokes])].sort((a,b)=>a-b)
+ const rests=new Set(cuts),chokeSet=new Set(chokes)
  for(let t of boundaries){
   let chord=groups.get(t)||[],next=chord.map(e=>e.s)
   let fingers=chord.filter(e=>e.f>0&&!e.fx.dead&&(e.fx.pitch==null||e.fx.harmonicType===2)).map(e=>e.f)
   for(let n of held){
    if(!n||n.end<=t-.08||next.includes(n.s))continue
-   if(chord.some(e=>e.fx.fullStop)){stop(n,t,'damp');continue}
+   if(n.at<t-.001&&(chokeSet.has(t)||chord.some(e=>e.fx.fullStop))){stop(n,t,'damp');continue}
    if(n.s<2&&chord.some(e=>e.fx.muteHigh)){stop(n,t,'damp');continue}
    if(rests.has(t)&&n.fx.hold!=='hold'&&!n.fx.writtenRing&&(t>=n.notatedEnd-.02||!n.fx.len)){stop(n,t,'rest');continue}
    if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
@@ -69,7 +69,7 @@ function resolveFingers(p,events,cuts,final){
  if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){
   const lane=[]
   for(const t of boundaries){
-   if(rests.has(t))lane.fill(null)
+   if(rests.has(t)||chokeSet.has(t))lane.fill(null)
    const chord=groups.get(t)||[],movements=new Map()
    for(const e of chord){
     const a=lane[e.s]

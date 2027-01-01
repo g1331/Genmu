@@ -58,6 +58,7 @@ function performanceNotes(p,tm,from=0){
  for(let [i,b] of p.bars.entries()){
   const bt=tm.bars[i].tick
   for(const sx of b.stops||[])stopTicks.push(bt+sx)
+  for(const sfx of b.sfx||[])if(sfx[1]==='choke')stopTicks.push(bt+sfx[0])
   for(const r of b.rhythm||[])if(r.rest&&!b.cols?.[r.x]?.f?.some(f=>f!==null))stopTicks.push(bt+r.x)
   for(let [key,c] of Object.entries(b.cols))if(c.f.some(f=>f!==null)){
    const absT=bt+(+key)
@@ -76,12 +77,13 @@ function performanceNotes(p,tm,from=0){
   return cut
  }
  const voiceGaps=new Map()
- let events=[],cuts=[],last=[],hitIndex=0,slapIndex=0,rand=random(1638),human=p.human/100
+ let events=[],cuts=[],chokeTimes=[],last=[],hitIndex=0,slapIndex=0,rand=random(1638),human=p.human/100
  for(let [i,b] of p.bars.entries()){
   const barCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i):Array(6).fill(p.capo||0)
   const pBar=barCapos.every(v=>v===(p.capo||0))?p:{...p,tuning:p.tuning.map((v,idx)=>v+barCapos[idx]),capo:0}
   const sounding=x=>b.cols[x]?.f.some(f=>f!=null)
   for(let x of b.stops||[])if(!sounding(x))cuts.push(tm.at(tm.bars[i].tick+x))
+  for(const sfx of b.sfx||[])if(sfx[1]==='choke'){const ct=tm.at(tm.bars[i].tick+sfx[0]);cuts.push(ct);chokeTimes.push(ct)}
   for(const r of b.rhythm||[])if(r.rest&&sounding(r.x)){
    const tick=tm.bars[i].tick+r.x
    voiceGaps.set(tm.at(tick),tm.at(tick+r.len))
@@ -119,6 +121,43 @@ function performanceNotes(p,tm,from=0){
     const hitScale=Math.max(0,(p.hitVolume??74)/74)
     for(let k=hitStart;k<events.length;k++)events[k].fx.hitGain=hitScale
     panelByBeat.set(beat,events.slice(hitStart))
+   }
+  }
+  if(Array.isArray(b.sfx)&&b.sfx.length){
+   const hitScale=Math.max(0,(p.hitVolume??74)/74)
+   for(const sfx of b.sfx){
+    const [sx,kind,vel=80,arg=0,durTicks=0]=sfx
+    const absTick=tm.bars[i].tick+sx
+    const beat=tm.at(absTick)
+    if(beat<from-.00001||hitScale<=0)continue
+    const at=Math.max(from,beat+human*.002*Math.sin(absTick*.07))
+    const seed=Math.abs(Math.floor(absTick/60)+i*31+kind.charCodeAt(0)*7)
+    const vScale=Math.pow(clamp(vel,16,127)/82,1.12)
+    if(kind==='golpe'){
+     const isThumb=arg===1
+     const tapId='tap'+[1,3,5,8,9][seed%5]
+     const slapId='slap'+[1,2,5,6][seed%4]
+     const woodId='wood'+(1+(seed%5))
+     if(bank[tapId])events.push({id:tapId,beat,at,end:at+(isThumb?.042:.032),gain:.62*vScale,delay:0,detune:(isThumb?-140:180)+human*25*Math.sin(seed),s:6,fx:{body:true,hit:true,golpeHit:true,golpeThumb:isThumb,hitGain:hitScale}})
+     if(bank[slapId])events.push({id:slapId,beat,at,end:at+.028,gain:.42*vScale,delay:0,detune:(isThumb?-60:220),s:6,fx:{texture:true,hit:true,low:isThumb?1350:2150,high:12600,hitGain:hitScale}})
+     if(bank[woodId])events.push({id:woodId,beat,at:at+.0008,end:at+.072,gain:.18*vScale*(isThumb?1.25:.85),delay:0,detune:isThumb?-40:95,s:6,fx:{texture:true,hit:true,low:155,high:1750,hitGain:hitScale}})
+    }else if(kind==='brush'){
+     const rawDur=tm.at(absTick+(durTicks||480))-beat
+     const swishDur=clamp(rawDur,.075,1.8)
+     const bId='brush'+(seed%8),bkId='back'+(seed%6)
+     if(bank[bId])events.push({id:bId,beat,at,end:at+swishDur,gain:.44*vScale,delay:0,detune:human*30*Math.sin(seed),s:6,fx:{body:true,hit:true,bodyBrush:true,hitGain:hitScale}})
+     if(bank[bkId])events.push({id:bkId,beat,at:at+.004,end:at+swishDur,gain:.26*vScale,delay:0,detune:-45+human*25*Math.cos(seed),s:6,fx:{body:true,hit:true,bodyBrush:true,hitGain:hitScale}})
+    }else if(kind==='scrape'){
+     const isUp=arg===1
+     const rawDur=tm.at(absTick+(durTicks||480))-beat
+     const scrapeDur=clamp(rawDur,.075,1.6)
+     const scId='scrape'+(seed%4)
+     if(bank[scId])events.push({id:scId,beat,at,end:at+scrapeDur,gain:.82*vScale,delay:0,detune:0,s:6,fx:{body:true,hit:true,woundScrape:true,scrapeUp:isUp,hitGain:hitScale}})
+    }else if(kind==='choke'){
+     const bkId='back'+(seed%6),tapId='tap'+((seed+2)%10)
+     if(bank[bkId])events.push({id:bkId,beat,at,end:at+.055,gain:.34*vScale,delay:0,detune:-95+human*20*Math.sin(seed),s:6,fx:{body:true,hit:true,chokeHit:true,hitGain:hitScale}})
+     if(bank[tapId])events.push({id:tapId,beat,at:at+.001,end:at+.038,gain:.22*vScale,delay:0,detune:-120,s:6,fx:{texture:true,hit:true,low:160,high:2250,hitGain:hitScale}})
+    }
    }
   }
   for(let [key,c] of Object.entries(b.cols)){
@@ -380,18 +419,25 @@ function performanceNotes(p,tm,from=0){
     let duration=fx.len?tm.at(t+fx.len)-beat:6.4
     let nominal=duration
     const damped=!!(mute&&!fx.dead&&!fx.am&&!c.slap&&!fx.tapH&&fx.pitch==null)
+    const amPalm=!!(mute&&!fx.dead&&fx.am&&fx.pitch==null)
     if(damped){
      fx.pressure=clamp((p.mutePressure??46)*.01+.049*(handNote?.motion??0)-.003*(handNote?.delta??0),0,1)
      fx.pickEdge=fx.nail!=null?fx.nail/100:clamp((s>=4?.34:s===3?.43:.61)+.067*(handNote?.motion??0),0,1)
      const span=(.297+.025*s/5-.176*fx.pressure)*(fx.short?.61:1)
      duration=Math.min(span,Math.max(.045,nominal*.91),Math.max(.066,roomToNext*.89+.026))
+    }else if(amPalm){
+     fx.pressure=clamp((p.mutePressure??46)*.01+.10,.20,.95)
+     fx.pickEdge=fx.nearBridge?.88:fx.glance?.46:.76
+     fx.wood228AmPalm=true
+     const span=(.215+.018*s/5-.105*fx.pressure)*(fx.short?.68:1)
+     duration=Math.min(span,Math.max(.052,nominal*.78),Math.max(.068,roomToNext*.88+.02))
     }else if(fx.tambora){
      duration=fx.writtenRing?Math.min(duration,1.35):Math.min(duration,.46+.04*s)
     }else duration=fx.dead?.064:mute?.118:fx.short?duration*(fx.glance?.68:.43):duration
     let semis=(fx.pitch??(strBaseMidi+strCapo+f))-std[s]-base
     let detune=semis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*4
     let gain=.051*Math.pow(velocity/80,1.37)/steelNominalRms(rms)
-    gain*=damped?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
+    gain*=(damped||amPalm)?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
     if(fx.tambora)gain*=.82/Math.sqrt(Math.max(1,order.length*.42))
     if(fx.pulseBass)gain*=(handNote.inside?.79:.94)*(layer===3?.88:1)
     if(handNote&&s<=2&&!mute&&fx.pitch==null&&!fx.am&&Math.abs(strBaseMidi-std[s])>1)gain*=.93
@@ -400,7 +446,44 @@ function performanceNotes(p,tm,from=0){
     if(fx.dead)gain*=fx.thumb?.2:sweep&&order.length===2?.5:sweep?.31:.4
     if(fx.am){
      let backing=last[s]&&last[s].f===f&&beat-last[s].beat<.29
-     gain*=mute?.46:(sweep?(order.length>3?1:.88):.86)*(backing?.75:1)
+     gain*=amPalm?.84:mute?.46:(sweep?(order.length>3?1:.88):.86)*(backing?.75:1)
+    }
+    const isChimeZone=!fx.dead&&(fx.zone==='capo'||fx.zone==='nut')
+    if(isChimeZone&&typeof shortStringChimeMidi==='function'){
+     const cMidi=shortStringChimeMidi(s,strBaseMidi,strCapo,fx.zone)
+     if(cMidi!=null){
+      fx.chimeMidi=cMidi
+      fx.wood228ChimeZone=fx.zone
+      const fb=pickHarmonicBankFallback(s,cMidi,velocity,layer,t,human)
+      if(fb){
+       id=fb.id;detune=fb.detune;gain=fb.gain*1.35;delay=0;fx.node=true
+       duration=Math.min(duration,fx.zone==='nut'?.42:.68)
+      }
+      if(beat>=from-.00001){
+       const tkId='tap'+((Math.floor(t/120)+s*3)%10)
+       if(bank[tkId])events.push({id:tkId,beat,at:Math.max(from,at),end:Math.max(from,at)+.020,gain:.16*(velocity/84),delay:0,detune:280,s:6,fx:{texture:true,low:2600,high:11200}})
+      }
+     }
+    }else if(!fx.dead&&fx.zone==='bridge'){
+     fx.wood228Ponticello=true
+    }
+    if(fx.snap&&!fx.dead&&!isChimeZone&&fx.pitch==null){
+     fx.wood228SnapPizz=true
+     gain*=1.16
+     if(beat>=from-.00001){
+      const spId='slap'+[1,2,5,6][Math.abs(Math.floor(t/60)+s*5)%4]
+      if(bank[spId])events.push({id:spId,beat,at:Math.max(from,at),end:Math.max(from,at)+.056,gain:.72*Math.pow(velocity/86,1.12)*(s>=4?1.18:1.0),delay:0,detune:140+human*45*Math.sin(t+s),s:6,fx:{slap:true,wood228SlapCrack:true,snapCrack:true}})
+     }
+    }
+    if(fx.nailClick&&!fx.dead&&beat>=from-.00001){
+     const leadSec=clamp(.021-.00005*(velocity-76),.015,.026)
+     const clickAt=Math.max(from,at-leadSec)
+     if(last[s]&&last[s].end>clickAt+.004&&last[s].at<clickAt-.005){
+      last[s].end=Math.max(last[s].at+.018,clickAt+.004)
+      last[s].damp='damp'
+     }
+     const ncId='tap'+((Math.floor(t/120)+s*3)%7)
+     if(bank[ncId])events.push({id:ncId,beat,at:clickAt,end:clickAt+.024,gain:.24*Math.pow(velocity/82,.95),delay:0,detune:185+s*22,s:6,fx:{texture:true,low:s>=3?1650:2350,high:9600,nailPlant:true}})
     }
     
     if(fx.pitch!=null){
@@ -632,7 +715,7 @@ function performanceNotes(p,tm,from=0){
  // Keep this in score time at slow tempos, subject to normal finger releases.
  for(const e of events)if(e.s<6&&voiceGaps.has(e.notatedEnd))e.ringUntil=voiceGaps.get(e.notatedEnd)
  moveGestures(p,tm,events,from)
- resolveFingers(p,events,cuts,tm.time+.34)
+ resolveFingers(p,events,cuts,tm.time+.34,chokeTimes)
  // The dry contact sample ends after 64 ms. The released string can
  // still meet a rest, a hand stop or another stroke after that sample.
  let nextStop=tm.time+.34

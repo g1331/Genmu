@@ -65,6 +65,10 @@
       roll: 0,
       tremoloMap: null,
       harmCapoShiftMap: null,
+      snapMap: null,
+      nailClickStrings: null,
+      zoneMap: null,
+      sfxList: [],
       tuningChanges: [],
       tuningCarry: [],
       openTapStrings: null,
@@ -207,6 +211,68 @@
           continue;
         }
       }
+      if ((m = seg.match(/^巴托克([1-6]!(?:,[1-6]!?)*|[1-6](?:,[1-6]!?)*)$/))) {
+        res.snapMap ??= {};
+        for (const tok of m[1].split(',')) {
+          const heavy = tok.endsWith('!');
+          const sIdx = Number(heavy ? tok.slice(0, -1) : tok) - 1;
+          if (sIdx >= 0 && sIdx <= 5) res.snapMap[sIdx] = heavy ? 'heavy' : true;
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^甲触([1-6](?:,[1-6])*)$/))) {
+        res.nailClickStrings ??= [];
+        for (const sStr of m[1].split(',')) {
+          const sIdx = Number(sStr) - 1;
+          if (sIdx >= 0 && sIdx <= 5 && !res.nailClickStrings.includes(sIdx)) res.nailClickStrings.push(sIdx);
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^弦区((?:[1-6]:(?:桥|夹|枕))(?:,[1-6]:(?:桥|夹|枕))*)$/))) {
+        res.zoneMap ??= {};
+        for (const pair of m[1].split(',')) {
+          const [sStr, zCh] = pair.split(':');
+          const sIdx = Number(sStr) - 1;
+          const zVal = zCh === '桥' ? 'bridge' : zCh === '夹' ? 'capo' : 'nut';
+          if (sIdx >= 0 && sIdx <= 5) res.zoneMap[sIdx] = zVal;
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^(上)?护板(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+        const arg = m[1] ? 1 : 0;
+        const vel = m[2] != null ? Math.max(1, Math.min(127, Number(m[2]))) : 80;
+        const explicitTick = m[3] != null ? Math.max(0, Number(m[3])) : null;
+        res.sfxList.push(['golpe', vel, arg, 0, explicitTick]);
+        entry.kind = 'barSfx';
+        continue;
+      }
+      if ((m = seg.match(/^擦箱(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+        const dur = m[1] != null ? Math.max(60, Math.min(15360, Number(m[1]))) : 480;
+        const vel = m[2] != null ? Math.max(1, Math.min(127, Number(m[2]))) : 80;
+        const explicitTick = m[3] != null ? Math.max(0, Number(m[3])) : null;
+        res.sfxList.push(['brush', vel, 0, dur, explicitTick]);
+        entry.kind = 'barSfx';
+        continue;
+      }
+      if ((m = seg.match(/^刮弦([↓↑])(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+        const arg = m[1] === '↑' ? 1 : 0;
+        const dur = m[2] != null ? Math.max(60, Math.min(15360, Number(m[2]))) : 480;
+        const vel = m[3] != null ? Math.max(1, Math.min(127, Number(m[3]))) : 80;
+        const explicitTick = m[4] != null ? Math.max(0, Number(m[4])) : null;
+        res.sfxList.push(['scrape', vel, arg, dur, explicitTick]);
+        entry.kind = 'barSfx';
+        continue;
+      }
+      if ((m = seg.match(/^切音止弦(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+        const vel = m[1] != null ? Math.max(1, Math.min(127, Number(m[1]))) : 80;
+        const explicitTick = m[2] != null ? Math.max(0, Number(m[2])) : null;
+        res.sfxList.push(['choke', vel, 0, 0, explicitTick]);
+        entry.kind = 'barSfx';
+        continue;
+      }
       if (seg === 'R.H.T.') {
         res.rightTap = true;
         entry.kind = 'canonical';
@@ -318,8 +384,8 @@
     for (const entry of entries) {
       if (entry.kind === 'user') {
         kept.push(entry.seg);
-      } else if (entry.kind === 'tuningChange') {
-        // Canonical peg-detuning tokens materialize on the bar even on rest beats.
+      } else if (entry.kind === 'tuningChange' || entry.kind === 'barSfx') {
+        // Canonical peg-detuning and bar-SFX tokens materialize on the bar even on rest beats.
         continue;
       } else if (!hasNotes) {
         kept.push(entry.seg);
@@ -349,6 +415,10 @@
       singleString = false,
       tremoloMap = null,
       harmCapoShiftMap = null,
+      snapMap = null,
+      nailClickStrings = null,
+      zoneMap = null,
+      sfxList = null,
       tuningChanges = null,
       tuningCarry = null,
       prevTuning = null,
@@ -438,6 +508,47 @@
         })
         .filter(Boolean);
       if (pairs.length) labels.push('泛音夹' + pairs.join(','));
+    }
+
+    if (snapMap && Object.keys(snapMap).length && !existing.snapMap) {
+      const toks = Object.keys(snapMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => `${s + 1}${snapMap[s] === 'heavy' ? '!' : ''}`);
+      if (toks.length) labels.push('巴托克' + toks.join(','));
+    }
+
+    if (Array.isArray(nailClickStrings) && nailClickStrings.length && !existing.nailClickStrings) {
+      const strs = [...new Set(nailClickStrings.map(Number).filter(s => s >= 0 && s <= 5))].sort((a, z) => a - z);
+      if (strs.length) labels.push('甲触' + strs.map(s => s + 1).join(','));
+    }
+
+    if (zoneMap && Object.keys(zoneMap).length && !existing.zoneMap) {
+      const pairs = Object.keys(zoneMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => {
+          const z = zoneMap[s];
+          const ch = z === 'bridge' ? '桥' : z === 'capo' ? '夹' : z === 'nut' ? '枕' : '';
+          return ch ? `${s + 1}:${ch}` : '';
+        })
+        .filter(Boolean);
+      if (pairs.length) labels.push('弦区' + pairs.join(','));
+    }
+
+    if (Array.isArray(sfxList) && sfxList.length) {
+      for (const entry of sfxList) {
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const [tx, kind, vel = 80, arg = 0, dur = 0, explicitAt = false] = entry;
+        const vSuf = (Number.isFinite(vel) && Math.round(vel) !== 80) ? `:v${Math.max(1, Math.min(127, Math.round(vel)))}` : '';
+        const atSuf = explicitAt ? `@${Math.max(0, Math.round(Number(tx) || 0))}` : '';
+        let tok = '';
+        if (kind === 'golpe') tok = `${arg === 1 ? '上' : ''}护板${vSuf}${atSuf}`;
+        else if (kind === 'brush') tok = `擦箱${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}`;
+        else if (kind === 'scrape') tok = `刮弦${arg === 1 ? '↑' : '↓'}${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}`;
+        else if (kind === 'choke') tok = `切音止弦${vSuf}${atSuf}`;
+        if (tok && !existing.segments.includes(tok)) labels.push(tok);
+      }
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {

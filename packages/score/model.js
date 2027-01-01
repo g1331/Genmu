@@ -123,6 +123,80 @@ function formatCapoLabel(capos,opts={}){
 const HARMONIC_NODE_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const NH_FRET_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
+const VALID_PLUCK_ZONES=['bridge','capo','nut']
+const VALID_BAR_SFX_KINDS=['golpe','brush','scrape','choke']
+const BEHIND_NUT_CHIME_MIDI=[86,83,80,88,84,81]
+function shortStringChimeMidi(s,openBaseMidi,effCapo,zone){
+ const si=clamp(Math.round(Number(s)||0),0,5)
+ if(zone==='nut')return BEHIND_NUT_CHIME_MIDI[si]
+ if(zone==='capo'){
+  const c=clamp(Math.round(Number(effCapo)||0),0,14)
+  if(c<2)return BEHIND_NUT_CHIME_MIDI[si]
+  const base=Number.isFinite(openBaseMidi)?openBaseMidi:std[si]
+  return clamp(base-12*Math.log2(1-Math.pow(2,-c/12)),60,108)
+ }
+ return null
+}
+function normalizeBarSfx(rawList,barLen=3840){
+ if(!Array.isArray(rawList)||!rawList.length)return []
+ const maxTick=Math.max(0,Math.round(barLen)-1)
+ const dedup=new Map()
+ for(const entry of rawList){
+  if(!Array.isArray(entry)||entry.length<2)continue
+  const tx=Math.round(Number(entry[0]))
+  const kind=String(entry[1]||'')
+  if(!Number.isFinite(tx)||tx<0||tx>maxTick||!VALID_BAR_SFX_KINDS.includes(kind))continue
+  const vel=entry[2]==null?80:clamp(Math.round(Number(entry[2])),1,127)
+  if(!Number.isFinite(vel))continue
+  let arg=entry[3]==null?0:Math.round(Number(entry[3]))
+  if(kind==='golpe'||kind==='scrape')arg=arg===1?1:0
+  else arg=0
+  let dur=0
+  if(kind==='brush'||kind==='scrape'){
+   const rawDur=entry[4]==null?480:Math.round(Number(entry[4]))
+   dur=clamp(Number.isFinite(rawDur)?rawDur:480,60,Math.min(15360,Math.max(60,Math.round(barLen))))
+  }
+  dedup.set(`${tx}:${kind}`,[tx,kind,vel,arg,dur])
+ }
+ return [...dedup.values()].sort((a,z)=>(a[0]-z[0])||(VALID_BAR_SFX_KINDS.indexOf(a[1])-VALID_BAR_SFX_KINDS.indexOf(z[1])))
+}
+function reconcileP2NoteFx(fx){
+ if(!fx||typeof fx!=='object')return fx
+ if(fx.snap===false)delete fx.snap
+ if(fx.nailClick===false)delete fx.nailClick
+ if(fx.zone==null||fx.zone==='')delete fx.zone
+ if(fx.dead){
+  delete fx.snap
+  delete fx.nailClick
+  delete fx.zone
+  return fx
+ }
+ if(fx.zone==='nut'||fx.zone==='capo'){
+  delete fx.snap
+  delete fx.mute
+  delete fx.tremolo
+  delete fx.bend
+  delete fx.vib
+  delete fx.wideVib
+  delete fx.entry
+  delete fx.entryMs
+  delete fx.pitch
+  delete fx.harmonicType
+  delete fx.touch
+  delete fx.verifyNode
+  delete fx.tapH
+  delete fx.beforeTH
+  delete fx.beforeAH
+  delete fx.wasNatural
+  delete fx.wasFrettedTH
+  delete fx.capoShift
+  return fx
+ }
+ if(fx.snap&&(fx.pitch!=null||fx.harmonicType!=null||fx.tapH||fx.tremolo)){
+  delete fx.snap
+ }
+ return fx
+}
 function stoppedHarmonic(fx,openMidi,f){
  if(!fx||f==null||fx.pitch==null)return false
  if(fx.harmonicType===2)return true
@@ -642,6 +716,10 @@ function _syncMasterBarMeta(src,dst){
    dst.tuningChanges=dst.tuningChanges.filter(([t])=>t<dst.len)
    if(!dst.tuningChanges.length)delete dst.tuningChanges
   }
+  if(dst.sfx){
+   dst.sfx=normalizeBarSfx(dst.sfx,dst.len)
+   if(!dst.sfx.length)delete dst.sfx
+  }
  }
  return dst
 }
@@ -873,6 +951,7 @@ function clearTrackBarContent(b){
  delete b.annotations
  delete b.capoChanges
  delete b.tuningChanges
+ delete b.sfx
  return b
 }
 function replaceTrackBarContent(dst,src){
@@ -888,6 +967,7 @@ function replaceTrackBarContent(dst,src){
  if(c.annotations&&typeof c.annotations==='object'&&Object.keys(c.annotations).length)dst.annotations=c.annotations
  if(Array.isArray(c.capoChanges)&&c.capoChanges.length)dst.capoChanges=c.capoChanges
  if(Array.isArray(c.tuningChanges)&&c.tuningChanges.length)dst.tuningChanges=c.tuningChanges
+ if(Array.isArray(c.sfx)&&c.sfx.length)dst.sfx=c.sfx
  if(dst.len>0){
   for(const x of Object.keys(dst.cols))if(+x>=dst.len)delete dst.cols[x]
   if(dst.annotations){
@@ -913,6 +993,10 @@ function replaceTrackBarContent(dst,src){
   if(dst.tuningChanges){
    dst.tuningChanges=dst.tuningChanges.filter(([t])=>t<dst.len)
    if(!dst.tuningChanges.length)delete dst.tuningChanges
+  }
+  if(dst.sfx){
+   dst.sfx=normalizeBarSfx(dst.sfx,dst.len)
+   if(!dst.sfx.length)delete dst.sfx
   }
  }
  return dst

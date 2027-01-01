@@ -378,7 +378,7 @@ function resolveSlotForTechnique(b, x, desired){
 function clearOrphanWrittenBeat(b, x){
  const r = (typeof beatAt === 'function' ? beatAt(b, x) : b.rhythm?.find(e => e.x === x)) || null;
  if(!r || r.rest || r.tie) return;
- if(!colHasPitch(b.cols?.[x]) && !b.hits?.some(h => h[0] === x)){
+ if(!colHasPitch(b.cols?.[x]) && !b.hits?.some(h => h[0] === x) && !b.sfx?.some(se => se[0] === x)){
   setWrittenBeat(b, x, 0);
  }
 }
@@ -509,6 +509,7 @@ function clearBarContentLocal(b){
  b.cols = {};
  b.name = '';
  delete b.hits;
+ delete b.sfx;
  delete b.rhythm;
  delete b.stops;
  delete b.annotations;
@@ -525,6 +526,7 @@ function replaceBarContentLocal(dst, src){
  dst.cols = c.cols && typeof c.cols === 'object' ? c.cols : {};
  dst.name = typeof c.name === 'string' ? c.name : '';
  if(Array.isArray(c.hits) && c.hits.length) dst.hits = c.hits;
+ if(Array.isArray(c.sfx) && c.sfx.length) dst.sfx = c.sfx;
  if(Array.isArray(c.rhythm) && c.rhythm.length) dst.rhythm = c.rhythm;
  if(Array.isArray(c.stops) && c.stops.length) dst.stops = c.stops;
  if(c.annotations && typeof c.annotations === 'object' && Object.keys(c.annotations).length) dst.annotations = c.annotations;
@@ -606,6 +608,7 @@ function getBarColumns(p, i, curPos, step){
  const set = new Set(Object.keys(b.cols || {}).map(Number));
  for(const r of b.rhythm || []) if(r.x < b.len) set.add(r.x);
  for(const hit of b.hits || []) if(hit[0] < b.len) set.add(hit[0]);
+ for(const se of b.sfx || []) if(se[0] < b.len) set.add(se[0]);
  const st = Math.max(60, step || 480);
  for(let x = 0; x < b.len; x += st) set.add(x);
  if(curPos && i === curPos.i) set.add(curPos.x);
@@ -688,6 +691,10 @@ function doRemoveBeatContents(p, i, x){
  delete b.cols[x];
  if(b.annotations) delete b.annotations[x];
  if(b.hits) b.hits = b.hits.filter(h => h[0] !== x);
+ if(b.sfx){
+  b.sfx = b.sfx.filter(se => se[0] !== x);
+  if(!b.sfx.length) delete b.sfx;
+ }
  setWrittenBeat(b, x, 0, false);
  if(x === 0) b.name = '';
 }
@@ -705,6 +712,10 @@ function trimBarToLen(b, newLen){
   for(const k of Object.keys(b.annotations)) if(+k >= newLen) delete b.annotations[k];
  }
  if(b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
+ if(b.sfx){
+  b.sfx = b.sfx.filter(se => se[0] < newLen);
+  if(!b.sfx.length) delete b.sfx;
+ }
  if(b.stops) b.stops = b.stops.filter(t => t < newLen);
  if(b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
  if(b.tuningChanges){
@@ -1184,6 +1195,10 @@ const PALETTE_GROUPS = [
    { id: 'pm',        sym: 'PM',   lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
    { id: 'hitDialog', sym: '5×5',  lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
    { id: 'lightMute', sym: '轻×',  lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
+   { id: 'golpe',     sym: 'Π',    lbl: '护板', tip: 'Golpe 护板敲击（Shift+点击切换手指/拇指上挑）', enTip: 'Golpe Pickguard Tap (Shift+Click toggles finger/thumb)' },
+   { id: 'bodyBrush', sym: '≈',    lbl: '擦箱', tip: '琴箱持续擦刷音效 (Body Brush / Swish)', enTip: 'Sustained Body Brush / Wood Swish' },
+   { id: 'scrape',    sym: '⇅',    lbl: '刮弦', tip: '缠弦纵向刮奏（Shift+点击切换 ↓下刮 / ↑上刮）', enTip: 'Wound-String Scrape (Shift+Click toggles ↓/↑)' },
+   { id: 'choke',     sym: '✕',    lbl: '切音', tip: '右手有声切音止弦（切断全部延音并带掌腹闷响）', enTip: 'Audible Right-Hand Choke (cuts all ringing strings)' },
   ],
  },
  {
@@ -1196,6 +1211,9 @@ const PALETTE_GROUPS = [
    { id: 'neckVib',    sym: '⤿',   lbl: '琴颈', tip: '琴颈揉弦（空弦与泛音可用）', enTip: 'Neck Vibrato (works on open strings & harmonics)' },
    { id: 'catchBrush', sym: '扫收', lbl: '轻收', tip: '轻扫收弦 Catch Brush', enTip: 'Catch Brush' },
    { id: 'clearTop',   sym: '留低', lbl: '短扫', tip: '短扫留低音 Clear Top', enTip: 'Clear Top (Bass Ring)' },
+   { id: 'snap',       sym: '⊕',   lbl: '巴托克', tip: '巴托克提弦回打品丝 (Bartók Snap Pizzicato)', enTip: 'Bartók Snap Pizzicato (⊕)' },
+   { id: 'nailClick',  sym: '‹',   lbl: '甲触', tip: '拨弦前指甲预触弦咔哒声 (Pre-Pluck Nail Click)', enTip: 'Pre-Pluck Fingernail Plant Click (‹)' },
+   { id: 'zone',       sym: '⌖',   lbl: '弦区', tip: '特殊拨弦区与短弦钟音（Shift+点击循环 桥边 Pont. / 夹后 / 枕后）', enTip: 'Special Pluck Zone (Shift+Click cycles Pont. / Behind Capo / Behind Nut)' },
   ],
  },
  {
@@ -1485,6 +1503,7 @@ function syncPalette(rawHost){
   : (h[2] === 'pm' || (p.pmBass && (!h[2] || h[2] === 'body') && h[3] == null));
  const hasPmHit = !!b.hits?.some(h => h[0] === cur.x && isPmHit(h));
  const hasBodyHit = !!b.hits?.some(h => h[0] === cur.x && !isPmHit(h));
+ const curSfx = (b.sfx || []).filter(se => se[0] === cur.x);
  const chordCount = c ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
 
  const activeMap = {
@@ -1525,6 +1544,10 @@ function syncPalette(rawHost){
   pm: hasPmHit,
   hitDialog: hasBodyHit,
   lightMute: !!(c && c.returnStyle === 'light' && colIsDeadStroke(c)),
+  golpe: curSfx.some(se => se[1] === 'golpe'),
+  bodyBrush: curSfx.some(se => se[1] === 'brush'),
+  scrape: curSfx.some(se => se[1] === 'scrape'),
+  choke: curSfx.some(se => se[1] === 'choke'),
   staccato: !!fx.short,
   accent: !!(fx.accent > 5),
   ghost: !!(fx.accent < -5),
@@ -1533,6 +1556,9 @@ function syncPalette(rawHost){
   neckVib: !!(c?.neckVib || fx.neckVib),
   catchBrush: !!c?.catchBrush,
   clearTop: !!c?.clearTop,
+  snap: !!fx.snap,
+  nailClick: !!fx.nailClick,
+  zone: !!fx.zone,
   'bar:capo': b.capo != null,
   'bar:detune': !!(Array.isArray(b.tuningChanges) && b.tuningChanges.length),
  };
@@ -1541,14 +1567,16 @@ function syncPalette(rawHost){
   'dot', 'triplet', 'rest', 'letRing',
   'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'lht', 'dead', 'palmMute', 'buzz',
   'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'lightMute',
-  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+  'golpe', 'bodyBrush', 'scrape', 'choke',
+  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop', 'snap', 'nailClick', 'zone',
  ]);
  const hasAnyFx = [
   'letRing', 'hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz',
   'nh', 'ah', 'th', 'ras', 'down', 'up', 'arpeggio', 'am', 'amDown', 'amUp', 'amMod', 'tambora', 'rht', 'ta', 'boardSlap', 'pm', 'hitDialog', 'lightMute',
-  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+  'golpe', 'bodyBrush', 'scrape', 'choke',
+  'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'neckVib', 'catchBrush', 'clearTop', 'snap', 'nailClick', 'zone',
  ].some(k => activeMap[k]);
- const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'tremolo', 'wideVib']);
+ const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'snap', 'nailClick', 'zone']);
  const en = isEn();
  const foldedSet = getFoldedGroupSet();
  _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
@@ -1641,7 +1669,7 @@ function setDuration(host, newLen, {updateGrid = true} = {}){
  const setGrid = () => {
   if(updateGrid && (DURATIONS.includes(clampedLen) || TRIPLET_REV[clampedLen])) host.setStep(clampedLen);
  };
- if(!isRest && !isTie && !colHasPitch(c) && !b.hits?.some(h => h[0] === cur.x)){
+ if(!isRest && !isTie && !colHasPitch(c) && !b.hits?.some(h => h[0] === cur.x) && !b.sfx?.some(se => se[0] === cur.x)){
   setGrid();
   syncPalette(host);
   return true;
@@ -1900,7 +1928,8 @@ function clearNoteAndBeatFx(host){
  const curBeat = getBeatAt(b, x);
  const isTieBeat = !!(curBeat?.tie && !colHasPitch(c));
  const hasHits = !!(b.hits?.some(h => h[0] === x));
- if(!c && !hasHits && !isTieBeat){
+ const hasSfx = !!(b.sfx?.some(se => se[0] === x));
+ if(!c && !hasHits && !hasSfx && !isTieBeat){
   host.notify(isEn() ? 'No techniques to clear here' : '当前位置没有可清除的技巧');
   return true;
  }
@@ -1916,6 +1945,15 @@ function clearNoteAndBeatFx(host){
    replaceHitsAt(b, x, [], host.getStep());
    changed = true;
   }
+  if(b.sfx?.some(se => se[0] === x)){
+   if(typeof replaceSfxAt === 'function') replaceSfxAt(b, x, [], host.getStep());
+   else{
+    b.sfx = b.sfx.filter(se => se[0] !== x);
+    if(!b.sfx.length) delete b.sfx;
+    clearOrphanWrittenBeat(b, x);
+   }
+   changed = true;
+  }
   if(!c) return;
   if(removeAutoDeadStrings(b, x, c)){
    changed = true;
@@ -1926,7 +1964,7 @@ function clearNoteAndBeatFx(host){
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
    'beforeAH', 'beforeTH', 'tapH', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
-   'short', 'accent', 'grace', 'tremolo',
+   'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone',
   ];
   for(const j of targets){
    const n = getNoteAt(p, cur.i, x, j);
@@ -2037,7 +2075,7 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(curBeat?.tie){
    const oldTieLen = curBeat.len || 0;
    host.change(() => {
-    setWrittenBeat(b, x, b.hits?.some(h => h[0] === x) ? curBeat.len : 0);
+    setWrittenBeat(b, x, (b.hits?.some(h => h[0] === x) || b.sfx?.some(se => se[0] === x)) ? curBeat.len : 0);
     reconcileRemovedTie(p, cur.i, x, oldTieLen);
    }, false);
    host.notify(en ? 'Tie sustain removed' : '已移除连音延音 Tie');
@@ -2050,9 +2088,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    host.notify(en ? 'No preceding sounding note to tie from' : '前拍或上一小节没有可延音的发声音符');
    return true;
   }
-  const barEmpty = !(b.rhythm?.length) && !Object.values(b.cols || {}).some(colHasPitch) && !(b.hits?.length);
+  const barEmpty = !(b.rhythm?.length) && !Object.values(b.cols || {}).some(colHasPitch) && !(b.hits?.length) && !(b.sfx?.length);
   let tieLen;
-  if(curBeat && b.hits?.some(h => h[0] === x)){
+  if(curBeat && (b.hits?.some(h => h[0] === x) || b.sfx?.some(se => se[0] === x))){
    tieLen = curBeat.len;
   }else if(barEmpty){
    tieLen = Math.max(1, b.len - x);
@@ -2434,6 +2472,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     delete c.fx[s].pitch; delete c.fx[s].harmonicType; delete c.fx[s].touch; delete c.fx[s].verifyNode;
     delete c.fx[s].tapH; delete c.fx[s].beforeTH; delete c.fx[s].beforeAH;
     delete c.fx[s].wasNatural; delete c.fx[s].wasFrettedTH; delete c.fx[s].capoShift;
+    if(typeof reconcileP2NoteFx === 'function') reconcileP2NoteFx(c.fx[s]);
     if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
    }else{
     delete c.fx[s].dead;
@@ -2468,6 +2507,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    }else{
     c.fx[s].mute = true;
     delete c.fx[s].dead;
+    if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
     on = true;
    }
   }, false);
@@ -2564,6 +2604,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     fx.harmonicType = 1;
     fx.touch = f;
     delete fx.verifyNode; delete fx.tapH; delete fx.beforeTH; delete fx.beforeAH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.dead;
+    delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
    }
    if(c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
    reconcileEdHarmSlidesAt(s);
@@ -2665,6 +2706,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     }
     if(shift !== 0) c.f[s] = effF;
     delete fx.verifyNode; delete fx.dead; delete fx.tapH; delete fx.beforeTH; delete fx.wasNatural; delete fx.wasFrettedTH; delete fx.capoShift;
+    delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
     fx.pitch = sounding; fx.harmonicType = 2;
     if(nextOff === 12) delete fx.touch;
     else fx.touch = uClamp(effF + nextOff, 0, 36);
@@ -2834,6 +2876,7 @@ function applyTechniqueInternal(host, id, opts = {}){
      c.tapH = true; delete c.tambora; doClearRoll(b, x, c);
      saveBeforeTHAt(fx, rawBaseFret, baseOpen, willBeOpenTH ? null : effBaseFret);
      delete fx.tremolo;
+     delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
      fx.tapH = true;
      if(willBeOpenTH){
       c.f[s] = nextOff;
@@ -2923,6 +2966,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(c.fx[j]?.harmonicType === 2){
      saveBeforeTHAt(c.fx[j], fv, openJ);
      delete c.fx[j].tremolo;
+     delete c.fx[j].snap; if(c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
      c.fx[j].tapH = true;
      reconcileEdHarmSlidesAt(j);
      return;
@@ -2934,6 +2978,7 @@ function applyTechniqueInternal(host, id, opts = {}){
      saveBeforeTHAt(fx, fv, openJ);
      delete fx.tremolo;
      delete fx.verifyNode;
+     delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
      fx.wasNatural = fx.pitch != null;
      fx.tapH = true;
      fx.harmonicType = 1;
@@ -2946,6 +2991,7 @@ function applyTechniqueInternal(host, id, opts = {}){
       saveBeforeTHAt(fx, 0, openJ);
       delete fx.tremolo;
       delete fx.verifyNode;
+      delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
       c.f[j] = 12;
       fx.tapH = true;
       fx.harmonicType = 1;
@@ -2961,6 +3007,7 @@ function applyTechniqueInternal(host, id, opts = {}){
        delete fx.tremolo;
        delete fx.capoShift;
        delete fx.verifyNode;
+       delete fx.snap; if(fx.zone === 'capo' || fx.zone === 'nut') delete fx.zone;
        c.f[j] = destFv;
        fx.wasFrettedTH = true;
        fx.tapH = true;
@@ -3122,6 +3169,8 @@ function applyTechniqueInternal(host, id, opts = {}){
      }
      c.fx[j].tremolo = nextMarks;
      delete c.fx[j].dead;
+     if(c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
+     delete c.fx[j].snap;
     }else{
      delete c.fx[j].tremolo;
     }
@@ -3165,12 +3214,17 @@ function applyTechniqueInternal(host, id, opts = {}){
   if(forceOff && !wasOn) return true;
   const on = !forceOff && !wasOn;
   host.change(() => {
+   if(on && c.mode === 'mute'){
+    c.fx ??= {};
+    for(let j = 0; j < 6; j++){
+     if(c.f[j] != null && !c.fx[j]?.dead){ c.fx[j] ??= {}; c.fx[j].mute = true; }
+    }
+   }
    c.am = on;
    c.mode = on ? mode : 'pick';
    if(on){
     c.slap = false; c.thumb = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
     doClearRoll(b, x, c);
-    for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
    }else{
     delete c.glance; delete c.nearBridge; delete c.muteHigh;
    }
@@ -3254,6 +3308,7 @@ function applyTechniqueInternal(host, id, opts = {}){
     if(fv != null){
      const fx = c.fx[j] ??= { len: beatLen };
      fx.dead = true; fx.mute = false;
+     if(typeof reconcileP2NoteFx === 'function') reconcileP2NoteFx(fx);
      if(generated) fx.autoDead = true;
     }
    });
@@ -3289,6 +3344,156 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
+ // Bartok Snap Pizzicato (⊕)
+ if(id === 'snap'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null || c.fx?.[s]?.dead) return forceOff ? true : host.notify(isEn() ? 'Select a non-dead note for Bartók Snap' : '请先选中实音再切换巴托克提弦');
+  const wasOn = !!c.fx?.[s]?.snap;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  if(on && c.fx?.[s]?.tapH){
+   const chk = canRestoreTapFxAt(c, s);
+   if(!chk.ok){
+    host.notify(isEn() ? `Cannot restore fret ${chk.dest} under current track capo; update capo first` : `当前轨头变调夹下无法还原至 ${chk.dest} 品，请先调整变调夹`);
+    return false;
+   }
+  }
+  const barCapos = getEffectiveCapoAt(p, cur.i, x);
+  const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(on){
+    if(c.fx[s].tapH) restoreTapFxAt(c, s, (barTuning[s] ?? STD_TUNING[s]) + barCapos[s]);
+    delete c.fx[s].pitch; delete c.fx[s].harmonicType; delete c.fx[s].touch; delete c.fx[s].verifyNode; delete c.fx[s].capoShift;
+    delete c.fx[s].tremolo;
+    if(c.fx[s].zone === 'capo' || c.fx[s].zone === 'nut') delete c.fx[s].zone;
+    c.fx[s].snap = true;
+    if(c.tapH && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
+    reconcileEdHarmSlidesAt(s);
+   }else{
+    delete c.fx[s].snap;
+   }
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Bartók Snap Pizzicato (⊕) enabled' : '已开启巴托克提弦 ⊕') : (isEn() ? 'Bartók Snap removed' : '已取消巴托克提弦'));
+  return true;
+ }
+
+ // Pre-Pluck Fingernail Plant Click (‹)
+ if(id === 'nailClick'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null || c.fx?.[s]?.dead) return forceOff ? true : host.notify(isEn() ? 'Select a non-dead note for Nail Click' : '请先选中实音再切换甲触音');
+  const wasOn = !!c.fx?.[s]?.nailClick;
+  if(forceOff && !wasOn) return true;
+  const on = !forceOff && !wasOn;
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(on) c.fx[s].nailClick = true;
+   else delete c.fx[s].nailClick;
+  }, false);
+  host.audition(c, false);
+  host.notify(on ? (isEn() ? 'Pre-pluck Nail Click (‹) enabled' : '已开启拨前甲触 ‹') : (isEn() ? 'Nail Click removed' : '已取消拨前甲触'));
+  return true;
+ }
+
+ // Special Pluck Zone (⌖): Click toggles bridge <-> off; Shift+Click cycles bridge -> capo -> nut -> off
+ if(id === 'zone'){
+  const c = b.cols?.[x], f = c?.f?.[s];
+  if(f == null || c.fx?.[s]?.dead) return forceOff ? true : host.notify(isEn() ? 'Select a non-dead note for Pluck Zone' : '请先选中实音再切换拨弦区');
+  const order = ['bridge', 'capo', 'nut'];
+  const curZ = c.fx?.[s]?.zone || null;
+  let nextZ;
+  if(forceOff){
+   if(!curZ) return true;
+   nextZ = null;
+  }else if(shiftKey){
+   const idx = curZ ? order.indexOf(curZ) : -1;
+   nextZ = idx < 0 ? order[0] : (idx + 1 < order.length ? order[idx + 1] : null);
+  }else{
+   nextZ = curZ ? null : 'bridge';
+  }
+  const isChime = nextZ === 'capo' || nextZ === 'nut';
+  if(isChime && c.fx?.[s]?.tapH){
+   const chk = canRestoreTapFxAt(c, s);
+   if(!chk.ok){
+    host.notify(isEn() ? `Cannot restore fret ${chk.dest} under current track capo; update capo first` : `当前轨头变调夹下无法还原至 ${chk.dest} 品，请先调整变调夹`);
+    return false;
+   }
+  }
+  const barCapos = getEffectiveCapoAt(p, cur.i, x);
+  const barTuning = getEffectiveTuningAt(p, cur.i, x, { settled: true });
+  host.change(() => {
+   c.fx ??= {}; c.fx[s] ??= {};
+   if(!nextZ){
+    delete c.fx[s].zone;
+   }else{
+    if(isChime){
+     if(c.fx[s].tapH) restoreTapFxAt(c, s, (barTuning[s] ?? STD_TUNING[s]) + barCapos[s]);
+     doUnlinkAt(p, cur.i, x, s);
+    }
+    c.fx[s].zone = nextZ;
+    if(typeof reconcileP2NoteFx === 'function') reconcileP2NoteFx(c.fx[s]);
+    if(c.tapH && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
+   }
+  }, false);
+  host.audition(c, false);
+  const en = isEn();
+  const zMsg = !nextZ
+   ? (en ? 'Pluck zone reset to normal' : '已恢复常规拨弦区')
+   : nextZ === 'bridge' ? (en ? 'Sul Ponticello (near bridge)' : '已设为桥边拨弦 (Pont.)')
+   : nextZ === 'capo' ? (en ? 'Behind-Capo short-string chime' : '已设为夹后短弦钟音')
+   : (en ? 'Behind-Nut headstock chime' : '已设为枕后短弦钟音');
+  host.notify(zMsg);
+  return true;
+ }
+
+ // Bar-level Guitar Acoustic SFX: golpe (finger/thumb), bodyBrush, scrape (down/up), choke
+ if(id === 'golpe' || id === 'bodyBrush' || id === 'scrape' || id === 'choke'){
+  const canonKind = id === 'bodyBrush' ? 'brush' : id;
+  const list = (b.sfx || []).filter(se => se[0] === x);
+  const idx = list.findIndex(se => se[1] === canonKind);
+  const existing = idx >= 0 ? list[idx] : null;
+  if(forceOff && !existing) return true;
+  let nextEntry = null;
+  if(!forceOff){
+   const beatLen = Math.min(getBeatAt(b, x)?.len || host.getStep() || 480, b.len - x);
+   if(shiftKey && (canonKind === 'golpe' || canonKind === 'scrape')){
+    if(!existing) nextEntry = [x, canonKind, canonKind === 'golpe' ? 84 : 74, 0, canonKind === 'scrape' ? beatLen : 0];
+    else if((existing[3] || 0) === 0) nextEntry = [x, canonKind, existing[2] ?? (canonKind === 'golpe' ? 84 : 74), 1, canonKind === 'scrape' ? (existing[4] || beatLen) : 0];
+    else nextEntry = null;
+   }else if(!existing){
+    const vel = canonKind === 'golpe' ? 84 : canonKind === 'choke' ? 78 : 74;
+    const dur = (canonKind === 'brush' || canonKind === 'scrape') ? beatLen : 0;
+    nextEntry = [x, canonKind, vel, 0, dur];
+   }
+  }
+  host.change(() => {
+   const others = list.filter(se => se[1] !== canonKind);
+   const nextAtX = nextEntry ? [...others, nextEntry] : others;
+   if(typeof replaceSfxAt === 'function'){
+    replaceSfxAt(b, x, nextAtX, host.getStep());
+   }else{
+    const kept = (b.sfx || []).filter(se => se[0] !== x);
+    kept.push(...nextAtX);
+    if(kept.length){ b.sfx = kept.sort((a, z) => a[0] - z[0]); if(!getBeatAt(b, x)) setWrittenBeat(b, x, Math.min(host.getStep() || 480, b.len - x)); }
+    else{ delete b.sfx; clearOrphanWrittenBeat(b, x); }
+   }
+  }, false);
+  if(nextEntry) host.audition(b.cols[x] || makeColumn(), true);
+  const en = isEn();
+  const msg = !nextEntry
+   ? (canonKind === 'golpe' ? (en ? 'Golpe removed' : '已移除护板敲击')
+    : canonKind === 'brush' ? (en ? 'Body Brush removed' : '已移除琴箱擦刷')
+    : canonKind === 'scrape' ? (en ? 'String Scrape removed' : '已移除缠弦刮奏')
+    : (en ? 'Choke removed' : '已移除有声切音'))
+   : (canonKind === 'golpe' ? (nextEntry[3] === 1 ? (en ? 'Golpe (Thumb Up) added' : '已添加上护板敲击 Π↑') : (en ? 'Golpe (Finger) added' : '已添加护板敲击 Π'))
+    : canonKind === 'brush' ? (en ? 'Sustained Body Brush added' : '已添加琴箱擦刷音效')
+    : canonKind === 'scrape' ? (nextEntry[3] === 1 ? (en ? 'Wound Scrape ↑ added' : '已添加缠弦上刮 ↑') : (en ? 'Wound Scrape ↓ added' : '已添加缠弦下刮 ↓'))
+    : (en ? 'Audible Choke added' : '已添加右手有声切音'));
+  host.notify(msg);
+  return true;
+ }
+
  return false;
 }
 
@@ -3319,6 +3524,7 @@ function forEachInSelection(p, normSel, fn){
   const ticks = new Set(Object.keys(b.cols || {}).map(Number));
   for(const r of b.rhythm || []) ticks.add(r.x);
   for(const h of b.hits || []) ticks.add(h[0]);
+  for(const se of b.sfx || []) ticks.add(se[0]);
   for(const x of [...ticks].sort((a, z) => a - z)){
    if(x >= minX && x <= maxX) fn(bi, x, b.cols?.[x] || null, b);
   }
@@ -3370,6 +3576,7 @@ function copySelection(rawHost, cut = false){
    for(const k of Object.keys(b.cols || {})) ticks.add(+k);
    for(const r of b.rhythm || []) ticks.add(r.x);
    for(const h of b.hits || []) ticks.add(h[0]);
+   for(const se of b.sfx || []) ticks.add(se[0]);
    for(const k of Object.keys(b.annotations || {})) ticks.add(+k);
    for(const t of b.stops || []) ticks.add(t);
 
@@ -3378,9 +3585,10 @@ function copySelection(rawHost, cut = false){
     const col = b.cols?.[x] ? uClone(b.cols[x]) : null;
     const rhythm = copyRhythmAt(b, x);
     const hits = b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [];
+    const sfx = b.sfx ? b.sfx.filter(se => se[0] === x).map(uClone) : [];
     const annotation = b.annotations?.[x] ?? null;
     const stop = !!(b.stops?.includes(x));
-    items.push({ relTick: bTick + x - startAbs, col, rhythm, hits, annotation, stop });
+    items.push({ relTick: bTick + x - startAbs, col, rhythm, hits, sfx, annotation, stop });
     toClear.push([bi, x]);
    }
   }
@@ -3441,6 +3649,7 @@ function copySelection(rawHost, cut = false){
   col: b.cols?.[x] ? uClone(b.cols[x]) : null,
   rhythm: copyRhythmAt(b, x),
   hits: b.hits ? b.hits.filter(h => h[0] === x).map(uClone) : [],
+  sfx: b.sfx ? b.sfx.filter(se => se[0] === x).map(uClone) : [],
   annotation: b.annotations?.[x] ?? null,
   stop: !!(b.stops?.includes(x)),
  };
@@ -3561,6 +3770,15 @@ function pasteSelection(rawHost){
      b.hits.push(nh);
     }
     b.hits.sort((a, z) => a[0] - z[0]);
+   }
+   if(item.sfx?.length){
+    b.sfx = (b.sfx || []).filter(se => se[0] !== lx);
+    for(const se of item.sfx){
+     const nse = uClone(se); nse[0] = lx;
+     b.sfx.push(nse);
+    }
+    if(typeof normalizeBarSfx === 'function') b.sfx = normalizeBarSfx(b.sfx, b.len);
+    else b.sfx.sort((a, z) => a[0] - z[0]);
    }
    if(item.annotation != null){
     b.annotations ??= {};
@@ -5585,6 +5803,7 @@ function openBendDialog(rawHost){
   host.change(() => {
    c.fx ??= {}; c.fx[targetS] ??= {};
    c.fx[targetS].bend = clean;
+   if(c.fx[targetS].zone === 'capo' || c.fx[targetS].zone === 'nut') delete c.fx[targetS].zone;
   }, false);
   host.audition(c, false);
   host.notify(en ? 'Bend applied' : '已应用推弦曲线');
@@ -5802,6 +6021,12 @@ function openAmModDialog(rawHost){
  host.dialog(en ? 'AM Nail Attack Modifiers' : 'AM 声学修饰设置', html, en ? 'Apply AM' : '应用 AM', () => {
   const d = readDraft();
   host.change(() => {
+   if(c.mode === 'mute'){
+    c.fx ??= {};
+    for(let j = 0; j < 6; j++){
+     if(c.f[j] != null && !c.fx[j]?.dead){ c.fx[j] ??= {}; c.fx[j].mute = true; }
+    }
+   }
    c.am = true;
    c.mode = d.mode;
    c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
@@ -5809,7 +6034,6 @@ function openAmModDialog(rawHost){
    if(d.glance) c.glance = true; else delete c.glance;
    if(d.nearBridge) c.nearBridge = true; else delete c.nearBridge;
    if(d.muteHigh) c.muteHigh = true; else delete c.muteHigh;
-   for(const fx of Object.values(c.fx || {})){ delete fx.dead; delete fx.mute; }
   }, false);
   host.audition(c, true);
   host.notify(en ? 'AM modifiers applied' : '已更新 AM 声学修饰');
@@ -5824,13 +6048,18 @@ function openAmModDialog(rawHost){
  document.getElementById('gtpAmTry')?.addEventListener('click', () => {
   const d = readDraft();
   const clone = uClone(c);
+  if(clone.mode === 'mute'){
+   clone.fx ??= {};
+   for(let j = 0; j < 6; j++){
+    if(clone.f[j] != null && !clone.fx[j]?.dead){ clone.fx[j] ??= {}; clone.fx[j].mute = true; }
+   }
+  }
   clone.am = true; clone.mode = d.mode;
   clone.slap = false; clone.thumb = false;
   delete clone.boardSlap; delete clone.returnStyle; delete clone.arpeggio; delete clone.spread; delete clone.brushTicks; delete clone.roll;
   if(d.glance) clone.glance = true; else delete clone.glance;
   if(d.nearBridge) clone.nearBridge = true; else delete clone.nearBridge;
   if(d.muteHigh) clone.muteHigh = true; else delete clone.muteHigh;
-  for(const fx of Object.values(clone.fx || {})){ delete fx.dead; delete fx.mute; }
   host.audition(clone, true);
  });
  document.getElementById('gtpAmRemove')?.addEventListener('click', () => {

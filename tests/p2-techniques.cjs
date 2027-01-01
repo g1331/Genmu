@@ -1,0 +1,869 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
+const { loadGenmuCore, createBlankScore } = require('../packages/ai/runtime.js');
+const { patchBars, readBars, getScoreOverview } = require('../packages/ai/score-patch.js');
+
+function rms(arr, i0 = 0, i1 = arr.length) {
+  let s = 0;
+  const a = Math.max(0, i0);
+  const b = Math.min(arr.length, i1);
+  const n = Math.max(1, b - a);
+  for (let i = a; i < b; i++) s += arr[i] * arr[i];
+  return Math.sqrt(s / n);
+}
+
+function peakAbs(arr, i0 = 0, i1 = arr.length) {
+  let m = 0;
+  const a = Math.max(0, i0);
+  const b = Math.min(arr.length, i1);
+  for (let i = a; i < b; i++) {
+    const v = Math.abs(arr[i]);
+    if (v > m) m = v;
+  }
+  return m;
+}
+
+function estimateHz(mono, sr, t0, t1, minHz, maxHz) {
+  const i0 = Math.max(0, Math.floor(t0 * sr));
+  const i1 = Math.min(mono.length, Math.floor(t1 * sr));
+  const n = i1 - i0;
+  if (n < 64) return 0;
+  const minLag = Math.max(2, Math.floor(sr / maxHz));
+  const maxLag = Math.min(n - 2, Math.ceil(sr / minHz));
+  let bestLag = minLag;
+  let bestCorr = -Infinity;
+  const corrAt = lag => {
+    let num = 0, da = 0, db = 0;
+    for (let i = 0; i < n - lag; i++) {
+      const a = mono[i0 + i];
+      const b = mono[i0 + i + lag];
+      num += a * b;
+      da += a * a;
+      db += b * b;
+    }
+    return num / Math.sqrt(da * db + 1e-16);
+  };
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const c = corrAt(lag);
+    if (c > bestCorr) {
+      bestCorr = c;
+      bestLag = lag;
+    }
+  }
+  if (bestLag > minLag && bestLag < maxLag) {
+    const y0 = corrAt(bestLag - 1);
+    const y1 = bestCorr;
+    const y2 = corrAt(bestLag + 1);
+    const denom = (y0 - 2 * y1 + y2);
+    if (Math.abs(denom) > 1e-9) {
+      const delta = 0.5 * (y0 - y2) / denom;
+      if (Math.abs(delta) < 1) return sr / (bestLag + delta);
+    }
+  }
+  return sr / bestLag;
+}
+
+// Lightweight DFT spectral centroid (Hz) over [t0, t1]
+function spectralCentroidHz(mono, sr, t0, t1, loHz = 120, hiHz = 10000) {
+  const i0 = Math.max(0, Math.floor(t0 * sr));
+  const i1 = Math.min(mono.length, Math.floor(t1 * sr));
+  const N = Math.min(2048, i1 - i0);
+  if (N < 64) return 0;
+  let num = 0, den = 0;
+  const stepHz = 80;
+  for (let hz = loHz; hz <= hiHz; hz += stepHz) {
+    const w = 2 * Math.PI * hz / sr;
+    let re = 0, im = 0;
+    for (let n = 0; n < N; n++) {
+      const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (N - 1));
+      const x = mono[i0 + n] * win;
+      re += x * Math.cos(w * n);
+      im -= x * Math.sin(w * n);
+    }
+    const mag = Math.hypot(re, im);
+    num += hz * mag;
+    den += mag;
+  }
+  return den > 1e-9 ? num / den : 0;
+}
+
+function bandEnergy(mono, sr, t0, t1, loHz, hiHz) {
+  const i0 = Math.max(0, Math.floor(t0 * sr));
+  const i1 = Math.min(mono.length, Math.floor(t1 * sr));
+  const N = Math.min(2048, i1 - i0);
+  if (N < 32) return 0;
+  let sum = 0, cnt = 0;
+  const stepHz = Math.max(80, Math.floor((hiHz - loHz) / 24));
+  for (let hz = loHz; hz <= hiHz; hz += stepHz) {
+    const w = 2 * Math.PI * hz / sr;
+    let re = 0, im = 0;
+    for (let n = 0; n < N; n++) {
+      const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (N - 1));
+      const x = mono[i0 + n] * win;
+      re += x * Math.cos(w * n);
+      im -= x * Math.sin(w * n);
+    }
+    sum += Math.hypot(re, im) / N;
+    cnt++;
+  }
+  return cnt ? sum / cnt : 0;
+}
+
+function midiToHz(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function centsErr(actualHz, targetHz) {
+  return 1200 * Math.log2(actualHz / targetHz);
+}
+
+function parseMidiEvents(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let pos = 14;
+  const tracks = [];
+  while (pos + 8 <= u8.length) {
+    const tag = String.fromCharCode(u8[pos], u8[pos + 1], u8[pos + 2], u8[pos + 3]);
+    const len = dv.getUint32(pos + 4);
+    pos += 8;
+    const end = Math.min(u8.length, pos + len);
+    if (tag === 'MTrk') {
+      const evs = [];
+      let p = pos, tick = 0, run = 0;
+      while (p < end) {
+        let delta = 0, b;
+        do { b = u8[p++]; delta = (delta << 7) | (b & 0x7f); } while (b & 0x80);
+        tick += delta;
+        let st = u8[p];
+        if (st & 0x80) { run = st; p++; } else { st = run; }
+        if (st === 0xff) {
+          p++;
+          let ml = 0;
+          do { b = u8[p++]; ml = (ml << 7) | (b & 0x7f); } while (b & 0x80);
+          p += ml;
+        } else if (st === 0xf0 || st === 0xf7) {
+          let sl = 0;
+          do { b = u8[p++]; sl = (sl << 7) | (b & 0x7f); } while (b & 0x80);
+          p += sl;
+        } else {
+          const type = st & 0xf0;
+          const ch = st & 0x0f;
+          const d1 = u8[p++];
+          const d2 = (type === 0xc0 || type === 0xd0) ? 0 : u8[p++];
+          evs.push({ tick, type, ch, d1, d2 });
+        }
+      }
+      tracks.push(evs);
+    }
+    pos = end;
+  }
+  return tracks;
+}
+
+(async () => {
+  const core = loadGenmuCore();
+  const gpRtOnce = proj => {
+    const bytes = core.exportGPBytes(proj);
+    const sc = core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes, new core.alphaTab.Settings());
+    return core.fromGPProject(sc, { name: proj.title || 'rt' });
+  };
+
+  console.log('=== PR #38: Muted AM Fix + Batch 3 (P2) Fingerstyle Techniques & SFX ===\n');
+
+  // -------------------------------------------------------------------------
+  // PART 1: Exhaustive State-Machine & Fuzz Matrix (Self-Fuzz BEFORE Codex)
+  // -------------------------------------------------------------------------
+  console.log('[Part 1] State-machine, Muted AM invariants, short-string physics & fuzz matrix');
+
+  // 1a. Muted AM variants via score-patch
+  {
+    let p = createBlankScore({ title: 'MutedAM', bars: 2, bpm: 100 });
+    const res = patchBars(p, [
+      // Beat 0: all dead X -> AM↓
+      { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [
+        { s: 0, f: 0, fx: { dead: true } },
+        { s: 1, f: 0, fx: { dead: true } },
+        { s: 2, f: 0, fx: { dead: true } },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'amDown' },
+      // Beat 1: half-muted (bass open + treble dead X) -> AM
+      { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [
+        { s: 0, f: 0, fx: { dead: true } },
+        { s: 1, f: 0, fx: { dead: true } },
+        { s: 5, f: 0 },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 960, technique: 'am' },
+      // Beat 2: column mode='mute' -> AM↓ (must migrate mode=mute into per-string fx.mute)
+      { op: 'set_beat', bar: 1, tick: 1920, len: 960, mode: 'mute', notes: [
+        { s: 2, f: 2 }, { s: 3, f: 2 }, { s: 4, f: 0 },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 1920, technique: 'amDown' },
+      // Beat 3: AM↑ first -> then dead on s=0 and palmMute on s=4
+      { op: 'set_beat', bar: 1, tick: 2880, len: 960, notes: [
+        { s: 0, f: 0 }, { s: 4, f: 0 },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 2880, technique: 'amUp' },
+      { op: 'set_technique', bar: 1, tick: 2880, s: 0, technique: 'dead' },
+      { op: 'set_technique', bar: 1, tick: 2880, s: 4, technique: 'palmMute' },
+    ]);
+    assert.equal(res.ok, true, `Muted AM patch failed: ${JSON.stringify(res.errors)}`);
+    p = core.validate(res.project);
+    const b0 = p.bars[0];
+    assert.equal(b0.cols[0].am, true);
+    assert.equal(b0.cols[0].mode, 'down');
+    assert.equal(b0.cols[0].fx[0].dead, true, 'dead X must survive AM↓');
+    assert.equal(b0.cols[0].fx[1].dead, true);
+    assert.equal(b0.cols[0].fx[2].dead, true);
+
+    assert.equal(b0.cols[960].am, true);
+    assert.equal(b0.cols[960].fx[0].dead, true, 'half-muted treble X must survive AM');
+    assert.equal(b0.cols[960].fx[5]?.dead, undefined, 'half-muted bass stays pitched');
+
+    assert.equal(b0.cols[1920].am, true);
+    assert.equal(b0.cols[1920].mode, 'down');
+    assert.equal(b0.cols[1920].fx[2].mute, true, 'column mode=mute must migrate to fx.mute on AM↓');
+    assert.equal(b0.cols[1920].fx[3].mute, true);
+    assert.equal(b0.cols[1920].fx[4].mute, true);
+
+    assert.equal(b0.cols[2880].am, true);
+    assert.equal(b0.cols[2880].mode, 'up');
+    assert.equal(b0.cols[2880].fx[0].dead, true);
+    assert.equal(b0.cols[2880].fx[4].mute, true);
+
+    // Performance event verification: dead AM gets wood228AmDead, palm AM gets wood228AmPalm
+    const evs = core.arrangeAll(p, core.timing(p), 0);
+    const deadAmEvs = evs.filter(e => e.s < 6 && e.beat < 0.1 && e.fx?.wood228AmDead);
+    assert.equal(deadAmEvs.length, 3, 'all 3 dead AM strings must route through wood228AmDead (mu_*)');
+    assert(deadAmEvs.every(e => /^mu_/.test(e.id)), 'dead AM must use damped mu_* recordings, not open strings');
+    const palmAmEvs = evs.filter(e => e.s < 6 && Math.abs(e.beat - 1.2) < 0.1 && e.fx?.wood228AmPalm);
+    assert.equal(palmAmEvs.length, 3, 'palm-muted AM↓ must route through wood228AmPalm');
+  }
+
+  // 1b. Short-string chime physics across Capo 0, 5, 7, 12, Spider Capo & mid-bar capoChanges
+  {
+    assert.equal(core.shortStringChimeMidi(0, 64, 0, 'nut'), 86, 'behind-nut S1 = 86 (D6)');
+    assert.equal(core.shortStringChimeMidi(0, 64, 1, 'capo'), 86, 'capo 1 falls back to behind-nut');
+    assert(Math.abs(core.shortStringChimeMidi(0, 64, 5, 'capo') - 87.94) < 0.05, 'Capo 5 S1 behind-capo = +23.94st (87.94 E6)');
+    assert(Math.abs(core.shortStringChimeMidi(0, 64, 7, 'capo') - 83.06) < 0.1, 'Capo 7 S1 behind-capo = +19.06st');
+    assert(Math.abs(core.shortStringChimeMidi(0, 64, 12, 'capo') - 76.0) < 0.05, 'Capo 12 S1 behind-capo = +12.0st');
+
+    let pCap = createBlankScore({ title: 'ChimeCapo', bars: 1, bpm: 100, capos: [0, 5, 5, 0, 5, 0] });
+    pCap = patchBars(pCap, [
+      { op: 'set_note', bar: 1, tick: 0, s: 1, f: 0, len: 960 },
+      { op: 'set_technique', bar: 1, tick: 0, s: 1, technique: 'zone', value: 'capo' },
+      { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 7]] },
+      { op: 'set_note', bar: 1, tick: 960, s: 0, f: 0, len: 960 },
+      { op: 'set_technique', bar: 1, tick: 960, s: 0, technique: 'zone', value: 'capo' },
+    ]).project;
+    const rb = readBars(pCap);
+    const n0 = rb.bars[0].beats[0].notes[0];
+    const n1 = rb.bars[0].beats[1].notes[0];
+    assert.equal(n0.midi, 83, 'Spider Capo [0,5,...] S2 behind-capo = B5 (83)');
+    assert.equal(n1.midi, 83, 'Mid-bar Capo 7 S1 behind-capo = B5 (83)');
+    assert(Math.abs(n1.fx.chimeMidi - 83.06) < 0.1, 'readBars exposes exact chimeMidi');
+  }
+
+  // 1c. Pairwise transition fuzz matrix across ALL P2 + P1 + P0 techniques & validate() at every step
+  {
+    const transitions = [
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'snap' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'nailClick' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'zone', value: 'bridge' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'zone', value: 'capo' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'zone', value: 'nut' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'nh' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'ah', value: 7 },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'th', value: 12 },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'tremolo', value: 3 },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'bend', value: 2 },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'dead' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'palmMute' },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'amDown' },
+      { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'snap' },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'golpe', value: 'finger' },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'golpe', value: 'thumb' },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'bodyBrush', value: { durTicks: 960, velocity: 82 } },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'scrape', value: { direction: 'down', durTicks: 480 } },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'scrape', value: { direction: 'up', durTicks: 480 } },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'choke' },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'choke', enabled: false },
+    ];
+    let p = createBlankScore({ title: 'FuzzMatrix', bars: 1, bpm: 100 });
+    p = patchBars(p, [
+      { op: 'set_note', bar: 1, tick: 0, s: 0, f: 12, len: 960 },
+      { op: 'set_note', bar: 1, tick: 960, s: 0, f: 14, len: 960 },
+    ]).project;
+    let checked = 0;
+    for (let a = 0; a < transitions.length; a++) {
+      for (let b = 0; b < transitions.length; b++) {
+        let cur = JSON.parse(JSON.stringify(p));
+        const r1 = patchBars(cur, [transitions[a]]);
+        if (!r1.ok) continue;
+        cur = r1.project;
+        core.validate(JSON.parse(JSON.stringify(cur)));
+        const r2 = patchBars(cur, [transitions[b]]);
+        if (!r2.ok) continue;
+        cur = r2.project;
+        const v = core.validate(JSON.parse(JSON.stringify(cur)));
+        const fx0 = v.bars[0].cols[0]?.fx?.[0];
+        if (fx0?.dead) {
+          assert.equal(fx0.snap, undefined, 'validate must not leave snap on dead');
+          assert.equal(fx0.nailClick, undefined, 'validate must not leave nailClick on dead');
+          assert.equal(fx0.zone, undefined, 'validate must not leave zone on dead');
+        }
+        if (fx0?.zone === 'capo' || fx0?.zone === 'nut') {
+          assert.equal(fx0.snap, undefined);
+          assert.equal(fx0.tremolo, undefined);
+          assert.equal(fx0.pitch, undefined);
+          assert.equal(fx0.bend, undefined);
+        }
+        checked++;
+      }
+    }
+    assert(checked >= 350, `Expected >=350 pairwise fuzz checks, got ${checked}`);
+
+    // Contradictory raw set_note fx must be rejected atomically
+    const badCombos = [
+      { dead: true, snap: true },
+      { dead: true, nailClick: true },
+      { dead: true, zone: 'bridge' },
+      { snap: true, harmonicType: 1 },
+      { snap: true, tremolo: 3 },
+      { zone: 'capo', bend: [[0, 0], [1, 200]] },
+      { zone: 'nut', mute: true },
+      { zone: 'invalidZone' },
+    ];
+    for (const badFx of badCombos) {
+      const rBad = patchBars(p, [{ op: 'set_note', bar: 1, tick: 0, s: 0, f: 12, len: 960, fx: badFx }]);
+      assert.equal(rBad.ok, false, `Contradictory raw fx must fail: ${JSON.stringify(badFx)}`);
+    }
+  }
+  console.log('  PASS  Part 1 (Muted AM, chime physics, 400+ pairwise fuzz matrix & negative validation)');
+
+  // -------------------------------------------------------------------------
+  // PART 2: 3x GP7 Binary, MusicXML 4.0 & MIDI Round-Trips
+  // -------------------------------------------------------------------------
+  console.log('[Part 2] 3x GP7 binary, MusicXML 4.0 & MIDI round-trip fidelity');
+  {
+    let p = createBlankScore({ title: 'P2RoundTrip', bars: 3, bpm: 100 });
+    p.withBody = true; p.tracks[0].withBody = true;
+    const patchRes = patchBars(p, [
+      // Bar 1: Muted AM (all dead AM↓, half-muted AM, palm-muted AM↓, palm-muted AM)
+      { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [
+        { s: 0, f: 0, fx: { dead: true } }, { s: 1, f: 0, fx: { dead: true } }, { s: 2, f: 0, fx: { dead: true } },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'amDown' },
+      { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [
+        { s: 0, f: 0, fx: { dead: true } }, { s: 5, f: 0 },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 960, technique: 'am' },
+      { op: 'set_beat', bar: 1, tick: 1920, len: 960, notes: [
+        { s: 2, f: 2, fx: { mute: true } }, { s: 3, f: 2, fx: { mute: true } },
+      ] },
+      { op: 'set_technique', bar: 1, tick: 1920, technique: 'amDown' },
+      { op: 'set_beat', bar: 1, tick: 2880, len: 960, notes: [
+        { s: 0, f: 5, fx: { snap: true, nailClick: true, zone: 'bridge' } },
+      ] },
+
+      // Bar 2 (Capo 5): Behind-Capo chime, Behind-Nut chime, Bartok snap + explicit heavy accent
+      { op: 'set_bar_meta', bar: 2, capo: 5 },
+      { op: 'set_note', bar: 2, tick: 0, s: 0, f: 0, len: 960 },
+      { op: 'set_technique', bar: 2, tick: 0, s: 0, technique: 'zone', value: 'capo' },
+      { op: 'set_note', bar: 2, tick: 960, s: 1, f: 0, len: 960 },
+      { op: 'set_technique', bar: 2, tick: 960, s: 1, technique: 'zone', value: 'nut' },
+      { op: 'set_note', bar: 2, tick: 1920, s: 5, f: 3, len: 960 },
+      { op: 'set_technique', bar: 2, tick: 1920, s: 5, technique: 'snap' },
+      { op: 'set_technique', bar: 2, tick: 1920, s: 5, technique: 'heavyAccent' },
+
+      // Bar 3 (Capo 0): Let Ring chord + Golpe finger/thumb + Choke + Brush (960) + Scrape ↓ & ↑
+      { op: 'set_bar_meta', bar: 3, capo: 0 },
+      { op: 'set_beat', bar: 3, tick: 0, len: 960, notes: [
+        { s: 0, f: 0, fx: { writtenRing: true, hold: 'hold' } },
+        { s: 5, f: 0, fx: { writtenRing: true, hold: 'hold' } },
+      ] },
+      { op: 'set_technique', bar: 3, tick: 0, technique: 'golpe', value: { stroke: 'finger', velocity: 88 } },
+      { op: 'set_technique', bar: 3, tick: 480, technique: 'golpe', value: { stroke: 'thumb', velocity: 82 } },
+      { op: 'set_technique', bar: 3, tick: 960, technique: 'choke', value: { velocity: 80 } },
+      { op: 'set_technique', bar: 3, tick: 1920, technique: 'bodyBrush', value: { durTicks: 960, velocity: 76 } },
+      { op: 'set_technique', bar: 3, tick: 2880, technique: 'scrape', value: { direction: 'down', durTicks: 480, velocity: 78 } },
+      { op: 'set_technique', bar: 3, tick: 3360, technique: 'scrape', value: { direction: 'up', durTicks: 480, velocity: 74 } },
+    ]);
+    assert.equal(patchRes.ok, true, `P2 RT setup failed: ${JSON.stringify(patchRes.errors)}`);
+    p = patchRes.project;
+
+    // 2a. 3x GP7 binary round-trip
+    const rt1 = gpRtOnce(p);
+    const rt2 = gpRtOnce(rt1);
+    const rt3 = gpRtOnce(rt2);
+    assert.equal(rt1.tracks.length, 1, 'b.sfx on guitar track must NOT spawn a 2nd percussion track');
+    assert.equal(rt3.tracks.length, 1, 'tracks.length must stay 1 across 3x GP7 RT');
+    // Muted AM survived 3x RT
+    assert.equal(rt3.bars[0].cols[0].am, true);
+    assert.equal(rt3.bars[0].cols[0].mode, 'down');
+    assert.equal(rt3.bars[0].cols[0].fx[0].dead, true);
+    assert.equal(rt3.bars[0].cols[960].am, true);
+    assert.equal(rt3.bars[0].cols[960].fx[0].dead, true);
+    assert.equal(!!rt3.bars[0].cols[960].fx[5]?.dead, false);
+    assert.equal(rt3.bars[0].cols[1920].am, true);
+    assert.equal(rt3.bars[0].cols[1920].mode, 'down');
+    assert.equal(rt3.bars[0].cols[1920].fx[2].mute, true);
+    // P2 string-level fx survived 3x RT
+    assert.equal(rt3.bars[0].cols[2880].fx[0].snap, true);
+    assert.equal(rt3.bars[0].cols[2880].fx[0].nailClick, true);
+    assert.equal(rt3.bars[0].cols[2880].fx[0].zone, 'bridge');
+    assert.equal(rt3.bars[0].cols[2880].fx[0].accent || 0, 0, 'synthetic GP Heavy accent for snap must not leak as accent');
+    assert.equal(rt3.bars[1].cols[0].fx[0].zone, 'capo');
+    assert.equal(rt3.bars[1].cols[960].fx[1].zone, 'nut');
+    assert.equal(rt3.bars[1].cols[1920].fx[5].snap, true);
+    assert(rt3.bars[1].cols[1920].fx[5].accent >= 20, 'explicit snap + heavy accent must survive 3x GP7 RT');
+    // P2 bar-level b.sfx survived 3x RT with zero token inflation
+    assert.deepStrictEqual(rt1.bars[2].sfx, rt3.bars[2].sfx, 'b.sfx must be identical RT1 == RT3');
+    assert.equal(rt3.bars[2].sfx.length, 6);
+    assert.deepStrictEqual(rt3.bars[2].sfx.map(e => [e[0], e[1], e[3]]), [
+      [0, 'golpe', 0],
+      [480, 'golpe', 1],
+      [960, 'choke', 0],
+      [1920, 'brush', 0],
+      [2880, 'scrape', 0],
+      [3360, 'scrape', 1],
+    ]);
+    assert.equal(rt3.bars[2].sfx.find(e => e[1] === 'brush')[4], 960, 'brush durTicks preserved');
+    assert(Object.values(rt3.bars[2].annotations || {}).every(t => !/(护板|擦箱|刮弦|切音|巴托克|甲触|弦区)/.test(t)), 'no canonical P2 tokens leaked to user annotations');
+    // Overview & GP export warnings check
+    const ov = getScoreOverview(rt3);
+    assert(ov.barsSummary[0].techniques.includes('snap'));
+    assert(ov.barsSummary[0].techniques.includes('nailClick'));
+    assert(ov.barsSummary[0].techniques.includes('zone'));
+    assert(ov.barsSummary[2].techniques.includes('golpe'));
+    assert(ov.barsSummary[2].techniques.includes('bodyBrush'));
+    assert(ov.barsSummary[2].techniques.includes('scrape'));
+    assert(ov.barsSummary[2].techniques.includes('choke'));
+    const warns = core.inspectGpExportWarnings(p);
+    const warnList = Array.isArray(warns) ? warns : (warns?.items || warns?.warnings || []);
+    assert(warnList.some(w => /Golpe|Body Brush|String Scrape|Audible Choke/.test(w.detailEn || w.detailZh || '')), `inspectGpExportWarnings must include P2 SFX notice: ${JSON.stringify(warnList)}`);
+
+    // 2b. Verify 3rd-party GP native bt.golpe (without Genmu marker) STILL imports to b.hits 'tap'
+    {
+      const a = core.alphaTab, m = a.model;
+      const sc3 = new m.Score();
+      const mb = new m.MasterBar();
+      mb.timeSignatureNumerator = 4; mb.timeSignatureDenominator = 4;
+      sc3.addMasterBar(mb);
+      const tr = new m.Track(); tr.ensureStaveCount(1);
+      tr.staves[0].stringTuning.tunings = [64, 59, 55, 50, 45, 40];
+      const barM = new m.Bar(); const v = new m.Voice(); const bt = new m.Beat();
+      bt.duration = m.Duration.Quarter; bt.golpe = 1;
+      const n = new m.Note(); n.string = 1; n.fret = 0; bt.addNote(n);
+      v.addBeat(bt); barM.addVoice(v); tr.staves[0].addBar(barM); sc3.addTrack(tr);
+      sc3.finish(new a.Settings());
+      const imp3 = core.fromGPProject(sc3, { name: 'ThirdPartyGolpe' });
+      assert((imp3.bars[0].hits || []).some(h => h[2] === 'tap'), '3rd-party bt.golpe must remain b.hits tap');
+      assert.equal(imp3.bars[0].sfx, undefined, '3rd-party bt.golpe without Genmu marker must not enter b.sfx');
+    }
+
+    // 2c. MusicXML 4.0 round-trip
+    {
+      const xml = core.exportMusicXML(p);
+      assert(xml.includes('<snap-pizzicato/>'), 'MusicXML must emit native <snap-pizzicato/>');
+      assert(xml.includes('<golpe/>'), 'MusicXML must emit native <golpe/>');
+      const mxmlRt = core.fromGPProject(
+        core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(xml, 'utf8'), new core.alphaTab.Settings()),
+        { name: 'P2Mxml' }
+      );
+      assert.equal(mxmlRt.bars[0].cols[0].am, true, 'MusicXML RT preserves Muted AM');
+      assert.equal(mxmlRt.bars[0].cols[0].fx[0].dead, true, 'MusicXML RT preserves dead X on AM');
+      assert.equal(mxmlRt.bars[0].cols[2880].fx[0].snap, true, 'MusicXML RT preserves snap');
+      assert.equal(mxmlRt.bars[0].cols[2880].fx[0].nailClick, true, 'MusicXML RT preserves nailClick');
+      assert.equal(mxmlRt.bars[0].cols[2880].fx[0].zone, 'bridge', 'MusicXML RT preserves zone=bridge');
+      assert.equal(mxmlRt.bars[1].cols[0].fx[0].zone, 'capo', 'MusicXML RT preserves zone=capo');
+      assert.equal(mxmlRt.bars[1].cols[960].fx[1].zone, 'nut', 'MusicXML RT preserves zone=nut');
+      assert((mxmlRt.bars[2].sfx || []).some(e => e[1] === 'golpe'), 'MusicXML RT preserves golpe');
+      assert((mxmlRt.bars[2].sfx || []).some(e => e[1] === 'brush'), 'MusicXML RT preserves brush');
+      assert((mxmlRt.bars[2].sfx || []).some(e => e[1] === 'scrape'), 'MusicXML RT preserves scrape');
+      assert((mxmlRt.bars[2].sfx || []).some(e => e[1] === 'choke'), 'MusicXML RT preserves choke');
+    }
+
+    // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
+    {
+      const browserMidi = await launchBrowser();
+      try {
+        const pg = await browserMidi.newPage({ offline: true });
+        await pg.goto(standaloneUrl(), { waitUntil: 'load', timeout: 120000 });
+        const midiArr = await pg.evaluate(projObj => {
+          const bytes = PracticeKit.encodeMidiBytes(validate(clone(projObj)));
+          return Array.from(bytes);
+        }, p);
+        const tracks = parseMidiEvents(new Uint8Array(midiArr));
+        const allEvs = tracks.flat();
+        const noteOns = allEvs.filter(e => e.type === 0x90 && e.d2 > 0);
+        const noteOffs = allEvs.filter(e => e.type === 0x80 || (e.type === 0x90 && e.d2 === 0));
+        // Bar 2 tick 0 = Genmu 3840 -> MIDI 1920 (480 PPQ): Behind-Capo Capo 5 S1 -> MIDI 88 (E6)
+        assert(noteOns.some(e => e.ch !== 9 && Math.abs(e.tick - 1920) <= 4 && e.d1 === 88), 'MIDI Behind-Capo Capo 5 S1 must emit MIDI 88');
+        // Bar 2 tick 960 = Genmu 4800 -> MIDI 2400: Behind-Nut S2 -> MIDI 83 (B5)
+        assert(noteOns.some(e => e.ch !== 9 && Math.abs(e.tick - 2400) <= 4 && e.d1 === 83), 'MIDI Behind-Nut S2 must emit MIDI 83');
+        // Bar 3 tick 0 = Genmu 7680 -> MIDI 3840: Let Ring S1/S6 must be truncated by Choke at Bar 3 tick 960 (MIDI 4320)
+        const b3Offs = noteOffs.filter(e => e.ch !== 9 && e.tick >= 3840 && e.tick <= 4800 && (e.d1 === 64 || e.d1 === 40));
+        assert(b3Offs.length >= 2 && b3Offs.every(e => e.tick <= 4330), `MIDI Choke must truncate Let Ring chord at tick 4320, got ${JSON.stringify(b3Offs)}`);
+        // Ch 10 (ch===9) GM cues for golpe (37/76), choke (42), brush (82), scrape (73/74)
+        const ch10Notes = new Set(noteOns.filter(e => e.ch === 9).map(e => e.d1));
+        assert(ch10Notes.has(37) && ch10Notes.has(76), 'MIDI Ch 10 must emit Golpe finger (37) & thumb (76)');
+        assert(ch10Notes.has(42), 'MIDI Ch 10 must emit Choke (42)');
+        assert(ch10Notes.has(82), 'MIDI Ch 10 must emit Body Brush (82)');
+        assert(ch10Notes.has(73) && ch10Notes.has(74), 'MIDI Ch 10 must emit Scrape down (73) & up (74)');
+      } finally {
+        await browserMidi.close();
+      }
+    }
+  }
+  console.log('  PASS  Part 2 (3x GP7 binary RT, 3rd-party bt.golpe preserved, MusicXML 4.0 & MIDI)');
+
+  // -------------------------------------------------------------------------
+  // PART 3 & PART 4: Headless Browser UI / Engraving / Overflow + OfflineAudioContext DSP
+  // -------------------------------------------------------------------------
+  console.log('[Part 3 & 4] Real browser UI/engraving/overflow + wood228 OfflineAudioContext DSP');
+  const browser = await launchBrowser();
+  try {
+    // Part 3: UI, Shift-cycles, Muted AM inspector, engraving & 0px overflow (1360x840 & 1024x768)
+    for (const [w, h] of [[1360, 840], [1024, 768]]) {
+      const page = await browser.newPage({ offline: true, locale: 'zh-CN', viewport: { width: w, height: h } });
+      const pageErrors = [];
+      page.on('pageerror', err => pageErrors.push(String(err)));
+      await page.goto(standaloneUrl(), { waitUntil: 'load', timeout: 120000 });
+      await page.waitForSelector('#homeView:not([hidden])');
+      await page.click('#editView');
+      await page.waitForSelector('#scoreViewport .scSvg');
+
+      const uiRes = await page.evaluate(() => {
+        const p = blank();
+        p.title = 'P2 UI Test';
+        p.bpm = p.base = 100;
+        p.bars = [bar(4, 4), bar(4, 4)];
+        p.tracks[0].bars = p.bars;
+        syncActiveTrack(p);
+        p.bars[0].cols[0] = { mode: 'pick', v: 90, f: [0, 0, 0, null, null, null], fx: { 0: { len: 960, dead: true }, 1: { len: 960, dead: true }, 2: { len: 960, dead: true } } };
+        p.bars[0].cols[960] = { mode: 'mute', v: 90, f: [null, null, 2, 2, 0, null], fx: { 2: { len: 960 }, 3: { len: 960 }, 4: { len: 960 } } };
+        p.bars[0].cols[1920] = { mode: 'pick', v: 92, f: [0, null, null, null, null, 3], fx: { 0: { len: 960 }, 5: { len: 960 } } };
+        p.bars[0].cols[2880] = { mode: 'pick', v: 88, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+        p.bars[1].capo = 5;
+        p.bars[1].cols[0] = { mode: 'pick', v: 86, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+        project = validate(clone(p));
+        pos.i = 0; pos.x = 0; pos.s = 0; redraw();
+
+        // Expand articulation group if folded
+        document.querySelectorAll('.gtp-pal-group.folded .gtp-pal-ghead').forEach(btn => btn.click());
+
+        // Muted AM via palette button
+        document.querySelector('[data-gtp-act="amDown"]').click();
+        const deadAmPreserved = !!project.bars[0].cols[0].fx[0]?.dead && !!project.bars[0].cols[0].am;
+
+        // Column mode='mute' -> AM↓ -> right-panel #modes [data-m="mute"] toggle keeps c.am!
+        pos.i = 0; pos.x = 960; pos.s = 2; redraw();
+        document.querySelector('[data-gtp-act="amDown"]').click();
+        const migratedMute = !!project.bars[0].cols[960].fx[2]?.mute && !!project.bars[0].cols[960].am;
+        document.querySelector('#modes [data-m="mute"]')?.click(); // toggles off per-string mute
+        const afterModeToggleOff = !project.bars[0].cols[960].fx[2]?.mute && !!project.bars[0].cols[960].am;
+        document.querySelector('#modes [data-m="mute"]')?.click(); // toggles back on per-string mute
+        const afterModeToggleOn = !!project.bars[0].cols[960].fx[2]?.mute && !!project.bars[0].cols[960].am;
+
+        // Snap + NailClick + Zone Shift-cycle
+        pos.i = 0; pos.x = 1920; pos.s = 5; redraw();
+        document.querySelector('[data-gtp-act="snap"]').click();
+        pos.s = 0; redraw();
+        document.querySelector('[data-gtp-act="nailClick"]').click();
+        const zoneBtn = document.querySelector('[data-gtp-act="zone"]');
+        zoneBtn.click(); // bridge
+        const z1 = project.bars[0].cols[1920].fx[0]?.zone;
+
+        pos.i = 1; pos.x = 0; pos.s = 0; redraw();
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // bridge
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // capo
+        const z2 = project.bars[1].cols[0].fx[0]?.zone;
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // nut
+        const z3 = project.bars[1].cols[0].fx[0]?.zone;
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // off
+        const z4 = project.bars[1].cols[0].fx[0]?.zone;
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // bridge
+        zoneBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // capo
+
+        // Bar SFX: Golpe Shift-cycle, BodyBrush, Scrape Shift-cycle, Choke
+        pos.i = 1; pos.x = 960; pos.s = 0; redraw();
+        const golpeBtn = document.querySelector('[data-gtp-act="golpe"]');
+        golpeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // finger
+        const gArg0 = project.bars[1].sfx.find(e => e[0] === 960 && e[1] === 'golpe')?.[3];
+        golpeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // thumb
+        const gArg1 = project.bars[1].sfx.find(e => e[0] === 960 && e[1] === 'golpe')?.[3];
+
+        pos.x = 1920; redraw();
+        document.querySelector('[data-gtp-act="bodyBrush"]').click();
+        pos.x = 2400; redraw();
+        const scrapeBtn = document.querySelector('[data-gtp-act="scrape"]');
+        scrapeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // down
+        const sArg0 = project.bars[1].sfx.find(e => e[0] === 2400 && e[1] === 'scrape')?.[3];
+        scrapeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); // up
+        const sArg1 = project.bars[1].sfx.find(e => e[0] === 2400 && e[1] === 'scrape')?.[3];
+
+        pos.x = 2880; redraw();
+        document.querySelector('[data-gtp-act="choke"]').click();
+        const hasChoke = project.bars[1].sfx.some(e => e[0] === 2880 && e[1] === 'choke');
+
+        // Enable Staff+TAB to verify treble staff chime pitch + standalone SFX crosshead
+        if (typeof toggleStaff === 'function') toggleStaff(true);
+        redraw();
+
+        const vp = document.getElementById('scoreViewport');
+        const snapEls = vp.querySelectorAll('.scBartokSnap').length;
+        const nailEls = vp.querySelectorAll('.scNailClick').length;
+        const zoneEls = vp.querySelectorAll('.scPluckZone').length;
+        const chimeEls = vp.querySelectorAll('.scChimeZone').length;
+        const sfxEls = vp.querySelectorAll('.scSfxTag').length;
+        const overflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+
+        // Switch to EN and verify translations & 0px overflow
+        if (window.GenmuI18n?.setLang) window.GenmuI18n.setLang('en');
+        redraw();
+        const enText = vp.textContent || '';
+        const enOverflowX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        if (window.GenmuI18n?.setLang) window.GenmuI18n.setLang('zh');
+
+        return {
+          deadAmPreserved, migratedMute, afterModeToggleOff, afterModeToggleOn,
+          z1, z2, z3, z4, gArg0, gArg1, sArg0, sArg1, hasChoke,
+          snapEls, nailEls, zoneEls, chimeEls, sfxEls,
+          overflowX, enOverflowX,
+          hasEnSfx: enText.includes('Swish') && enText.includes('Choke') && enText.includes('B.Capo'),
+        };
+      });
+
+      assert.equal(pageErrors.length, 0, `Page errors at ${w}x${h}: ${pageErrors.join('; ')}`);
+      assert.equal(uiRes.deadAmPreserved, true, 'UI dead AM preserved');
+      assert.equal(uiRes.migratedMute, true, 'UI mode=mute migrated to fx.mute on AM');
+      assert.equal(uiRes.afterModeToggleOff, true, 'UI #modes mute toggle off preserves AM');
+      assert.equal(uiRes.afterModeToggleOn, true, 'UI #modes mute toggle on preserves AM');
+      assert.equal(uiRes.z1, 'bridge');
+      assert.equal(uiRes.z2, 'capo');
+      assert.equal(uiRes.z3, 'nut');
+      assert.equal(uiRes.z4, undefined);
+      assert.equal(uiRes.gArg0, 0);
+      assert.equal(uiRes.gArg1, 1);
+      assert.equal(uiRes.sArg0, 0);
+      assert.equal(uiRes.sArg1, 1);
+      assert.equal(uiRes.hasChoke, true);
+      assert(uiRes.snapEls >= 1, 'Bartok snap SVG must render');
+      assert(uiRes.nailEls >= 1, 'Nail click chevron SVG must render');
+      assert(uiRes.zoneEls >= 2, 'Pluck zone badges must render');
+      assert(uiRes.chimeEls >= 1, 'Short-string chime badge must render');
+      assert(uiRes.sfxEls >= 4, 'All 4 bar SFX tags must render');
+      assert.equal(uiRes.hasEnSfx, true, 'EN translations for P2 SVG labels must render');
+      assert(uiRes.overflowX <= 0 && uiRes.enOverflowX <= 0, `Horizontal overflow at ${w}x${h}: zh=${uiRes.overflowX} en=${uiRes.enOverflowX}`);
+      await page.close();
+    }
+    console.log('  PASS  Part 3 (Browser UI, Shift-cycles, Muted AM inspector, SVG engraving, EN/ZH 0px overflow)');
+
+    // Part 4: Real OfflineAudioContext wood228 DSP Verification + 0 quarantined samples
+    const apage = await browser.newPage({ offline: true });
+    await apage.goto(standaloneUrl(), { waitUntil: 'load', timeout: 120000 });
+
+    const renderMono = async (projObj, extraTail = 0.4) => {
+      const res = await apage.evaluate(async ({ po, tail }) => {
+        const proj = validate(clone(po));
+        const clock = timing(proj);
+        const evs = arrangeAll(proj, clock, 0);
+        const quarantined = evs
+          .filter(e => e.s < 6 && !e.fx?.dead && !e.fx?.model && typeof WOOD228_QUARANTINED !== 'undefined' && WOOD228_QUARANTINED.has(e.id))
+          .map(e => ({ beat: e.beat, s: e.s, id: e.id }));
+        const sr = 48000;
+        const frames = Math.ceil((clock.time + tail) * sr);
+        const octx = new OfflineAudioContext(2, frames, sr);
+        const b = bus(octx, proj);
+        if (typeof phraseGain === 'function') phraseGain(proj, clock, b, 0.05, 0);
+        const bufs = await Promise.all(evs.map(eventAudio));
+        for (let i = 0; i < evs.length; i++) voice(octx, b, evs[i], bufs[i], 0.05);
+        const rendered = await octx.startRendering();
+        const L = rendered.getChannelData(0), R = rendered.getChannelData(1);
+        const mono = new Float32Array(L.length);
+        for (let i = 0; i < L.length; i++) mono[i] = 0.5 * (L[i] + R[i]);
+        // Pack as Int16 base64
+        const i16 = new Int16Array(mono.length);
+        for (let i = 0; i < mono.length; i++) i16[i] = Math.round(Math.max(-1, Math.min(1, mono[i])) * 32767);
+        const u8 = new Uint8Array(i16.buffer);
+        let bin = '';
+        for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode(...u8.subarray(i, i + 8192));
+        return { sr, frames: mono.length, b64: btoa(bin), quarantined, evCount: evs.length };
+      }, { po: projObj, tail: extraTail });
+      assert.equal(res.quarantined.length, 0, `Quarantined wood228 takes found: ${JSON.stringify(res.quarantined)}`);
+      const raw = Buffer.from(res.b64, 'base64');
+      const i16 = new Int16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
+      const mono = new Float32Array(res.frames);
+      for (let i = 0; i < res.frames; i++) mono[i] = i16[i] / 32767;
+      return { sr: res.sr, mono, evCount: res.evCount };
+    };
+
+    const mkAudioScore = (bars = 1, bpm = 100) => {
+      const p = createBlankScore({ title: 'AudioProbe', bars, bpm });
+      p.room = 0; p.buzz = 0; p.human = 0; p.resonate = false;
+      p.withBody = true; p.tracks[0].withBody = true; p.tracks[0].hitVolume = 78;
+      return p;
+    };
+
+    // 4a. Dead AM↓ vs Open AM↓ & Plain Dead Strum
+    {
+      const pDeadAm = mkAudioScore(1, 100);
+      pDeadAm.bars[0].cols[0] = { mode: 'down', am: true, v: 92, f: [0, 0, 0, 0, null, null], fx: { 0: { len: 1920, dead: true }, 1: { len: 1920, dead: true }, 2: { len: 1920, dead: true }, 3: { len: 1920, dead: true } } };
+      const pOpenAm = mkAudioScore(1, 100);
+      pOpenAm.bars[0].cols[0] = { mode: 'down', am: true, v: 92, f: [0, 0, 0, 0, null, null], fx: { 0: { len: 1920 }, 1: { len: 1920 }, 2: { len: 1920 }, 3: { len: 1920 } } };
+      const aDead = await renderMono(pDeadAm);
+      const aOpen = await renderMono(pOpenAm);
+      const deadHead = rms(aDead.mono, Math.floor(0.05 * aDead.sr), Math.floor(0.11 * aDead.sr));
+      const deadTail = rms(aDead.mono, Math.floor(0.22 * aDead.sr), Math.floor(0.45 * aDead.sr));
+      const openTail = rms(aOpen.mono, Math.floor(0.22 * aOpen.sr), Math.floor(0.45 * aOpen.sr));
+      assert(deadHead > 0.015, `Dead AM↓ must be clearly audible, head RMS=${deadHead.toFixed(4)}`);
+      assert(deadTail / deadHead < 0.18, `Dead AM↓ must decay quickly, ratio=${(deadTail / deadHead).toFixed(3)}`);
+      assert(deadTail < openTail * 0.25, `Dead AM↓ tail (${deadTail.toFixed(4)}) must be far quieter than Open AM↓ (${openTail.toFixed(4)})`);
+    }
+
+    // 4b. Palm-Muted AM↓ vs Unmuted AM↓ vs Plain Palm Mute
+    {
+      const pPmAm = mkAudioScore(1, 100);
+      pPmAm.bars[0].cols[0] = { mode: 'down', am: true, v: 92, f: [null, null, 2, 2, 0, null], fx: { 2: { len: 1920, mute: true }, 3: { len: 1920, mute: true }, 4: { len: 1920, mute: true } } };
+      const pOpenAm = mkAudioScore(1, 100);
+      pOpenAm.bars[0].cols[0] = { mode: 'down', am: true, v: 92, f: [null, null, 2, 2, 0, null], fx: { 2: { len: 1920 }, 3: { len: 1920 }, 4: { len: 1920 } } };
+      const pPlainPm = mkAudioScore(1, 100);
+      pPlainPm.bars[0].cols[0] = { mode: 'down', v: 92, f: [null, null, 2, 2, 0, null], fx: { 2: { len: 1920, mute: true }, 3: { len: 1920, mute: true }, 4: { len: 1920, mute: true } } };
+      const aPmAm = await renderMono(pPmAm);
+      const aOpenAm = await renderMono(pOpenAm);
+      const aPlainPm = await renderMono(pPlainPm);
+      const pmAmTail = rms(aPmAm.mono, Math.floor(0.28 * aPmAm.sr), Math.floor(0.60 * aPmAm.sr));
+      const openAmTail = rms(aOpenAm.mono, Math.floor(0.28 * aOpenAm.sr), Math.floor(0.60 * aOpenAm.sr));
+      assert(pmAmTail < openAmTail * 0.55, `Palm-muted AM↓ tail (${pmAmTail.toFixed(4)}) must decay faster than unmuted AM↓ (${openAmTail.toFixed(4)})`);
+      const pmAmHi = bandEnergy(aPmAm.mono, aPmAm.sr, 0.05, 0.085, 2200, 6800);
+      const plainPmHi = bandEnergy(aPlainPm.mono, aPlainPm.sr, 0.05, 0.085, 2200, 6800);
+      assert(pmAmHi > plainPmHi * 1.15, `Palm-muted AM↓ 2.2-6.8kHz attack (${pmAmHi.toFixed(5)}) must be brighter than plain P.M. (${plainPmHi.toFixed(5)})`);
+    }
+
+    // 4c. Bartok Snap vs Normal Pluck (higher fret-rebound high-band snap + crest)
+    {
+      const pSnap = mkAudioScore(1, 100);
+      pSnap.bars[0].cols[0] = { mode: 'pick', v: 94, f: [null, null, null, null, null, 3], fx: { 5: { len: 1920, snap: true } } };
+      const pNorm = mkAudioScore(1, 100);
+      pNorm.bars[0].cols[0] = { mode: 'pick', v: 94, f: [null, null, null, null, null, 3], fx: { 5: { len: 1920 } } };
+      const aSnap = await renderMono(pSnap);
+      const aNorm = await renderMono(pNorm);
+      const snapHi = bandEnergy(aSnap.mono, aSnap.sr, 0.05, 0.095, 2200, 6500);
+      const normHi = bandEnergy(aNorm.mono, aNorm.sr, 0.05, 0.095, 2200, 6500);
+      assert(snapHi > normHi * 1.4, `Bartok Snap 2.2-6.5kHz energy (${snapHi.toFixed(5)}) must clearly exceed normal pluck (${normHi.toFixed(5)})`);
+      // Verify steady pitch matches normal pluck (zero pitch drift from Bartok Snap voice)
+      const hzSnap = estimateHz(aSnap.mono, aSnap.sr, 0.25, 0.55, 75, 130);
+      const hzNorm = estimateHz(aNorm.mono, aNorm.sr, 0.25, 0.55, 75, 130);
+      assert(Math.abs(centsErr(hzSnap, hzNorm)) < 10, `Bartok Snap pitch drift vs normal too large: snap=${hzSnap.toFixed(2)} Hz norm=${hzNorm.toFixed(2)} Hz`);
+    }
+
+    // 4d. Pre-Pluck Nail Click (pre-onset click energy 12-28ms before main onset + damps prior ringing note)
+    {
+      const pClick = mkAudioScore(1, 100);
+      pClick.bars[0].cols[0] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      pClick.bars[0].cols[960] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960, nailClick: true } } };
+      const pNoClick = mkAudioScore(1, 100);
+      pNoClick.bars[0].cols[0] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      pNoClick.bars[0].cols[960] = { mode: 'pick', v: 84, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      const aClick = await renderMono(pClick);
+      const aNoClick = await renderMono(pNoClick);
+      // Beat 2 onset at 0.05 + 0.60 = 0.65 s; nail click lands around 0.628..0.646 s
+      const preClickHi = bandEnergy(aClick.mono, aClick.sr, 0.622, 0.648, 2000, 8500);
+      const preNoClickHi = bandEnergy(aNoClick.mono, aNoClick.sr, 0.622, 0.648, 2000, 8500);
+      assert(preClickHi > preNoClickHi * 1.4, `Pre-pluck nail click must produce clear pre-onset click (${preClickHi.toFixed(5)} vs ${preNoClickHi.toFixed(5)})`);
+    }
+
+    // 4e. Special Pluck Zones: Sul Ponticello centroid > normal; Behind-Capo (Capo 5 S1 -> E6) & Behind-Nut (S1 -> D6) pitch accuracy
+    {
+      const pBridge = mkAudioScore(1, 100);
+      pBridge.bars[0].cols[0] = { mode: 'pick', v: 88, f: [2, null, null, null, null, null], fx: { 0: { len: 1920, zone: 'bridge' } } };
+      const pNorm = mkAudioScore(1, 100);
+      pNorm.bars[0].cols[0] = { mode: 'pick', v: 88, f: [2, null, null, null, null, null], fx: { 0: { len: 1920 } } };
+      const aBridge = await renderMono(pBridge);
+      const aNorm = await renderMono(pNorm);
+      const cBridge = spectralCentroidHz(aBridge.mono, aBridge.sr, 0.06, 0.30, 150, 9500);
+      const cNorm = spectralCentroidHz(aNorm.mono, aNorm.sr, 0.06, 0.30, 150, 9500);
+      assert(cBridge > cNorm * 1.25, `Sul Ponticello centroid (${cBridge.toFixed(0)} Hz) must exceed normal (${cNorm.toFixed(0)} Hz) by >25%`);
+
+      const pCapo = mkAudioScore(1, 100);
+      pCapo.capo = 5; pCapo.tracks[0].capo = 5;
+      pCapo.bars[0].cols[0] = { mode: 'pick', v: 88, f: [0, null, null, null, null, null], fx: { 0: { len: 1920, zone: 'capo' } } };
+      const aCapo = await renderMono(pCapo);
+      const hzCapo = estimateHz(aCapo.mono, aCapo.sr, 0.08, 0.32, 1100, 1600);
+      assert(Math.abs(centsErr(hzCapo, midiToHz(88))) < 20, `Behind-Capo Capo 5 S1 pitch expected ~1318.5 Hz, got ${hzCapo.toFixed(1)} Hz`);
+
+      const pNut = mkAudioScore(1, 100);
+      pNut.bars[0].cols[0] = { mode: 'pick', v: 88, f: [0, null, null, null, null, null], fx: { 0: { len: 1920, zone: 'nut' } } };
+      const aNut = await renderMono(pNut);
+      const hzNut = estimateHz(aNut.mono, aNut.sr, 0.08, 0.28, 950, 1450);
+      assert(Math.abs(centsErr(hzNut, midiToHz(86))) < 20, `Behind-Nut S1 pitch expected ~1174.7 Hz, got ${hzNut.toFixed(1)} Hz`);
+    }
+
+    // 4f. Bar SFX: Golpe (finger brighter than thumb), Sustained Body Brush, Wound Scrape (↓ vs ↑), Audible Choke (>95% RMS cut on Let Ring)
+    {
+      const pGolpeF = mkAudioScore(1, 100);
+      pGolpeF.bars[0].sfx = [[0, 'golpe', 90, 0, 0]];
+      const pGolpeT = mkAudioScore(1, 100);
+      pGolpeT.bars[0].sfx = [[0, 'golpe', 90, 1, 0]];
+      const aGF = await renderMono(pGolpeF);
+      const aGT = await renderMono(pGolpeT);
+      assert(peakAbs(aGF.mono, 0, Math.floor(0.15 * aGF.sr)) > 0.04, 'Golpe finger must be audible');
+      assert(peakAbs(aGT.mono, 0, Math.floor(0.15 * aGT.sr)) > 0.04, 'Golpe thumb must be audible');
+      const cf = spectralCentroidHz(aGF.mono, aGF.sr, 0.05, 0.095, 150, 10000);
+      const ct = spectralCentroidHz(aGT.mono, aGT.sr, 0.05, 0.095, 150, 10000);
+      assert(cf > ct, `Golpe finger centroid (${cf.toFixed(0)} Hz) should exceed thumb (${ct.toFixed(0)} Hz)`);
+
+      const pBrushLong = mkAudioScore(1, 100);
+      pBrushLong.bars[0].sfx = [[0, 'brush', 86, 0, 960]];
+      const pBrushShort = mkAudioScore(1, 100);
+      pBrushShort.bars[0].sfx = [[0, 'brush', 86, 0, 240]];
+      const aBL = await renderMono(pBrushLong);
+      const aBS = await renderMono(pBrushShort);
+      const blMid = rms(aBL.mono, Math.floor(0.28 * aBL.sr), Math.floor(0.54 * aBL.sr));
+      const bsMid = rms(aBS.mono, Math.floor(0.28 * aBS.sr), Math.floor(0.54 * aBS.sr));
+      assert(blMid > 0.005 && blMid > bsMid * 3.0, `Sustained Body Brush (960 ticks) must sustain longer than 240 ticks (${blMid.toFixed(5)} vs ${bsMid.toFixed(5)})`);
+
+      const pScrDn = mkAudioScore(1, 100);
+      pScrDn.bars[0].sfx = [[0, 'scrape', 88, 0, 960]];
+      const pScrUp = mkAudioScore(1, 100);
+      pScrUp.bars[0].sfx = [[0, 'scrape', 88, 1, 960]];
+      const aSD = await renderMono(pScrDn);
+      const aSU = await renderMono(pScrUp);
+      const sdFirst = spectralCentroidHz(aSD.mono, aSD.sr, 0.07, 0.24, 300, 9000);
+      const sdSecond = spectralCentroidHz(aSD.mono, aSD.sr, 0.36, 0.56, 300, 9000);
+      const suFirst = spectralCentroidHz(aSU.mono, aSU.sr, 0.07, 0.24, 300, 9000);
+      const suSecond = spectralCentroidHz(aSU.mono, aSU.sr, 0.36, 0.56, 300, 9000);
+      assert(sdSecond < sdFirst && suSecond > suFirst, `Scrape ↓ must sweep down (${sdFirst.toFixed(0)}->${sdSecond.toFixed(0)} Hz) and Scrape ↑ up (${suFirst.toFixed(0)}->${suSecond.toFixed(0)} Hz)`);
+
+      // Audible Choke on Let Ring Em chord (including sympathetic resonance!)
+      const pChoke = mkAudioScore(1, 100);
+      pChoke.resonate = true;
+      pChoke.bars[0].cols[0] = {
+        mode: 'down', v: 90, f: [0, 0, 0, 2, 2, 0],
+        fx: { 0: { writtenRing: true, hold: 'hold' }, 1: { writtenRing: true, hold: 'hold' }, 2: { writtenRing: true, hold: 'hold' }, 3: { writtenRing: true, hold: 'hold' }, 4: { writtenRing: true, hold: 'hold' }, 5: { writtenRing: true, hold: 'hold' } },
+      };
+      pChoke.bars[0].sfx = [[960, 'choke', 84, 0, 0]];
+      const pNoChoke = JSON.parse(JSON.stringify(pChoke));
+      delete pNoChoke.bars[0].sfx;
+      const aChoke = await renderMono(pChoke);
+      const aNoChoke = await renderMono(pNoChoke);
+      // Beat 2 choke at 0.05 + 0.60 = 0.65 s; inspect tail 0.78..1.15 s (+130..+500ms after choke)
+      const chokeTail = rms(aChoke.mono, Math.floor(0.78 * aChoke.sr), Math.floor(1.15 * aChoke.sr));
+      const freeTail = rms(aNoChoke.mono, Math.floor(0.78 * aNoChoke.sr), Math.floor(1.15 * aNoChoke.sr));
+      const chokeOnset = peakAbs(aChoke.mono, Math.floor(0.645 * aChoke.sr), Math.floor(0.695 * aChoke.sr));
+      assert(chokeOnset > 0.02, `Choke must produce audible palm damping transient, peak=${chokeOnset.toFixed(4)}`);
+      assert(chokeTail < freeTail * 0.05, `Choke must cut >95% of Let Ring tail RMS (choke=${chokeTail.toFixed(5)} vs free=${freeTail.toFixed(5)}, ratio=${(chokeTail / freeTail).toFixed(4)})`);
+    }
+
+    await apage.close();
+    console.log('  PASS  Part 4 (OfflineAudioContext wood228 DSP verified across all P2 techniques + Muted AM, 0 quarantined takes)');
+  } finally {
+    await browser.close();
+  }
+
+  console.log('\nALL P2 TECHNIQUE & MUTED AM TESTS PASSED!');
+})().catch(err => {
+  console.error('P2 TEST FAILED:', err);
+  process.exit(1);
+});

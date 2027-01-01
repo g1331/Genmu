@@ -21,6 +21,8 @@ const PRIMARY_NH_FRETS = new Set([5, 7, 12, 19]);
 
 const VALID_MODES = new Set(['pick', 'down', 'up', 'mute']);
 const VALID_HIT_KINDS = new Set(['pm', 'body', 'tap', 'slap', 'none']);
+const VALID_PLUCK_ZONES = new Set(['bridge', 'capo', 'nut']);
+const VALID_BAR_SFX_KINDS = new Set(['golpe', 'brush', 'scrape', 'choke']);
 const VALID_TECHNIQUES = new Set([
   'hp', 'hammer', 'pull', 'slide', 'shift', 'slideIn', 'slideOut',
   'vibrato', 'wideVib', 'neckVib', 'bend', 'grace', 'rht', 'lht',
@@ -28,15 +30,16 @@ const VALID_TECHNIQUES = new Set([
   'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
   'ras', 'down', 'up', 'arpeggioDown', 'arpeggioUp', 'tambora', 'tremolo',
   'am', 'amDown', 'amUp', 'ta', 'boardSlap', 'lightMute', 'catchBrush', 'clearTop',
+  'golpe', 'bodyBrush', 'scrape', 'choke', 'snap', 'nailClick', 'zone',
 ]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FX_KEYS = new Set([
   'accent', 'ai', 'beforeTH', 'bend', 'buzzMode', 'capoShift', 'dead',
   'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn', 'grace',
   'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
-  'mute', 'nail', 'naturalLength', 'neckVib', 'pitch', 'short',
-  'slide', 'slideLegato', 'strict', 'tapH', 'thumbAdded', 'touch',
-  'travelMs', 'tremolo', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing',
+  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'short',
+  'slide', 'slideLegato', 'snap', 'strict', 'tapH', 'thumbAdded', 'touch',
+  'travelMs', 'tremolo', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing', 'zone',
 ]);
 
 function parseHarmonicNodeOffset(val, core) {
@@ -138,6 +141,13 @@ function collectBarTechniques(b, core) {
     const kind = h[2] || 'body';
     tags.add(kind);
   }
+  for (const se of b.sfx || []) {
+    const k = se?.[1];
+    if (k === 'golpe') tags.add('golpe');
+    else if (k === 'brush') tags.add('bodyBrush');
+    else if (k === 'scrape') tags.add('scrape');
+    else if (k === 'choke') tags.add('choke');
+  }
   for (const c of Object.values(b.cols || {})) {
     if (!c) continue;
     const colPitchedCount = Array.isArray(c.f) ? c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length : 0;
@@ -183,6 +193,9 @@ function collectBarTechniques(b, core) {
       if (fx.mute) tags.add('palmMute');
       if (fx.buzzMode && fx.buzzMode !== 'off') tags.add('buzz');
       if (fx.tremolo >= 1) tags.add('tremolo');
+      if (fx.snap) tags.add('snap');
+      if (fx.nailClick) tags.add('nailClick');
+      if (fx.zone) tags.add('zone');
       if (fx.tapH) tags.add('th');
       else if (fx.harmonicType === 2) tags.add('ah');
       else if (fx.pitch != null || fx.harmonicType === 1) tags.add('nh');
@@ -345,6 +358,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
     for (const k of Object.keys(b.cols || {})) tickSet.add(Number(k));
     for (const r of b.rhythm || []) if (r.x >= 0 && r.x < b.len) tickSet.add(r.x);
     for (const h of b.hits || []) if (h[0] >= 0 && h[0] < b.len) tickSet.add(h[0]);
+    for (const se of b.sfx || []) if (se[0] >= 0 && se[0] < b.len) tickSet.add(se[0]);
     for (const k of Object.keys(b.annotations || {})) {
       const tk = Number(k);
       if (tk >= 0 && tk < b.len) tickSet.add(tk);
@@ -393,7 +407,13 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.thumb && s === 5) fx.thumb = true;
           if (c.boardSlap) fx.boardSlap = true;
           if (c.returnStyle === 'light') fx.lightMute = true;
-          const midiExact = core.noteSoundingMidiAt(c.fx?.[s], f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]);
+          let midiExact;
+          if ((c.fx?.[s]?.zone === 'capo' || c.fx?.[s]?.zone === 'nut') && !c.fx?.[s]?.dead && typeof core.shortStringChimeMidi === 'function') {
+            midiExact = core.shortStringChimeMidi(s, onsetTuning[s], beatCapos[s], c.fx[s].zone);
+            fx.chimeMidi = Math.round(midiExact * 100) / 100;
+          } else {
+            midiExact = core.noteSoundingMidiAt(c.fx?.[s], f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]);
+          }
           const midi = Math.round(midiExact);
           notes.push({
             s,
@@ -415,6 +435,16 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           hand: h[4] ?? (h[2] === 'pm' ? 0 : h[2] === 'tap' ? 2 : 1),
         }));
 
+      const sfx = (b.sfx || [])
+        .filter(se => se[0] === tick)
+        .map(se => ({
+          kind: se[1],
+          velocity: se[2] ?? 80,
+          ...(se[1] === 'golpe' ? { stroke: se[3] === 1 ? 'thumb' : 'finger', arg: se[3] || 0 } : {}),
+          ...(se[1] === 'scrape' ? { direction: se[3] === 1 ? 'up' : 'down', arg: se[3] || 0 } : {}),
+          ...((se[1] === 'brush' || se[1] === 'scrape') ? { durTicks: se[4] || len || 480 } : {}),
+        }));
+
       beats.push({
         tick,
         beat: roundBeat(tick),
@@ -426,6 +456,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
         ...(hasMidTuning ? { tuning: onsetTuning.map(v => Math.round(v)) } : {}),
         notes,
         hits,
+        ...(sfx.length ? { sfx } : {}),
         annotation: b.annotations?.[tick] || null,
       });
     }
@@ -553,6 +584,10 @@ function trimBarEvents(b, newLen) {
     }
   }
   if (b.hits) b.hits = b.hits.filter(h => h[0] < newLen);
+  if (Array.isArray(b.sfx)) {
+    b.sfx = b.sfx.filter(se => Array.isArray(se) && se[0] >= 0 && se[0] < newLen);
+    if (!b.sfx.length) delete b.sfx;
+  }
   if (b.stops) b.stops = b.stops.filter(t => t <= newLen);
   if (b.tempo) b.tempo = b.tempo.filter(([t]) => t < newLen);
   if (b.capoChanges) {
@@ -732,6 +767,42 @@ function patchBars(project, ops, { trackIndex } = {}) {
             break;
           }
         }
+        if (incomingFx && hasOwn(incomingFx, 'snap') && incomingFx.snap != null) {
+          if (typeof incomingFx.snap !== 'boolean') {
+            fail(idx, `Invalid fx.snap: ${JSON.stringify(incomingFx.snap)}. Expected boolean.`);
+            break;
+          }
+          if (incomingFx.snap && (incomingFx.dead === true || incomingFx.tremolo != null || incomingFx.harmonicType != null || incomingFx.tapH === true || incomingFx.zone === 'capo' || incomingFx.zone === 'nut')) {
+            fail(idx, 'Contradictory fx: snap cannot be combined with dead, harmonic, tremolo, or short-string chime zone.');
+            break;
+          }
+        }
+        if (incomingFx && hasOwn(incomingFx, 'nailClick') && incomingFx.nailClick != null) {
+          if (typeof incomingFx.nailClick !== 'boolean') {
+            fail(idx, `Invalid fx.nailClick: ${JSON.stringify(incomingFx.nailClick)}. Expected boolean.`);
+            break;
+          }
+          if (incomingFx.nailClick && incomingFx.dead === true) {
+            fail(idx, 'Contradictory fx: nailClick cannot be combined with dead note.');
+            break;
+          }
+        }
+        if (incomingFx && hasOwn(incomingFx, 'zone')) {
+          if (incomingFx.zone === null || incomingFx.zone === '' || incomingFx.zone === 'normal') {
+            delete incomingFx.zone;
+            delete curFx.zone;
+          } else if (!VALID_PLUCK_ZONES.has(incomingFx.zone)) {
+            fail(idx, `Invalid fx.zone: ${JSON.stringify(incomingFx.zone)}. Expected "bridge", "capo", or "nut".`);
+            break;
+          } else if (incomingFx.dead === true) {
+            fail(idx, 'Contradictory fx: zone cannot be combined with dead note.');
+            break;
+          } else if ((incomingFx.zone === 'capo' || incomingFx.zone === 'nut') &&
+            (incomingFx.snap === true || incomingFx.mute === true || incomingFx.tremolo != null || incomingFx.harmonicType != null || incomingFx.tapH === true || incomingFx.bend != null)) {
+            fail(idx, `Contradictory fx: zone="${incomingFx.zone}" cannot be combined with snap, mute, bend, tremolo, or harmonic.`);
+            break;
+          }
+        }
         if (incomingFx && hasOwn(incomingFx, 'tremolo') && incomingFx.tremolo != null) {
           if (incomingFx.tremolo !== 1 && incomingFx.tremolo !== 2 && incomingFx.tremolo !== 3) {
             fail(idx, `Invalid fx.tremolo: ${incomingFx.tremolo}. Expected 1, 2, or 3.`);
@@ -786,6 +857,42 @@ function patchBars(project, ops, { trackIndex } = {}) {
         const openMidi = beatTuning[s] + effCapos[s];
 
         // Raw effect mutual exclusion for tremolo / tapH vs rasgueado / tambora
+        if (incomingFx && hasOwn(incomingFx, 'snap') && incomingFx.snap != null) {
+          if (typeof incomingFx.snap !== 'boolean') {
+            fail(idx, `Invalid fx.snap: ${JSON.stringify(incomingFx.snap)}. Expected boolean.`);
+            break;
+          }
+          if (incomingFx.snap && (incomingFx.dead === true || incomingFx.tremolo != null || incomingFx.harmonicType != null || incomingFx.tapH === true || incomingFx.zone === 'capo' || incomingFx.zone === 'nut')) {
+            fail(idx, 'Contradictory fx: snap cannot be combined with dead, harmonic, tremolo, or short-string chime zone.');
+            break;
+          }
+        }
+        if (incomingFx && hasOwn(incomingFx, 'nailClick') && incomingFx.nailClick != null) {
+          if (typeof incomingFx.nailClick !== 'boolean') {
+            fail(idx, `Invalid fx.nailClick: ${JSON.stringify(incomingFx.nailClick)}. Expected boolean.`);
+            break;
+          }
+          if (incomingFx.nailClick && incomingFx.dead === true) {
+            fail(idx, 'Contradictory fx: nailClick cannot be combined with dead note.');
+            break;
+          }
+        }
+        if (incomingFx && hasOwn(incomingFx, 'zone')) {
+          if (incomingFx.zone === null || incomingFx.zone === '' || incomingFx.zone === 'normal') {
+            delete incomingFx.zone;
+            delete curFx.zone;
+          } else if (!VALID_PLUCK_ZONES.has(incomingFx.zone)) {
+            fail(idx, `Invalid fx.zone: ${JSON.stringify(incomingFx.zone)}. Expected "bridge", "capo", or "nut".`);
+            break;
+          } else if (incomingFx.dead === true) {
+            fail(idx, 'Contradictory fx: zone cannot be combined with dead note.');
+            break;
+          } else if ((incomingFx.zone === 'capo' || incomingFx.zone === 'nut') &&
+            (incomingFx.snap === true || incomingFx.mute === true || incomingFx.tremolo != null || incomingFx.harmonicType != null || incomingFx.tapH === true || incomingFx.bend != null)) {
+            fail(idx, `Contradictory fx: zone="${incomingFx.zone}" cannot be combined with snap, mute, bend, tremolo, or harmonic.`);
+            break;
+          }
+        }
         if (incomingFx && hasOwn(incomingFx, 'tremolo') && incomingFx.tremolo != null) {
           delete c.tambora;
           if (c.roll) {
@@ -1099,6 +1206,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
         }
 
         // 2. Reconcile neighbor-dependent slides, H/P links, and entry/exit bounds
+        if (curFx.zone === 'capo' || curFx.zone === 'nut') {
+          unlinkStringNote(bars, br.barIdx, tick, s);
+        }
+        if (typeof core.reconcileP2NoteFx === 'function') {
+          core.reconcileP2NoteFx(curFx);
+        }
+        if (curFx.snap === false) delete curFx.snap;
+        if (curFx.nailClick === false) delete curFx.nailClick;
         if (incomingFx?.dead) {
           unlinkStringNote(bars, br.barIdx, tick, s);
           if (!hasExplicitEntry) {
@@ -1264,7 +1379,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
           if (!core.hasPitch(c)) {
             delete b.cols[tick];
             const existingBeat = core.beatAt(b, tick);
-            if (existingBeat && !existingBeat.rest && !(b.hits || []).some(h => h[0] === tick)) {
+            if (existingBeat && !existingBeat.rest && !(b.hits || []).some(h => h[0] === tick) && !(b.sfx || []).some(se => se[0] === tick)) {
               core.writeBeat(b, tick, 0, false);
             }
           }
@@ -1314,6 +1429,31 @@ function patchBars(project, ops, { trackIndex } = {}) {
               break;
             }
             if (n?.fx && typeof n.fx === 'object') {
+              if (n.fx.snap != null && typeof n.fx.snap !== 'boolean') {
+                badNote = `Invalid fx.snap: ${JSON.stringify(n.fx.snap)}. Expected boolean.`;
+                break;
+              }
+              if (n.fx.nailClick != null && typeof n.fx.nailClick !== 'boolean') {
+                badNote = `Invalid fx.nailClick: ${JSON.stringify(n.fx.nailClick)}. Expected boolean.`;
+                break;
+              }
+              if (n.fx.zone != null && !VALID_PLUCK_ZONES.has(n.fx.zone)) {
+                badNote = `Invalid fx.zone: ${JSON.stringify(n.fx.zone)}. Expected "bridge", "capo", or "nut".`;
+                break;
+              }
+              if (n.fx.dead === true && (n.fx.snap === true || n.fx.nailClick === true || n.fx.zone != null)) {
+                badNote = 'Contradictory fx: dead note cannot be combined with snap, nailClick, or zone.';
+                break;
+              }
+              if (n.fx.snap === true && (n.fx.tremolo != null || n.fx.harmonicType != null || n.fx.tapH === true || n.fx.zone === 'capo' || n.fx.zone === 'nut')) {
+                badNote = 'Contradictory fx: snap cannot be combined with harmonic, tremolo, or short-string chime zone.';
+                break;
+              }
+              if ((n.fx.zone === 'capo' || n.fx.zone === 'nut') &&
+                (n.fx.mute === true || n.fx.tremolo != null || n.fx.harmonicType != null || n.fx.tapH === true || n.fx.bend != null)) {
+                badNote = `Contradictory fx: zone="${n.fx.zone}" cannot be combined with mute, bend, tremolo, or harmonic.`;
+                break;
+              }
               if (n.fx.tremolo != null && n.fx.tremolo !== 1 && n.fx.tremolo !== 2 && n.fx.tremolo !== 3) {
                 badNote = `Invalid fx.tremolo: ${n.fx.tremolo}. Expected 1, 2, or 3.`;
                 break;
@@ -1384,6 +1524,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
         // Validate hits up front if provided
         if (op.hits !== undefined && !Array.isArray(op.hits)) {
           fail(idx, 'set_beat "hits" must be an array.');
+          break;
+        }
+        if (op.sfx !== undefined && op.sfx !== null && !Array.isArray(op.sfx)) {
+          fail(idx, 'set_beat "sfx" must be an array or null.');
           break;
         }
 
@@ -1458,6 +1602,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   break;
                 }
               }
+              if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(fx);
+              if (fx.snap === false) delete fx.snap;
+              if (fx.nailClick === false) delete fx.nailClick;
               c.fx[ns] = fx;
             }
             if (beatSlideErr) { fail(idx, beatSlideErr); break; }
@@ -1546,6 +1693,49 @@ function patchBars(project, ops, { trackIndex } = {}) {
           b.hits.sort((a, z) => a[0] - z[0]);
         }
 
+        if (op.sfx !== undefined) {
+          const keptSfx = (b.sfx || []).filter(se => se[0] !== tick);
+          let sfxErr = null;
+          if (Array.isArray(op.sfx)) {
+            for (const rawSe of op.sfx) {
+              const rawKind = typeof rawSe === 'string' ? rawSe : (Array.isArray(rawSe) ? rawSe[0] : rawSe?.kind);
+              const kind = rawKind === 'bodyBrush' ? 'brush' : rawKind;
+              if (!VALID_BAR_SFX_KINDS.has(kind)) {
+                sfxErr = `Invalid sfx kind: "${rawKind}". Expected golpe|brush|bodyBrush|scrape|choke.`;
+                break;
+              }
+              const vel = Array.isArray(rawSe) ? Number(rawSe[1] ?? 80) : Number(rawSe?.velocity ?? 80);
+              const arg = Array.isArray(rawSe)
+                ? Number(rawSe[2] ?? 0)
+                : (kind === 'golpe'
+                  ? (rawSe?.stroke === 'thumb' || rawSe?.arg === 1 ? 1 : 0)
+                  : kind === 'scrape'
+                    ? (rawSe?.direction === 'up' || rawSe?.arg === 1 ? 1 : 0)
+                    : 0);
+              const dur = Array.isArray(rawSe)
+                ? Number(rawSe[3] ?? ((kind === 'brush' || kind === 'scrape') ? (op.len ?? 480) : 0))
+                : Number(rawSe?.durTicks ?? ((kind === 'brush' || kind === 'scrape') ? (op.len ?? 480) : 0));
+              if (!Number.isFinite(vel) || vel < 1 || vel > 127) {
+                sfxErr = `Invalid sfx velocity: ${vel}. Expected 1..127.`;
+                break;
+              }
+              if ((kind === 'brush' || kind === 'scrape') && (!Number.isFinite(dur) || dur < 60 || dur > 15360)) {
+                sfxErr = `Invalid sfx durTicks: ${dur}. Expected 60..15360.`;
+                break;
+              }
+              keptSfx.push([tick, kind, Math.round(vel), arg ? 1 : 0, (kind === 'brush' || kind === 'scrape') ? Math.round(dur) : 0]);
+            }
+          }
+          if (sfxErr) { fail(idx, sfxErr); break; }
+          const normSfx = core.normalizeBarSfx(keptSfx, b.len);
+          if (normSfx.length) {
+            b.sfx = normSfx;
+            if (!core.beatAt(b, tick)) core.writeBeat(b, tick, Math.min(480, b.len - tick), false);
+          } else {
+            delete b.sfx;
+          }
+        }
+
         if (op.annotation !== undefined) {
           if (op.annotation && String(op.annotation).trim()) {
             b.annotations ??= {};
@@ -1569,6 +1759,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
         for (let s = 0; s < 6; s++) unlinkStringNote(bars, br.barIdx, tick, s);
         delete b.cols[tick];
         if (b.hits) b.hits = b.hits.filter(h => h[0] !== tick);
+        if (b.sfx) {
+          b.sfx = b.sfx.filter(se => se[0] !== tick);
+          if (!b.sfx.length) delete b.sfx;
+        }
         if (b.annotations) delete b.annotations[tick];
         if (b.stops) b.stops = b.stops.filter(t => t !== tick);
         core.writeBeat(b, tick, 0, false);
@@ -1923,6 +2117,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.fx[ts].entry;
               delete c.fx[ts].entryMs;
               clearHarmonicFx(c.fx[ts]);
+              if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(c.fx[ts]);
               if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
             }
           }
@@ -1941,6 +2136,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 if (enabled) {
                   c.fx[j].mute = true;
                   delete c.fx[j].dead;
+                  if (c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
                 } else {
                   delete c.fx[j].mute;
                 }
@@ -2004,6 +2200,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   delete c.fx[ts].wasNatural;
                   delete c.fx[ts].wasFrettedTH;
                   delete c.fx[ts].dead;
+                  if (c.fx[ts].zone === 'capo' || c.fx[ts].zone === 'nut') delete c.fx[ts].zone;
+                  if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(c.fx[ts]);
                   if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
                 }
               }
@@ -2056,6 +2254,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 delete c.fx[ts].wasNatural;
                 delete c.fx[ts].wasFrettedTH;
                 delete c.fx[ts].dead;
+                if (c.fx[ts].zone === 'capo' || c.fx[ts].zone === 'nut') delete c.fx[ts].zone;
+                if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(c.fx[ts]);
                 if (c.tapH && !Object.values(c.fx || {}).some(v => v?.tapH)) delete c.tapH;
               }
             }
@@ -2156,6 +2356,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                       c.fx[j].wasNatural = c.fx[j].pitch != null;
                       c.fx[j].tapH = true;
                       delete c.fx[j].dead;
+                      if (c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
+                      delete c.fx[j].snap;
                       if (willBeOpenTH) {
                         const off = nodeOff ?? 12;
                         const semi = core.HARMONIC_NODE_SEMITONES[off] ?? 12;
@@ -2365,6 +2567,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                     }
                     c.fx[j].tremolo = marks;
                     delete c.fx[j].dead;
+                    if (c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
+                    delete c.fx[j].snap;
                   }
                   if (c.tapH && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
                 }
@@ -2423,6 +2627,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
               }
             }
             if (!techErr) {
+              if (c.mode === 'mute') {
+                c.fx ??= {};
+                for (let j = 0; j < 6; j++) {
+                  if (c.f[j] != null && !c.fx[j]?.dead) {
+                    c.fx[j] ??= {};
+                    c.fx[j].mute = true;
+                  }
+                }
+              }
               c.am = true;
               c.mode = tech === 'amDown' ? 'down' : tech === 'amUp' ? 'up' : 'pick';
               c.slap = false;
@@ -2443,10 +2656,6 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 if (op.value.nearBridge !== undefined) c.nearBridge = op.value.nearBridge;
                 if (op.value.muteHigh !== undefined) c.muteHigh = op.value.muteHigh;
               }
-              for (const fx of Object.values(c.fx || {})) {
-                delete fx.dead;
-                delete fx.mute;
-              }
             }
           }
         } else if (tech === 'bend') {
@@ -2460,12 +2669,14 @@ function patchBars(project, ops, { trackIndex } = {}) {
               delete c.fx[ts].bend;
             } else if (op.value === undefined) {
               c.fx[ts].bend = [[0, 0], [0.45, 200], [1, 200]];
+              if (c.fx[ts].zone === 'capo' || c.fx[ts].zone === 'nut') delete c.fx[ts].zone;
             } else if (typeof op.value === 'number') {
               if (!Number.isFinite(op.value) || op.value < -12 || op.value > 12 || op.value === 0) {
                 techErr = 'Technique "bend" numeric value must be non-zero semitones in [-12, 12].';
               } else {
                 const cents = Math.round(op.value * 100);
                 c.fx[ts].bend = [[0, 0], [0.45, cents], [1, cents]];
+                if (c.fx[ts].zone === 'capo' || c.fx[ts].zone === 'nut') delete c.fx[ts].zone;
               }
             } else if (Array.isArray(op.value)) {
               if (op.value.length < 2 || op.value.length > 200) {
@@ -2483,7 +2694,10 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   prevT = pt[0];
                   pts.push([pt[0], pt[1]]);
                 }
-                if (!techErr) c.fx[ts].bend = pts;
+                if (!techErr) {
+                  c.fx[ts].bend = pts;
+                  if (c.fx[ts].zone === 'capo' || c.fx[ts].zone === 'nut') delete c.fx[ts].zone;
+                }
               }
             } else {
               techErr = 'Technique "bend" value must be a semitone number or an array of [t, cents] points.';
@@ -2724,6 +2938,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 c.fx[j] ??= { len: Math.min(480, b.len - tick) };
                 c.fx[j].dead = true;
                 delete c.fx[j].mute;
+                if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(c.fx[j]);
               }
             }
             c.slap = isBoard;
@@ -2732,6 +2947,194 @@ function patchBars(project, ops, { trackIndex } = {}) {
             if (isBoard) delete c.returnStyle;
             else c.returnStyle = 'light';
             if (!core.beatAt(b, tick)) core.writeBeat(b, tick, Math.min(480, b.len - tick), false);
+          }
+        } else if (tech === 'snap') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "snap" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null
+              ? [s]
+              : c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+            if (!targets.length || (s != null && (c.f[s] == null || c.fx?.[s]?.dead))) {
+              techErr = `No non-dead note on target string for "snap" at bar ${op.bar} tick ${tick}.`;
+            } else if (!enabled) {
+              c.fx ??= {};
+              for (const j of targets) {
+                if (c.fx[j]) delete c.fx[j].snap;
+              }
+            } else {
+              for (const j of targets) {
+                if (c.fx?.[j]?.tapH) {
+                  const chk = canRestoreAiTapFx(c, j);
+                  if (!chk.ok) { techErr = chk.error; break; }
+                }
+              }
+              if (!techErr) {
+                c.fx ??= {};
+                for (const j of targets) {
+                  c.fx[j] ??= {};
+                  if (c.fx[j].tapH) {
+                    restoreAiTapFx(c, j);
+                    reconcileTechHarmSlideAt(j);
+                  }
+                  clearHarmonicFx(c.fx[j]);
+                  delete c.fx[j].tremolo;
+                  if (c.fx[j].zone === 'capo' || c.fx[j].zone === 'nut') delete c.fx[j].zone;
+                  c.fx[j].snap = true;
+                  reconcileTechHarmSlideAt(j);
+                }
+                if (c.tapH && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
+              }
+            }
+          }
+        } else if (tech === 'nailClick') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "nailClick" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null
+              ? [s]
+              : c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+            if (!targets.length || (s != null && (c.f[s] == null || c.fx?.[s]?.dead))) {
+              techErr = `No non-dead note on target string for "nailClick" at bar ${op.bar} tick ${tick}.`;
+            } else {
+              c.fx ??= {};
+              for (const j of targets) {
+                c.fx[j] ??= {};
+                if (enabled) c.fx[j].nailClick = true;
+                else delete c.fx[j].nailClick;
+              }
+            }
+          }
+        } else if (tech === 'zone') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "zone" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null
+              ? [s]
+              : c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+            if (!targets.length || (s != null && (c.f[s] == null || c.fx?.[s]?.dead))) {
+              techErr = `No non-dead note on target string for "zone" at bar ${op.bar} tick ${tick}.`;
+            } else if (!enabled || op.value === null || op.value === 'normal') {
+              c.fx ??= {};
+              for (const j of targets) {
+                if (c.fx[j]) delete c.fx[j].zone;
+              }
+            } else {
+              const z = (op.value === undefined || op.value === true) ? 'bridge' : op.value;
+              if (!VALID_PLUCK_ZONES.has(z)) {
+                techErr = `Invalid "zone" value: ${JSON.stringify(op.value)}. Expected "bridge", "capo", or "nut".`;
+              } else {
+                const isChime = z === 'capo' || z === 'nut';
+                if (isChime) {
+                  for (const j of targets) {
+                    if (c.fx?.[j]?.tapH) {
+                      const chk = canRestoreAiTapFx(c, j);
+                      if (!chk.ok) { techErr = chk.error; break; }
+                    }
+                  }
+                }
+                if (!techErr) {
+                  c.fx ??= {};
+                  for (const j of targets) {
+                    c.fx[j] ??= {};
+                    if (isChime) {
+                      if (c.fx[j].tapH) restoreAiTapFx(c, j);
+                      unlinkStringNote(bars, br.barIdx, tick, j);
+                    }
+                    c.fx[j].zone = z;
+                    if (typeof core.reconcileP2NoteFx === 'function') core.reconcileP2NoteFx(c.fx[j]);
+                  }
+                  if (c.tapH && !Object.values(c.fx).some(v => v?.tapH)) delete c.tapH;
+                }
+              }
+            }
+          }
+        } else if (tech === 'golpe' || tech === 'bodyBrush' || tech === 'scrape' || tech === 'choke') {
+          const canonKind = tech === 'bodyBrush' ? 'brush' : tech;
+          if (!enabled) {
+            if (Array.isArray(b.sfx)) {
+              b.sfx = b.sfx.filter(se => !(se[0] === tick && se[1] === canonKind));
+              if (!b.sfx.length) delete b.sfx;
+            }
+            const existingBeat = core.beatAt(b, tick);
+            if (existingBeat && !existingBeat.rest && !existingBeat.tie &&
+                !core.hasPitch(b.cols?.[tick]) &&
+                !(b.hits || []).some(h => h[0] === tick) &&
+                !(b.sfx || []).some(se => se[0] === tick)) {
+              core.writeBeat(b, tick, 0, false);
+            }
+          } else {
+            let vel = canonKind === 'golpe' ? 84 : canonKind === 'choke' ? 78 : 74;
+            let arg = 0;
+            let durTicks = (canonKind === 'brush' || canonKind === 'scrape')
+              ? Math.min(core.beatAt(b, tick)?.len || 480, b.len - tick)
+              : 0;
+            const v = op.value;
+            if (v !== undefined && v !== true) {
+              if (typeof v === 'string') {
+                if (canonKind === 'golpe') {
+                  if (v === 'thumb' || v === 'up') arg = 1;
+                  else if (v === 'finger' || v === 'down') arg = 0;
+                  else techErr = `Invalid "golpe" value: "${v}". Expected "finger" or "thumb".`;
+                } else if (canonKind === 'scrape') {
+                  if (v === 'up') arg = 1;
+                  else if (v === 'down') arg = 0;
+                  else techErr = `Invalid "scrape" value: "${v}". Expected "down" or "up".`;
+                } else {
+                  techErr = `Invalid "${tech}" string value: "${v}".`;
+                }
+              } else if (typeof v === 'number' && Number.isFinite(v)) {
+                if (canonKind === 'brush' || canonKind === 'scrape') {
+                  if (v < 60 || v > 15360) techErr = `Invalid "${tech}" durTicks: ${v}. Expected 60..15360.`;
+                  else durTicks = Math.round(v);
+                } else {
+                  if (v < 1 || v > 127) techErr = `Invalid "${tech}" velocity: ${v}. Expected 1..127.`;
+                  else vel = Math.round(v);
+                }
+              } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+                if (v.velocity !== undefined) {
+                  if (!Number.isFinite(v.velocity) || v.velocity < 1 || v.velocity > 127) {
+                    techErr = `Invalid "${tech}" velocity: ${v.velocity}. Expected 1..127.`;
+                  } else vel = Math.round(v.velocity);
+                }
+                if (!techErr && canonKind === 'golpe') {
+                  if (v.stroke !== undefined) {
+                    if (v.stroke === 'thumb') arg = 1;
+                    else if (v.stroke === 'finger') arg = 0;
+                    else techErr = `Invalid "golpe" stroke: ${JSON.stringify(v.stroke)}. Expected "finger" or "thumb".`;
+                  } else if (v.arg !== undefined) {
+                    if (v.arg !== 0 && v.arg !== 1) techErr = `Invalid "golpe" arg: ${v.arg}. Expected 0 or 1.`;
+                    else arg = v.arg;
+                  }
+                }
+                if (!techErr && canonKind === 'scrape') {
+                  if (v.direction !== undefined) {
+                    if (v.direction === 'up') arg = 1;
+                    else if (v.direction === 'down') arg = 0;
+                    else techErr = `Invalid "scrape" direction: ${JSON.stringify(v.direction)}. Expected "down" or "up".`;
+                  } else if (v.arg !== undefined) {
+                    if (v.arg !== 0 && v.arg !== 1) techErr = `Invalid "scrape" arg: ${v.arg}. Expected 0 or 1.`;
+                    else arg = v.arg;
+                  }
+                }
+                if (!techErr && (canonKind === 'brush' || canonKind === 'scrape') && v.durTicks !== undefined) {
+                  if (!Number.isFinite(v.durTicks) || v.durTicks < 60 || v.durTicks > 15360) {
+                    techErr = `Invalid "${tech}" durTicks: ${v.durTicks}. Expected 60..15360.`;
+                  } else durTicks = Math.round(v.durTicks);
+                }
+              } else {
+                techErr = `Invalid "${tech}" value: ${JSON.stringify(v)}.`;
+              }
+            }
+            if (!techErr) {
+              const kept = (b.sfx || []).filter(se => !(se[0] === tick && se[1] === canonKind));
+              kept.push([tick, canonKind, vel, arg, durTicks]);
+              b.sfx = core.normalizeBarSfx(kept, b.len);
+              if (!core.beatAt(b, tick)) core.writeBeat(b, tick, Math.min(480, b.len - tick), false);
+            }
           }
         }
 

@@ -363,6 +363,15 @@
         if (Array.isArray(b.tuningChanges) && b.tuningChanges.length) {
           midTuningBars.add(i + 1);
         }
+        if (Array.isArray(b.sfx) && b.sfx.length) {
+          fxBars.add(i + 1);
+          for (const se of b.sfx) {
+            if (se[1] === 'golpe') { fxKindsZh.add('护板敲击 (Golpe)'); fxKindsEn.add('Golpe'); }
+            else if (se[1] === 'brush') { fxKindsZh.add('擦琴箱 (Body Brush)'); fxKindsEn.add('Body Brush'); }
+            else if (se[1] === 'scrape') { fxKindsZh.add('刮弦 (String Scrape)'); fxKindsEn.add('String Scrape'); }
+            else if (se[1] === 'choke') { fxKindsZh.add('有声切音 (Audible Choke)'); fxKindsEn.add('Audible Choke'); }
+          }
+        }
         if (tr.withBody && Array.isArray(b.hits) && b.hits.length) {
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
@@ -403,6 +412,9 @@
                 }
               }
               if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
+              if (fx.snap) { fxBars.add(i + 1); fxKindsZh.add('巴托克击品 (Snap)'); fxKindsEn.add('Bartók Snap'); }
+              if (fx.nailClick) { fxBars.add(i + 1); fxKindsZh.add('拨前甲触 (Nail Click)'); fxKindsEn.add('Pre-Pluck Nail Click'); }
+              if (fx.zone) { fxBars.add(i + 1); fxKindsZh.add('特殊拨弦区/短弦风铃'); fxKindsEn.add('Pluck Zone / Chime'); }
               if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
                 fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
               }
@@ -750,6 +762,7 @@
       includeHits = false,
       includeCapoChanges = false,
       includeTuningChanges = false,
+      includeSfx = false,
       includeAnnotations = false
     } = opts;
     const ticks = new Set([0]);
@@ -861,6 +874,12 @@
         tryInjectTick(baseSorted, tx);
       }
     }
+    if (includeSfx && Array.isArray(b.sfx)) {
+      const sfxTicks = [...new Set(b.sfx.map(e => Math.round(e[0])))].sort((a, z) => a - z);
+      for (const tx of sfxTicks) {
+        tryInjectTick(baseSorted, tx);
+      }
+    }
     if (includeAnnotations) {
       for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
     }
@@ -911,6 +930,10 @@
         singleString: !!extra.singleString,
         tremoloMap: extra.tremoloMap || null,
         harmCapoShiftMap: extra.harmCapoShiftMap || null,
+        snapMap: extra.snapMap || null,
+        nailClickStrings: extra.nailClickStrings || null,
+        zoneMap: extra.zoneMap || null,
+        sfxList: extra.sfxList || null,
         tuningChanges: extra.tuningChanges || null,
         tuningCarry: extra.tuningCarry || null,
         prevTuning: extra.prevTuning || null
@@ -1278,7 +1301,8 @@
           includeRhythm: true,
           includeHits: false,
           includeCapoChanges: true,
-          includeTuningChanges: true
+          includeTuningChanges: true,
+          includeSfx: true
         });
         if (!timeline.length) {
           const rest = new m.Beat();
@@ -1390,10 +1414,50 @@
               }
             }
 
+            const sfxAtBeat = [];
+            if (Array.isArray(b.sfx)) {
+              for (const se of b.sfx) {
+                const tx = Math.round(se[0]);
+                if (tx === x) {
+                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, false]);
+                } else if (tx > x && tx < nextTlTick) {
+                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, true]);
+                }
+              }
+            }
+            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && !se[5]);
+            if (golpeAtStart && m.GolpeType) {
+              bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
+            }
+
+            let snapMap = null;
+            let nailClickStrings = null;
+            let zoneMap = null;
+            for (const s of activeStrings) {
+              const fxS = c.fx?.[s];
+              if (!fxS || fxS.dead) continue;
+              if (fxS.snap) {
+                snapMap ??= {};
+                snapMap[s] = fxS.accent >= 20 ? 'heavy' : true;
+              }
+              if (fxS.nailClick) {
+                nailClickStrings ??= [];
+                nailClickStrings.push(s);
+              }
+              if (fxS.zone === 'bridge' || fxS.zone === 'capo' || fxS.zone === 'nut') {
+                zoneMap ??= {};
+                zoneMap[s] = fxS.zone;
+              }
+            }
+
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
               tremoloMap,
               harmCapoShiftMap,
+              snapMap,
+              nailClickStrings,
+              zoneMap,
+              sfxList: sfxAtBeat.length ? sfxAtBeat : null,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick
@@ -1505,7 +1569,7 @@
                 if (fx.wideVib) note.vibrato = m.VibratoType.Wide;
                 else if (fx.vib || fx.neckVib || colHasNeckVib) note.vibrato = m.VibratoType.Slight;
                 if (fx.accent < -5) note.isGhost = true;
-                else if (fx.accent >= 20) note.accentuated = m.AccentuationType.Heavy;
+                else if (fx.accent >= 20 || fx.snap) note.accentuated = m.AccentuationType.Heavy;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 

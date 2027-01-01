@@ -696,6 +696,12 @@
        if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
       }
      }
+     if(Array.isArray(b.sfx)){
+      for(const se of b.sfx){
+       const tx=Math.round(Number(se?.[0]))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
+      }
+     }
      if(b.annotations){
       for(const k of Object.keys(b.annotations)){
        const tx=Math.round(Number(k))
@@ -769,12 +775,49 @@
       if(c?.returnStyle==='light'&&!labels.some(t=>/轻闷扫/.test(t)))labels.push('轻闷扫')
       if(c?.fx){
        const openTapStrs=[]
+       const snapToks=[]
+       const nailStrs=[]
+       const zonePairs=[]
        for(let s=0;s<6;s++){
-        if(c.f?.[s]!=null&&c.fx[s]?.tapH&&c.fx[s]?.beforeTH?.fret===0)openTapStrs.push(s+1)
+        const fxS=c.fx[s]
+        if(c.f?.[s]==null||!fxS)continue
+        if(fxS.tapH&&fxS.beforeTH?.fret===0)openTapStrs.push(s+1)
+        if(!fxS.dead){
+         if(fxS.snap)snapToks.push((s+1)+(fxS.accent>=20?'!':''))
+         if(fxS.nailClick)nailStrs.push(s+1)
+         if(fxS.zone==='bridge'||fxS.zone==='capo'||fxS.zone==='nut'){
+          zonePairs.push((s+1)+':'+(fxS.zone==='bridge'?'桥':fxS.zone==='capo'?'夹':'枕'))
+         }
+        }
        }
        if(openTapStrs.length){
         const tok='空弦拍泛音'+openTapStrs.join(',')
         if(!labels.includes(tok))labels.push(tok)
+       }
+       if(snapToks.length){
+        const tok='巴托克'+snapToks.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+       if(nailStrs.length){
+        const tok='甲触'+nailStrs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+       if(zonePairs.length){
+        const tok='弦区'+zonePairs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
+      if(Array.isArray(b.sfx)){
+       for(const se of b.sfx){
+        if(Math.round(se[0])!==x)continue
+        const [,kind,vel=80,arg=0,dur=0]=se
+        const vSuf=(Number.isFinite(vel)&&Math.round(vel)!==80)?(':v'+Math.max(1,Math.min(127,Math.round(vel)))):''
+        let tok=''
+        if(kind==='golpe')tok=(arg===1?'上':'')+'护板'+vSuf
+        else if(kind==='brush')tok='擦箱'+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf
+        else if(kind==='scrape')tok='刮弦'+(arg===1?'↑':'↓')+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf
+        else if(kind==='choke')tok='切音止弦'+vSuf
+        if(tok&&!labels.includes(tok))labels.push(tok)
        }
       }
       const hit=(b.hits||[]).find(h=>h[0]===x)
@@ -978,10 +1021,12 @@
          if(emitSlideIn)nots.push('<slide type="stop" number="'+num+'"/>')
          if(emitSlideOut)nots.push('<slide type="start" number="'+num+'"/>')
 
-         // Bends & Left-hand fingering (onset only)
+         // Bends, Bartok Snap, Golpe & Left-hand fingering (onset only)
          if(isFirstPart&&sl.isOnset){
           const bendXml=buildBendXml(fx.bend)
           if(bendXml)tech.push(bendXml)
+          if(fx.snap&&!fx.dead)tech.push('<snap-pizzicato/>')
+          if(ni===0&&Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===g.x&&se[1]==='golpe'))tech.push('<golpe/>')
           if(fx.finger>0)tech.push('<fingering>'+Math.round(fx.finger)+'</fingering>')
          }
 

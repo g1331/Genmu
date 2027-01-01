@@ -110,6 +110,7 @@ function plainString(e){
  const f=e.fx
  return !e.path&&!e.mute&&!f.dead&&!f.link&&!f.legato&&!f.slide&&!f.glideIn&&!f.exit&&
     !f.body&&!f.tapH&&!f.rake&&!f.am&&!f.handTap&&!f.fullStop&&!f.fan&&!f.fanRelease&&!f.caught&&!f.blocked&&
+    !f.wood228SnapPizz&&!f.wood228ChimeZone&&
     !f.entry&&!f.bend&&f.pitch==null&&typeof e.id==='string'&&/^[0-5]_\d+_[123]$/.test(e.id)
 }
 function pluckLead(e){return e.fx.pinch?.0038:e.fx.pulseBass?.0062:.0051}

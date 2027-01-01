@@ -302,6 +302,17 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }
      b.tuningChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
     }
+    let hasGolpeSfxAtX=false
+    if(Array.isArray(parsed.sfxList)&&parsed.sfxList.length){
+     b.sfx??=[]
+     for(const entry of parsed.sfxList){
+      const [sKind,sVel,sArg,sDur,explicitTick]=entry
+      const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
+      if(sKind==='golpe'&&sTick===x)hasGolpeSfxAtX=true
+      b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+     }
+     b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
+    }
     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
     if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
      b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
@@ -323,7 +334,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      const hit=findHitByKind('pm')||b.hits?.find(h=>h[0]===x&&h[2]==null&&h[3]==null)
      withBody=true;b.hits??=[];if(hit)hit.splice(2,3,'pm',2,0);else b.hits.push([x,72,'pm',2,0])
     }
-    if(!parsed.hitBoard&&!pm&&bt.golpe&&!am&&!tapH&&!bt.slap&&!parsed.slapPrefix&&!parsed.boardSlap&&!hasExtKind('tap')&&!findHitByKind('tap')){
+    if(!parsed.hitBoard&&!pm&&bt.golpe&&!hasGolpeSfxAtX&&!am&&!tapH&&!bt.slap&&!parsed.slapPrefix&&!parsed.boardSlap&&!hasExtKind('tap')&&!findHitByKind('tap')){
      withBody=true;b.hits??=[];b.hits.push([x,58,'tap',2,bt.golpe===1?1:2])
     }
     if(!bt.notes.length)continue
@@ -387,6 +398,19 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       if(parsed.tremoloMap[s]>=1&&!n.isDead)fx.tremolo=clamp(parsed.tremoloMap[s],1,3)
      }else if(bt.tremoloPicking?.marks>=1&&!n.isDead){
       fx.tremolo=clamp(bt.tremoloPicking.marks,1,3)
+     }
+     if(!n.isDead){
+      if(parsed.snapMap?.[s]&&!n.harmonicType&&!fx.tremolo){
+       fx.snap=true
+       if(parsed.snapMap[s]!=='heavy'&&fx.accent===24)fx.accent=0
+      }
+      if(parsed.nailClickStrings?.includes(s))fx.nailClick=true
+      if(parsed.zoneMap?.[s]){
+       const z=parsed.zoneMap[s]
+       if(z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
+        fx.zone=z
+       }
+      }
      }
      if(pg?.byString?.has(s)){
       fx.grace={...pg.byString.get(s)}

@@ -7,9 +7,9 @@ function planTreble(notes,p){
   if(e.s>=6)continue
   const f=e.fx,s=e.s,prev=lanes[s],fret=e.f
   lanes[s]=e
-  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.tambora||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked){
-   if(wood&&!f.dead&&f.pitch==null&&!f.handTap&&!(f.pressure!=null&&!f.am&&!f.tapH&&!f.caught&&!f.fan&&!e.path)){
-    const allowWood=!e.mute&&!f.am&&!f.tambora&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path
+  if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.tambora||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked||f.wood228SnapPizz||f.wood228ChimeZone){
+   if(wood&&!f.dead&&f.pitch==null&&!f.wood228ChimeZone&&!f.handTap&&!(f.pressure!=null&&!f.am&&!f.tapH&&!f.caught&&!f.fan&&!e.path)){
+    const allowWood=!e.mute&&!f.am&&!f.tambora&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path&&!f.wood228SnapPizz
     wood228CleanEvent(e,prev?.id,{setWood228:allowWood})
    }
    continue
