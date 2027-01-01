@@ -821,23 +821,19 @@
        (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
        (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
       )
-      let hasSfxAtX=false
       if(Array.isArray(b.sfx)){
+       const restSfxSuf=(!c&&isWrittenRestAt(b,x))?'!休':''
        for(const se of b.sfx){
         if(Math.round(se[0])!==x)continue
-        hasSfxAtX=true
         const [,kind,vel=80,arg=0,dur=0]=se
         const vSuf=(Number.isFinite(vel)&&Math.round(vel)!==80)?(':v'+Math.max(1,Math.min(127,Math.round(vel)))):''
         let tok=''
-        if(kind==='golpe')tok=(arg===1?'上':'')+'护板'+vSuf
-        else if(kind==='brush')tok='擦箱'+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf
-        else if(kind==='scrape')tok='刮弦'+(arg===1?'↑':'↓')+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf
-        else if(kind==='choke')tok='切音止弦'+vSuf
+        if(kind==='golpe')tok=(arg===1?'上':'')+'护板'+vSuf+restSfxSuf
+        else if(kind==='brush')tok='擦箱'+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf+restSfxSuf
+        else if(kind==='scrape')tok='刮弦'+(arg===1?'↑':'↓')+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf+restSfxSuf
+        else if(kind==='choke')tok='切音止弦'+vSuf+restSfxSuf
         if(tok&&!labels.includes(tok))labels.push(tok)
        }
-      }
-      if(!c&&hasSfxAtX&&isWrittenRestAt(b,x)&&!labels.includes('休止')){
-       labels.push('休止')
       }
       const hit=(b.hits||[]).find(h=>h[0]===x)
       if(hit){
@@ -857,8 +853,19 @@
        flushTemposInRange(cur,cur+gs.dur)
        if(!emittedLabelsAtTick.has(cur)&&!b.cols?.[cur]){
         const labels=buildTickLabels(cur,null)
-        if(!labels.length&&!isWrittenRestAtBar(b,cur)&&Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&rk.x<cur&&rk.x+rk.len>cur&&(b.sfx||[]).some(se=>Math.round(se[0])>=rk.x&&Math.round(se[0])<rk.x+rk.len))){
-         labels.push('留音')
+        const hasSfxHere=Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===cur)
+        const inNonRestSpan=!isWrittenRestAtBar(b,cur)&&(
+         (Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&rk.x<cur&&rk.x+rk.len>cur))||
+         (Array.isArray(b.sfx)&&b.sfx.some(se=>{
+          const sx=Math.round(se[0])
+          if(!(sx<cur)||isWrittenRestAtBar(b,sx))return false
+          const hasNoteBetween=Object.keys(b.cols||{}).some(ck=>{const cx=Number(ck);return cx>sx&&cx<=cur&&b.cols[ck]?.f?.some(v=>v!=null)})
+          const hasRestBetween=Array.isArray(b.rhythm)&&b.rhythm.some(rk=>rk.rest&&rk.x>sx&&rk.x<=cur)
+          return !hasNoteBetween&&!hasRestBetween
+         }))
+        )
+        if(!hasSfxHere&&inNonRestSpan&&!labels.includes('[续响]')){
+         labels.push('[续响]')
         }
         if(labels.length){
          lines.push('      <direction placement="above"><direction-type><words>'+escXml(labels.join(' · '))+'</words></direction-type></direction>')

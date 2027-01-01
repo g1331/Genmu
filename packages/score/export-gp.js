@@ -766,10 +766,30 @@
       includeAnnotations = false
     } = opts;
     const colHasNotes = col => !!(col && Array.isArray(col.f) && col.f.some(v => v != null));
+    const effRhythm = [];
+    if (includeRhythm && Array.isArray(b.rhythm)) {
+      const rawR = [...b.rhythm]
+        .filter(rk => rk && rk.len > 0 && rk.x >= 0 && rk.x < b.len)
+        .sort((a, z) => a.x - z.x);
+      for (const rk of rawR) {
+        const prev = effRhythm.length ? effRhythm[effRhythm.length - 1] : null;
+        const canMergeTie = !!(
+          prev && !prev.rest && rk.tie && !rk.rest &&
+          !(includeCols && colHasNotes(b.cols?.[rk.x])) &&
+          !(includeHits && (b.hits || []).some(h => h[0] === rk.x)) &&
+          Math.abs((prev.x + prev.len) - rk.x) <= 2
+        );
+        if (canMergeTie) {
+          prev.len = Math.min(b.len - prev.x, (rk.x + rk.len) - prev.x);
+        } else {
+          effRhythm.push({ ...rk });
+        }
+      }
+    }
     const isSfxOnlyBeat = rk => !!(
       rk && includeSfx && !rk.rest && !rk.tie &&
       !(includeCols && colHasNotes(b.cols?.[rk.x])) &&
-      !(b.hits || []).some(h => h[0] === rk.x) &&
+      !(includeHits && (b.hits || []).some(h => h[0] === rk.x)) &&
       !(includeAnnotations && b.annotations?.[rk.x]) &&
       (b.sfx || []).some(se => Math.round(se[0]) === rk.x)
     );
@@ -778,7 +798,7 @@
       for (const k of Object.keys(b.cols || {})) ticks.add(Number(k));
     }
     if (includeRhythm) {
-      for (const r of b.rhythm || []) {
+      for (const r of effRhythm) {
         if (r.x >= 0 && r.x < b.len && !isSfxOnlyBeat(r)) ticks.add(r.x);
       }
     }
@@ -797,7 +817,7 @@
     const canEmitExactSpan = (x, nextX) => {
       const avail = nextX - x;
       if (avail < 60) return false;
-      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
       if (r && isSfxOnlyBeat(r)) {
         const candLen = Math.max(15, Math.min(avail, r.len || avail));
         const candGap = Math.max(0, avail - candLen);
@@ -806,8 +826,8 @@
         }
       }
       const colAt = includeCols ? (b.cols?.[x] || null) : null;
-      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
-        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+      if (!r && !colAt && includeRhythm && effRhythm.length) {
+        const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
           r = { x, len: Math.min(avail, (enc.x + enc.len) - x), tie: true };
         }
@@ -848,7 +868,7 @@
       for (const x0 of colTicks) {
         const c = b.cols[x0];
         if (!c?.fx) continue;
-        const rAt = includeRhythm ? b.rhythm?.find(r => r.x === x0) : undefined;
+        const rAt = includeRhythm ? effRhythm.find(r => r.x === x0) : undefined;
         const finEnds = new Set();
         const finLens = new Set();
         for (let s = 0; s < 6; s++) {
@@ -871,9 +891,9 @@
           }
         }
       }
-      if (includeRhythm && Array.isArray(b.rhythm) && activeFiniteSpans.length) {
+      if (includeRhythm && effRhythm.length && activeFiniteSpans.length) {
         const rEnds = new Set();
-        for (const r of b.rhythm) {
+        for (const r of effRhythm) {
           if (!r || r.rest || !(r.len > 0)) continue;
           const rEnd = r.x + r.len;
           if (rEnd > 0 && rEnd < b.len && activeFiniteSpans.some(sp => sp.start < rEnd && sp.end > rEnd)) {
@@ -905,7 +925,7 @@
     for (let j = 0; j < sorted.length; j++) {
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
-      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
       if (r && isSfxOnlyBeat(r)) {
         const avail = next - x;
         const candLen = Math.max(15, Math.min(avail, r.len || avail));
@@ -915,8 +935,8 @@
         }
       }
       const colAt = includeCols ? (b.cols?.[x] || null) : null;
-      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
-        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+      if (!r && !colAt && includeRhythm && effRhythm.length) {
+        const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
           r = { x, len: Math.min(next - x, (enc.x + enc.len) - x), tie: true };
         }
@@ -1362,6 +1382,7 @@
         } else {
           let chordApplied = false;
           let gpTick = 0;
+          let seenNonRestSfxInBar = false;
           for (let tlIdx = 0; tlIdx < timeline.length; tlIdx++) {
             const item = timeline[tlIdx];
             const { x, len, gap, r, c } = item;
@@ -1504,6 +1525,12 @@
             );
             const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick));
             const isWrittenRestBeat = !hasNoteOrTie && isWrittenRestAt(b, x);
+            if (hasNoteOrTie || isWrittenRestBeat) {
+              seenNonRestSfxInBar = false;
+            } else if (sfxAtBeat.length > 0) {
+              seenNonRestSfxInBar = true;
+            }
+            const needKeepRingOnMainBeat = !hasNoteOrTie && !sfxAtBeat.length && !isWrittenRestBeat && ((r && !r.rest) || seenNonRestSfxInBar);
 
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
@@ -1514,6 +1541,7 @@
               zoneMap,
               sfxList: sfxAtBeat.length ? sfxAtBeat : null,
               sfxRest: !!(sfxAtBeat.length && isWrittenRestBeat),
+              sfxKeepRing: needKeepRingOnMainBeat,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick
@@ -1763,7 +1791,7 @@
                   voice.addBeat(tb);
                 }
               } else {
-                const keepRingCont = !!(sfxAtBeat.length && !isWrittenRestBeat);
+                const keepRingCont = !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat);
                 for (let si = 1; si < specs.length; si++) {
                   const rb = new m.Beat();
                   rb.duration = specs[si].duration;
@@ -1771,7 +1799,7 @@
                   rb.tupletNumerator = specs[si].tupletNumerator;
                   rb.tupletDenominator = specs[si].tupletDenominator;
                   rb.isEmpty = false;
-                  if (keepRingCont) rb.text = '留音';
+                  if (keepRingCont) rb.text = '[续响]';
                   voice.addBeat(rb);
                 }
                 lastBeatTies = [];
@@ -1779,7 +1807,9 @@
             }
 
             if (gap >= 15) {
+              const keepRingGap = !bt.notes.length && !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat);
               const gapSpecs = splitDurationToGP(gap, m.Duration);
+              let gapCursor = x + len;
               for (const gs of gapSpecs) {
                 const rb = new m.Beat();
                 rb.duration = gs.duration;
@@ -1787,8 +1817,10 @@
                 rb.tupletNumerator = gs.tupletNumerator;
                 rb.tupletDenominator = gs.tupletDenominator;
                 rb.isEmpty = false;
+                if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
                 voice.addBeat(rb);
                 gpTick += gs.ticks;
+                gapCursor += gs.ticks;
               }
               lastBeatTies = [];
             }

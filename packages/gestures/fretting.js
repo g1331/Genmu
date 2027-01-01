@@ -26,7 +26,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
   let fingers=chord.filter(e=>e.f>0&&!e.fx.dead&&(e.fx.pitch==null||e.fx.harmonicType===2)).map(e=>e.f)
   for(let n of held){
    if(!n||n.end<=t-.08||next.includes(n.s))continue
-   if(n.at<t-.001&&(chokeSet.has(t)||chord.some(e=>e.fx.fullStop))){stop(n,t,'damp');continue}
+   if(n.at<t-.001&&(chokeSet.has(t)||chord.some(e=>e.fx.fullStop))){stop(n,t,'damp');n.chokedAt=n.end;if(held[n.s]===n)held[n.s]=null;continue}
    if(n.s<2&&chord.some(e=>e.fx.muteHigh)){stop(n,t,'damp');continue}
    if(rests.has(t)&&n.fx.hold!=='hold'&&!n.fx.writtenRing&&(t>=n.notatedEnd-.02||!n.fx.len)){stop(n,t,'rest');continue}
    if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
@@ -45,7 +45,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
     let move=e.at-prior.at
     if(e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>prior.at+.005){
      stop(prior,e.fx.nailPlantAt+.004,'damp')
-    }else{
+    }else if(!prior.chokedAt){
      if(e.fx.link||e.fx.glideIn){
       if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5){
        prior.end=prior.fx.maxEnd!=null?Math.min(e.at,prior.fx.maxEnd):e.at
@@ -73,7 +73,10 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    held[e.s]=e
   }
  }
- for(const e of events)if(e.s<6&&e.fx?.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
+ for(const e of events)if(e.s<6){
+  if(e.fx?.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
+  if(e.chokedAt!=null){e.end=Math.min(e.end,e.chokedAt);e.damp='damp'}
+ }
  // A fretted grip displaced as a unit is stronger evidence of sliding
  // contact than an isolated change of fret. Even two frets can span 4 cm.
  if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){

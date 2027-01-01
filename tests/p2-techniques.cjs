@@ -772,7 +772,7 @@ function parseMidiEvents(bytes) {
       const mxComp = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pCompBrush), 'utf8'), new core.alphaTab.Settings()), { name: 'MxCompBrush' });
       assert(!(gComp3.bars[0].stops || []).length, `R3-P2-1: 2400-tick compound brush GP7 3x must have no stops, got ${JSON.stringify(gComp3.bars[0].stops)}`);
       assert(!(mxComp.bars[0].stops || []).length, `R3-P2-1: 2400-tick compound brush MusicXML must have no stops, got ${JSON.stringify(mxComp.bars[0].stops)}`);
-      assert(!gComp3.bars[0].annotations || !Object.values(gComp3.bars[0].annotations).includes('留音'), 'R3-P2-1: internal keep-ring marker must not leak into annotations');
+      assert(!gComp3.bars[0].annotations || !Object.values(gComp3.bars[0].annotations).includes('[续响]'), 'R3-P2-1: internal keep-ring marker must not leak into annotations');
 
       // Explicit written rest + SFX MUST preserve rest=true, b.stops, and string cutoff (~0.60s)
       const pRestStop = patchBars(createBlankScore({ title: 'R3RestStop', bars: 1, bpm: 100 }), [
@@ -824,6 +824,118 @@ function parseMidiEvents(bytes) {
         { op: 'set_beat', bar: 1, tick: 0, notes: [{ s: 0, f: 3, fx: { zone: 'normal' } }] },
       ]).project;
       assert.equal(pNormZone.bars[0].cols[0].fx[0].zone, undefined, 'R3-P2-4: set_beat zone="normal" must normalize to unset zone');
+
+      // --- Codex Round 4 Regressions (R4-P1-1, R4-P1-2, R4-P2-1, R4-P2-2, R4-P2-3, R4-P2-4) ---
+      // R4-P1-1: Combined off-grid hits + SFX (both off-grid tick 137 & off-grid len 137) must NOT drift pitched note at 960
+      for (const [label, beatOp, expectedTick] of [
+        ['tick137+hits', { op: 'set_beat', bar: 1, tick: 137, len: 480, hits: ['pm'], sfx: ['golpe'] }, 137],
+        ['len137+hits', { op: 'set_beat', bar: 1, tick: 0, len: 137, hits: ['pm'], sfx: ['golpe'] }, 0],
+      ]) {
+        const pComb = patchBars(createBlankScore({ title: `R4Comb_${label}`, bars: 1, bpm: 100 }), [
+          beatOp,
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const gComb3 = gpRtOnce(gpRtOnce(gpRtOnce(pComb)));
+        assert.equal(gComb3.bars[0].sfx?.[0]?.[0], expectedTick, `R4-P1-1 (${label}): golpe tick preserved across 3x GP7 RT`);
+        assert(gComb3.bars[0].cols[960] && gComb3.bars[0].cols[960].f[0] === 3, `R4-P1-1 (${label}): pitched note at 960 drifted! cols=${Object.keys(gComb3.bars[0].cols)}`);
+        assert.equal(gComb3.bars[0].cols[960].fx[0].len, 960, `R4-P1-1 (${label}): pitched note len 960 preserved`);
+      }
+
+      // R4-P1-2: Native -> MusicXML -> GP7 x3 with off-grid SFX overlays (137, 479) must preserve subsequent pitched note at 960
+      for (const ovTick of [137, 479]) {
+        const pMxGp = patchBars(createBlankScore({ title: `R4MxGp_${ovTick}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: ovTick, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const fromMx = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMxGp), 'utf8'), new core.alphaTab.Settings()), { name: 'R4FromMx' });
+        assert(fromMx.bars[0].cols[960], `R4-P1-2 (${ovTick}): MusicXML RT keeps second note at 960`);
+        const toGp3 = gpRtOnce(gpRtOnce(gpRtOnce(fromMx)));
+        assert(toGp3.bars[0].cols[960] && toGp3.bars[0].cols[960].f[0] === 3, `R4-P1-2 (${ovTick}): MusicXML->GP7 x3 drifted second note! cols=${Object.keys(toGp3.bars[0].cols)}`);
+        assert.equal(toGp3.bars[0].cols[0].fx[0].len, 960, `R4-P1-2 (${ovTick}): MusicXML->GP7 x3 keeps first note len 960`);
+        assert.equal(toGp3.bars[0].sfx?.[0]?.[0], ovTick, `R4-P1-2 (${ovTick}): MusicXML->GP7 x3 keeps golpe tick ${ovTick}`);
+      }
+
+      // R4-P2-1: Choke between slide/shift endpoints must cut source cleanly at ~0.30s and never join across choke
+      for (const slideTech of ['slide', 'shift']) {
+        const pChSlide = patchBars(createBlankScore({ title: `R4Choke_${slideTech}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: slideTech, value: 2 },
+          { op: 'set_technique', bar: 1, tick: 480, technique: 'choke' },
+        ]).project;
+        const evsCh = core.arrangeAll(pChSlide, core.timing(pChSlide), 0).filter(e => e.s === 0);
+        assert.equal(evsCh.length, 2, `R4-P2-1 (${slideTech}): destination note after choke must remain an independent event (got ${evsCh.length})`);
+        assert(evsCh[0].end <= 0.305 && evsCh[0].damp === 'damp', `R4-P2-1 (${slideTech}): source must end at choke <=0.305s with damp='damp', got end=${evsCh[0].end.toFixed(3)} damp=${evsCh[0].damp}`);
+        assert(evsCh[1].at >= 0.59, `R4-P2-1 (${slideTech}): destination note starts at ~0.60s, got ${evsCh[1].at.toFixed(3)}`);
+      }
+
+      // R4-P2-2: Ordinary user annotations '休止' and '留音' must never collide with internal SFX rest/keepRing markers
+      {
+        // Case A: Standalone SFX + user annotation '休止' -> annotation preserved, no stop, sustain preserved
+        const pAnnA = patchBars(createBlankScore({ title: 'R4AnnRestOnSfx', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, len: 2880, sfx: ['golpe'], annotation: '休止' },
+        ]).project;
+        for (const [fmt, rt] of [
+          ['GP7', gpRtOnce(gpRtOnce(pAnnA))],
+          ['MusicXML', core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pAnnA), 'utf8'), new core.alphaTab.Settings()), { name: 'MxAnnA' })],
+        ]) {
+          assert.equal(rt.bars[0].annotations?.[960], '休止', `R4-P2-2 Case A (${fmt}): user annotation '休止' must survive on standalone SFX`);
+          assert(!(rt.bars[0].stops || []).includes(960), `R4-P2-2 Case A (${fmt}): must not turn standalone SFX into stop`);
+          const ev = core.arrangeAll(rt, core.timing(rt), 0).find(e => e.s === 0);
+          assert(ev && ev.end > 1.45 && !ev.damp, `R4-P2-2 Case A (${fmt}): sustain must stay ~1.52s, got ${ev?.end}`);
+        }
+        // Case B: Genuine written rest + user annotation '留音' -> annotation preserved, stop preserved
+        const pAnnB = patchBars(createBlankScore({ title: 'R4AnnKeepOnRest', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, len: 2880, rest: true, annotation: '留音' },
+        ]).project;
+        for (const [fmt, rt] of [
+          ['GP7', gpRtOnce(gpRtOnce(pAnnB))],
+          ['MusicXML', core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pAnnB), 'utf8'), new core.alphaTab.Settings()), { name: 'MxAnnB' })],
+        ]) {
+          assert.equal(rt.bars[0].annotations?.[960], '留音', `R4-P2-2 Case B (${fmt}): user annotation '留音' must survive on written rest`);
+          assert((rt.bars[0].stops || []).includes(960), `R4-P2-2 Case B (${fmt}): genuine written rest stop must survive`);
+          const ev = core.arrangeAll(rt, core.timing(rt), 0).find(e => e.s === 0);
+          assert(ev && ev.end < 0.65 && ev.damp === 'rest', `R4-P2-2 Case B (${fmt}): prior note must damp at ~0.60s, got ${ev?.end} damp=${ev?.damp}`);
+        }
+        // Case C: Explicit written rest + SFX + user annotation '休止' -> both annotation AND stop preserved
+        const pAnnC = patchBars(createBlankScore({ title: 'R4AnnRestBoth', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, len: 2880, rest: true, sfx: ['golpe'], annotation: '休止' },
+        ]).project;
+        const gAnnC = gpRtOnce(pAnnC);
+        assert.equal(gAnnC.bars[0].annotations?.[960], '休止', 'R4-P2-2 Case C (GP7): user annotation preserved on rest+SFX');
+        assert((gAnnC.bars[0].stops || []).includes(960), 'R4-P2-2 Case C (GP7): stop preserved on rest+SFX');
+      }
+
+      // R4-P2-3: Annotation inside sustained standalone SFX must NOT introduce phantom stops in MusicXML or GP7
+      {
+        const pMidAnn = patchBars(createBlankScore({ title: 'R4MidSfxAnn', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, len: 2880, sfx: ['brush'] },
+          { op: 'set_beat', bar: 1, tick: 1440, annotation: 'hello' },
+        ]).project;
+        const mxMid = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMidAnn), 'utf8'), new core.alphaTab.Settings()), { name: 'MxMidAnn' });
+        assert.equal(mxMid.bars[0].annotations?.[1440], 'hello', 'R4-P2-3 (MusicXML): mid-SFX annotation preserved');
+        assert(!(mxMid.bars[0].stops || []).length, `R4-P2-3 (MusicXML): mid-SFX annotation must not add stops, got ${JSON.stringify(mxMid.bars[0].stops)}`);
+        const evMidMx = core.arrangeAll(mxMid, core.timing(mxMid), 0).find(e => e.s === 0);
+        assert(evMidMx && evMidMx.end > 1.45 && !evMidMx.damp, `R4-P2-3 (MusicXML): sustain preserved, got ${evMidMx?.end}`);
+      }
+
+      // R4-P2-4: Partial-bar standalone SFX (960 len 480) must NOT turn trailing unwritten gap (1440..3840) into damping stops in GP7
+      {
+        const pPartSfx = patchBars(createBlankScore({ title: 'R4PartialSfx', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, len: 480, sfx: ['golpe'] },
+        ]).project;
+        const gPart3 = gpRtOnce(gpRtOnce(gpRtOnce(pPartSfx)));
+        assert.equal(gPart3.bars[0].sfx?.[0]?.[0], 960, 'R4-P2-4: golpe preserved at 960 across 3x GP7 RT');
+        assert(!(gPart3.bars[0].stops || []).length, `R4-P2-4: partial-bar SFX must not create trailing stops in GP7, got ${JSON.stringify(gPart3.bars[0].stops)}`);
+        const evPart = core.arrangeAll(gPart3, core.timing(gPart3), 0).find(e => e.s === 0);
+        assert(evPart && evPart.end > 1.45 && !evPart.damp, `R4-P2-4: GP7 3x sustain must match native ~1.52s, got ${evPart?.end} damp=${evPart?.damp}`);
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)

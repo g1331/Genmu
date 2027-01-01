@@ -243,39 +243,43 @@
         entry.kind = 'canonical';
         continue;
       }
-      if ((m = seg.match(/^(上)?护板(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+      if ((m = seg.match(/^(上)?护板(?::v(\d{1,3}))?(?:@(\d+))?(!休)?$/))) {
         const arg = m[1] ? 1 : 0;
         const vel = m[2] != null ? Math.max(1, Math.min(127, Number(m[2]))) : 80;
         const explicitTick = m[3] != null ? Math.max(0, Number(m[3])) : null;
+        if (m[4]) res.sfxRest = true;
         res.sfxList.push(['golpe', vel, arg, 0, explicitTick]);
         entry.kind = 'barSfx';
         continue;
       }
-      if ((m = seg.match(/^擦箱(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+      if ((m = seg.match(/^擦箱(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?(!休)?$/))) {
         const dur = m[1] != null ? Math.max(60, Math.min(15360, Number(m[1]))) : 480;
         const vel = m[2] != null ? Math.max(1, Math.min(127, Number(m[2]))) : 80;
         const explicitTick = m[3] != null ? Math.max(0, Number(m[3])) : null;
+        if (m[4]) res.sfxRest = true;
         res.sfxList.push(['brush', vel, 0, dur, explicitTick]);
         entry.kind = 'barSfx';
         continue;
       }
-      if ((m = seg.match(/^刮弦([↓↑])(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+      if ((m = seg.match(/^刮弦([↓↑])(?:\((\d+)\))?(?::v(\d{1,3}))?(?:@(\d+))?(!休)?$/))) {
         const arg = m[1] === '↑' ? 1 : 0;
         const dur = m[2] != null ? Math.max(60, Math.min(15360, Number(m[2]))) : 480;
         const vel = m[3] != null ? Math.max(1, Math.min(127, Number(m[3]))) : 80;
         const explicitTick = m[4] != null ? Math.max(0, Number(m[4])) : null;
+        if (m[5]) res.sfxRest = true;
         res.sfxList.push(['scrape', vel, arg, dur, explicitTick]);
         entry.kind = 'barSfx';
         continue;
       }
-      if ((m = seg.match(/^切音止弦(?::v(\d{1,3}))?(?:@(\d+))?$/))) {
+      if ((m = seg.match(/^切音止弦(?::v(\d{1,3}))?(?:@(\d+))?(!休)?$/))) {
         const vel = m[1] != null ? Math.max(1, Math.min(127, Number(m[1]))) : 80;
         const explicitTick = m[2] != null ? Math.max(0, Number(m[2])) : null;
+        if (m[3]) res.sfxRest = true;
         res.sfxList.push(['choke', vel, 0, 0, explicitTick]);
         entry.kind = 'barSfx';
         continue;
       }
-      if (seg === '留音') {
+      if (seg === '[续响]') {
         res.sfxKeepRing = true;
         entry.kind = 'barSfx';
         continue;
@@ -383,15 +387,6 @@
       if (maybeGlance) res.glance = true;
       if (maybeNearBridge) res.nearBridge = true;
       if (maybeMuteHigh) res.muteHigh = true;
-    }
-
-    if (res.sfxList.length > 0) {
-      for (const entry of entries) {
-        if (entry.kind === 'user' && entry.seg === '休止') {
-          res.sfxRest = true;
-          entry.kind = 'barSfx';
-        }
-      }
     }
 
     // Reassemble clean userText: strip canonical tokens only when they were
@@ -555,25 +550,23 @@
     }
 
     if (Array.isArray(sfxList) && sfxList.length) {
+      const rSuf = sfxRest ? '!休' : '';
       for (const entry of sfxList) {
         if (!Array.isArray(entry) || entry.length < 2) continue;
         const [tx, kind, vel = 80, arg = 0, dur = 0, explicitAt = false] = entry;
         const vSuf = (Number.isFinite(vel) && Math.round(vel) !== 80) ? `:v${Math.max(1, Math.min(127, Math.round(vel)))}` : '';
         const atSuf = explicitAt ? `@${Math.max(0, Math.round(Number(tx) || 0))}` : '';
         let tok = '';
-        if (kind === 'golpe') tok = `${arg === 1 ? '上' : ''}护板${vSuf}${atSuf}`;
-        else if (kind === 'brush') tok = `擦箱${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}`;
-        else if (kind === 'scrape') tok = `刮弦${arg === 1 ? '↑' : '↓'}${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}`;
-        else if (kind === 'choke') tok = `切音止弦${vSuf}${atSuf}`;
+        if (kind === 'golpe') tok = `${arg === 1 ? '上' : ''}护板${vSuf}${atSuf}${rSuf}`;
+        else if (kind === 'brush') tok = `擦箱${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}${rSuf}`;
+        else if (kind === 'scrape') tok = `刮弦${arg === 1 ? '↑' : '↓'}${dur && dur !== 480 ? `(${Math.round(dur)})` : ''}${vSuf}${atSuf}${rSuf}`;
+        else if (kind === 'choke') tok = `切音止弦${vSuf}${atSuf}${rSuf}`;
         if (tok && !existing.segments.includes(tok)) labels.push(tok);
       }
     }
 
-    if (sfxRest && Array.isArray(sfxList) && sfxList.length && !existing.sfxRest && !labels.includes('休止')) {
-      labels.push('休止');
-    }
-    if (sfxKeepRing && !existing.sfxKeepRing && !labels.includes('留音')) {
-      labels.push('留音');
+    if (sfxKeepRing && !existing.sfxKeepRing && !labels.includes('[续响]')) {
+      labels.push('[续响]');
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {
