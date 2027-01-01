@@ -570,6 +570,7 @@ function halt(){
  document.querySelector('.playing')?.classList.remove('playing')
 }
 function playVoice(e,buf,start,cycle=null){
+ if(e.trackIndex==null)e.trackIndex=Number.isInteger(project?.activeTrack)?project.activeTrack:0
  watchLevels()
  active.push({cycle,stop:voice(audio,preview,e,buf,start),end:e.end+start+.1,s:e.s})
 }

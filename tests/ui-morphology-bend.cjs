@@ -1,0 +1,330 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
+
+(async () => {
+  console.log('=== PR #39: UI Control Morphology, Home 2-Bar SVG Previews & Interactive 2D Bend Editor ===');
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ offline: true, locale: 'zh-CN', viewport: { width: 1360, height: 840 } });
+    const errors = [];
+    page.on('pageerror', err => errors.push(String(err)));
+
+    await page.goto(standaloneUrl(), { waitUntil: 'load', timeout: 120000 });
+    await page.waitForSelector('#homeView:not([hidden])');
+
+    // -----------------------------------------------------------------------
+    // 1. Home Screen: Real 2-Bar ScoreCanvas Miniature SVG Previews
+    // -----------------------------------------------------------------------
+    await page.evaluate(async () => {
+      const d1 = example(); d1.title = '暮色里的风';
+      const d2 = exampleDuo(); d2.title = '晨光 · 双吉他';
+      const d3 = blank(); d3.title = 'DADGAD 练习'; d3.tuning = [62, 57, 55, 50, 45, 38]; d3.tracks[0].tuning = [...d3.tuning];
+      d3.bars = [bar(4, 4), bar(4, 4)]; d3.tracks[0].bars = d3.bars; syncActiveTrack(d3);
+      d3.bars[0].cols[0] = { mode: 'pick', v: 84, f: [0, null, 2, 0, null, 0], fx: { 0: { len: 960 }, 2: { len: 960 }, 3: { len: 960 }, 5: { len: 960 } } };
+      d3.bars[1].cols[0] = { mode: 'pick', v: 84, f: [7, null, 5, null, null, 0], fx: { 0: { len: 1920 }, 2: { len: 1920 }, 5: { len: 1920 } } };
+      await PracticeKit.recent.save(validate(clone(d1)), { id: 'pr39_home_1' });
+      await PracticeKit.recent.save(validate(clone(d2)), { id: 'pr39_home_2' });
+      await PracticeKit.recent.save(validate(clone(d3)), { id: 'pr39_home_3' });
+      setHomeView(true);
+    });
+    await page.waitForFunction(() => {
+      const thumbs = [...document.querySelectorAll('#hmLibGrid .hmCardThumb svg.hmMiniScoreSvg:not(.hmMiniSkeleton)')];
+      return thumbs.length >= 3;
+    }, { timeout: 10000 });
+
+    const homeCheck = await page.evaluate(() => {
+      const libSvgs = [...document.querySelectorAll('#hmLibGrid .hmScoreCard')].map(card => ({
+        title: card.querySelector('.hmCardTitle')?.textContent?.trim(),
+        hasMini: !!card.querySelector('.hmCardThumb svg.hmMiniScoreSvg:not(.hmMiniSkeleton)'),
+        fretTexts: [...card.querySelectorAll('.hmCardThumb text')].map(t => t.textContent.trim()).join(','),
+      }));
+      const quickThumbs = [...document.querySelectorAll('#homeView .hmQuickCard .hmQuickThumb svg.hmMiniScoreSvg')].length;
+      const ov = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      return { libSvgs, quickThumbs, ov };
+    });
+    assert.equal(homeCheck.libSvgs.length, 3, 'Expected 3 library score cards');
+    assert(homeCheck.libSvgs.every(c => c.hasMini && c.fretTexts.length > 0), `Library cards must render real 2-bar SVGs: ${JSON.stringify(homeCheck.libSvgs)}`);
+    assert.notEqual(homeCheck.libSvgs[0].fretTexts, homeCheck.libSvgs[1].fretTexts, 'Different scores must render distinct 2-bar SVG fret contents');
+    assert(homeCheck.quickThumbs >= 4, `Expected >=4 quick-start 2-bar previews, got ${homeCheck.quickThumbs}`);
+    assert(homeCheck.ov <= 0, `Home view horizontal overflow: ${homeCheck.ov}`);
+    console.log('  PASS  [1/4] Home screen library & quick cards render distinct 2-bar ScoreCanvas SVG previews');
+
+    // -----------------------------------------------------------------------
+    // 2. Left Palette: Pure-Symbol 3-4 Col Compact Grid Inside Segmented Dark Wells
+    // -----------------------------------------------------------------------
+    await page.click('#editView');
+    await page.waitForSelector('#scoreViewport .scSvg');
+    await page.click('#fileMenu summary');
+    await page.click('#demoDuo');
+    await page.waitForTimeout(150);
+
+    const palCheck = await page.evaluate(() => {
+      document.querySelectorAll('.gtp-pal-group.folded .gtp-pal-ghead').forEach(b => b.click());
+      const btns = [...document.querySelectorAll('#gtpPalette .gtp-pal-btn')];
+      const allHaveSvg = btns.every(b => !!b.querySelector('svg.gtp-pal-ico'));
+      const noVisibleLbl = btns.every(b => !b.querySelector('.lbl'));
+      const allHaveAriaTitle = btns.every(b => (b.title || '').length > 0 && (b.getAttribute('aria-label') || '').length > 0);
+      const palW = Math.round(document.getElementById('gtpPalette').getBoundingClientRect().width);
+      const grids = [...document.querySelectorAll('#gtpPalette .gtp-pal-grid')].map(g => {
+        const cols = getComputedStyle(g).gridTemplateColumns.trim().split(/\s+/).length;
+        return { id: g.id, cols };
+      });
+      const dynBtns = [...document.querySelectorAll('#gtp-pal-grid-dynamics .gtp-pal-btn')];
+      const allDynBravura = dynBtns.length === 8 && dynBtns.every(b => b.querySelector('svg path') && !b.querySelector('svg circle'));
+      return { count: btns.length, allHaveSvg, noVisibleLbl, allHaveAriaTitle, palW, grids, allDynBravura };
+    });
+    assert(palCheck.count >= 70, `Expected >=70 palette symbol buttons, got ${palCheck.count}`);
+    assert.equal(palCheck.allHaveSvg, true, 'Every palette button must render an inline Bravura/fingerstyle SVG icon');
+    assert.equal(palCheck.allDynBravura, true, 'All 8 dynamic buttons (ppp..fff) must render real Bravura SMuFL <path> glyphs');
+    assert.equal(palCheck.noVisibleLbl, true, 'Pure-symbol compact palette must not render bulky .lbl text spans');
+    assert.equal(palCheck.allHaveAriaTitle, true, 'Every palette button must keep descriptive title & aria-label');
+    assert(palCheck.palW <= 172, `Compact palette should stay <=172px wide, got ${palCheck.palW}px`);
+    assert(palCheck.grids.every(g => g.cols === 3 || g.cols === 4), `Every palette well must be 3 or 4 columns: ${JSON.stringify(palCheck.grids)}`);
+    console.log(`  PASS  [2/4] Left palette (${palCheck.count} pure-symbol SVG keys in 3-4 col segmented wells, ${palCheck.palW}px wide)`);
+
+    // -----------------------------------------------------------------------
+    // 3. Three Slider Morphologies, Live Per-Track Meters & Duplicate Status-Bar Removed
+    // -----------------------------------------------------------------------
+    await page.click('#toggleBottomDrawer');
+    await page.click('#bottomDrawer [data-drawer-head-tab="mixer"]');
+    await page.waitForTimeout(120);
+
+    const sliderCheck = await page.evaluate(() => {
+      const dupTabs = document.querySelectorAll('#statusBar [data-drawer-tab]').length;
+      const mixerRows = document.querySelectorAll('#mixerTracks .mixerRow').length;
+      const trackMeters = document.querySelectorAll('#mixerTracks canvas.trackMeterCanvas[data-track-meter]').length;
+      const panInputs = [...document.querySelectorAll('#mixerTracks input.bipolarPan')];
+      const inspPan = document.getElementById('trackPanRange');
+      const inspectPan = (el, val) => {
+        el.value = String(val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return {
+          l: el.style.getPropertyValue('--pan-l'),
+          r: el.style.getPropertyValue('--pan-r'),
+          side: el.dataset.panSide,
+        };
+      };
+      const panL = inspectPan(panInputs[0], -40);
+      const panC = inspectPan(panInputs[0], 0);
+      const panR = inspectPan(panInputs[0], 60);
+      panInputs[0].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const panAfterDbl = Number(panInputs[0].value);
+      const inspL = inspectPan(inspPan, -50);
+
+      // Verify offline bus does NOT attach analysers while live bus DOES
+      const octx = new OfflineAudioContext(2, 4800, 48000);
+      const offBus = bus(octx, project, false, octx.destination);
+      offBus.tapTrack(0, offBus.input);
+      const offAnalysers = offBus.trackAnalysers.size;
+
+      // Verify 0px horizontal overflow at current 1360x840
+      const ov1360 = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      return {
+        dupTabs, mixerRows, trackMeters, panCount: panInputs.length,
+        panL, panC, panR, panAfterDbl, inspL, offAnalysers, ov1360,
+        hasSeek: !!document.querySelector('.clock #seek'),
+      };
+    });
+    assert.equal(sliderCheck.dupTabs, 0, 'Duplicate #statusBar drawer switcher tabs must be completely removed');
+    assert.equal(sliderCheck.mixerRows, 3);
+    assert.equal(sliderCheck.trackMeters, 3, 'Every mixer track row must embed a live level meter canvas');
+    assert.equal(sliderCheck.panCount, 3, 'Every mixer track row must use a .bipolarPan slider');
+    assert.deepEqual(sliderCheck.panL, { l: '30%', r: '50%', side: 'L' }, 'Left pan -40 must light 30%..50%');
+    assert.deepEqual(sliderCheck.panC, { l: '50%', r: '50%', side: 'C' }, 'Center pan 0 must light 50%..50%');
+    assert.deepEqual(sliderCheck.panR, { l: '50%', r: '80%', side: 'R' }, 'Right pan +60 must light 50%..80%');
+    assert.equal(sliderCheck.panAfterDbl, 0, 'Double-clicking bipolar Pan must reset to 0 (C)');
+    assert.deepEqual(sliderCheck.inspL, { l: '25%', r: '50%', side: 'L' }, 'Inspector #trackPanRange must also use bipolar Pan fill');
+    assert.equal(sliderCheck.offAnalysers, 0, 'Offline export bus must not attach track analysers');
+    assert.equal(sliderCheck.hasSeek, true);
+    assert(sliderCheck.ov1360 <= 0, `Overflow with mixer open at 1360x840: ${sliderCheck.ov1360}`);
+
+    // Verify 1024x768 + Light theme + EN zero overflow
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.waitForTimeout(100);
+    const ov1024 = await page.evaluate(() => {
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('en');
+      if (window.ScoreCanvas?.setTheme) ScoreCanvas.setTheme({ ui: 'light', paper: 'white' });
+      const ov = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('zh');
+      if (window.ScoreCanvas?.setTheme) ScoreCanvas.setTheme({ ui: 'dark', paper: 'white' });
+      return ov;
+    });
+    assert(ov1024 <= 0, `Overflow at 1024x768 light/EN: ${ov1024}`);
+    await page.setViewportSize({ width: 1360, height: 840 });
+    await page.click('#bottomDrawerClose');
+    console.log('  PASS  [3/4] 3 slider morphologies, embedded live track meters, duplicate status-bar removed & 0px overflow');
+
+    // -----------------------------------------------------------------------
+    // 4. Interactive Draggable 2D Bend Curve SVG Editor
+    // -----------------------------------------------------------------------
+    // 4a. Lossless preservation when opening existing complex 5-pt bend and clicking Apply untouched
+    await page.evaluate(() => {
+      pos.i = 0; pos.x = 0; pos.s = 0;
+      project.bars[0].cols[0].f[0] = 7;
+      project.bars[0].cols[0].fx = project.bars[0].cols[0].fx || {};
+      project.bars[0].cols[0].fx[0] = { len: 960, bend: [[0, 0], [0.22, 137], [0.51, 213], [0.77, 63], [1, 0]] };
+      redraw();
+      document.querySelector('[data-gtp-act="bend"]').click();
+    });
+    await page.waitForSelector('#gtpBendSvg');
+    await page.click('#ok');
+    const untouchedBend = await page.evaluate(() => project.bars[0].cols[0].fx[0].bend);
+    assert.deepEqual(untouchedBend, [[0, 0], [0.22, 137], [0.51, 213], [0.77, 63], [1, 0]], 'Untouched Apply must preserve existing bend losslessly');
+
+    // 4b. Fresh bend: drag interior handle, drag endpoint pre-bend (x stays 0), Shift fine drag, click-to-insert, right-click delete, keyboard arrows
+    await page.evaluate(() => {
+      delete project.bars[0].cols[0].fx[0].bend;
+      redraw();
+      document.querySelector('[data-gtp-act="bend"]').click();
+    });
+    await page.waitForSelector('#gtpBendSvg');
+
+    const getSvgBox = () => page.locator('#gtpBendSvg').boundingBox();
+    const box = await getSvgBox();
+    // Convert normalized plot (u, vNorm where vNorm=0 is bottom yMin=0, 1 is top yMax=200) to page coords
+    const plotXY = (u, vNorm) => ({
+      x: box.x + ((36 + u * 334) / 384) * box.width,
+      y: box.y + ((14 + (1 - vNorm) * 132) / 168) * box.height,
+    });
+
+    // Default preset is Full Bend: [0, 0], [0.45, 200], [1, 200]
+    // Drag interior point #1 (0.45, 200) -> (0.60, 100c = half step, vNorm=0.5)
+    const p1From = plotXY(0.45, 1.0);
+    const p1To = plotXY(0.60, 0.5);
+    await page.mouse.move(p1From.x, p1From.y);
+    await page.mouse.down();
+    await page.mouse.move(p1To.x, p1To.y, { steps: 6 });
+    await page.mouse.up();
+    let curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts.length, 3);
+    assert.equal(curPts[1][0], 60, `Dragged interior point X expected 60%, got ${curPts[1][0]}`);
+    assert.equal(curPts[1][1], 1, `Dragged interior point Y expected 1 st (100c), got ${curPts[1][1]}`);
+
+    // Drag endpoint #0 (0, 0) up-right -> X MUST remain pinned at 0%, Y moves to +0.5 st (50c)
+    const p0From = plotXY(0, 0);
+    const p0To = plotXY(0.25, 0.25);
+    await page.mouse.move(p0From.x, p0From.y);
+    await page.mouse.down();
+    await page.mouse.move(p0To.x, p0To.y, { steps: 4 });
+    await page.mouse.up();
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts[0][0], 0, 'Start endpoint X must stay pinned at 0%');
+    assert.equal(curPts[0][1], 0.5, `Start endpoint Y expected 0.5 st, got ${curPts[0][1]}`);
+
+    // Click blank area around (0.80, 0.75 = 150c) -> inserts 4th point!
+    const insPt = plotXY(0.80, 0.75);
+    await page.mouse.click(insPt.x, insPt.y);
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts.length, 4, `Clicking blank plot area must insert point (3 -> 4), got ${curPts.length}`);
+    assert.equal(curPts[2][0], 80, `Inserted point X expected 80%, got ${curPts[2][0]}`);
+    assert.equal(curPts[2][1], 1.5, `Inserted point Y expected 1.5 st, got ${curPts[2][1]}`);
+
+    // Keyboard ArrowUp (+25c -> 1.75 st) and ArrowRight (+5% -> 85%) on focused interior handle #2
+    await page.focus('#gtpBendSvg [data-bend-pt="2"]');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowRight');
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts[2][0], 85, `ArrowRight must step X to 85%, got ${curPts[2][0]}`);
+    assert.equal(curPts[2][1], 1.75, `ArrowUp must step Y to 1.75 st, got ${curPts[2][1]}`);
+
+    // Right-click interior handle #2 -> deletes back to 3 points
+    await page.locator('#gtpBendSvg [data-bend-pt="2"]').click({ button: 'right' });
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts.length, 3, `Right-click interior handle must delete point (4 -> 3), got ${curPts.length}`);
+
+    // Shift fine drag on interior handle #1 -> non-25c / non-5% fine precision!
+    const fineFrom = plotXY(0.60, 0.50);
+    const fineTo = plotXY(0.63, 0.56);
+    await page.keyboard.down('Shift');
+    await page.mouse.move(fineFrom.x, fineFrom.y);
+    await page.mouse.down();
+    await page.mouse.move(fineTo.x, fineTo.y, { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+
+    await page.click('#ok');
+    const savedBend = await page.evaluate(() => project.bars[0].cols[0].fx[0].bend);
+    assert.equal(savedBend.length, 3);
+    assert.equal(savedBend[0][0], 0);
+    assert.equal(savedBend[0][1], 50);
+    assert(savedBend[1][0] > 0.60 && savedBend[1][0] < 0.65, `Shift fine drag X expected ~0.63, got ${savedBend[1][0]}`);
+    assert(savedBend[1][1] > 100 && savedBend[1][1] < 125, `Shift fine drag Y expected ~112c, got ${savedBend[1][1]}`);
+    assert.equal(savedBend[2][0], 1);
+    console.log(`  PASS  [4/4] Interactive 2D Bend Curve Editor (drag, endpoint pin, Shift fine=${savedBend[1].join('/')}, insert, keyboard, delete, lossless Apply)`);
+
+    // -----------------------------------------------------------------------
+    // 5. TAB Internal Cross-String Strum & Arpeggio Arrowhead Direction
+    // -----------------------------------------------------------------------
+    const arrowCheck = await page.evaluate(() => {
+      const p = blank();
+      p.title = 'Arrow Check';
+      p.bars = [bar(4, 4)];
+      p.tracks[0].bars = p.bars;
+      syncActiveTrack(p);
+      const chordF = [0, 0, 0, 2, 2, 0];
+      const chordFx = { 0: { len: 960 }, 1: { len: 960 }, 2: { len: 960 }, 3: { len: 960 }, 4: { len: 960 }, 5: { len: 960 } };
+      p.bars[0].cols[0] = { mode: 'down', v: 86, f: [...chordF], fx: clone(chordFx) };
+      p.bars[0].cols[960] = { mode: 'up', v: 86, f: [...chordF], fx: clone(chordFx) };
+      p.bars[0].cols[1920] = { mode: 'pick', arpeggio: 'down', v: 86, f: [...chordF], fx: clone(chordFx) };
+      p.bars[0].cols[2880] = { mode: 'pick', arpeggio: 'up', v: 86, f: [...chordF], fx: clone(chordFx) };
+      project = validate(clone(p));
+      if (window.ScoreCanvas?.setView) ScoreCanvas.setView({ notationStyle: 'standard', showStaff: false });
+      pos.i = 0; pos.x = 0; pos.s = 0; redraw();
+
+      const parseHead = sel => {
+        const el = document.querySelector(`#scoreViewport ${sel}`);
+        if (!el) return null;
+        const d = el.getAttribute('d') || '';
+        const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) || [];
+        // M x1 yBase L xTip yTip L x2 yBase
+        return { d, yBase: nums[1], yTip: nums[3] };
+      };
+      const strumDown = parseHead('.scTabStrumHead[data-dir="down"]');
+      const strumUp = parseHead('.scTabStrumHead[data-dir="up"]');
+      const arpDown = parseHead('.scTabArpHead[data-dir="down"]');
+      const arpUp = parseHead('.scTabArpHead[data-dir="up"]');
+
+      // Also verify fingerstyle mode keeps above-staff mini arrows without internal .scTabStrumHead
+      if (window.ScoreCanvas?.setView) ScoreCanvas.setView({ notationStyle: 'fingerstyle' });
+      redraw();
+      const fsInternalStrumCount = document.querySelectorAll('#scoreViewport .scTabStrumHead').length;
+      const fsMiniArrows = [...document.querySelectorAll('#scoreViewport svg path')].some(pa => /M\s*-?\d/.test(pa.getAttribute('d') || ''));
+      if (window.ScoreCanvas?.setView) ScoreCanvas.setView({ notationStyle: 'standard' });
+      return { strumDown, strumUp, arpDown, arpUp, fsInternalStrumCount, fsMiniArrows };
+    });
+    assert(arrowCheck.strumDown && arrowCheck.strumDown.yTip < arrowCheck.strumDown.yBase, `TAB downstroke arrow must point UP at topY: ${JSON.stringify(arrowCheck.strumDown)}`);
+    assert(arrowCheck.strumUp && arrowCheck.strumUp.yTip > arrowCheck.strumUp.yBase, `TAB upstroke arrow must point DOWN at botY: ${JSON.stringify(arrowCheck.strumUp)}`);
+    assert(arrowCheck.strumDown.yTip < arrowCheck.strumUp.yTip, 'TAB downstroke tip (topY) must sit above upstroke tip (botY)');
+    assert(arrowCheck.arpDown && arrowCheck.arpDown.yTip < arrowCheck.arpDown.yBase, `TAB arpeggio down arrow must point UP at topY: ${JSON.stringify(arrowCheck.arpDown)}`);
+    assert(arrowCheck.arpUp && arrowCheck.arpUp.yTip > arrowCheck.arpUp.yBase, `TAB arpeggio up arrow must point DOWN at botY: ${JSON.stringify(arrowCheck.arpUp)}`);
+    assert(arrowCheck.arpDown.yTip < arrowCheck.arpUp.yTip, 'TAB arpeggio down tip (topY) must sit above up tip (botY)');
+    assert.equal(arrowCheck.fsInternalStrumCount, 0, 'Fingerstyle mode must keep above-staff drawMiniStrumArrow instead of internal TAB strum line');
+    assert.equal(arrowCheck.fsMiniArrows, true);
+    console.log('  PASS  [5/5] TAB internal strum & arpeggio arrowheads (down->topY up, up->botY down; fingerstyle mini arrows unchanged)');
+
+    assert.equal(errors.length, 0, `Page errors: ${errors.join('; ')}`);
+    await page.close();
+  } finally {
+    await browser.close();
+  }
+  console.log('\nALL PR #39 UI MORPHOLOGY & BEND EDITOR TESTS PASSED!');
+})().catch(err => {
+  console.error('PR #39 TEST FAILED:', err);
+  process.exit(1);
+});

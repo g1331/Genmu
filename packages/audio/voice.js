@@ -6,6 +6,7 @@ function voice(ctx,b,e,buf,zero){
    const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
    env.connect(pan);pan.connect(b.input)
   }else env.connect(b.input)
+  if(b.tapTrack&&e.trackIndex!=null)b.tapTrack(e.trackIndex,env)
   const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
   if(late>=buf.duration)return ()=>{}
   source.start(start+late,late)
@@ -436,6 +437,7 @@ function voice(ctx,b,e,buf,zero){
   dest=woodStr?b.stringInput:b.input
  }
  route.connect(dest)
+ if(b.tapTrack&&e.trackIndex!=null)b.tapTrack(e.trackIndex,route)
  if(b.isWood228&&fx.wood228Harm&&b.roomSend){
   // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
   const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48

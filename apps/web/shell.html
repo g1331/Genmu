@@ -394,7 +394,7 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" id="trackMidCapoBtn" class="box" style="width:100%;margin-top:6px">当前小节中途换夹 / 蜘蛛夹…</button>
 <div class="cap">混音与声像</div>
 <label class="slider"><span class="row">轨道音量<output class="value" id="trackVolV">85%</output></span><input id="trackVolRange" type="range" min="0" max="100" value="85"/></label>
-<label class="slider"><span class="row">立体声像<output class="value" id="trackPanV">居中 C</output></span><input id="trackPanRange" type="range" min="-100" max="100" value="0"/></label>
+<label class="slider"><span class="row">立体声像<output class="value" id="trackPanV">居中 C</output></span><span class="panTrackWrap"><input id="trackPanRange" class="bipolarPan" type="range" min="-100" max="100" value="0"/></span></label>
 </div>
 <div class="inspector" id="tonePane" hidden>
 <div class="cap">风格预设<button class="icon" data-i="reset" id="reset" title="恢复全曲音色默认值"></button></div>
@@ -475,12 +475,6 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" id="prevProblem" class="probNavBtn" hidden title="上一个问题小节 (Shift+F8)" aria-label="上一个问题小节">‹</button>
 <button type="button" id="nextProblem" class="probNavBtn" hidden title="下一个问题小节 (F8)" aria-label="下一个问题小节">›</button>
 <span id="annotation" class="muted"></span>
-</div>
-<div class="statusCenter" role="group" aria-label="底部面板快捷切换">
-<button type="button" class="drawerPill" data-drawer-tab="overview" aria-pressed="false" title="切换全曲概览 (G)">全曲概览</button>
-<button type="button" class="drawerPill" data-drawer-tab="mixer" aria-pressed="false" title="切换多轨混音 (M)"><span>多轨混音</span><span id="mixerCount" class="statusBadge">1 轨</span></button>
-<button type="button" class="drawerPill" data-drawer-tab="fretboard" aria-pressed="false" title="切换虚拟指板 (F)">指板</button>
-<button type="button" class="drawerPill" data-drawer-tab="audiosync" aria-pressed="false" title="切换对照音轨">对照音轨</button>
 </div>
 <div class="statusRight">
 <button type="button" id="updateAvailableBtn" class="updateStatusPill" hidden title="发现新版本，点击查看更新"></button>

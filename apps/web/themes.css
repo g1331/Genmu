@@ -312,6 +312,117 @@ input[type=range]:hover::-webkit-slider-thumb {
   box-shadow: 0 0 0 5px var(--ui-accent-soft);
 }
 
+/* Morphology A: Transport Seek Progress Bar — 2px hairline at rest, thumb revealed on hover/focus */
+.clock #seek {
+  background: linear-gradient(to right, var(--ui-accent) var(--v, 0%), var(--ui-slider-track) var(--v, 0%)) center/100% 2px no-repeat;
+  transition: background-size 0.14s ease;
+}
+
+.clock:hover #seek,
+.clock #seek:hover,
+.clock #seek:focus-visible,
+.clock #seek:active {
+  background-size: 100% 4px;
+}
+
+.clock #seek::-webkit-slider-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  box-shadow: 0 0 0 2px var(--ui-track-thumb-ring);
+  opacity: 0;
+  transform: scale(0.25);
+  transition: opacity 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.clock:hover #seek::-webkit-slider-thumb,
+.clock #seek:hover::-webkit-slider-thumb,
+.clock #seek:focus-visible::-webkit-slider-thumb,
+.clock #seek:active::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.clock #seek::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  opacity: 0;
+  transform: scale(0.25);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.clock:hover #seek::-moz-range-thumb,
+.clock #seek:hover::-moz-range-thumb,
+.clock #seek:focus-visible::-moz-range-thumb,
+.clock #seek:active::-moz-range-thumb {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Morphology C: Center-Zero (C) Bipolar Pan Balance Slider */
+.panTrackWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 52px;
+}
+
+.panTrackWrap::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1.5px;
+  height: 9px;
+  transform: translate(-50%, -50%);
+  background: var(--ui-text-muted);
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 0;
+}
+
+input[type=range].bipolarPan {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  background: linear-gradient(
+    to right,
+    var(--ui-slider-track) 0%,
+    var(--ui-slider-track) var(--pan-l, 50%),
+    var(--ui-accent) var(--pan-l, 50%),
+    var(--ui-accent) var(--pan-r, 50%),
+    var(--ui-slider-track) var(--pan-r, 50%),
+    var(--ui-slider-track) 100%
+  ) center / 100% 3px no-repeat;
+}
+
+input[type=range].bipolarPan::-webkit-slider-thumb {
+  width: 6px;
+  height: 13px;
+  border-radius: 3px;
+  background: var(--ui-text);
+  border: 1px solid var(--ui-accent);
+  box-shadow: 0 0 0 2px var(--ui-track-thumb-ring);
+}
+
+input[type=range].bipolarPan:hover::-webkit-slider-thumb {
+  background: var(--ui-accent);
+  box-shadow: 0 0 0 4px var(--ui-accent-soft);
+}
+
+input[type=range].bipolarPan::-moz-range-thumb {
+  width: 6px;
+  height: 13px;
+  border-radius: 3px;
+  background: var(--ui-text);
+  border: 1px solid var(--ui-accent);
+}
+
 kbd {
   border: 1px solid var(--ui-border-strong);
   background: var(--ui-elevated);
@@ -1313,7 +1424,7 @@ html[data-ui-theme="light"] .pk-speed-badge {
    -------------------------------------------------------------------------- */
 main {
   background: var(--ui-canvas);
-  grid-template-columns: 204px minmax(0, 1fr) 280px;
+  grid-template-columns: 168px minmax(0, 1fr) 280px;
 }
 
 main:has(> #gtpPalette.collapsed:not([hidden])) {
@@ -1325,7 +1436,7 @@ body.hideLeftPal main {
 }
 
 body.hideRightInsp main {
-  grid-template-columns: 204px minmax(0, 1fr);
+  grid-template-columns: 168px minmax(0, 1fr);
 }
 
 body.hideRightInsp main:has(> #gtpPalette.collapsed:not([hidden])) {
@@ -1609,20 +1720,55 @@ body.showcasing #showcaseView {
 }
 
 .hmCardThumb {
-  height: 34px;
-  border-radius: 5px;
-  background: var(--ui-input);
+  height: 70px;
+  border-radius: 6px;
+  background: var(--ui-panel-alt);
   border: 1px solid var(--ui-border);
-  padding: 5px 8px;
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--ui-text);
+}
+
+.hmCardThumb svg,
+.hmQuickThumb svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hmMiniScoreSvg {
+  --paper-halo: var(--ui-panel-alt);
+}
+
+.hmMiniScoreSvg .scFretText {
+  fill: var(--ui-text);
+  stroke: var(--ui-panel-alt);
+  stroke-width: 3.6px;
+}
+
+.hmMiniScoreSvg .scArcLabel {
+  stroke: var(--ui-panel-alt);
+}
+
+.hmMiniScoreSvg .scBarIssueGroup {
+  display: none;
+}
+
+.hmQuickThumb {
+  height: 50px;
+  width: 100%;
+  margin-top: 2px;
+  border-radius: 5px;
+  background: var(--ui-panel-alt);
+  border: 1px solid var(--ui-border);
+  padding: 3px 5px;
   display: flex;
   align-items: center;
   overflow: hidden;
-}
-
-.hmCardThumb svg {
-  width: 100%;
-  height: 24px;
-  display: block;
+  color: var(--ui-text);
 }
 
 .hmCardTitle {
@@ -1954,8 +2100,21 @@ html[data-ui-theme="light"] .gtp-pal-chev {
 .gtp-pal-grid,
 .palGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--ui-input);
+  border: 1px solid var(--ui-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.34);
+}
+
+html[data-ui-theme="light"] .gtpGroupGrid,
+html[data-ui-theme="light"] .gtp-pal-grid,
+html[data-ui-theme="light"] .palGrid {
+  background: #e2e7ef;
+  border-color: #cbd4df;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 .gtpGroupGrid.cols4,
@@ -1967,6 +2126,7 @@ html[data-ui-theme="light"] .gtp-pal-chev {
 }
 
 .gtpGroupGrid.cols3,
+.gtp-pal-grid.cols-3,
 .palGrid.cols3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -1978,24 +2138,22 @@ html[data-ui-theme="light"] .gtp-pal-chev {
 #gtpPalette button[data-dur],
 #gtpPalette button[data-dyn],
 #gtpPalette button[data-tech] {
-  height: 29px;
+  height: 28px;
   min-width: 0;
-  padding: 0 4px;
-  gap: 3px;
+  padding: 0;
+  gap: 0;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
-  background: var(--ui-elevated);
-  border: 1px solid var(--ui-border);
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--ui-text);
   justify-content: center;
-  gap: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .gtp-pal-btn.dimmed {
-  opacity: 0.48;
+  opacity: 0.40;
 }
 
 .gtpBtn:hover,
@@ -2005,9 +2163,9 @@ html[data-ui-theme="light"] .gtp-pal-chev {
 #gtpPalette button[data-dur]:hover,
 #gtpPalette button[data-dyn]:hover,
 #gtpPalette button[data-tech]:hover {
-  background: var(--ui-elevated-hover);
-  border-color: var(--ui-border-strong);
-  color: var(--ui-text);
+  background: var(--ui-hover);
+  border-color: transparent;
+  color: var(--ui-accent);
 }
 
 .gtpBtn.on,
@@ -2024,6 +2182,7 @@ html[data-ui-theme="light"] .gtp-pal-chev {
   border-color: var(--ui-accent-border);
   color: var(--ui-accent);
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .gtpSym,
@@ -3153,7 +3312,7 @@ html[data-ui-theme="light"] .drawerPill[aria-pressed="true"] .statusBadge {
 .mixerRow,
 .trackStrip {
   display: grid;
-  grid-template-columns: 6px minmax(120px, 1.3fr) minmax(96px, 0.9fr) auto minmax(90px, 1fr) minmax(76px, 0.8fr) auto;
+  grid-template-columns: 6px minmax(112px, 1.2fr) minmax(88px, 0.85fr) 74px auto minmax(88px, 1fr) minmax(86px, 0.9fr) auto;
   align-items: center;
   gap: 8px;
   padding: 3px var(--rim, 14px);
@@ -3162,6 +3321,15 @@ html[data-ui-theme="light"] .drawerPill[aria-pressed="true"] .statusBadge {
   background: var(--ui-panel);
   cursor: pointer;
   transition: background-color 0.12s ease;
+}
+
+.trackMeterCanvas {
+  width: 72px;
+  height: 10px;
+  display: block;
+  border-radius: 2px;
+  background: var(--ui-input);
+  border: 1px solid var(--ui-border);
 }
 
 .mixerRow:last-child,
@@ -4329,13 +4497,13 @@ dialog:has(.gtp-capo-modal) {
     width: 44px;
   }
   main {
-    grid-template-columns: 196px minmax(0, 1fr) 268px;
+    grid-template-columns: 164px minmax(0, 1fr) 268px;
   }
   body.hideLeftPal main {
     grid-template-columns: minmax(0, 1fr) 268px;
   }
   body.hideRightInsp main {
-    grid-template-columns: 196px minmax(0, 1fr);
+    grid-template-columns: 164px minmax(0, 1fr);
   }
 }
 
@@ -4388,7 +4556,7 @@ dialog:has(.gtp-capo-modal) {
     width: 46px;
   }
   main {
-    grid-template-columns: 184px minmax(0, 1fr) 244px;
+    grid-template-columns: 156px minmax(0, 1fr) 244px;
   }
   main:has(> #gtpPalette.collapsed:not([hidden])) {
     grid-template-columns: 44px minmax(0, 1fr) 244px;
@@ -4397,14 +4565,11 @@ dialog:has(.gtp-capo-modal) {
     grid-template-columns: minmax(0, 1fr) 244px;
   }
   body.hideRightInsp main {
-    grid-template-columns: 184px minmax(0, 1fr);
-  }
-  .gtp-pal-btn .lbl {
-    font-size: 10.5px;
+    grid-template-columns: 156px minmax(0, 1fr);
   }
   .mixerRow,
   .trackStrip {
-    grid-template-columns: 5px minmax(108px, 1.15fr) auto minmax(98px, 1fr) minmax(94px, 1fr) auto;
+    grid-template-columns: 5px minmax(100px, 1.05fr) 68px auto minmax(92px, 1fr) minmax(88px, 1fr) auto;
     gap: 6px;
   }
   .trackTuningPill {

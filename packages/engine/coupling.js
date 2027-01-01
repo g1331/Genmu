@@ -559,6 +559,7 @@ function modelVoice(ctx,b,e,buf,zero){
   const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
   gain.connect(pan);pan.connect(b.input)
  }else gain.connect(b.input)
+ if(b.tapTrack&&e.trackIndex!=null)b.tapTrack(e.trackIndex,gain)
  const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
  if(late>=buf.duration)return ()=>{}
  src.start(start+late,late)

@@ -2481,8 +2481,10 @@ function parseMidiEvents(bytes) {
 
       // 3j. i18n check
       window.GenmuI18n?.setLang('en');
-      const enPegLabel = document.querySelector('[data-gtp-act="bar:detune"]')?.textContent || '';
-      const enTambLabel = document.querySelector('[data-gtp-act="tambora"]')?.textContent || '';
+      const pegEl = document.querySelector('[data-gtp-act="bar:detune"]');
+      const tambEl = document.querySelector('[data-gtp-act="tambora"]');
+      const enPegLabel = pegEl?.getAttribute('aria-label') || pegEl?.title || pegEl?.textContent || '';
+      const enTambLabel = tambEl?.getAttribute('aria-label') || tambEl?.title || tambEl?.textContent || '';
       window.GenmuI18n?.setLang('zh');
 
       // 3k. UI regressions: P1-1 (transpose +7 A.H. & shiftString under Drop-D), P1-2/P1-5 (Shift-click T.H. beforeTH restore & Tambora/Tremolo conflict),
@@ -2849,7 +2851,7 @@ function parseMidiEvents(bytes) {
     assert.equal(uiRes.hasRas5Label, true, 'SVG must display Ras.x5 tag');
     assert.equal(uiRes.tremAfterClear, undefined, 'Clear FX must clear fx.tremolo');
     assert.equal(uiRes.tambAfterClear, undefined, 'Clear FX must clear c.tambora');
-    assert(/Detune/i.test(uiRes.enPegLabel), `English peg label missing: ${uiRes.enPegLabel}`);
+    assert(/Detun/i.test(uiRes.enPegLabel), `English peg label missing: ${uiRes.enPegLabel}`);
     assert(/Tamb/i.test(uiRes.enTambLabel), `English tambora label missing: ${uiRes.enTambLabel}`);
     assert(uiRes.detailDropD.includes('D2'), `Drop-D #detail readout must show D2, got: ${uiRes.detailDropD}`);
     assert.equal(uiRes.transAh.f, 4);

@@ -248,12 +248,6 @@
       });
     }
 
-    document.querySelectorAll('#statusBar [data-drawer-tab]').forEach(btn => {
-      const active = isDrawerOpen && btn.dataset.drawerTab === activeTab;
-      btn.setAttribute('aria-pressed', String(active));
-      btn.classList.toggle('on', active);
-    });
-
     const boardEl = document.querySelector('.board');
     if (boardEl) {
       boardEl.classList.remove('folded');
@@ -553,6 +547,16 @@
     );
   }
 
+  function syncBipolarPanEl(el, val) {
+    if (!el) return;
+    const v = Math.max(-100, Math.min(100, Number(val) || 0));
+    const l = v < 0 ? (50 + v / 2) : 50;
+    const r = v > 0 ? (50 + v / 2) : 50;
+    el.style.setProperty('--pan-l', l + '%');
+    el.style.setProperty('--pan-r', r + '%');
+    el.dataset.panSide = v < 0 ? 'L' : v > 0 ? 'R' : 'C';
+  }
+
   function renderMixerDock() {
     const list = $('mixerTracks');
     if (!list) return;
@@ -561,14 +565,11 @@
     const en = window.GenmuI18n?.getLang?.() === 'en';
     const t = s => window.GenmuI18n?.t ? GenmuI18n.t(s) : s;
     const countText = en ? (tracks.length + (tracks.length === 1 ? ' Track' : ' Tracks')) : (tracks.length + ' 轨');
-    const countEl = $('mixerCount');
-    if (countEl) countEl.textContent = countText;
     const dockCountEl = $('mixerDockCount');
     if (dockCountEl) dockCountEl.textContent = countText;
     const tabBadge = $('drawerMixerBadge');
     if (tabBadge) tabBadge.textContent = String(tracks.length);
-    const statusMixerBtn = document.querySelector('#statusBar [data-drawer-tab="mixer"]');
-    if (statusMixerBtn) statusMixerBtn.classList.toggle('hasMulti', tracks.length > 1);
+    const offCol = getComputedStyle(document.documentElement).getPropertyValue('--ui-meter-off').trim() || '#30373e';
     list.replaceChildren();
     tracks.forEach((tr, ti) => {
       const row = document.createElement('div');
@@ -631,16 +632,28 @@
       };
       ms.append(mBtn, sBtn);
 
+      const meterCvs = document.createElement('canvas');
+      meterCvs.className = 'trackMeterCanvas';
+      meterCvs.width = 72;
+      meterCvs.height = 10;
+      meterCvs.dataset.trackMeter = String(ti);
+      meterCvs.setAttribute('aria-label', nameEl.textContent + ' ' + (en ? 'Level' : '电平'));
+      if (typeof drawTrackMeterCanvas === 'function') {
+        drawTrackMeterCanvas(meterCvs, preview?.trackAnalysers?.get(ti)?.peak || 0, offCol);
+      }
+
       const volWrap = document.createElement('label');
-      volWrap.className = 'trackControl';
+      volWrap.className = 'trackControl trackVolControl';
       volWrap.onclick = e => e.stopPropagation();
       const volIn = document.createElement('input');
       volIn.type = 'range'; volIn.min = '0'; volIn.max = '100'; volIn.value = String(tr.volume ?? 85);
+      volIn.style.setProperty('--v', (tr.volume ?? 85) + '%');
       volIn.setAttribute('aria-label', nameEl.textContent + ' ' + t('音量'));
       const volOut = document.createElement('output');
       volOut.textContent = String(tr.volume ?? 85);
       volIn.oninput = () => {
         tr.volume = +volIn.value;
+        volIn.style.setProperty('--v', tr.volume + '%');
         volOut.textContent = volIn.value;
         scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
@@ -650,23 +663,35 @@
       volWrap.append(document.createTextNode(t('音量')), volIn, volOut);
 
       const panWrap = document.createElement('label');
-      panWrap.className = 'trackControl';
+      panWrap.className = 'trackControl trackPanControl';
       panWrap.onclick = e => e.stopPropagation();
+      const panTrack = document.createElement('span');
+      panTrack.className = 'panTrackWrap';
       const panIn = document.createElement('input');
       panIn.type = 'range'; panIn.min = '-100'; panIn.max = '100'; panIn.value = String(tr.pan ?? 0);
+      panIn.className = 'bipolarPan';
+      panIn.title = en ? 'Double-click to center (C)' : '双击归中 (C)';
+      syncBipolarPanEl(panIn, tr.pan ?? 0);
       panIn.setAttribute('aria-label', nameEl.textContent + ' ' + t('声像'));
       const panOut = document.createElement('output');
       const fmtPan = v => v === 0 ? 'C' : (v < 0 ? 'L' + Math.abs(v) : 'R' + v);
       panOut.textContent = fmtPan(tr.pan ?? 0);
       panIn.oninput = () => {
         tr.pan = +panIn.value;
+        syncBipolarPanEl(panIn, tr.pan);
         panOut.textContent = fmtPan(tr.pan);
         scoreTabs?.markEdited?.();
         dirty = true; showSaveState();
         if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
       };
+      panIn.ondblclick = () => {
+        panIn.value = '0';
+        panIn.dispatchEvent(new Event('input', { bubbles: true }));
+        panIn.dispatchEvent(new Event('change', { bubbles: true }));
+      };
       panIn.onchange = () => { if (running) start(); };
-      panWrap.append(document.createTextNode(t('声像')), panIn, panOut);
+      panTrack.append(panIn);
+      panWrap.append(document.createTextNode(t('声像')), panTrack, panOut);
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
@@ -677,7 +702,7 @@
       delBtn.onclick = e => { e.stopPropagation(); doRemoveTrack(ti); };
 
       row.onclick = () => doSelectTrack(ti);
-      row.append(sw, meta, tunePill, ms, volWrap, panWrap, delBtn);
+      row.append(sw, meta, tunePill, meterCvs, ms, volWrap, panWrap, delBtn);
       list.append(row);
     });
     syncTrackInspector();
@@ -725,7 +750,7 @@
     if ($('trackPanRange')) {
       const pVal = tr.pan ?? 0;
       $('trackPanRange').value = pVal;
-      $('trackPanRange').style.setProperty('--v', ((pVal + 100) / 2) + '%');
+      syncBipolarPanEl($('trackPanRange'), pVal);
       if ($('trackPanV')) $('trackPanV').value = en
         ? (pVal === 0 ? 'Center C' : (pVal < 0 ? 'Left L' + Math.abs(pVal) : 'Right R' + pVal))
         : (pVal === 0 ? '居中 C' : (pVal < 0 ? '左 L' + Math.abs(pVal) : '右 R' + pVal));
@@ -1440,7 +1465,88 @@
     return p;
   }
 
+  const homePreviewCache = new Map();
+  const homePreviewPending = new Set();
+  const HOME_PREVIEW_MAX = 64;
+
+  function cacheHomePreview(key, svg) {
+    if (!key || !svg) return;
+    if (homePreviewCache.has(key)) homePreviewCache.delete(key);
+    homePreviewCache.set(key, svg);
+    while (homePreviewCache.size > HOME_PREVIEW_MAX) {
+      const oldest = homePreviewCache.keys().next().value;
+      if (oldest == null) break;
+      homePreviewCache.delete(oldest);
+    }
+  }
+
+  function makeStaffSkeletonSvg() {
+    return `<svg class="hmMiniScoreSvg hmMiniSkeleton" viewBox="0 0 540 126" fill="none" aria-hidden="true">
+      <path d="M8 18h524M8 29h524M8 40h524M8 51h524M8 62h524M8 73h524" stroke="var(--ui-border-strong)" stroke-opacity="0.45" stroke-width="0.9"/>
+      <path d="M8 18v55M280 18v55M532 18v55" stroke="var(--ui-border-strong)" stroke-opacity="0.55" stroke-width="1.2"/>
+    </svg>`;
+  }
+
+  function hydrateQuickCardPreviews() {
+    if (!window.ScoreCanvas?.renderPreviewSVG) return;
+    const styleKey = ScoreCanvas.getView?.().notationStyle || 'standard';
+    const starters = {
+      blank: () => { const p = blank(); p.bars = [bar(4, 4), bar(4, 4)]; if (p.tracks?.[0]) p.tracks[0].bars = p.bars; return p; },
+      dadgad: () => createDadgadTemplate(),
+      demo: () => (typeof example === 'function' ? example() : null),
+      duo: () => (typeof exampleDuo === 'function' ? exampleDuo() : null),
+    };
+    document.querySelectorAll('#homeView .hmQuickCard[data-hm-act]').forEach(card => {
+      const act = card.dataset.hmAct;
+      const factory = starters[act];
+      if (!factory) return;
+      const cacheKey = `quick:${act}::${styleKey}`;
+      let svg = homePreviewCache.get(cacheKey);
+      if (!svg) {
+        try {
+          const proj = factory();
+          if (proj) svg = ScoreCanvas.renderPreviewSVG(proj, { maxBars: 2 });
+          if (svg) cacheHomePreview(cacheKey, svg);
+        } catch (_) {}
+      }
+      if (!svg) return;
+      let thumb = card.querySelector('.hmQuickThumb');
+      if (!thumb) {
+        thumb = document.createElement('div');
+        thumb.className = 'hmQuickThumb';
+        card.append(thumb);
+      }
+      thumb.innerHTML = svg;
+    });
+  }
+
+  function queueHomeCardPreview(row, cacheKey) {
+    if (homePreviewPending.has(cacheKey) || !window.ScoreCanvas?.renderPreviewSVG) return;
+    const recentApi = window.PracticeKit?.recent;
+    if (!recentApi || typeof recentApi.load !== 'function') return;
+    homePreviewPending.add(cacheKey);
+    recentApi.load(row.id).then(loaded => {
+      if (!loaded) return;
+      const svg = ScoreCanvas.renderPreviewSVG(loaded, { maxBars: 2 });
+      if (!svg) return;
+      cacheHomePreview(cacheKey, svg);
+      const grid = $('hmLibGrid');
+      if (!grid || !grid.isConnected) return;
+      const cards = grid.querySelectorAll('.hmScoreCard');
+      for (const card of cards) {
+        if (card.dataset.hmId === String(row.id) && card.dataset.hmPrevKey === cacheKey) {
+          const thumb = card.querySelector('.hmCardThumb');
+          if (thumb) thumb.innerHTML = svg;
+          break;
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      homePreviewPending.delete(cacheKey);
+    });
+  }
+
   function paintHomeCards() {
+    hydrateQuickCardPreviews();
     const grid = $('hmLibGrid');
     const dropZone = $('hmDropZone');
     const countEl = $('hmLibCount');
@@ -1449,6 +1555,7 @@
     const esc = escapeHtml;
     const q = ($('hmSearch')?.value || '').trim().toLowerCase();
     const sortMode = $('hmSort')?.value || 'recent';
+    const styleKey = window.ScoreCanvas?.getView?.().notationStyle || 'standard';
 
     let rows = [...homeRowsCache];
     if (q) {
@@ -1481,15 +1588,8 @@
       return;
     }
 
-    const thumbSvg = `<svg viewBox="0 0 180 24" fill="none" aria-hidden="true">
-      <path d="M0 4h180M0 8h180M0 12h180M0 16h180M0 20h180" stroke="currentColor" stroke-opacity="0.22" stroke-width="0.9"/>
-      <path d="M58 4v16M118 4v16" stroke="currentColor" stroke-opacity="0.32" stroke-width="1"/>
-      <circle cx="22" cy="12" r="2.2" fill="var(--ui-accent)" fill-opacity="0.72"/>
-      <circle cx="38" cy="8" r="2.2" fill="var(--ui-accent)" fill-opacity="0.55"/>
-      <circle cx="76" cy="16" r="2.2" fill="var(--ui-signal)" fill-opacity="0.65"/>
-      <circle cx="96" cy="8" r="2.2" fill="var(--ui-accent)" fill-opacity="0.65"/>
-      <circle cx="138" cy="12" r="2.2" fill="var(--ui-accent)" fill-opacity="0.72"/>
-    </svg>`;
+    const skeletonSvg = makeStaffSkeletonSvg();
+    const pendingToLoad = [];
 
     grid.innerHTML = rows.map(r => {
       const title = r.title || (en ? 'Untitled' : '未命名曲谱');
@@ -1497,13 +1597,20 @@
         ? `${r.barsCount || 0} bars · ${r.tracksCount || 1} ${(r.tracksCount || 1) === 1 ? 'track' : 'tracks'}`
         : `${r.barsCount || 0} 小节 · ${r.tracksCount || 1} 轨`;
       const when = fmtHomeRelTime(r.updatedAt, en);
-      return `<div class="hmScoreCard" data-hm-id="${esc(r.id)}" role="button" tabindex="0">
-        <div class="hmCardThumb">${thumbSvg}</div>
+      const cacheKey = `${r.id}::${r.updatedAt || 0}::${styleKey}`;
+      const cachedSvg = homePreviewCache.get(cacheKey);
+      if (!cachedSvg) pendingToLoad.push([r, cacheKey]);
+      return `<div class="hmScoreCard" data-hm-id="${esc(r.id)}" data-hm-prev-key="${esc(cacheKey)}" role="button" tabindex="0">
+        <div class="hmCardThumb">${cachedSvg || skeletonSvg}</div>
         <div class="hmCardTitle" title="${esc(title)}">${esc(title)}</div>
         <div class="hmCardMeta"><span>${esc(meta)}</span><span>${esc(when)}</span></div>
         <button type="button" class="hmCardDel" data-hm-del="${esc(r.id)}" title="${en ? 'Remove from library' : '从曲谱库删除'}" aria-label="${en ? 'Remove' : '移除'}">×</button>
       </div>`;
     }).join('');
+
+    for (const [row, cacheKey] of pendingToLoad) {
+      queueHomeCardPreview(row, cacheKey);
+    }
   }
 
   async function renderHomeLibrary() {
@@ -1890,9 +1997,6 @@
     document.querySelectorAll('.drawerTabBtn[data-drawer-head-tab]').forEach(btn => {
       btn.onclick = () => GenmuLayout.openDrawer(btn.dataset.drawerHeadTab, { forceOpen: true });
     });
-    document.querySelectorAll('#statusBar [data-drawer-tab]').forEach(btn => {
-      btn.onclick = () => GenmuLayout.openDrawer(btn.dataset.drawerTab);
-    });
 
     if ($('exportProject')) $('exportProject').onclick = () => { closeOpenMenus(); doExportProject(); };
     if ($('exportGp')) $('exportGp').onclick = () => { closeOpenMenus(); doExportGP(); };
@@ -2101,7 +2205,7 @@
         const v = +e.target.value;
         const en = window.GenmuI18n?.getLang?.() === 'en';
         activeTrackOf(project).pan = v;
-        $('trackPanRange').style.setProperty('--v', ((v + 100) / 2) + '%');
+        syncBipolarPanEl($('trackPanRange'), v);
         if ($('trackPanV')) $('trackPanV').value = en
           ? (v === 0 ? 'Center C' : (v < 0 ? 'Left L' + Math.abs(v) : 'Right R' + v))
           : (v === 0 ? '居中 C' : (v < 0 ? '左 L' + Math.abs(v) : '右 R' + v));
@@ -2109,6 +2213,11 @@
         dirty = true; showSaveState();
         if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
         renderMixerDock();
+      };
+      $('trackPanRange').ondblclick = () => {
+        $('trackPanRange').value = '0';
+        $('trackPanRange').dispatchEvent(new Event('input', { bubbles: true }));
+        $('trackPanRange').dispatchEvent(new Event('change', { bubbles: true }));
       };
       $('trackPanRange').onchange = () => { if (running) start(); };
     }

@@ -339,19 +339,52 @@ function watchLevels(){
  animateUntil=performance.now()+4000
  if(!meterFrame)meterFrame=requestAnimationFrame(meterTick)
 }
+function drawTrackMeterCanvas(cvs,peak,offCol){
+ const ctx=cvs?.getContext?.('2d')
+ if(!ctx)return
+ const segs=12,w=cvs.width||72,h=cvs.height||10,gap=2
+ const sw=Math.max(2,Math.floor((w-(segs-1)*gap)/segs))
+ const pos=peak>.0008?clamp(segs+5.2*Math.log10(peak+1e-6),0,segs):0
+ ctx.clearRect(0,0,w,h)
+ for(let j=0;j<segs;j++){
+  ctx.fillStyle=j<pos?(j<9?'#4fd1a5':j<11?'#ffba65':'#ff776b'):offCol
+  ctx.fillRect(j*(sw+gap),1,sw,h-2)
+ }
+}
 function meterTick(){
- const ctx=$('meterOut').getContext('2d')
+ const ctx=$('meterOut')?.getContext?.('2d')
  const offCol=getComputedStyle(document.documentElement).getPropertyValue('--ui-meter-off').trim()||'#353c42'
- for(const [i,track]of meters.entries()){
-  track.meter.getFloatTimeDomainData(track.data)
-  let max=0
-  for(const x of track.data)max=Math.max(max,Math.abs(x))
-  track.peak=Math.max(max,track.peak*.87)
-  const pos=clamp(23+10*Math.log10(track.peak+1e-6),0,23)
-  for(let j=0;j<23;j++){
-   ctx.fillStyle=j<pos?(j<19?'#73d5b5':j<22?'#ffba65':'#ff776b'):offCol
-   ctx.fillRect(j*8,i*19,6,14)
+ if(ctx){
+  for(const [i,track]of meters.entries()){
+   track.meter.getFloatTimeDomainData(track.data)
+   let max=0
+   for(const x of track.data)max=Math.max(max,Math.abs(x))
+   track.peak=Math.max(max,track.peak*.87)
+   const pos=clamp(23+10*Math.log10(track.peak+1e-6),0,23)
+   for(let j=0;j<23;j++){
+    ctx.fillStyle=j<pos?(j<19?'#73d5b5':j<22?'#ffba65':'#ff776b'):offCol
+    ctx.fillRect(j*8,i*19,6,14)
+   }
   }
  }
- meterFrame=running||performance.now()<animateUntil||meters.some(m=>m.peak>.004)?requestAnimationFrame(meterTick):0
+ let trackAlive=false
+ const ta=preview?.trackAnalysers
+ if(ta){
+  for(const [,entry] of ta.entries()){
+   entry.analyser.getFloatTimeDomainData(entry.data)
+   let tmax=0
+   for(let k=0;k<entry.data.length;k++){
+    const a=Math.abs(entry.data[k])
+    if(a>tmax)tmax=a
+   }
+   entry.peak=Math.max(tmax,entry.peak*.86)
+   if(entry.peak>.004)trackAlive=true
+  }
+ }
+ document.querySelectorAll('canvas.trackMeterCanvas[data-track-meter]').forEach(cvs=>{
+  const ti=Number(cvs.dataset.trackMeter)
+  const pk=ta?.get(ti)?.peak||0
+  drawTrackMeterCanvas(cvs,pk,offCol)
+ })
+ meterFrame=running||performance.now()<animateUntil||meters.some(m=>m.peak>.004)||trackAlive?requestAnimationFrame(meterTick):0
 }

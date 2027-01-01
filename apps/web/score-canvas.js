@@ -2535,9 +2535,9 @@
             }
             svgPath(parent, d, col, 1.15);
             if (arpDir === 'down') {
-              svgPath(parent, `M ${ax - 3} ${botY - 3.5} L ${ax} ${botY + 1.5} L ${ax + 3} ${botY - 3.5}`, col, 1.2);
+              svgPath(parent, `M ${ax - 3} ${topY + 3.5} L ${ax} ${topY - 1.5} L ${ax + 3} ${topY + 3.5}`, col, 1.2, { class: 'scTabArpHead', 'data-dir': 'down' });
             } else {
-              svgPath(parent, `M ${ax - 3} ${topY + 3.5} L ${ax} ${topY - 1.5} L ${ax + 3} ${topY + 3.5}`, col, 1.2);
+              svgPath(parent, `M ${ax - 3} ${botY - 3.5} L ${ax} ${botY + 1.5} L ${ax + 3} ${botY - 3.5}`, col, 1.2, { class: 'scTabArpHead', 'data-dir': 'up' });
             }
           } else if (isFS) {
             if (!hasSysPlan && !c.roll) {
@@ -2556,9 +2556,9 @@
             const col = c.roll ? pal.accent : pal.muted;
             svgPath(parent, `M ${ax} ${topY} V ${botY}`, col, 1.15);
             if (c.mode === 'down') {
-              svgPath(parent, `M ${ax - 3} ${botY - 4} L ${ax} ${botY + 1} L ${ax + 3} ${botY - 4}`, col, 1.2);
+              svgPath(parent, `M ${ax - 3} ${topY + 4} L ${ax} ${topY - 1} L ${ax + 3} ${topY + 4}`, col, 1.2, { class: 'scTabStrumHead', 'data-dir': 'down' });
             } else {
-              svgPath(parent, `M ${ax - 3} ${topY + 4} L ${ax} ${topY - 1} L ${ax + 3} ${topY + 4}`, col, 1.2);
+              svgPath(parent, `M ${ax - 3} ${botY - 4} L ${ax} ${botY + 1} L ${ax + 3} ${botY - 4}`, col, 1.2, { class: 'scTabStrumHead', 'data-dir': 'up' });
             }
           }
         }
@@ -4449,6 +4449,132 @@
       return { ...lastLayoutInfo };
     }
 
+    function renderPreviewSVG(project, opts = {}) {
+      if (typeof document === 'undefined' || !project) return '';
+      try {
+        const { tracks, activeIdx } = getProjectTracks(project);
+        if (!tracks.length) return '';
+        const tr = tracks.find(t => t.kind !== 'percussion' && Array.isArray(t.bars) && t.bars.length) || tracks[activeIdx] || tracks[0];
+        if (!tr || !Array.isArray(tr.bars) || !tr.bars.length) return '';
+        const maxBars = Math.max(1, Math.min(opts.maxBars || 2, tr.bars.length));
+        const isPerc = tr.kind === 'percussion';
+        const isFS = view.notationStyle === 'fingerstyle';
+        const W = 540, H = 126;
+        const leftX = 8, clefW = 30, staffStartX = leftX + clefW, rightPad = 8;
+        const availW = W - staffStartX - rightPad;
+        const rowGap = isPerc ? 14 : 11;
+        const rows = isPerc ? 4 : 6;
+        const tabTop = 18;
+        const tabBot = tabTop + (rows - 1) * rowGap;
+        const pal = {
+          ink: 'var(--ui-text, #eef1f4)',
+          muted: 'var(--ui-text-secondary, #98a3ad)',
+          staff: 'var(--ui-border-strong, #46505d)',
+          staffLight: 'var(--ui-border, #2b313a)',
+          barline: 'var(--ui-text-secondary, #98a3ad)',
+          accent: 'var(--ui-accent, #f5a642)',
+          teal: 'var(--ui-signal, #4fd1a5)',
+          blue: 'var(--ui-accent, #f5a642)',
+          danger: 'var(--ui-danger, #f87171)',
+          halo: 'var(--ui-panel-alt, #171a1f)',
+          badgeBg: 'var(--ui-elevated, #242930)',
+          badgeBorder: 'var(--ui-border, #2b313a)',
+          velBg: 'var(--ui-elevated, #242930)',
+          velBar: 'var(--ui-text-secondary, #98a3ad)',
+          velActive: 'var(--ui-accent, #f5a642)'
+        };
+        const safeTm = _fallbackTiming(project, tr.bars);
+        const trackTl = !isPerc && typeof buildTuningTimeline === 'function' ? buildTuningTimeline(tr) : null;
+        const noPos = { i: -1, x: -1, s: -1 };
+        const barDatas = [];
+        for (let i = 0; i < maxBars; i++) {
+          barDatas.push(computeBarLayoutData([tr], i, 480, tr.index, noPos, isFS, false));
+        }
+        const totalDemand = barDatas.reduce((s, d) => s + Math.max(1, d.demand || 1), 0);
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('xmlns', SVG_NS);
+        svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        svg.setAttribute('class', 'hmMiniScoreSvg');
+        svg.setAttribute('aria-hidden', 'true');
+        const g = svgEl(svg, 'g', { class: 'scMiniSys' });
+
+        // Clef lines + T A B / percussion clef
+        for (let r = 0; r < rows; r++) {
+          const ry = tabTop + r * rowGap;
+          svgPath(g, `M ${leftX} ${ry} H ${staffStartX}`, pal.staff, 0.9);
+        }
+        svgPath(g, `M ${leftX} ${tabTop} V ${tabBot}`, pal.barline, 1.3);
+        if (isPerc) {
+          svgEl(g, 'rect', { x: leftX + 7, y: tabTop + 4, width: 2.4, height: tabBot - tabTop - 8, fill: pal.barline });
+          svgEl(g, 'rect', { x: leftX + 12, y: tabTop + 4, width: 2.4, height: tabBot - tabTop - 8, fill: pal.barline });
+        } else {
+          const tabMid = (tabTop + tabBot) / 2;
+          svgText(g, leftX + 15, tabMid - 13, 'T', pal.barline, 11, 'middle', 800, { 'font-family': 'Georgia, serif' });
+          svgText(g, leftX + 15, tabMid + 4, 'A', pal.barline, 11, 'middle', 800, { 'font-family': 'Georgia, serif' });
+          svgText(g, leftX + 15, tabMid + 21, 'B', pal.barline, 11, 'middle', 800, { 'font-family': 'Georgia, serif' });
+        }
+
+        let curX = staffStartX;
+        const barGeoms = [];
+        for (let i = 0; i < maxBars; i++) {
+          const bd = barDatas[i];
+          const mb = bd.masterBar;
+          const prevMb = i > 0 ? barDatas[i - 1].masterBar : null;
+          const showTS = i === 0 || (prevMb && (mb.n !== prevMb.n || mb.d !== prevMb.d));
+          const span = maxBars === 1 ? availW : (availW * Math.max(1, bd.demand || 1) / totalDemand);
+          const barLeft = curX;
+          const barRight = i === maxBars - 1 ? (staffStartX + availW) : (curX + span);
+          curX = barRight;
+          const padLeft = (showTS ? 26 : 12) + (mb.repeatStart ? 10 : 0);
+          const padRight = 12 + (mb.repeatEnd ? 8 : 0);
+          const usable = Math.max(20, (barRight - barLeft) - padLeft - padRight);
+          const tickToCx = new Map();
+          const ticks = bd.ticks || [];
+          const weights = bd.weights || [];
+          const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+          let accW = 0;
+          for (let ti = 0; ti < ticks.length; ti++) {
+            const frac = ticks.length <= 1 ? 0.14 : (accW / sumW);
+            tickToCx.set(ticks[ti], barLeft + padLeft + frac * usable);
+            accW += weights[ti] || 1;
+          }
+          barGeoms.push({ bd, barIdx: i, mb, showTS, barLeft, barRight, padLeft, tickToCx });
+        }
+
+        const sysCtx = {
+          barGeoms,
+          barMap: new Map(barGeoms.map(bg => [bg.barIdx, bg]))
+        };
+
+        for (let i = 0; i < barGeoms.length; i++) {
+          const { bd, barIdx, mb, showTS, barLeft, barRight, padLeft, tickToCx } = barGeoms[i];
+          const pt = bd.perTrack[0];
+          const trackItems = pt.items.map(it => ({ ...it, cx: tickToCx.get(it.x) ?? (barLeft + padLeft) }));
+          if (showTS) {
+            drawTimeSig(g, barLeft + (mb.repeatStart ? 20 : 12), tabTop, (rows - 1) * rowGap, mb.n || 4, mb.d || 4, pal);
+          }
+          if (isPerc) {
+            drawPercussionStaff(g, tr, pt.bar, trackItems, tabTop, rowGap, barLeft, barRight, pal);
+          } else {
+            const barCapos = _effectiveCapoAt(tr, barIdx, 0);
+            const poly = isFS ? analyzePolyphonicBar(trackItems) : null;
+            drawTabStaff(g, tr, barIdx, pt.bar, trackItems, tr.bars, safeTm, tabTop, rowGap, barLeft, barRight, pal, barCapos, false, isFS, poly, sysCtx, false, padLeft, false, trackTl);
+          }
+          if (mb.repeatStart) drawBarlines(g, barLeft, tabTop, tabBot, { repeatStart: true }, pal);
+          else if (i > 0) drawBarlines(g, barLeft, tabTop, tabBot, {}, pal);
+          drawBarlines(g, barRight, tabTop, tabBot, {
+            repeatEnd: !!mb.repeatEnd,
+            repeatCount: mb.repeatEnd,
+            isFinal: (barIdx === tr.bars.length - 1) && !mb.repeatEnd
+          }, pal);
+        }
+        return svg.outerHTML;
+      } catch (_) {
+        return '';
+      }
+    }
+
     function destroy() {
       if (resizeObs) {
         resizeObs.disconnect();
@@ -4474,6 +4600,7 @@
       setView,
       getView,
       render,
+      renderPreviewSVG,
       updateCursor,
       followPlayback,
       clearPlayhead,
