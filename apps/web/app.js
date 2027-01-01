@@ -1704,7 +1704,7 @@ async function exportAudio(p,name){
 $('help').onclick=()=>{
  const en=window.GenmuI18n?.getLang?.()==='en'
  if(en){
-  dialog('Using Genmu 0.2.3',`<div class="guide">
+  dialog('Using Genmu 0.2.4',`<div class="guide">
 <details open><summary>1. Notation & Keyboard Shortcuts</summary>
 <p>Click any beat on the score and type <kbd>0–24</kbd> for fret numbers, arrow keys to move the cursor, <kbd>Delete</kbd> to erase, <kbd>Enter</kbd> to audition the current beat, <kbd>R</kbd> to toggle rest, and <kbd>F</kbd> to toggle the fretboard. Use the left notation palette or shortcuts for durations (<kbd>+</kbd> / <kbd>−</kbd>, <kbd>.</kbd> dotted, <kbd>/</kbd> triplet), articulations (<kbd>H</kbd> H/P, <kbd>S</kbd> slide, <kbd>N</kbd>/<kbd>A</kbd>/<kbd>T</kbd> harmonics, <kbd>V</kbd> vibrato, <kbd>X</kbd> dead note, <kbd>P</kbd> palm mute, <kbd>D</kbd>/<kbd>U</kbd> strum, <kbd>L</kbd> let ring / cross-bar tie), plus <kbd>Alt+↑/↓</kbd> semitone transpose and <kbd>Shift+↑/↓</kbd> same-pitch string shift.</p>
 <p><kbd>Space</kbd> Play/Pause, <kbd>Shift+Space</kbd> Play Selection, <kbd>Shift+L</kbd> Toggle Loop, <kbd>Esc</kbd> Clear selection or exit Focus Read. <kbd>Ctrl+Z/Y</kbd> Undo/Redo, <kbd>Ctrl+C/V</kbd> Copy/Paste bars, <kbd>Ctrl+S</kbd> Save project, <kbd>Ctrl+O</kbd> Import, <kbd>Ctrl+P</kbd> Print / PDF, <kbd>Ctrl+K</kbd> Command Palette. Switch score tabs with <kbd>Alt+[</kbd> and <kbd>Alt+]</kbd>.</p>
@@ -1724,7 +1724,7 @@ $('help').onclick=()=>{
 </div>`,'Got it')
   return
  }
- dialog('使用弦木 0.2.3',`<div class="guide">
+ dialog('使用弦木 0.2.4',`<div class="guide">
 <details open><summary>1. 制谱与快捷键</summary>
 <p>点击谱面任意拍点输入 <kbd>0–24</kbd> 品位，方向键移动光标，<kbd>Delete</kbd> 擦除，<kbd>Enter</kbd> 试听本列，<kbd>R</kbd> 切换休止，<kbd>F</kbd> 展开或收起指板。使用左侧面板或快捷键可调整时值（<kbd>+</kbd> / <kbd>−</kbd>、<kbd>.</kbd> 附点、<kbd>/</kbd> 三连音）、奏法（<kbd>H</kbd> 击勾弦、<kbd>S</kbd> 连滑、<kbd>N</kbd>/<kbd>A</kbd>/<kbd>T</kbd> 泛音、<kbd>V</kbd> 揉弦、<kbd>X</kbd> 制音、<kbd>P</kbd> 闷音、<kbd>D</kbd>/<kbd>U</kbd> 扫弦、<kbd>L</kbd> 自然延音 / 跨小节连音），以及 <kbd>Alt+↑/↓</kbd> 半音移调与 <kbd>Shift+↑/↓</kbd> 同音换弦。</p>
 <p><kbd>空格</kbd> 播放或暂停，<kbd>Shift+空格</kbd> 试听选区，<kbd>Shift+L</kbd> 循环播放，<kbd>Esc</kbd> 清除选区或退出专注读谱。<kbd>Ctrl+Z/Y</kbd> 撤销重做，<kbd>Ctrl+C/V</kbd> 复制粘贴小节或选区，<kbd>Ctrl+S</kbd> 保存工程，<kbd>Ctrl+O</kbd> 导入，<kbd>Ctrl+P</kbd> 打印或导出 PDF，<kbd>Ctrl+K</kbd> 打开命令面板。多曲谱标签支持 <kbd>Alt+[</kbd> 与 <kbd>Alt+]</kbd> 切换。</p>
