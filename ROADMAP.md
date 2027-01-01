@@ -1,6 +1,25 @@
 # Roadmap
 
-This document outlines the planned engineering, audio, and product direction for **Genmu (弦木)** following the `v0.2.0` public open-source release. Timelines are intentionally flexible; priorities are driven by user feedback, audio fidelity, and contributor ergonomics.
+This document outlines the core product vision and planned engineering, audio, and product direction for **Genmu (弦木)** following the `v0.2.0` public open-source release. Timelines are intentionally flexible; priorities are driven by acoustic fidelity, real-world fingerstyle playability, user feedback, and contributor ergonomics.
+
+---
+
+## Core Product Vision & Design Principles
+
+Genmu exists to solve the expressive and acoustic realism limitations of traditional guitar tablature software for real steel-string acoustic fingerstyle guitar.
+
+> **North Star:** Any performance achievable on a real acoustic guitar — regardless of altered tuning, complex or novel technique, guitar-body percussion, or compound playing motion — should be accurately describable in Genmu and faithfully reproduced in sound.
+
+Every major product and engineering decision is evaluated against these principles:
+
+- **Three-Axis Technique Standard**: A playing technique is truly supported only when all three hold:
+  1. **Score & Notation**: The data model and engraving cleanly express the technique and its variations.
+  2. **Physical Understanding**: The engine models real finger motions, string states, damping, and interactions across concurrent/adjacent techniques.
+  3. **Acoustic Fidelity**: Rendered `wood228` playback faithfully reproduces the real acoustic result.
+- **Composable Physical Primitives Over One-Off Tricks**: Gradually strengthen composable underlying playing mechanisms (touch, damping, striking, body/string coupling, continuous vibration) so future unnamed techniques can be composed from physical primitives instead of adding isolated buttons, ad-hoc branches, and canned SFX.
+- **Simple Defaults, Deep Precision**: Everyday tabbing must stay fast and effortless with naturally musical playback out of the box, while exposing deeper physical/expressive control when high-fidelity transcription demands it — always respecting explicit user-written dynamics, durations, rhythms, and articulations.
+- **Reference-Driven & Layer-Isolated Audio Development**: Evaluate `wood228` improvements with real performance references (`R`), baseline (`A`), and candidate (`B`) comparisons alongside isolated acoustic layer diagnostics (raw sample, processed string, body/string coupling, contact friction, body percussion, room response, and final mix) to preserve real timbral contrast rather than over-smoothing.
+- **One Core Across Desktop, Tablet & Mobile Web/PWA**: Share a single Web stack, score format, editor core, and `wood228` engine across form factors instead of splitting into separate native Android/iOS codebases — full pro editing efficiency on **Desktop**, full touch tabbing/transcribing/reading/practice on **Tablet**, and reading/playback/speed-loop practice/quick editing on **Phone**.
 
 ---
 

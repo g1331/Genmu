@@ -99,6 +99,13 @@ function planPlucks(events,p,from){
   if(!wood&&!same)prev.length=0
   if(wood&&prev.length&&e.at-prev.at(-1).at>1.8)prev.length=0
   const adjIdeal=clamp(ideal+(wood?.045*humanScale*touchBias:0),0,1)
+  const intentIdeal=clamp(((e.writtenVelocity??loud)-34)/66,0,1)
+  const prevIntentIdeal=a?.fx?.prevIntentIdeal??intentIdeal
+  const intentStep=intentIdeal-prevIntentIdeal,absIntentStep=Math.abs(intentStep)
+  const strokeBreak=!a||(!!a.sweep!==!!e.sweep)||(e.sweep&&a.sweep&&!!a.fx?.up!==!!f.up)||((f.accent||0)>=6)||((f.nail??null)!==(a.fx?.nail??null))
+  // Release continuity lock on intentional expressive contrast (written velocity jump, strum direction
+  // reversal, explicit accent, or nail/flesh change) while keeping steady humanized repeats cliff-free.
+  const contScale=strokeBreak?clamp(.25-.80*Math.max(0,absIntentStep-.12),0,.25):clamp(1-Math.max(0,absIntentStep-.14)/.24,0,1)
   let anchorHfDb=null
   if(wood){
    let bestBase=Infinity
@@ -107,9 +114,10 @@ function planPlucks(events,p,from){
     const bc=d.cost+2.25*cErr+(cErr>.36?4.5*(cErr-.36):0)
     if(bc<bestBase){bestBase=bc;anchorHfDb=d.hfDb??null}
    }
-   // Hysteresis across tiny humanization velocity jitters on the same fret: never flip across a
-   // > 4.2 dB layer cliff merely because human velocity jitter crossed a midpoint (e.g. v=80 vs 84).
-   if(lane.lastNote&&lane.lastNote.f===e.f&&Math.abs(ideal-lane.lastNote.ideal)<.11&&lane.lastNote.hfDb!=null){
+   // Hysteresis across humanization velocity jitters on unchanged written gestures:
+   // compare pre-humanization intent so identical written notes never flip across a >4.2 dB cliff.
+   if(!strokeBreak&&lane.lastNote&&lane.lastNote.f===e.f&&Math.abs(intentIdeal-lane.lastNote.intentIdeal)<.11&&
+      !!lane.lastNote.sweep===!!e.sweep&&(lane.lastNote.nail??null)===(f.nail??null)&&lane.lastNote.hfDb!=null){
     anchorHfDb=lane.lastNote.hfDb
    }
   }
@@ -117,22 +125,22 @@ function planPlucks(events,p,from){
    const colourErr=Math.abs(d.colour-adjIdeal)
    let cost=d.cost+2.25*colourErr+(wood&&colourErr>.36?4.5*(colourErr-.36):0)+(wood?.07*humanScale*dice():.24*dice())
    // A repeat changes the contact point more readily than the attack layer.
-   // In wood228, acoustic continuity (both vs deterministic target anchor and vs previous
-   // note on the same string) strictly dominates capped anti-repeat pressure so dark/bright
-   // layer cliffs (> 4 dB) are never crossed merely to avoid repeating a take.
+   // In wood228, acoustic continuity dominates capped anti-repeat pressure on steady passages
+   // without suppressing intentional dynamic/strum/accent contrast.
    if(wood&&anchorHfDb!=null&&d.hfDb!=null){
     const anchorExcess=Math.max(0,Math.abs(d.hfDb-anchorHfDb)-3.2)
     cost+=.85*anchorExcess+2.20*Math.max(0,anchorExcess-1.0)
    }
-   if(wood&&a&&a.fx.voiced&&e.at-a.at<1.25&&(a.f===0)===open){
-    cost+=2.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.36)
-    if(a.fx.hfDb!=null&&d.hfDb!=null){
-     const expJump=(ideal-(a.fx.prevIdeal??ideal))*(e.s<=2?9.5:7.5)+((std[e.s]+(d.k??e.f))-(a.midiOpen+a.f))*.35
-     const excessDb=Math.max(0,Math.abs((d.hfDb-a.fx.hfDb)-expJump)-2.6)
-     cost+=.95*excessDb+2.40*Math.max(0,excessDb-1.2)
+   if(wood){
+    if(contScale>.001&&a&&a.fx.voiced&&e.at-a.at<1.25&&(a.f===0)===open){
+     cost+=contScale*2.4*Math.max(0,Math.abs((d.colour-a.fx.colour)-intentStep)-.36)
+     if(a.fx.hfDb!=null&&d.hfDb!=null){
+      const expJump=intentStep*(e.s<=2?9.5:7.5)+((std[e.s]+(d.k??e.f))-(a.midiOpen+a.f))*.35
+      const excessDb=Math.max(0,Math.abs((d.hfDb-a.fx.hfDb)-expJump)-2.6)
+      cost+=contScale*(.95*excessDb+2.40*Math.max(0,excessDb-1.2))
+     }
     }
-   }
-   else if(same)cost+=1.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.39)
+   }else if(same)cost+=1.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.39)
    let repCost=0
    for(let k=1;k<=prev.length;k++){
     const entry=prev.at(-k)
@@ -172,8 +180,8 @@ function planPlucks(events,p,from){
   e.delay=Math.max(0,rec[0]*.001-.003)
   if(low)f.lowProjection=true
   if(wood)f.wood228=true
-  f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal
-  if(wood)lane.lastNote={f:e.f,ideal,hfDb:take.hfDb??null}
+  f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal;f.prevIntentIdeal=intentIdeal
+  if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null}
   f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4),-4.4,4.4)
   if(wood){
    const edgePos=(f.edge!=null?(f.edge-.5):0)*-.032
@@ -238,7 +246,7 @@ function pluckGain(e,buf,offset,rate){
  // In wood228 mode, voice.js skips legacy topResponse(); do NOT apply trebleRatio()'s
  // +2..+3.5 dB soft-treble boost designed for topResponse() cuts! Use a gentle tilt+edge-matched
  // compensation so pp -> ff dynamic contrast stays natural and uncompressed.
- const defEdge=e.s>=4?.27:e.s===3?.42:.56
+ const defEdge=typeof wood228NeutralEdge==='function'&&f.wood228?wood228NeutralEdge(e):(e.s>=4?.27:e.s===3?.42:.56)
  const eqDb=.20*(f.tilt||0)+1.15*((f.edge??defEdge)-defEdge)
  const ratio=f.wood228?clamp(10**(-eqDb/20),.88,1.14):trebleRatio(e,buf,offset,rate,length)
  return f.target*compensation*ratio/power

@@ -68,6 +68,7 @@ function wood228ToneDb(tone){
 }
 
 function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
+ const diagLayer=p?._wood228Diag?.layer||null
  const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
@@ -77,7 +78,7 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=-1.5
  spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=1.5
  denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=-2.5
- glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=-.5
+ glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=-.25
  stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(glare);glare.connect(sum)
  input.connect(sum)
 
@@ -92,13 +93,19 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  conv.normalize=false
  const ir=wood228RoomBuffer(ctx)
  if(ir)conv.buffer=ir
- wet.gain.value=wood228WetGain(p.room)
+ const dryDiag=!!(diagLayer&&diagLayer!=='full_mix'&&diagLayer!=='room_ir')
+ wet.gain.value=dryDiag?0:wood228WetGain(p.room)
 
  // Transparent safety peak guard ONLY (zero compression/pumping on normal acoustic playing).
  const lim=ctx.createDynamicsCompressor()
  lim.threshold.value=-1.8;lim.knee.value=3;lim.ratio.value=20;lim.attack.value=.0015;lim.release.value=.045
- tone.connect(lim)
- if(ir){tone.connect(conv);conv.connect(wet);wet.connect(lim)}
+ if(diagLayer!=='room_ir')tone.connect(lim)
+ if(ir&&!dryDiag){tone.connect(conv);conv.connect(wet);wet.connect(lim)}
+ let rawInput=null
+ if(diagLayer==='raw_sample'){
+  rawInput=ctx.createGain()
+  rawInput.connect(lim)
+ }
 
  const phrasing=ctx.createGain(),out=ctx.createGain()
  lim.connect(phrasing)
@@ -127,13 +134,14 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
   try{node.connect(entry.sumNode)}catch{}
  }
 
- const hits=ctx.createGain(),hitBox=ctx.createBiquadFilter(),hitWood=ctx.createBiquadFilter()
+ const hits=ctx.createGain(),hitAir=ctx.createBiquadFilter(),hitBox=ctx.createBiquadFilter(),hitWood=ctx.createBiquadFilter()
  hits.gain.value=1
- // Place body hits inside the same wooden soundbox as the strings (anti-cardboard cut + spruce wood warmth)
- // while leaving 40-95 Hz chest punch and >2 kHz percussive snap completely intact.
- hitBox.type='peaking';hitBox.frequency.value=235;hitBox.Q.value=1.3;hitBox.gain.value=-1.3
- hitWood.type='peaking';hitWood.frequency.value=520;hitWood.Q.value=1.2;hitWood.gain.value=.8
- hits.connect(hitBox);hitBox.connect(hitWood);hitWood.connect(sum)
+ // Place body hits inside the same wooden soundbox as the strings (104 Hz Helmholtz air cavity + 235 Hz anti-cardboard cut + 520 Hz spruce warmth)
+ // while keeping >2 kHz percussive snap intact.
+ hitAir.type='peaking';hitAir.frequency.value=104;hitAir.Q.value=1.25;hitAir.gain.value=1.1
+ hitBox.type='peaking';hitBox.frequency.value=235;hitBox.Q.value=1.3;hitBox.gain.value=-1.4
+ hitWood.type='peaking';hitWood.frequency.value=520;hitWood.Q.value=1.2;hitWood.gain.value=1.0
+ hits.connect(hitAir);hitAir.connect(hitBox);hitBox.connect(hitWood);hitWood.connect(sum)
  const trackHits=new Map()
  function hitInput(ti,initialGain=1){
   const key=ti??0
@@ -149,7 +157,7 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  }
 
  return {
-  input,stringInput,out,roomSend:ir?conv:null,wet,tone,conv,hits,hitInput,tapTrack,trackAnalysers,phrasing,air:null,
+  input,stringInput,rawInput,diagLayer,out,roomSend:(ir&&!dryDiag)?conv:null,wet,tone,conv,hits,hitInput,tapTrack,trackAnalysers,phrasing,air:null,
   isWood228:true,
   updateTone(proj,t){
    hits.gain.setTargetAtTime(1,t,.015)
@@ -173,6 +181,12 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  }
 }
 
+function wood228NeutralEdge(e){
+ const s=e.s
+ if(e.sweep)return s>=4?.25:s===3?.35:.39
+ return s>=4?.27:s===3?.34:.43
+}
+
 function wood228VoiceChain(ctx,e,output,start){
  const s=e.s,f=e.fx
  let head=output
@@ -185,36 +199,49 @@ function wood228VoiceChain(ctx,e,output,start){
  const vel=clamp(e.velocity??80,20,127),velNorm=clamp((vel-36)/78,0,1)
  const soft=clamp((84-vel)/38,0,1)
  const shortening=clamp(1-2**(-((e.f||0)+(e.capo||0))/12),0,.72)
- const defaultEdge=s>=4?.27:s===3?.42:.56
+ const defaultEdge=wood228NeutralEdge(e)
  const edge=f.edge??defaultEdge,edgeDelta=edge-defaultEdge
  const tilt=f.tilt||0
  const semiShift=bank[e.id]?clamp((e.detune+(bank[e.id][3]||0))/100,-6,6):0
  const plainAttack=!f.link&&!f.legato&&!f.glideIn
+ const accentPush=clamp(((f.accent||0)/14)+(e.sweep&&!e.mute?(f.up?.16:.48)*clamp((vel-72)/30,0,1.15):0),0,1.15)
+ const noteDur=Math.max(0,(e.end??start)-(e.at??start))
 
- // 1. Calibrated dynamic pluck touch & partial-dependent upper-mode decay (skips explicit ponticello).
+ // 1. Calibrated dynamic pluck touch & two-stage radiative upper-partial decay (skips explicit ponticello).
  if((f.voiced||f.edge!=null)&&!f.wood228Ponticello){
   const shelfHz=s<=2?2250:1550
-  const atkGain=clamp(5.4*edgeDelta+.50*tilt-.95*soft,-6.0,4.8)
-  const susLoss=.85+1.40*soft+1.30*shortening+(e.f===0?-.45:0)
-  const susGain=clamp(3.4*edgeDelta+.32*tilt-susLoss,-6.5,3.2)
-  const tau=clamp(.095-.045*shortening-(s>=3?.018:0),.032,.105)
+  const atkGain=clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0)
+  const thumbRelax=(f.thumbFilter&&s>=3)?.55*Math.min(.9,f.thumbFilter.depth||0):0
+  const earlyLoss=Math.max(.1,.55+1.05*soft+.65*shortening+(e.f===0?-.35:0)-thumbRelax)
+  const earlySusGain=clamp(3.4*edgeDelta+.32*tilt+.30*accentPush-earlyLoss,-6.2,3.4)
+  const tau1=clamp(.068-.028*shortening-(s>=3?.012:0),.028,.078)
   const sh=add('highshelf',shelfHz,.7,atkGain)
   sh.gain.setValueAtTime(atkGain,start)
-  sh.gain.setTargetAtTime(susGain,start+.014,tau)
+  sh.gain.setTargetAtTime(earlySusGain,start+.014,tau1)
+  if(noteDur>.30){
+   const lateSusGain=clamp(earlySusGain-(.85+1.05*shortening),-6.8,2.4)
+   const tau2=clamp(.42-.14*shortening,.22,.46)
+   sh.gain.setTargetAtTime(lateSusGain,start+.14,tau2)
+  }
   if(f.pluckPoint&&f.voiced){
    const combHz=clamp(hz/f.pluckPoint,420,7600)
-   add('peaking',combHz,1.35,clamp(-1.20+.40*(f.variation||0),-1.8,-.6))
+   const combInit=clamp(-1.15+.40*(f.variation||0),-1.7,-.55)
+   const pk=add('peaking',combHz,1.35,combInit)
+   if(noteDur>.30){
+    pk.gain.setValueAtTime(combInit,start)
+    pk.gain.setTargetAtTime(-.45,start+.16,.35)
+   }
   }
   if(f.thumbFilter&&s>=3){
    const tf=f.thumbFilter,depth=Math.min(.9,tf.depth||0)
    if(depth>.05){
-    const th=add('highshelf',tf.roll,.7,-.6*depth)
-    th.gain.setValueAtTime(-.6*depth,start)
-    th.gain.setTargetAtTime(-2.0*depth,start+.008,tf.tau||.016)
+    const th=add('highshelf',tf.roll,.7,-.55*depth)
+    th.gain.setValueAtTime(-.55*depth,start)
+    th.gain.setTargetAtTime(-1.75*depth,start+.008,tf.tau||.016)
     if(tf.dip){
-     const dp=add('peaking',tf.dip,1.35,-.6*depth)
-     dp.gain.setValueAtTime(-.6*depth,start)
-     dp.gain.setTargetAtTime(-1.4*depth,start+.008,tf.tau||.018)
+     const dp=add('peaking',tf.dip,1.35,-.55*depth)
+     dp.gain.setValueAtTime(-.55*depth,start)
+     dp.gain.setTargetAtTime(-1.25*depth,start+.008,tf.tau||.018)
     }
    }
   }
@@ -233,17 +260,18 @@ function wood228VoiceChain(ctx,e,output,start){
  }
 
  // Native 7-layer bass.json String 6 (`bo_`/`bf_`): full 40-100 Hz fundamental + dynamic bronze onset.
+ const woundSusFloor=clamp(.95+.45*velNorm+.25*accentPush,.85,1.55)
  if(s===5&&/^b[of]_/.test(e.id)){
   add('peaking',78,1.0,.8)
   add('peaking',235,1.3,-1.5)
   add('peaking',520,1.2,1.0)
   add('peaking',1150,1.2,-1.6)
-  const brOnset=clamp(1.1+1.5*velNorm+1.2*edgeDelta,.4,2.8)
+  const brOnset=clamp(1.25+1.55*velNorm+1.15*edgeDelta+.55*accentPush,.5,3.1)
   const br=add('peaking',2450,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
-  br.gain.setTargetAtTime(.55,start+.006,.048)
+  br.gain.setTargetAtTime(woundSusFloor,start+.008,.055)
   if(plainAttack){
-   const atkGain=clamp(.7+1.7*velNorm+1.0*edgeDelta,.2,2.4)
+   const atkGain=clamp(.75+1.75*velNorm+1.0*edgeDelta+.45*accentPush,.25,2.6)
    const atk=add('peaking',2200,1.1,atkGain)
    atk.gain.setValueAtTime(atkGain,start)
    atk.gain.setTargetAtTime(0,start+.002,.008)
@@ -251,40 +279,40 @@ function wood228VoiceChain(ctx,e,output,start){
   return head
  }
  // Strings 1-5 (and high-fret String 6 fallback) enter `b.stringInput` which already carries
- // the shared spruce anti-nasal & anti-glare voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-2.5, 2950/-0.9).
+ // the shared spruce anti-nasal voicing (105/+1.6, 225/-1.5, 540/+1.5, 1150/-2.5, 2950/-0.25).
  if(e.sweep&&!f.am&&plainAttack){
   // Preserve clear staggered right-hand sweep definition across chord strings.
-  const swGain=clamp(.9+1.3*velNorm+.8*edgeDelta,.4,2.2)
+  const swGain=clamp(1.0+1.4*velNorm+.85*edgeDelta+.40*accentPush,.45,2.5)
   const sw=add('peaking',2600,1.2,swGain)
   sw.gain.setValueAtTime(swGain,start)
-  sw.gain.setTargetAtTime(0,start+.003,.014)
+  sw.gain.setTargetAtTime(0,start+.003,.015)
  }
  if(s<=2){
-  add('highshelf',6200,.7,-.7)
+  add('highshelf',6200,.7,-.65)
   if(plainAttack){
-   const spGain=clamp(-.4+2.2*velNorm+1.5*edgeDelta,-.8,2.4)
+   const spGain=clamp(-.3+2.2*velNorm+1.5*edgeDelta+.35*accentPush,-.8,2.6)
    const sp=add('peaking',3650,1.35,spGain)
    sp.gain.setValueAtTime(spGain,start)
    sp.gain.setTargetAtTime(0,start+.002,.008+.003*velNorm)
   }
-  if(e.id.endsWith('_3'))add('highshelf',6400,.7,-1.8)
+  if(e.id.endsWith('_3'))add('highshelf',6400,.7,-1.6)
  }else if(s===3){
-  const brOnset=clamp(1.2+1.6*velNorm+1.1*edgeDelta,.5,2.7)
+  const brOnset=clamp(1.3+1.6*velNorm+1.1*edgeDelta+.5*accentPush,.6,3.0)
   const br=add('peaking',2750,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
-  br.gain.setTargetAtTime(.65,start+.006,.046)
+  br.gain.setTargetAtTime(woundSusFloor+.10,start+.008,.052)
  }else if(s===4){
-  add('peaking',105,1.1,2.0)
-  const brOnset=clamp(1.0+1.4*velNorm+1.0*edgeDelta,.4,2.4)
+  add('peaking',105,1.1,1.9)
+  const brOnset=clamp(1.15+1.45*velNorm+1.0*edgeDelta+.45*accentPush,.5,2.7)
   const br=add('peaking',2600,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
-  br.gain.setTargetAtTime(.50,start+.006,.050)
+  br.gain.setTargetAtTime(woundSusFloor,start+.008,.055)
  }else{
   add('peaking',105,1.1,1.5)
-  const brOnset=clamp(.9+1.3*velNorm+.9*edgeDelta,.3,2.2)
+  const brOnset=clamp(1.05+1.35*velNorm+.9*edgeDelta+.45*accentPush,.4,2.5)
   const br=add('peaking',2600,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
-  br.gain.setTargetAtTime(.45,start+.006,.052)
+  br.gain.setTargetAtTime(woundSusFloor-.10,start+.008,.056)
  }
  return head
 }

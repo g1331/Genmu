@@ -362,6 +362,94 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const nDet = Math.min(rDet1.M.length, rDet2.M.length);
       for (let i = 0; i < nDet; i++) maxAbsDiff = Math.max(maxAbsDiff, Math.abs(rDet1.M[i] - rDet2.M[i]));
 
+      // 8. Intentional strum/accent timbral contrast (soft upstrokes v=61,65 -> accented v=98 downstrum)
+      const bStrum = bar(4, 4);
+      bStrum.cols[0] = col('down', 90, [[4, 0, { len: 960 }], [3, 2, { len: 960 }], [2, 0, { len: 960 }], [1, 1, { len: 960 }], [0, 0, { len: 960 }]]);
+      bStrum.cols[1440] = col('up', 61, [[2, 0, { len: 480 }], [1, 1, { len: 480 }], [0, 0, { len: 480 }]]);
+      bStrum.cols[2400] = col('up', 65, [[3, 2, { len: 480 }], [2, 0, { len: 480 }], [1, 1, { len: 480 }], [0, 0, { len: 480 }]]);
+      bStrum.cols[2880] = col('down', 98, [[4, 0, { len: 480 }], [3, 2, { len: 480 }], [2, 0, { len: 480 }], [1, 1, { len: 480 }], [0, 0, { len: 480 }]]);
+      const pStrum = mk({ bpm: 88, human: 48, room: 20 }, [bStrum]);
+      const rStrum = await render(pStrum, 0.4);
+      const downAt = 2880 / 960 * (60 / 88) + 0.02;
+      const upAt = 2400 / 960 * (60 / 88) + 0.02;
+      const strumUpRms = rms(rStrum.M, upAt, upAt + 0.30);
+      const strumDownRms = rms(rStrum.M, downAt, downAt + 0.30);
+      const strumUpHf = hpRms(rStrum.M, upAt, upAt + 0.30, 2500);
+      const strumDownHf = hpRms(rStrum.M, downAt, downAt + 0.30, 2500);
+      const strumRmsJumpDb = +(20 * Math.log10(Math.max(1e-9, strumDownRms) / Math.max(1e-9, strumUpRms))).toFixed(2);
+      const strumHfJumpDb = +(20 * Math.log10(Math.max(1e-9, strumDownHf) / Math.max(1e-9, strumUpHf))).toFixed(2);
+      const downS0Ev = rStrum.evs.find(e => e.s === 0 && !e.fx.model && Math.abs(e.at - (downAt - 0.02)) < 0.08);
+      const downS1Ev = rStrum.evs.find(e => e.s === 1 && !e.fx.model && Math.abs(e.at - (downAt - 0.02)) < 0.08);
+
+      // 9. 7-layer diagnostic isolation + negative-control & Codex P1-01/P2-01/P2-02/P2-03 regressions
+      const bDiag = bar(4, 4);
+      bDiag.cols[0] = col('down', 88, [[5, 0, { len: 1920 }], [4, 2, { len: 1920 }], [3, 2, { len: 1920 }], [2, 0, { len: 1920 }], [1, 0, { len: 1920 }], [0, 0, { len: 1920 }]]);
+      bDiag.hits = [[960, 88, 'pm', 2, 0]];
+      const pDiagHit = mk({ bpm: 100, room: 32, withBody: true }, [bDiag]);
+      const pDiagNoHit = mk({ bpm: 100, room: 32, withBody: false }, [(() => { const b = bar(4, 4); b.cols[0] = col('pick', 84, [[0, 5, { len: 960 }]]); return b; })()]);
+      const pDiagDryRoom = mk({ bpm: 100, room: 0, withBody: true }, [bDiag]);
+      const pDiagWetRoom = mk({ bpm: 100, room: 100, withBody: true }, [bDiag]);
+      const renderLayerFull = async (proj, layer) => {
+        const copy = validate(clone(proj));
+        if (layer) copy._wood228Diag = { layer };
+        return await render(copy, 0.3);
+      };
+      const renderLayerRms = async (proj, layer) => {
+        const rr = await renderLayerFull(proj, layer);
+        return rms(rr.M, 0, rr.M.length / sr);
+      };
+      const rDiagNone = await renderLayerFull(pDiagHit, null);
+      const rDiagFullMix = await renderLayerFull(pDiagHit, 'full_mix');
+      let diagFullDiff = 0;
+      for (let i = 0; i < Math.min(rDiagNone.M.length, rDiagFullMix.M.length); i++) {
+        diagFullDiff = Math.max(diagFullDiff, Math.abs(rDiagNone.M[i] - rDiagFullMix.M[i]));
+      }
+      const rProcRoom0 = await renderLayerFull(pDiagDryRoom, 'processed_string');
+      const rProcRoom100 = await renderLayerFull(pDiagWetRoom, 'processed_string');
+      let procRoomDiff = 0;
+      for (let i = 0; i < Math.min(rProcRoom0.M.length, rProcRoom100.M.length); i++) {
+        procRoomDiff = Math.max(procRoomDiff, Math.abs(rProcRoom0.M[i] - rProcRoom100.M[i]));
+      }
+      const roomZeroSilent = await renderLayerRms(pDiagDryRoom, 'room_ir');
+      const diagRms = {
+        raw: await renderLayerRms(pDiagHit, 'raw_sample'),
+        str: await renderLayerRms(pDiagHit, 'processed_string'),
+        coup: await renderLayerRms(pDiagHit, 'body_coupling'),
+        contact: await renderLayerRms(pDiagHit, 'contact_friction'),
+        hits: await renderLayerRms(pDiagHit, 'body_hits'),
+        room: await renderLayerRms(pDiagHit, 'room_ir'),
+        full: rms(rDiagFullMix.M, 0, rDiagFullMix.M.length / sr),
+        noHitSilent: await renderLayerRms(pDiagNoHit, 'body_hits'),
+        diagFullDiff,
+        procRoomDiff,
+        roomZeroSilent,
+      };
+
+      // Codex P1-01 regression: S0 fret 4 written v=56 human=50 x8 repeats must NOT jump >4.2 dB calibrated HF
+      const bSteady = bar(4, 4);
+      for (let k = 0; k < 8; k++) bSteady.cols[k * 480] = col('pick', 56, [[0, 4, { len: 480 }]]);
+      const pSteady = mk({ bpm: 120, human: 50, resonate: false }, [bSteady]);
+      const steadyIds = arrangeAll(pSteady, timing(pSteady), 0).filter(e => e.s === 0 && !e.fx.model).map(e => e.id);
+      let steadyMaxCalJumpDb = 0;
+      for (let i = 1; i < steadyIds.length; i++) {
+        const aC = WOOD228_STEEL_CAL[steadyIds[i - 1]], bC = WOOD228_STEEL_CAL[steadyIds[i]];
+        if (aC && bC) steadyMaxCalJumpDb = Math.max(steadyMaxCalJumpDb, Math.abs(bC[1] - aC[1]));
+      }
+
+      // Codex P2-01 regression: mid-song seek after ordinary dead note releases S6 (matches continuous); seek after stop keeps S6 damped
+      const bDeadRel = bar(4, 4);
+      bDeadRel.cols[0] = col('pick', 80, [[5, 0, { len: 480, dead: true }]]);
+      bDeadRel.hits = [[1440, 95, 'body', 1, 1]];
+      const pDeadRel = mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bDeadRel]);
+      const seekDeadRelE2 = goertzel((await render(pDeadRel, 0.5, e => e.fx && e.fx.model, 0.50)).M, 0.30, 0.75, 82.41);
+
+      const bStopHit = bar(4, 4);
+      bStopHit.cols[0] = col('pick', 88, [[5, 0, { len: 480 }]]);
+      bStopHit.stops = [480];
+      bStopHit.hits = [[1440, 95, 'body', 1, 1]];
+      const pStopHit = mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bStopHit]);
+      const seekStopE2 = goertzel((await render(pStopHit, 0.5, e => e.fx && e.fx.model, 0.50)).M, 0.30, 0.75, 82.41);
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -375,6 +463,8 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         seekDampedS6E2, seekFreeS5A2, partialDeadS6E2, partialDeadS5A2, preBendFs4, preBendE4,
         hasGripShift, shiftCount, shiftHfOn, shiftHfOff,
         detMaxAbsDiff: maxAbsDiff, exPeak: rDet1.peak,
+        strumRmsJumpDb, strumHfJumpDb, downS0Id: downS0Ev?.id || null, downS1Id: downS1Ev?.id || null,
+        diagRms, steadyIds, steadyMaxCalJumpDb: +steadyMaxCalJumpDb.toFixed(2), seekDeadRelE2, seekStopE2,
       };
     });
 
@@ -423,6 +513,25 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     console.log(`  [7] Determinism maxAbsDiff=${res.detMaxAbsDiff.toExponential(2)}, peak=${res.exPeak.toFixed(4)}`);
     assert(res.detMaxAbsDiff < 1e-4, `Repeat render non-deterministic: maxAbsDiff=${res.detMaxAbsDiff}`);
     assert(res.exPeak < 0.98, `Clipping detected on example(): peak=${res.exPeak}`);
+
+    console.log(`  [8] Strum contrast up(v65)->down(v98): rmsJump=${res.strumRmsJumpDb} dB, hf2.5kJump=${res.strumHfJumpDb} dB, takes=(S0:${res.downS0Id}, S1:${res.downS1Id})`);
+    assert(res.strumRmsJumpDb >= 3.5, `Expected accented downstrum RMS jump >= 3.5 dB over soft upstroke, got ${res.strumRmsJumpDb} dB`);
+    assert(res.strumHfJumpDb >= 4.0, `Expected accented downstrum 2.5 kHz HF jump >= 4.0 dB over soft upstroke, got ${res.strumHfJumpDb} dB`);
+    assert.equal(res.downS0Id, '0_0_2', `Accented open E4 downstrum must select native bright 0_0_2 (got ${res.downS0Id})`);
+    assert.equal(res.downS1Id, '1_1_3', `Accented fret-1 B-string downstrum must select native bright 1_1_3 (got ${res.downS1Id})`);
+
+    const dR = res.diagRms;
+    console.log(`  [9] 7-layer diag RMS: raw=${dR.raw.toFixed(4)} str=${dR.str.toFixed(4)} coup=${dR.coup.toFixed(4)} contact=${dR.contact.toFixed(4)} hits=${dR.hits.toFixed(4)} room=${dR.room.toFixed(4)} full=${dR.full.toFixed(4)} | neg: noHit=${dR.noHitSilent.toExponential(1)} fullDiff=${dR.diagFullDiff.toExponential(1)} procRoomDiff=${dR.procRoomDiff.toExponential(1)} room0=${dR.roomZeroSilent.toExponential(1)}`);
+    assert(dR.raw > 0.01 && dR.str > 0.01 && dR.coup > 0.0005 && dR.contact > 0.0001 && dR.hits > 0.005 && dR.room > 0.003 && dR.full > 0.01, `All 7 diagnostic layers must have measurable energy: ${JSON.stringify(dR)}`);
+    assert(dR.noHitSilent < 1e-4, `body_hits layer must be silent when no hits exist (got ${dR.noHitSilent})`);
+    assert(dR.diagFullDiff < 1e-4, `full_mix diag must match normal playback (diff=${dR.diagFullDiff})`);
+    assert(dR.procRoomDiff < 1e-4, `processed_string must be independent of room setting (diff=${dR.procRoomDiff})`);
+    assert(dR.roomZeroSilent < 1e-5, `room_ir with room=0 must be silent (got ${dR.roomZeroSilent})`);
+
+    console.log(`  [10] Codex regressions: S0f4v56 maxCalJump=${res.steadyMaxCalJumpDb} dB (${res.steadyIds.join(',')}) | seekDeadRelE2=${res.seekDeadRelE2.toFixed(6)} seekStopE2=${res.seekStopE2.toFixed(6)}`);
+    assert(res.steadyMaxCalJumpDb <= 4.2, `Steady S0 fret 4 v=56 human=50 jumped >4.2 dB calibrated HF: ${res.steadyMaxCalJumpDb} dB (${res.steadyIds.join(',')})`);
+    assert(res.seekDeadRelE2 > 0.0005, `Seek after ordinary dead note must restore S6 open sympathetic ring (got ${res.seekDeadRelE2})`);
+    assert(res.seekStopE2 < 0.00025, `Seek after written bar stop must preserve S6 damped isolation (got ${res.seekStopE2})`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();
