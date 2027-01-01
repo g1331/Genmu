@@ -176,7 +176,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }
     }
     if(!matched){
-     b.hits??=[];b.hits.push([clamp(beat.playbackStart,0,b.len-1),clamp(54+beat.dynamics*7,42,118)])
+     b.hits??=[];b.hits.push([clamp(Math.round(beat.playbackStart),0,b.len-1),clamp(54+beat.dynamics*7,42,118)])
     }
    }
   }
@@ -622,6 +622,8 @@ function _importGuitarTrackData(score,g,staff,opts={}){
 function _importPercussionTrackData(g,staff,isBody=false){
  const bars=[]
  let hitCount=0,sfxCount=0
+ const beatWrittenStart=bt=>(bt.displayStart!=null&&bt.displayStart>=0?bt.displayStart:bt.playbackStart)
+ const beatWrittenDur=bt=>(bt.displayDuration>0?bt.displayDuration:bt.playbackDuration)
  for(const segment of g.tickLookup.masterBars){
   if(bars.length>=5000)break
   const k=segment.masterBar.index,b=_masterBarFromSegment(segment)
@@ -632,15 +634,18 @@ function _importPercussionTrackData(g,staff,isBody=false){
    const seen=new Set()
    for(const voice of src.voices){
     for(const beat of voice.beats){
-     const x=clamp(Math.round(beat.playbackStart),0,b.len-1)
+     const x=clamp(Math.round(beatWrittenStart(beat)),0,b.len-1)
+     const effDur=beatWrittenDur(beat)
      const tag=decodeScoreText(beat.text)
      const parsed=tag&&typeof parseGpBeatText==='function'?parseGpBeatText(tag):{userText:tag,sfxList:null}
+     let emittedSfxAtX=false
      if(Array.isArray(parsed.sfxList)&&parsed.sfxList.length){
       b.sfx??=[]
       for(const entry of parsed.sfxList){
        const [sKind,sVel,sArg,sDur,explicitTick]=entry
        const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
        b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+       if(sTick===x)emittedSfxAtX=true
        sfxCount++
       }
       b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
@@ -653,26 +658,30 @@ function _importPercussionTrackData(g,staff,isBody=false){
        if(oaTxt)b.annotations[tk]=oaTxt
       }
      }
-     if(voice===firstVoice&&beat.playbackDuration>0&&!beat.isEmpty){
-      b.rhythm.push({x,len:Math.min(b.len-x,beat.playbackDuration),den:beat.duration>0?beat.duration:1,
-       dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest,tie:false})
-     }
-     if(!beat.notes.length)continue
-     for(const note of beat.notes){
-      const hit=companionHit(note.realValue,beat.dynamics,x)
-      if(hit){
-       const key=hit[0]+':'+hit[2]+':'+hit[3]+':'+hit[4]
-       if(seen.has(key))continue
-       seen.add(key)
-       b.hits??=[];b.hits.push(hit)
-       hitCount++
-      }else if(isBody){
-       const key=x+':body'
-       if(seen.has(key))continue
-       seen.add(key)
-       b.hits??=[];b.hits.push([x,clamp(54+beat.dynamics*7,42,118),'body',0,1])
-       hitCount++
+     let emittedHitAtX=false
+     if(beat.notes.length){
+      for(const note of beat.notes){
+       const hit=companionHit(note.realValue,beat.dynamics,x)
+       if(hit){
+        const key=hit[0]+':'+hit[2]+':'+hit[3]+':'+hit[4]
+        if(seen.has(key)){emittedHitAtX=true;continue}
+        seen.add(key)
+        b.hits??=[];b.hits.push(hit)
+        emittedHitAtX=true
+        hitCount++
+       }else if(isBody){
+        const key=x+':body'
+        if(seen.has(key)){emittedHitAtX=true;continue}
+        seen.add(key)
+        b.hits??=[];b.hits.push([x,clamp(54+beat.dynamics*7,42,118),'body',0,1])
+        emittedHitAtX=true
+        hitCount++
+       }
       }
+     }
+     if(voice===firstVoice&&effDur>0&&!beat.isEmpty){
+      b.rhythm.push({x,len:Math.min(b.len-x,effDur),den:beat.duration>0?beat.duration:1,
+       dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest||!(emittedHitAtX||emittedSfxAtX),tie:false})
      }
     }
    }

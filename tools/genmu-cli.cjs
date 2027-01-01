@@ -261,6 +261,56 @@ function atomicWriteUtf8(filePath, text) {
   atomicWriteBytes(filePath, Buffer.from(String(text), 'utf8'));
 }
 
+function formatNoteTags(n, bt) {
+  const fx = n && n.fx && typeof n.fx === 'object' ? n.fx : {};
+  const tags = [];
+  if (fx.dead) tags.push('dead');
+  if (fx.rightTap) tags.push('rightTap');
+  if (fx.tapH) {
+    tags.push('tapH');
+    if (fx.harmonicType === 2) tags.push(fx.touch != null ? `ah@${fx.touch}` : 'ah');
+  } else if (fx.harmonicType === 2) {
+    tags.push(fx.touch != null ? `ah@${fx.touch}` : 'ah');
+  } else if (fx.harmonicType === 1 || fx.harmonicType === 4 || fx.pitch != null) {
+    tags.push('nh');
+  }
+  if (fx.link === 'hammer') tags.push('hammer');
+  else if (fx.link === 'pull') tags.push('pull');
+  else if (fx.link === 'tap') tags.push('lht');
+  if (fx.entry) tags.push('slideIn');
+  if (fx.slide) {
+    if (fx.exit) tags.push('slideOut');
+    else tags.push(fx.slideLegato ? 'slide' : 'shift');
+  }
+  if (fx.glideIn) tags.push('glideIn');
+  if (Array.isArray(fx.bend) && fx.bend.length >= 2) tags.push('bend');
+  if (fx.neckVib) tags.push('neckVib');
+  else if (fx.wideVib) tags.push('wideVib');
+  else if (fx.vib) tags.push('vib');
+  if (fx.grace && Number.isInteger(fx.grace.fret)) tags.push('grace');
+  if (!fx.dead && (fx.mute || bt?.mode === 'mute')) tags.push('pm');
+  if (fx.short) tags.push('stac');
+  if (fx.accent >= 20) tags.push('heavyAccent');
+  else if (fx.accent > 5) tags.push('accent');
+  else if (fx.accent < -5) tags.push('ghost');
+  if (fx.writtenRing || fx.naturalLength || fx.hold === 'hold') tags.push('letRing');
+  if (fx.buzzMode && fx.buzzMode !== 'off') tags.push('buzz');
+  if (fx.tremolo >= 1) tags.push('tremolo');
+  if (fx.snap) tags.push('snap');
+  if (fx.nailClick) tags.push('nailClick');
+  if (fx.zone) tags.push(`zone:${fx.zone}`);
+  if (fx.am) tags.push('am');
+  if (fx.roll) tags.push(`ras${fx.roll}`);
+  if (fx.arpeggio) tags.push(`arp:${fx.arpeggio}`);
+  if (fx.tambora) tags.push('tambora');
+  if (fx.thumb) tags.push('ta');
+  if (fx.boardSlap) tags.push('boardSlap');
+  if (fx.lightMute) tags.push('lightMute');
+  if (fx.catchBrush) tags.push('catchBrush');
+  if (fx.clearTop) tags.push('clearTop');
+  return tags.length ? `[${tags.join(',')}]` : '';
+}
+
 function formatHumanOutput(cmd, data) {
   const lines = [];
   switch (cmd) {
@@ -293,9 +343,13 @@ function formatHumanOutput(cmd, data) {
         const sec = b.section ? ` [${b.section}]` : '';
         lines.push(`Bar ${b.bar} (${ts}${b.tempo ? `, ${b.tempo} BPM` : ''})${sec}: ${(b.beats || []).length} beat(s)`);
         for (const bt of b.beats || []) {
-          const notesStr = (bt.notes || []).map((n) => `s${n.s + 1}f${n.f}(${n.note || n.midi})`).join(' ');
+          const notesStr = (bt.notes || [])
+            .map((n) => `s${n.s + 1}f${n.f}(${n.note || n.midi})${formatNoteTags(n, bt)}`)
+            .join(' ');
+          const modeStr = bt.mode && bt.mode !== 'pick' && bt.mode !== 'mute' ? ` mode=${bt.mode}` : '';
           const hitsStr = Array.isArray(bt.hits) && bt.hits.length ? ` hits=${JSON.stringify(bt.hits)}` : '';
-          lines.push(`  tick=${bt.tick} len=${bt.len} ${bt.rest ? 'REST' : notesStr || '(empty)'}${hitsStr}`);
+          const sfxStr = Array.isArray(bt.sfx) && bt.sfx.length ? ` sfx=${JSON.stringify(bt.sfx)}` : '';
+          lines.push(`  tick=${bt.tick} len=${bt.len}${modeStr} ${bt.rest ? 'REST' : notesStr || '(empty)'}${hitsStr}${sfxStr}`);
         }
       }
       return lines.join('\n');

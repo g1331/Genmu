@@ -896,6 +896,246 @@ test('render-offline.js enforces MAX_WAV_BYTES and padTailSec bounds', () => {
   assert.throws(() => readWav(Buffer.from('NOTWAV')), /Invalid WAV/);
 });
 
+test('validateFingering excludes R.H.T., natural tapH, and dead notes while validating LH base frets (including tapAH)', () => {
+  // 1) Column-level & string-level rightTap + natural tapH + open GP tapH (harmonicType=4) + dead notes
+  let p = createBlankScore({ title: 'Issue 46 Fingering Regressions', bars: 3 });
+  p = patchBars(p, [
+    // Bar 1 beat 1: column-level R.H.T. at fret 8 + fret 19 -> right-hand played, zero LH span error
+    { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 8 }, { s: 0, f: 19 }] },
+    { op: 'set_technique', bar: 1, tick: 0, technique: 'rht' },
+    // Bar 1 beat 2: string-level fx.rightTap on high fret 19 + normal LH bass at fret 8 -> zero LH span error
+    { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [{ s: 5, f: 8 }, { s: 0, f: 19, fx: { rightTap: true } }] },
+    // Bar 1 beat 3: LH bass at fret 8 + natural tapped harmonic at fret 19 -> zero LH span error
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 1920,
+      len: 960,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 19, fx: { harmonicType: 1, pitch: 83, tapH: true, touch: 19 } },
+      ],
+    },
+    // Bar 1 beat 4: LH bass at fret 8 + tapAH (base fret 5, RH tap touch=17) -> LH span 8-5=3 => OK!
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 2880,
+      len: 960,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 5, fx: { harmonicType: 2, pitch: 81, tapH: true, touch: 17 } },
+      ],
+    },
+    // Bar 2 beat 1: 4 LH fretted notes + 2 dead notes (6 strings total) -> zero TOO_MANY_FINGERS & zero span error
+    {
+      op: 'set_beat',
+      bar: 2,
+      tick: 0,
+      len: 1920,
+      notes: [
+        { s: 5, f: 2 },
+        { s: 4, f: 4 },
+        { s: 3, f: 4 },
+        { s: 2, f: 3 },
+        { s: 1, f: 12, fx: { dead: true } },
+        { s: 0, f: 14, fx: { dead: true } },
+      ],
+    },
+    // Bar 2 beat 3: 5-string index barre at fret 1 with a muted dead string (f=0, dead=true) in the middle -> valid barre!
+    {
+      op: 'set_beat',
+      bar: 2,
+      tick: 1920,
+      len: 1920,
+      notes: [
+        { s: 5, f: 1 },
+        { s: 4, f: 3 },
+        { s: 3, f: 3 },
+        { s: 2, f: 0, fx: { dead: true } },
+        { s: 1, f: 2 },
+        { s: 0, f: 1 },
+      ],
+    },
+    // Bar 3 beat 1: GP-style open tapped harmonic (harmonicType=4) at fret 19 + LH bass at fret 8 -> OK!
+    {
+      op: 'set_beat',
+      bar: 3,
+      tick: 0,
+      len: 3840,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 19, fx: { harmonicType: 4, pitch: 83, tapH: true, touch: 19, beforeTH: { kind: 'open', fret: 0 } } },
+      ],
+    },
+  ]).project;
+
+  const vOk = validateFingering(p);
+  assert.strictEqual(vOk.ok, true, `Expected zero fingering errors, got: ${JSON.stringify(vOk.issues)}`);
+  assert.strictEqual(vOk.errorCount, 0);
+  assert.strictEqual(vOk.warningCount, 0);
+
+  // 2) Negative controls: real LH span errors MUST still be caught on co-occurring LH notes and tapAH base frets!
+  let pBad = createBlankScore({ title: 'Issue 46 Negative Controls', bars: 1 });
+  pBad = patchBars(pBad, [
+    // Beat 1: tapAH base fret 2 (touch=14) + LH bass fret 8 -> real LH span 8-2=6 => IMPOSSIBLE_SPAN
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 0,
+      len: 1920,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 2, fx: { harmonicType: 2, pitch: 78, tapH: true, touch: 14 } },
+      ],
+    },
+    // Beat 3: co-occurring LH bass fret 8 + fret 14 alongside a natural tapped harmonic at fret 19 -> real LH span 6 => IMPOSSIBLE_SPAN
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 1920,
+      len: 1920,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 4, f: 14 },
+        { s: 0, f: 19, fx: { harmonicType: 1, pitch: 83, tapH: true } },
+      ],
+    },
+  ]).project;
+  const vBad = validateFingering(pBad);
+  assert.strictEqual(vBad.ok, false);
+  assert(vBad.issues.some(i => i.tick === 0 && i.code === 'IMPOSSIBLE_SPAN'), 'tapAH base fret span 8-2=6 must trigger IMPOSSIBLE_SPAN');
+  assert(vBad.issues.some(i => i.tick === 1920 && i.code === 'IMPOSSIBLE_SPAN'), 'Plain LH pair 8..14 sharing beat with tapH must still trigger IMPOSSIBLE_SPAN');
+});
+
+test('readBars and getScoreOverview preserve rightTap and never leak column tapH onto plain co-occurring notes', () => {
+  let p = createBlankScore({ title: 'Issue 46 Technique Fidelity', bars: 1 });
+  p = patchBars(p, [
+    // Beat 1: column-level R.H.T.
+    { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 8 }, { s: 0, f: 12 }] },
+    { op: 'set_technique', bar: 1, tick: 0, technique: 'rht' },
+    // Beat 2: string-level fx.rightTap on string 0 only
+    { op: 'set_beat', bar: 1, tick: 960, len: 960, notes: [{ s: 5, f: 8 }, { s: 0, f: 19, fx: { rightTap: true } }] },
+    // Beat 3: explicit fx.tapH on string 0 + plain bass on string 5
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 1920,
+      len: 960,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 19, fx: { harmonicType: 1, pitch: 83, tapH: true } },
+      ],
+    },
+    // Beat 4: column-level c.tapH WITHOUT string-level fx.tapH, plus harmonicType on string 0 and plain bass on string 5
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 2880,
+      len: 960,
+      notes: [
+        { s: 5, f: 8 },
+        { s: 0, f: 19, fx: { harmonicType: 1, pitch: 83 } },
+      ],
+    },
+  ]).project;
+  // Simulate legacy score with column-level c.tapH=true and no string-level fx.tapH on beat 4
+  p.bars[0].cols[2880].tapH = true;
+
+  const rb = readBars(p, { fromBar: 1, toBar: 1 });
+  const beats = rb.bars[0].beats;
+
+  // Beat 1: column-level rightTap propagates to notes
+  assert.strictEqual(beats[0].notes.find(n => n.s === 0).fx.rightTap, true);
+  assert.strictEqual(beats[0].notes.find(n => n.s === 5).fx.rightTap, true);
+
+  // Beat 2: string-level rightTap preserved only on string 0
+  assert.strictEqual(beats[1].notes.find(n => n.s === 0).fx.rightTap, true);
+  assert.strictEqual(beats[1].notes.find(n => n.s === 5).fx.rightTap, undefined);
+
+  // Beat 3: explicit fx.tapH stays on string 0 and NEVER leaks to plain bass string 5
+  assert.strictEqual(beats[2].notes.find(n => n.s === 0).fx.tapH, true);
+  assert.strictEqual(beats[2].notes.find(n => n.s === 5).fx.tapH, undefined);
+
+  // Beat 4: column-level c.tapH attaches to harmonic string 0 and NEVER leaks to plain bass string 5
+  assert.strictEqual(beats[3].notes.find(n => n.s === 0).fx.tapH, true);
+  assert.strictEqual(beats[3].notes.find(n => n.s === 5).fx.tapH, undefined);
+
+  // Overview collects 'rht' even when only string-level fx.rightTap exists
+  const pStrOnly = createBlankScore({ title: 'String RHT Overview', bars: 1 });
+  const rStr = patchBars(pStrOnly, [
+    { op: 'set_beat', bar: 1, tick: 0, len: 3840, notes: [{ s: 0, f: 12, fx: { rightTap: true } }] },
+  ]).project;
+  const ovStr = getScoreOverview(rStr);
+  assert(ovStr.barsSummary[0].techniques.includes('rht'), 'collectBarTechniques must detect string-level fx.rightTap');
+});
+
+test('rhythmEvents / inspectRhythm / barSummary / validateFingering accurately validate percussion hit-only bars', () => {
+  const core = loadGenmuCore();
+
+  // 1) Built-in exampleDuo() percussion track (Track 2, 8 bars with sparse/quarter/half/whole hits and no b.rhythm)
+  const duo = core.exampleDuo();
+  const vDuoPerc = validateFingering(duo, { trackIndex: 2 });
+  assert.strictEqual(vDuoPerc.ok, true, JSON.stringify(vDuoPerc.issues));
+  assert.strictEqual(vDuoPerc.warningCount, 0, `exampleDuo percussion track must have 0 meter warnings: ${JSON.stringify(vDuoPerc.issues)}`);
+  const rbDuoPerc = readBars(duo, { fromBar: 1, toBar: 8, trackIndex: 2 });
+  assert(rbDuoPerc.bars.every(b => b.meterOk), 'All 8 percussion bars in exampleDuo must report meterOk=true');
+  assert.strictEqual(rbDuoPerc.bars[0].beats[0].len, 1920, 'Bar 1 half-note hit span must be 1920 ticks');
+  assert.strictEqual(rbDuoPerc.bars[2].beats[0].len, 960, 'Bar 3 quarter-note hit span must be 960 ticks');
+
+  // 2) Synthetic percussion track with:
+  //    bar 1: quarter-note hits without b.rhythm (and b.cols undefined!)
+  //    bar 2: explicit b.rhythm with 1-tick offset hit alignment
+  //    bar 3: explicit leading rest + hit-only quarter notes without b.rhythm
+  //    bar 4: explicit short b.rhythm (genuine underflow must STILL be detected!)
+  const percProj = createBlankScore({ title: 'Issue 46 Percussion Meter', bars: 4 });
+  const percBars = [core.bar(4, 4), core.bar(4, 4), core.bar(4, 4), core.bar(4, 4)];
+  delete percBars[0].cols; // verify undefined b.cols safety
+  percBars[0].hits = [[0, 80, 'pm', 2, 0], [960, 74, 'slap', 3, 1], [1920, 80, 'pm', 2, 0], [2880, 74, 'slap', 3, 1]];
+
+  percBars[1].hits = [[1, 80, 'pm', 2, 0], [961, 74, 'slap', 3, 1], [1921, 80, 'pm', 2, 0], [2881, 74, 'slap', 3, 1]];
+  percBars[1].rhythm = [
+    { x: 0, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+    { x: 960, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+    { x: 1920, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+    { x: 2880, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+  ];
+
+  percBars[2].rhythm = [{ x: 0, len: 960, den: 4, dots: 0, tuplet: 0, rest: true, tie: false }];
+  percBars[2].hits = [[960, 74, 'slap', 3, 1], [1920, 80, 'pm', 2, 0], [2880, 74, 'slap', 3, 1]];
+
+  percBars[3].rhythm = [{ x: 0, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false }];
+  percBars[3].hits = [[0, 80, 'pm', 2, 0]];
+
+  percProj.tracks.push(core.makeTrack('percussion', {
+    id: 'tr_perc_46',
+    name: 'Body Percussion',
+    bars: percBars,
+    withBody: true,
+    pmBass: true,
+  }));
+
+  assert.strictEqual(core.barSummary(percBars[0]).status, 'ok');
+  assert.strictEqual(core.barSummary(percBars[1]).status, 'ok');
+  assert.strictEqual(core.barSummary(percBars[2]).status, 'ok');
+  assert.strictEqual(core.barSummary(percBars[3]).status, 'underflow');
+  assert.strictEqual(core.barSummary(percBars[3]).missing, 2880);
+
+  const vPerc = validateFingering(percProj, { trackIndex: 1 });
+  assert.strictEqual(vPerc.issues.length, 1, `Expected only bar 4 genuine underflow, got: ${JSON.stringify(vPerc.issues)}`);
+  assert.strictEqual(vPerc.issues[0].bar, 4);
+  assert.strictEqual(vPerc.issues[0].code, 'METER_UNDERFLOW');
+
+  // 3) Guitar bar with pitched note + standalone hit (no b.rhythm on hit) still detects genuine missing beats
+  const gBar = core.bar(4, 4);
+  gBar.cols[0] = { mode: 'pick', v: 80, f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+  core.writeBeat(gBar, 0, 960);
+  gBar.hits = [[960, 78, 'pm', 2, 0]];
+  const gSum = core.barSummary(gBar);
+  assert.strictEqual(gSum.status, 'underflow', 'Guitar bar with pitched note + lone hit must still detect missing beats');
+  assert.strictEqual(gSum.missing, 2400);
+});
+
 (async () => {
   try {
     const renderer = createRenderer();

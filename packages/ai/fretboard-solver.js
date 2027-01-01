@@ -46,7 +46,7 @@ function checkBarreFingersNeeded(fretted, col, effCapos) {
 
   // Verify no open string with lower capo sits trapped under the index barre.
   for (let s = minS + 1; s < maxS; s++) {
-    if (col && col.f && col.f[s] === 0 && effCapos[s] < minPhys) {
+    if (col && col.f && col.f[s] === 0 && !col.fx?.[s]?.dead && effCapos[s] < minPhys) {
       return fretted.length;
     }
   }
@@ -161,6 +161,8 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const beatTuning = core.effectiveTuningAt(tr, bIdx, tick, { settled: false, timeline: trackTl });
       const beatMeta = core.beatAt(b, tick);
       const fretted = [];
+      const hasExplicitTapH = c.f.some((v, j) => v != null && c.fx?.[j]?.tapH);
+      const hasAnyHarmonic = c.f.some((v, j) => v != null && (c.fx?.[j]?.pitch != null || c.fx?.[j]?.harmonicType != null));
 
       for (let s = 0; s < 6; s++) {
         const f = c.f[s];
@@ -236,9 +238,25 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
           });
         }
 
-        // Collect left-hand fretted notes (ignore open strings f === 0 and natural harmonics harmonicType === 1)
-        const isNaturalHarmonic = fx.harmonicType === 1;
-        if (Number.isInteger(f) && f > 0 && f <= MAX_PLAYABLE_FRET && !isNaturalHarmonic) {
+        // Collect left-hand fretted notes:
+        // Exclude open strings (f === 0), dead/damped strings (fx.dead), right-hand taps
+        // (c.rightTap / fx.rightTap), natural/open harmonics (harmonicType 1 or 4, or non-artificial
+        // harmonic pitch), and natural tapped harmonics. Artificial/stopped harmonics (harmonicType === 2,
+        // including tapAH) DO require the left hand on base fret `f` (never counting right-hand `fx.touch`).
+        const isRightHandTap = Boolean(c.rightTap || fx.rightTap);
+        const isDead = Boolean(fx.dead);
+        const isNoteTapH = Boolean(fx.tapH) || Boolean(c.tapH && !hasExplicitTapH && (isHarmonic || !hasAnyHarmonic));
+        const isNaturalHarmonic = fx.harmonicType === 1 || fx.harmonicType === 4 || (fx.pitch != null && fx.harmonicType !== 2);
+        const isNaturalTapHarmonic = isNoteTapH && fx.harmonicType !== 2;
+        if (
+          Number.isInteger(f) &&
+          f > 0 &&
+          f <= MAX_PLAYABLE_FRET &&
+          !isRightHandTap &&
+          !isDead &&
+          !isNaturalHarmonic &&
+          !isNaturalTapHarmonic
+        ) {
           fretted.push({ s, f, phys, midi: beatTuning[s] + beatCapos[s] + f });
         }
       }
