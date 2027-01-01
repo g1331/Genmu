@@ -458,5 +458,50 @@ test('non-standard tied polyphony (240 vs 1200), triplet polyphony (320 vs 960),
   }
 });
 
+test('per-string fx.rightTap, tapH, L.H. tap, plain pluck, and whole-column R.H.T. round-trip 3x cleanly in MusicXML 4.0', () => {
+  const p = core.blank();
+  p.bpm = p.base = 100;
+  p.bars = [core.bar(4, 4)];
+  p.bars[0].cols[0] = mkCol([[4, 3, { len: 1920 }]]);
+  p.bars[0].cols[960] = mkCol([
+    [0, 17, { len: 960, rightTap: true }],
+    [1, 12, { len: 960, tapH: true, harmonicType: 1, pitch: 59 + 12 }],
+    [3, 7, { len: 960, link: 'tap', legato: true }],
+    [5, 5, { len: 960 }],
+  ]);
+  p.bars[0].cols[1920] = {
+    ...mkCol([[0, 12, { len: 1920 }], [1, 12, { len: 1920 }]]),
+    rightTap: true,
+  };
+  core.syncActiveTrack(p);
+
+  const rt1 = roundTripMusicXML(p);
+  const rt2 = roundTripMusicXML(rt1.project);
+  const rt3 = roundTripMusicXML(rt2.project);
+
+  assert(rt1.xml.includes('R.H.T.1'), 'MusicXML must emit string-qualified R.H.T.1 for partial R.H.T. beat');
+  assert(rt1.xml.includes('>R.H.T.<'), 'MusicXML must emit plain R.H.T. for whole-column R.H.T. beat');
+
+  for (const [label, res] of [['RT1', rt1], ['RT2', rt2], ['RT3', rt3]]) {
+    const cMix = res.project.bars[0].cols[960];
+    assert.strictEqual(cMix.rightTap, undefined, `${label} partial R.H.T. must not set c.rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 0), true, `${label} S1 must be rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 1), false, `${label} S2 must not be rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 3), false, `${label} S4 must not be rightTap`);
+    assert.strictEqual(core.isStringRightTap(cMix, 5), false, `${label} S6 must not be rightTap`);
+    assert.strictEqual(core.isStringTapH(cMix, 1), true, `${label} S2 must remain tapH`);
+    assert.strictEqual(core.isStringTapH(cMix, 5), false, `${label} S6 must not inherit tapH`);
+    assert.strictEqual(cMix.fx[3].link, 'tap', `${label} S4 must remain L.H. tap`);
+    assert.strictEqual(cMix.fx[5].link, undefined, `${label} S6 must not inherit <tap/> from S4`);
+    assert.strictEqual(cMix.fx[0].link, undefined, `${label} S1 must not inherit <tap/> from S4`);
+
+    const cWhole = res.project.bars[0].cols[1920];
+    assert.strictEqual(cWhole.rightTap, true, `${label} whole-column R.H.T. must survive`);
+    assert.strictEqual(core.isWholeColumnRightTap(cWhole), true);
+  }
+  assert.deepStrictEqual(rt1.project.bars, rt2.project.bars, 'MusicXML RT1 === RT2');
+  assert.deepStrictEqual(rt2.project.bars, rt3.project.bars, 'MusicXML RT2 === RT3');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

@@ -232,18 +232,22 @@ function performanceNotes(p,tm,from=0){
    const clipped=!nailReturn&&hand&&hand.dead&&order.length>=2&&!c.am
    if(board)spread=.0013+.0004*order.length
    if(quiet)spread=Math.min(spread,.006+.008*recovery)
-   if(c.tapH){
+   const colHasTapH=typeof hasAnyTapH==='function'?hasAnyTapH(c):!!c.tapH
+   const rhtStrings=typeof columnRightTapStrings==='function'?columnRightTapStrings(c):(c.rightTap?order.filter(s=>!c.fx?.[s]?.dead&&c.fx?.[s]?.pitch==null):[])
+   const hasExplicitRht=typeof hasExplicitPerStringRightTap==='function'?hasExplicitPerStringRightTap(c):false
+   const rhtTop=rhtStrings.length?Math.min(...rhtStrings):0
+   if(colHasTapH){
     strikeNodes(events,c,order,t,beat,shift,from,human,p)
-    spread=.0038
+    if(c.tapH||order.every(s=>typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH))spread=.0038
     slapIndex++
    }
-   if(!board&&!quiet&&!clipped&&(dead||c.slap)&&!c.thumb&&!c.tapH&&!c.am&&beat>=from-.00001){
+   if(!board&&!quiet&&!clipped&&(dead||c.slap)&&!c.thumb&&!colHasTapH&&!c.am&&beat>=from-.00001){
     let j=slapIndex++,at=Math.max(from,beat+shift)
     events.push({id:'slap'+(j*3%7),beat,at,end:at+.105,gain:(c.slap?.165:(sweep?.28:1)*(.044+.020*Math.min(4,dead)))*c.v/85,delay:0,detune:-40+human*65*Math.sin(j*4.3),s:6,fx:{slap:true}})
    }
    // Audible impact of loose muted strings still loads the bridge. Let
    // the body decay independently from the much shorter dry string note.
-   if(!board&&!quiet&&!clipped&&!c.tapH&&!c.am&&beat>=from-.00001&&order.length&&(c.slap||c.thumb||dead)){
+   if(!board&&!quiet&&!clipped&&!colHasTapH&&!c.am&&beat>=from-.00001&&order.length&&(c.slap||c.thumb||dead)){
     let at=Math.max(from,beat+shift),j=(Math.round(t/120)+order[0]+order.length)%7
     let low=order.some(s=>s>=4),v=(c.v/88)**1.13
     let gain=(c.thumb?.154:c.slap?.39:dead===order.length?.060:.065)*(low?1:.66)*v
@@ -282,7 +286,11 @@ function performanceNotes(p,tm,from=0){
    }
    for(let [j,s] of order.entries()){
     const strCapo=beatCapos[s],strBaseMidi=beatBaseTuning[s]
+    const strTapH=typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH
+    const strRightTap=typeof isStringRightTap==='function'?isStringRightTap(c,s):(!!c.rightTap&&!c.fx?.[s]?.dead&&c.fx?.[s]?.pitch==null)
     let f=c.f[s],fx={...c.fx?.[s],am:!!c.am},mute=c.mode==='mute'||fx.mute||fx.dead
+    if(strTapH)fx.tapH=true
+    else delete fx.tapH
     if(fx.pitch!=null){
      // Derive exact onset pitch from physical harmonic interval BEFORE slideJoins()
      const settledBase=tuningTl.hasChanges?tuningTl.openMidiAtTick(s,t,{settled:true}):strBaseMidi
@@ -598,10 +606,15 @@ function performanceNotes(p,tm,from=0){
      if(fx.legato||fx.glideIn)gain*=.88
     }
     if(fx.exit){fx.travelMs??=Math.min(165,nominal*350);fx.motion??='early'}
-    if(c.rightTap&&fx.pitch==null){gain*=s===Math.min(...order)?1.04:.78;fx.edge=.51;fx.handTap=true}
-    if(c.tapH&&fx.pitch==null){
-     gain*=!mute&&order.some(lane=>c.fx[lane]?.tapH&&c.fx[lane].harmonicType===2)?.82:.49
-     fx.edge=.28;fx.handTap=true
+    if(strRightTap&&fx.pitch==null){
+     gain*=s===rhtTop?1.04:.78
+     fx.edge=.51
+     fx.handTap=true
+    }else if(c.tapH&&!strTapH&&!hasExplicitRht&&fx.pitch==null&&!fx.link&&!fx.glideIn){
+     gain*=!mute&&order.some(lane=>(typeof isStringTapH==='function'?isStringTapH(c,lane):!!c.fx?.[lane]?.tapH)&&c.fx?.[lane]?.harmonicType===2)?.82:.49
+     fx.edge=.28
+     fx.handTap=true
+     fx.tapHComp=true
     }
     if(!mute&&s>=4&&!sweep&&fx.writtenRing)gain*=order.length===1?.69:.50
     if(!mute&&s>=4&&fx.writtenRing&&sweep&&order.length>=4)gain*=.81

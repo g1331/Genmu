@@ -1136,6 +1136,113 @@ test('rhythmEvents / inspectRhythm / barSummary / validateFingering accurately v
   assert.strictEqual(gSum.missing, 2400);
 });
 
+test('per-string two-hand techniques (fx.rightTap, fx.tapH, L.H. tap, plain pluck, ringing tie) coexist cleanly with legacy column compatibility', () => {
+  const core = loadGenmuCore();
+
+  // 1) Validation rejects non-boolean fx.rightTap / fx.tapH / c.tapH
+  for (const mutate of [
+    p => { p.bars[0].cols[0].fx[0].rightTap = 'yes'; },
+    p => { p.bars[0].cols[0].fx[0].tapH = 1; },
+    p => { p.bars[0].cols[0].tapH = 'true'; },
+  ]) {
+    const bad = createBlankScore({ bars: 1 });
+    bad.bars[0].cols[0] = { mode: 'pick', v: 80, f: [12, null, null, null, null, null], fx: { 0: { len: 960 } } };
+    mutate(bad);
+    assert.throws(() => core.validate(bad));
+  }
+
+  // 2) Mixed same-beat two-hand playing via patchBars:
+  //    Beat 0: ringing tie bass on S5 f3 (len 1920)
+  //    Beat 960: S6 f5 fretted + S4 f7 L.H. tap + S1 f17 fx.rightTap + S2 f12 fx.tapH
+  let p = createBlankScore({ title: 'Per-String Two-Hand Test', bars: 1 });
+  const rMix = patchBars(p, [
+    { op: 'set_note', bar: 1, tick: 0, string: 4, fret: 3, len: 1920 },
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 960,
+      len: 960,
+      notes: [
+        { s: 5, f: 5 },
+        { s: 3, f: 7 },
+        { s: 1, f: 12 },
+        { s: 0, f: 17 },
+      ],
+    },
+    { op: 'set_technique', bar: 1, tick: 960, string: 3, technique: 'lht' },
+    { op: 'set_technique', bar: 1, tick: 960, string: 0, technique: 'rht' },
+    { op: 'set_technique', bar: 1, tick: 960, string: 1, technique: 'th' },
+  ]);
+  assert.strictEqual(rMix.ok, true, JSON.stringify(rMix.errors));
+  p = core.validate(rMix.project);
+
+  const col = p.bars[0].cols[960];
+  assert.strictEqual(col.rightTap, undefined, 'Per-string rht must NOT set legacy column c.rightTap');
+  assert.strictEqual(col.tapH, undefined, 'Per-string th on mixed beat must NOT set legacy column c.tapH');
+  assert.strictEqual(core.isStringRightTap(col, 0), true);
+  assert.strictEqual(core.isStringRightTap(col, 1), false);
+  assert.strictEqual(core.isStringRightTap(col, 3), false);
+  assert.strictEqual(core.isStringRightTap(col, 5), false);
+  assert.strictEqual(core.isWholeColumnRightTap(col), false);
+  assert.strictEqual(core.isStringTapH(col, 1), true);
+  assert.strictEqual(core.isStringTapH(col, 5), false);
+
+  // readBars() reports exact per-string techniques with zero leakage
+  const rb = readBars(p, { fromBar: 1, toBar: 1 });
+  const bt960 = rb.bars[0].beats.find(b => b.tick === 960);
+  const byS = new Map(bt960.notes.map(n => [n.s, n.fx]));
+  assert.strictEqual(byS.get(0).rightTap, true);
+  assert.strictEqual(byS.get(0).tapH, undefined);
+  assert.strictEqual(byS.get(1).tapH, true);
+  assert.strictEqual(byS.get(1).rightTap, undefined);
+  assert.strictEqual(byS.get(3).link, 'tap');
+  assert.strictEqual(byS.get(3).rightTap, undefined);
+  assert.strictEqual(byS.get(5).rightTap, undefined);
+  assert.strictEqual(byS.get(5).tapH, undefined);
+  assert.strictEqual(byS.get(5).link, undefined);
+
+  // Fingering validator: LH notes are only S6 f5 + S4 f7 -> span 2 => valid!
+  const vMix = validateFingering(p);
+  assert.strictEqual(vMix.ok, true, `Mixed two-hand beat must pass fingering validation: ${JSON.stringify(vMix.issues)}`);
+  assert.strictEqual(vMix.errorCount, 0);
+
+  // Negative control: S6 f5 + S4 f11 L.H. tap + S1 f17 fx.rightTap + S2 f12 fx.tapH -> LH span 6 => IMPOSSIBLE_SPAN
+  const pSpanBad = patchBars(p, [{ op: 'set_note', bar: 1, tick: 960, string: 3, fret: 11, len: 960, fx: { link: 'tap', legato: true } }]).project;
+  const vBad = validateFingering(pSpanBad);
+  assert.strictEqual(vBad.ok, false);
+  assert(vBad.issues.some(i => i.code === 'IMPOSSIBLE_SPAN'), 'Real LH span 6 on mixed beat must still fail');
+
+  // 3) Legacy column c.rightTap migration when clearing a single string via set_technique
+  let pLeg = createBlankScore({ bars: 1 });
+  pLeg = patchBars(pLeg, [
+    { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 0, f: 12 }, { s: 5, f: 5 }] },
+    { op: 'set_technique', bar: 1, tick: 0, technique: 'rht' },
+  ]).project;
+  assert.strictEqual(pLeg.bars[0].cols[0].rightTap, true, 'Omitted string preserves legacy column c.rightTap');
+  assert.strictEqual(core.isWholeColumnRightTap(pLeg.bars[0].cols[0]), true);
+
+  // Clear R.H.T. on string 5 only -> migrates string 0 to fx[0].rightTap=true and removes c.rightTap
+  pLeg = patchBars(pLeg, [
+    { op: 'set_technique', bar: 1, tick: 0, string: 5, technique: 'rht', enabled: false },
+  ]).project;
+  assert.strictEqual(pLeg.bars[0].cols[0].rightTap, undefined);
+  assert.strictEqual(pLeg.bars[0].cols[0].fx[0].rightTap, true);
+  assert.strictEqual(pLeg.bars[0].cols[0].fx[5]?.rightTap, undefined);
+  const rbLeg = readBars(pLeg, { fromBar: 1, toBar: 1 });
+  assert.strictEqual(rbLeg.bars[0].beats[0].notes.find(n => n.s === 0).fx.rightTap, true);
+  assert.strictEqual(rbLeg.bars[0].beats[0].notes.find(n => n.s === 5).fx.rightTap, undefined);
+
+  // 4) Per-string set_technique th enabled:false clears only the specified string
+  let pTh = createBlankScore({ bars: 1 });
+  pTh = patchBars(pTh, [
+    { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 0, f: 12 }, { s: 1, f: 12 }] },
+    { op: 'set_technique', bar: 1, tick: 0, technique: 'th' },
+    { op: 'set_technique', bar: 1, tick: 0, string: 1, technique: 'th', enabled: false },
+  ]).project;
+  assert.strictEqual(core.isStringTapH(pTh.bars[0].cols[0], 0), true);
+  assert.strictEqual(core.isStringTapH(pTh.bars[0].cols[0], 1), false);
+});
+
 (async () => {
   try {
     const renderer = createRenderer();

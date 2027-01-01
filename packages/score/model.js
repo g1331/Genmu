@@ -169,6 +169,7 @@ function reconcileP2NoteFx(fx){
   delete fx.snap
   delete fx.nailClick
   delete fx.zone
+  delete fx.rightTap
   return fx
  }
  if(fx.zone==='nut'||fx.zone==='capo'){
@@ -193,6 +194,7 @@ function reconcileP2NoteFx(fx){
   delete fx.touch
   delete fx.verifyNode
   delete fx.tapH
+  delete fx.rightTap
   delete fx.beforeTH
   delete fx.beforeAH
   delete fx.wasNatural
@@ -614,6 +616,78 @@ function formatTuningChangeLabel(entry,prevMidi=null,opts={}){
  const arrow=rampTicks>0?(prevMidi!=null&&targetMidi>prevMidi?'↗':prevMidi!=null&&targetMidi<prevMidi?'↘':'↝'):'→'
  return strSym+arrow+noteName
 }
+function hasExplicitPerStringRightTap(c){
+ if(!c||!Array.isArray(c.f)||!c.fx)return false
+ for(let s=0;s<6;s++){
+  if(c.f[s]==null)continue
+  const fx=c.fx[s]
+  if(!fx||fx.dead||fx.pitch!=null||fx.harmonicType!=null||fx.tapH)continue
+  if(fx.rightTap===true)return true
+ }
+ return false
+}
+function isStringRightTap(c,s){
+ if(!c||!Array.isArray(c.f)||s<0||s>5||c.f[s]==null)return false
+ const fx=c.fx?.[s]
+ if(fx?.dead||fx?.pitch!=null||fx?.harmonicType!=null||fx?.tapH)return false
+ if(fx?.rightTap===false)return false
+ if(hasExplicitPerStringRightTap(c))return fx?.rightTap===true
+ return c.rightTap===true
+}
+function columnRightTapStrings(c){
+ const out=[]
+ if(!c||!Array.isArray(c.f))return out
+ for(let s=0;s<6;s++)if(isStringRightTap(c,s))out.push(s)
+ return out
+}
+function hasAnyRightTap(c){
+ return columnRightTapStrings(c).length>0
+}
+function isWholeColumnRightTap(c){
+ const rht=columnRightTapStrings(c)
+ if(!rht.length)return false
+ let activePitched=0
+ for(let s=0;s<6;s++){
+  if(c.f[s]!=null&&!c.fx?.[s]?.dead)activePitched++
+ }
+ return activePitched>0&&rht.length===activePitched
+}
+function migrateColumnRightTap(c,excludeString=-1){
+ if(!c||!c.rightTap)return false
+ const hadExplicit=hasExplicitPerStringRightTap(c)
+ c.fx??={}
+ if(!hadExplicit){
+  for(let j=0;j<6;j++){
+   if(j===excludeString||c.f?.[j]==null)continue
+   const jFx=c.fx[j]
+   if(jFx?.dead||jFx?.pitch!=null||jFx?.harmonicType!=null||jFx?.tapH||jFx?.rightTap===false)continue
+   c.fx[j]??={}
+   c.fx[j].rightTap=true
+  }
+ }
+ delete c.rightTap
+ return true
+}
+function hasExplicitPerStringTapH(c){
+ if(!c||!Array.isArray(c.f)||!c.fx)return false
+ for(let s=0;s<6;s++){
+  if(c.f[s]!=null&&!c.fx[s]?.dead&&c.fx[s]?.tapH===true)return true
+ }
+ return false
+}
+function isStringTapH(c,s){
+ if(!c||!Array.isArray(c.f)||s<0||s>5||c.f[s]==null)return false
+ const fx=c.fx?.[s]
+ if(fx?.dead||fx?.tapH===false)return false
+ if(hasExplicitPerStringTapH(c))return fx?.tapH===true
+ if(c.tapH!==true)return false
+ return fx?.pitch!=null||fx?.harmonicType!=null
+}
+function hasAnyTapH(c){
+ if(!c||!Array.isArray(c.f))return false
+ for(let s=0;s<6;s++)if(isStringTapH(c,s))return true
+ return false
+}
 if(typeof window!=='undefined'){
  window.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
  window.NH_FRET_SEMITONES=NH_FRET_SEMITONES
@@ -629,6 +703,15 @@ if(typeof window!=='undefined'){
  window.snapshotSettledHarmonics=snapshotSettledHarmonics
  window.reconcileSettledHarmonics=reconcileSettledHarmonics
  window.formatTuningChangeLabel=formatTuningChangeLabel
+ window.hasExplicitPerStringRightTap=hasExplicitPerStringRightTap
+ window.isStringRightTap=isStringRightTap
+ window.columnRightTapStrings=columnRightTapStrings
+ window.hasAnyRightTap=hasAnyRightTap
+ window.isWholeColumnRightTap=isWholeColumnRightTap
+ window.migrateColumnRightTap=migrateColumnRightTap
+ window.hasExplicitPerStringTapH=hasExplicitPerStringTapH
+ window.isStringTapH=isStringTapH
+ window.hasAnyTapH=hasAnyTapH
 }
 if(typeof globalThis!=='undefined'){
  globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
@@ -640,6 +723,15 @@ if(typeof globalThis!=='undefined'){
  globalThis.snapshotSettledHarmonics=snapshotSettledHarmonics
  globalThis.reconcileSettledHarmonics=reconcileSettledHarmonics
  globalThis.formatTuningChangeLabel=formatTuningChangeLabel
+ globalThis.hasExplicitPerStringRightTap=hasExplicitPerStringRightTap
+ globalThis.isStringRightTap=isStringRightTap
+ globalThis.columnRightTapStrings=columnRightTapStrings
+ globalThis.hasAnyRightTap=hasAnyRightTap
+ globalThis.isWholeColumnRightTap=isWholeColumnRightTap
+ globalThis.migrateColumnRightTap=migrateColumnRightTap
+ globalThis.hasExplicitPerStringTapH=hasExplicitPerStringTapH
+ globalThis.isStringTapH=isStringTapH
+ globalThis.hasAnyTapH=hasAnyTapH
 }
 const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}

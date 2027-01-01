@@ -447,7 +447,7 @@
 
    for(const x of sortedTicks){
     const tickSlices=byTick.get(x)
-    // Group by (dur, tremolo, tapH) so beat-wide MusicXML/alphaTab articulations
+    // Group by (dur, tremolo, tapH, lht) so beat-wide MusicXML/alphaTab articulations
     // (<tremolo>, <tap/>) never bleed onto unmarked simultaneous companion strings.
     const byBucket=new Map()
     for(const sl of tickSlices){
@@ -458,7 +458,9 @@
       reqV=sl.note.linkPrev.assignedVoice
      }
      sl._reqVoice=reqV
-     const bKey=`${sl.dur}|${sl.note.fx?.tremolo||0}|${sl.note.fx?.tapH?1:0}`
+     const isSlTapH=typeof isStringTapH==='function'?isStringTapH(sl.note.col,sl.note.s):!!sl.note.fx?.tapH
+     const isSlLht=sl.note.fx?.link==='tap'
+     const bKey=`${sl.dur}|${sl.note.fx?.tremolo||0}|${isSlTapH?1:0}|${isSlLht?1:0}`
      if(!byBucket.has(bKey))byBucket.set(bKey,{dur:sl.dur,slices:[]})
      byBucket.get(bKey).slices.push(sl)
     }
@@ -825,7 +827,11 @@
       if(c?.thumb&&!labels.some(t=>/TA|拇指/.test(t)))labels.push('T.A.')
       if(c?.boardSlap&&!labels.some(t=>/板拍|指板/.test(t)))labels.push('拍指板与面板')
       if(c?.roll&&!labels.some(t=>/轮扫/.test(t)))labels.push('小轮扫'+c.roll)
-      if(c?.rightTap&&!labels.some(t=>/R\.H\.T/.test(t)))labels.push('R.H.T.')
+      const rhtStrsXml=c&&(typeof columnRightTapStrings==='function'?columnRightTapStrings(c):(c.rightTap?[0]:[]))
+      if(rhtStrsXml&&rhtStrsXml.length&&!labels.some(t=>/R\.H\.T/.test(t))){
+       const wholeRhtXml=typeof isWholeColumnRightTap==='function'?isWholeColumnRightTap(c):!!c.rightTap
+       labels.push(wholeRhtXml?'R.H.T.':('R.H.T.'+rhtStrsXml.map(si=>si+1).join(',')))
+      }
       if(c?.catchBrush&&!labels.some(t=>/轻扫收弦/.test(t)))labels.push('轻扫收弦')
       if(c?.clearTop&&!labels.some(t=>/短扫留低音/.test(t)))labels.push('短扫留低音')
       if(c?.neckVib&&!labels.some(t=>/琴颈揉弦/.test(t)))labels.push('琴颈揉弦')
@@ -1098,7 +1104,7 @@
          }else if(isNatHarm){
           tech.push('<harmonic><natural/></harmonic>')
          }
-         if(isFirstPart&&sl.isOnset&&fx.tapH){
+         if(isFirstPart&&sl.isOnset&&(typeof isStringTapH==='function'?isStringTapH(n.col,n.s):!!fx.tapH)){
           tech.push('<tap/>')
          }
 

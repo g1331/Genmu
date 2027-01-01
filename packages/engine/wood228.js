@@ -853,7 +853,7 @@ function wood228PolishStrokes(events,p){
   if(e.fx.model||e.chokeSuppressed)continue
   const k=Math.round(e.beat*1000)
   let g=byBeat.get(k)
-  if(!g){g={deadStr:[],normStr:[],normSweep:0,fan:0,tapH:0,tapHHarms:[],handTapStr:[],tex:[],wire:[],pad:[],hand:[],slapEv:[],isUp:false,ghost:1};byBeat.set(k,g)}
+  if(!g){g={deadStr:[],normStr:[],normSweep:0,fan:0,tapH:0,tapHHarms:[],handTapStr:[],tapHCompStr:[],tex:[],wire:[],pad:[],hand:[],slapEv:[],isUp:false,ghost:1};byBeat.set(k,g)}
   if(e.s<6){
    if(e.fx.dead&&!e.fx.thumb){
     g.deadStr.push(e)
@@ -868,6 +868,8 @@ function wood228PolishStrokes(events,p){
    if(e.fx.tapH){
     g.tapH++
     if(e.fx.wood228Harm==='tapH'||e.fx.wood228Harm==='tapAH')g.tapHHarms.push(e)
+   }else if(e.fx.tapHComp&&e.fx.pitch==null&&!e.mute){
+    g.tapHCompStr.push(e)
    }else if(e.fx.handTap&&e.fx.pitch==null&&!e.mute){
     g.handTapStr.push(e)
    }
@@ -893,7 +895,7 @@ function wood228PolishStrokes(events,p){
   const hasFan=g.fan>0
   const hasTapH=g.tapH>0
   const isTapAH=g.tapHHarms.length>0&&g.tapHHarms.every(e=>e.fx.wood228Harm==='tapAH')
-  const isRightTap=!hasTapH&&g.handTapStr.length>0
+  const isRightTap=g.handTapStr.length>0
   const isUp=g.isUp
 
   // 0. Restore natural perceived loudness on multi-string pitched strums (`sweep`):
@@ -948,8 +950,8 @@ function wood228PolishStrokes(events,p){
      }
     })
    }
-   // Co-occurring left-hand fretted `handTap` strings (e.g. fretted bass accompaniment under tap harmonics)
-   for(const e of g.handTapStr){
+   // Co-occurring left-hand fretted companion strings under legacy column `c.tapH` (never independent `fx.rightTap`)
+   for(const e of g.tapHCompStr){
     const baseMidi=e.midiOpen+e.f
     const take=wood228PickCleanString(e.s,baseMidi,e.f===0,beatKey*17+e.s*5,!isTapAH)
     if(take&&bank[take.id]){
@@ -984,12 +986,12 @@ function wood228PolishStrokes(events,p){
     pd.gain*=isTapAH?1.45:.96
    }
    for(const h of g.hand){
-    h.gain*=isTapAH?1.35:.78
+    if(!h.fx.rhtContact)h.gain*=isTapAH?1.35:.78
    }
    // When a `tapAH` beat starts on a non-harmonic bass string (`a.fx.strike === 0` in roll.js),
    // restore the missing subtle finger-on-fretboard & string-contact slap layer so `tapAH` shares
    // the tactile fretboard-slap presence of `tapH` without harsh plastic wash.
-   if(isTapAH&&g.tex.length===0&&g.tapHHarms.length){
+   if(isTapAH&&g.tex.filter(tx=>!tx.fx.rhtContact).length===0&&g.tapHHarms.length){
     const ref=g.tapHHarms[0]
     const velScale=Math.pow(clamp(ref.velocity||76,32,127)/84,1.12)
     const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=WOOD228_CONTACT_CAL[bId]
@@ -1056,8 +1058,11 @@ function wood228PolishStrokes(events,p){
    avgVel/=nTap
    const vScale=Math.pow(avgVel/80,1.36)
    // Balanced tactile fretboard strike (`hand`/`wood`) + crisp wire-on-fret crack without drowning string body!
-   for(const h of g.hand)h.gain*=.34
+   for(const h of g.hand){
+    if(h.fx.rhtContact||!hasTapH)h.gain*=.34
+   }
    for(const tx of g.tex){
+    if(hasTapH&&!tx.fx.rhtContact)continue
     if(/^wood/.test(tx.id)){
      tx.gain*=.22*(.85+.15*Math.sqrt(nTap))
      tx.fx.low=160;tx.fx.high=2800

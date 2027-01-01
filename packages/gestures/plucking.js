@@ -37,7 +37,9 @@ function pluckPlan(p,tm){
   for(let j=0;j<line.length;j++){
    const e=line[j],a=line[j-1],z=line[j+1],{c,notes,x,tick,pulse}=e,f=c.fx?.[s]||{}
    motion=.57*motion+.43*(rng()*2-1)
-   if(f.link||f.glideIn||f.legato||f.slide||f.bend||f.tapH||f.dead||f.force!=null||f.accent||f.short||f.strict)continue
+   if(f.link||f.glideIn||f.legato||f.slide||f.bend||f.tapH||f.dead||f.force!=null||f.accent||f.short||f.strict||
+    (typeof isStringRightTap==='function'?isStringRightTap(c,s):!!f.rightTap)||
+    (typeof isStringTapH==='function'?isStringTapH(c,s):false))continue
    const previous=a&&tick-a.tick<=pulse&&a.c.f[s]===c.f[s]&&a.c.fx?.[s]?.pitch===f.pitch
    const next=z&&z.tick-tick<=pulse&&z.c.f[s]===c.f[s]&&z.c.fx?.[s]?.pitch===f.pitch
    const pattern=previous||next, bass=s>=3&&s===notes.at(-1), treble=s===notes[0]&&s<=2

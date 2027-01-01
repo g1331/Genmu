@@ -2,8 +2,9 @@
 // staggered finger extensions. Intersections are resolved per string, so a
 // bass can be released while a higher string is still under the fingers.
 function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
- if(!c.roll||order.length<2||c.tapH||c.am||c.slap||c.tambora||c.mode==='mute')return null
- const strings=order.filter(s=>c.f[s]!=null&&!c.fx?.[s]?.dead&&!c.fx?.[s]?.mute&&!c.fx?.[s]?.link&&!c.fx?.[s]?.glideIn&&!c.fx?.[s]?.slide)
+ const hasTapH=typeof hasAnyTapH==='function'?hasAnyTapH(c):!!c.tapH
+ if(!c.roll||order.length<2||hasTapH||c.am||c.slap||c.tambora||c.mode==='mute')return null
+ const strings=order.filter(s=>c.f[s]!=null&&!c.fx?.[s]?.dead&&!c.fx?.[s]?.mute&&!c.fx?.[s]?.link&&!c.fx?.[s]?.glideIn&&!c.fx?.[s]?.slide&&!(typeof isStringRightTap==='function'&&isStringRightTap(c,s)))
  if(strings.length<2)return null
  const count=clamp(Math.round(c.roll),2,5),lo=strings[0],span=Math.abs(strings.at(-1)-lo),width=span/5
  const harmonic=strings.every(s=>c.fx?.[s]?.pitch!=null)
@@ -150,9 +151,24 @@ function strokeSound(events,first,c,order,beat,t,from,amount,rub,pResonates=true
  if(c.catchBrush){
   contactLayer(events,beat,Math.max(from,at-.034),'back'+j,.145*v,tilt-100,.055,300,5900)
  }
- if(c.tapH){
+ const tapNotes=notes.filter(e=>e.fx.tapH)
+ const rhtNotes=notes.filter(e=>e.fx.handTap&&!e.fx.tapHComp)
+ const emitRhtContact=()=>{
+  const rhtAt=rhtNotes[0].at
+  const rhtAvgV=rhtNotes.reduce((sum,e)=>sum+(e.writtenVelocity??c.v),0)/rhtNotes.length
+  const rhtV=(rhtAvgV/88)**1.16
+  const rhtVel=rhtV*(.96+.055*Math.cos(beat*23))
+  let tap=hitEvent([0,65,'tap',2,1],seed,beat,amount,from)
+  tap.fx={hand:true,rhtContact:true};tap.gain=.55*rhtVel;events.push(tap)
+  contactLayer(events,beat,rhtAt,'wood'+(1+j%5),.32*rhtV,-80,.137,68,2700)
+  events.at(-1).fx.rhtContact=true
+  contactLayer(events,beat,rhtAt,'brush'+seed%8,.22*rhtV,-120,.071,930,8400)
+  events.at(-1).fx.rhtContact=true
+ }
+ if(tapNotes.length){
   contactLayer(events,beat,at,'back'+j,(a.fx.strike||0)*vel*.149,tilt+290,.068,3700,12500)
   contactLayer(events,beat,at,'brush'+seed%8,(a.fx.strike||0)*vel*.235,tilt+124,.073,2100,11500)
+  if(rhtNotes.length)emitRhtContact()
   return
  }
  if(!c.am&&!a.mute&&a.s>=4&&n===2&&a.sweep){
@@ -197,11 +213,8 @@ function strokeSound(events,first,c,order,beat,t,from,amount,rub,pResonates=true
   contactLayer(events,beat,at,'brush'+seed%8,.49*vel,tilt+160,.082,610,12100)
   contactLayer(events,beat,at+.002,'wood'+(j%5+1),.77*vel,tilt+112,.108,160,5300)
  }
- if(c.rightTap){
-  let tap=hitEvent([0,65,'tap',2,1],seed,beat,amount,from)
-  tap.fx={hand:true};tap.gain=.55*vel;events.push(tap)
-  contactLayer(events,beat,at,'wood'+(1+j%5),.32*v,-80,.137,68,2700)
-  contactLayer(events,beat,at,'brush'+seed%8,.22*v,-120,.071,930,8400)
+ if(rhtNotes.length){
+  emitRhtContact()
  }
  // Picked bass samples already include the real release. A back brush
  // needs a moving hand, not just an isolated thumb on a wound string.

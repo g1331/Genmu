@@ -243,9 +243,9 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         // (c.rightTap / fx.rightTap), natural/open harmonics (harmonicType 1 or 4, or non-artificial
         // harmonic pitch), and natural tapped harmonics. Artificial/stopped harmonics (harmonicType === 2,
         // including tapAH) DO require the left hand on base fret `f` (never counting right-hand `fx.touch`).
-        const isRightHandTap = Boolean(c.rightTap || fx.rightTap);
+        const isRightHandTap = core.isStringRightTap(c, s);
         const isDead = Boolean(fx.dead);
-        const isNoteTapH = Boolean(fx.tapH) || Boolean(c.tapH && !hasExplicitTapH && (isHarmonic || !hasAnyHarmonic));
+        const isNoteTapH = core.isStringTapH(c, s) || Boolean(c.tapH && !hasExplicitTapH && !hasAnyHarmonic);
         const isNaturalHarmonic = fx.harmonicType === 1 || fx.harmonicType === 4 || (fx.pitch != null && fx.harmonicType !== 2);
         const isNaturalTapHarmonic = isNoteTapH && fx.harmonicType !== 2;
         if (

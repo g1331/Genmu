@@ -472,7 +472,7 @@ function drawGrid(){
     a.title='掌侧轻压琴桥附近的弦，保留音高'
    }
    if(c?.catchBrush)a.textContent='扫收'
-   if(c?.rightTap)a.textContent='RHT'
+   if(typeof hasAnyRightTap==='function'?hasAnyRightTap(c):!!c?.rightTap)a.textContent='RHT'
    if(project.withBody&&b.hits?.some(h=>h[0]===x)){let dot=document.createElement('b');let k=b.hits.find(h=>h[0]===x)[2]||'body';if(k==='body'&&project.pmBass&&b.hits.find(h=>h[0]===x)[3]==null)k='pm';dot.textContent=({pm:'PM',body:'●',tap:'○',slap:'×'})[k];a.append(dot);a.title=({pm:'掌根敲音孔上方',body:'拍琴箱',tap:'敲面板',slap:'拍弦'})[k]}
    a.onclick=()=>{selectCell(i,x,pos.s);audition(getCol(),true)}
    el.append(a,velocityCell(i,x,c));grid.append(el)
