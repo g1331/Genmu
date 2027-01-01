@@ -443,7 +443,27 @@ function voice(ctx,b,e,buf,zero){
    env.gain.exponentialRampToValueAtTime(e.gain*(fx.pitch!=null?.81:e.f===0?.62:.45),start+dur)
   }else env.gain.setValueAtTime(e.gain,start+dur)
  }
- if(e.live&&hard&&e.damp==='lift'){
+ if(hitTone&&htDecay!==0){
+  env.gain.cancelScheduledValues(start)
+  env.gain.setValueAtTime(0,start)
+  if(e.gain>0){
+   const peakGain=Math.max(.000001,e.gain)
+   env.gain.linearRampToValueAtTime(peakGain,start+onset)
+   if(htDecay<0){
+    const holdAt=start+Math.min(.006,dur*.22)
+    const tailRatio=Math.max(.02,.03+.55*(1+htDecay))
+    env.gain.setValueAtTime(peakGain,Math.max(start+onset,holdAt))
+    env.gain.exponentialRampToValueAtTime(Math.max(.000001,peakGain*tailRatio),start+dur)
+    env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+   }else{
+    const liftStart=start+Math.min(.016,dur*.18)
+    const tailBoost=1+1.35*htDecay
+    env.gain.setValueAtTime(peakGain,Math.max(start+onset,liftStart))
+    env.gain.linearRampToValueAtTime(peakGain*tailBoost,start+dur)
+    env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+   }
+  }
+ }else if(e.live&&hard&&e.damp==='lift'){
   env.gain.setTargetAtTime(0,start+dur,release*.22)
   env.gain.setValueAtTime(0,start+dur+release)
  }else if(fx.catchTime&&hard){
@@ -456,24 +476,6 @@ function voice(ctx,b,e,buf,zero){
   env.gain.setValueAtTime(0,start+dur+release)
  }else if(hard)env.gain.linearRampToValueAtTime(0,start+dur+release)
  else env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
- if(hitTone&&htDecay!==0){
-  env.gain.cancelScheduledValues(start)
-  env.gain.setValueAtTime(0,start)
-  env.gain.linearRampToValueAtTime(e.gain,start+onset)
-  if(htDecay<0){
-   const holdAt=start+Math.min(.006,dur*.22)
-   const tailRatio=Math.max(.02,.03+.55*(1+htDecay))
-   env.gain.setValueAtTime(e.gain,Math.max(start+onset,holdAt))
-   env.gain.exponentialRampToValueAtTime(Math.max(.000001,e.gain*tailRatio),start+dur)
-   env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
-  }else{
-   const liftStart=start+Math.min(.016,dur*.18)
-   const tailBoost=1+1.35*htDecay
-   env.gain.setValueAtTime(e.gain,Math.max(start+onset,liftStart))
-   env.gain.linearRampToValueAtTime(e.gain*tailBoost,start+dur)
-   env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
-  }
- }
  const basePan=fx.wood228Pan!=null?fx.wood228Pan:e.s>=6?0:(2.5-e.s)*(b.isWood228?.135:.037)
  pan.pan.value=fx.trackPan?clamp(fx.trackPan+basePan*(1-Math.abs(fx.trackPan)),-1,1):basePan
  let route=pan

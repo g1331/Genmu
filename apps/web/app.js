@@ -574,7 +574,7 @@ function refresh(){
  }
  $('amDown').disabled=$('am').disabled=!c.f.some(n=>n!==null);$('th').disabled=!c.tapH&&!c.f.some((n,s)=>[5,7,12,19].includes(n)||c.fx?.[s]?.harmonicType===2)
  if(!c.tapH&&Object.values(c.fx||{}).some(v=>v.harmonicType===2))$('th').disabled=true
- $('configureHit').disabled=!!isPM
+ $('configureHit').disabled=false
  const hitEn=window.GENMU_STRIKE_EN
  $('configureHit').textContent=isPM?(en?'Palm · Soundhole':'掌根 · 音孔上方'):config?(en&&hitEn?hitEn.spots[config.spot].name+' · '+hitEn.hands[config.hand].name:spots[config.spot].name+' · '+hands[config.hand].name):(en?'Hit Setup…':'敲击设置')
  let effect=c.fx?.[pos.s]||{}

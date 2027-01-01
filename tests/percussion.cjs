@@ -432,6 +432,46 @@ const SHOTS=process.argv.includes('--screenshots')
   assert.equal(await ev(()=>$('popup').scrollWidth<=$('popup').clientWidth+1),true)
   await click('#cancel')
   await ev(()=>{GenmuI18n.setLang('zh');refresh()})
+  // PR #57 P1-1 regression: Hit Setup must preserve 'slap' and 'pm' hit kinds (including batch apply & PM default 2/0)
+  await p.setViewportSize({width:1440,height:860})
+  await ev(()=>{
+   const score=blank(),b=bar(4,4);score.bars=[b];score.withBody=true
+   b.hits=[[0,88,'slap',0,1],[480,84,'pm'],[960,76,'slap']]
+   for(const x of [0,480,960])writeBeat(b,x,480)
+   syncActiveTrack(score);window.__gtpHost.openProject(score)
+   selectCell(0,0,0);redraw()
+  })
+  await click('#configureHit')
+  await click('#hitToneDetails summary')
+  await ev(()=>{
+   for(const [id,val] of [['hitToneTransient','80'],['hitToneDecay','25']]){
+    const el=$(id);el.value=val
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+    el.dispatchEvent(new Event('change',{bubbles:true}))
+   }
+   $('applyHits').checked=true
+  })
+  await click('#tryHit')
+  await click('#ok')
+  assert.deepEqual(await ev(()=>current().hits.filter(h=>h[0]===0||h[0]===960)),[
+   [0,88,'slap',0,1,{transient:80,decay:25}],
+   [960,76,'slap',0,1,{transient:80,decay:25}]
+  ])
+  // Existing 'pm' hit initializes UI to Soundhole Rim (2) / Palm Heel (0) and preserves 'pm' kind + tone
+  await ev(()=>{selectCell(0,480,0);redraw()})
+  await click('#configureHit')
+  assert.deepEqual(await ev(()=>[+document.querySelector('#spots .on').dataset.loc,+document.querySelector('#hands .on').dataset.hand]),[2,0])
+  await click('#hitToneDetails summary')
+  await ev(()=>{
+   for(const [id,val] of [['hitToneLow','85'],['hitToneDecay','15']]){
+    const el=$(id);el.value=val
+    el.dispatchEvent(new Event('input',{bubbles:true}))
+    el.dispatchEvent(new Event('change',{bubbles:true}))
+   }
+  })
+  await click('#tryHit')
+  await click('#ok')
+  assert.deepEqual(await ev(()=>current().hits.find(h=>h[0]===480)),[480,84,'pm',2,0,{low:85,decay:15}])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

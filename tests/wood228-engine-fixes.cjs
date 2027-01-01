@@ -729,6 +729,35 @@ function mkBase(title, opts = {}) {
     console.log(`  Zero-regression check (omitted vs neutral 50/100): eventsIdentical=${eventIdentity}, diffRms=${zeroRegRms.toExponential(2)}, maxAbsDiff=${maxBitDiff.toExponential(2)}`);
     assert(zeroRegRms < 1e-4, `Neutral/default parameters must produce unchanged audio (diffRms=${zeroRegRms})`);
 
+    // 9d. Defensive check: hitVolume=0 and e.gain=0 with custom decay (<50 and >50) must not throw WebAudio RangeError
+    for (const decVal of [10, 90]) {
+      const pZeroVol = mkHitToneScore({ decay: decVal });
+      pZeroVol.hitVolume = 0;
+      pZeroVol.tracks[0].hitVolume = 0;
+      const rZeroVol = await renderRaw(pZeroVol, 0.2);
+      assert(rms(rZeroVol.M) < 1e-6, `hitVolume=0 with decay=${decVal} must render silently without error`);
+    }
+    const zeroGainRes = await page.evaluate(async () => {
+      const out = [];
+      for (const decVal of [10, 90]) {
+        const sr = 48000, frames = Math.ceil(0.5 * sr);
+        const oc = new OfflineAudioContext(2, frames, sr);
+        const p = blank(); p.withBody = true; p.room = 0; p.resonate = false;
+        const b = bus(oc, p);
+        const e = hitEvent([0, 80, 'body', 0, 1, { decay: decVal }], 0, 0, 0, 0);
+        e.gain = 0;
+        const buf = await decode(e.id);
+        voice(oc, b, e, buf, 0.01);
+        const rendered = await oc.startRendering();
+        const ch = rendered.getChannelData(0);
+        let peak = 0;
+        for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+        out.push(peak);
+      }
+      return out;
+    });
+    assert.deepEqual(zeroGainRes, [0, 0], `e.gain=0 with custom decay must not throw and must stay silent (got ${zeroGainRes})`);
+
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('\nALL tests/wood228-engine-fixes.cjs CHECKS PASSED!');
   } finally {

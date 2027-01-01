@@ -1362,6 +1362,51 @@ test('Issue #52: autoPerc & per-event hit tone validation, security bounds, patc
   assert.strictEqual(r3.project.bars[0].cols[0].autoPerc, undefined);
   assert.strictEqual(readBars(r3.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, undefined);
 
+  // PR #57 P1-2 regression: preserve fractional autoPerc values (0.4, 37.5, 99.6) without rounding to 0 or 100
+  for (const frac of [0.4, 37.5, 99.6]) {
+    const pBeatFrac = patchBars(createBlankScore({ bars: 1 }), [{
+      op: 'set_beat',
+      bar: 1,
+      tick: 0,
+      len: 480,
+      mode: 'down',
+      autoPerc: frac,
+      notes: [{ s: 4, f: 0, fx: { dead: true } }, { s: 5, f: 0, fx: { dead: true } }],
+    }]);
+    assert.strictEqual(pBeatFrac.ok, true, `set_beat fractional autoPerc=${frac} should succeed`);
+    assert.strictEqual(pBeatFrac.project.bars[0].cols[0].autoPerc, frac);
+    assert.strictEqual(readBars(pBeatFrac.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, frac);
+
+    const pTechFrac = patchBars(pBeatFrac.project, [{
+      op: 'set_technique',
+      bar: 1,
+      tick: 0,
+      technique: 'autoPerc',
+      value: frac,
+    }]);
+    assert.strictEqual(pTechFrac.ok, true, `set_technique fractional autoPerc=${frac} should succeed`);
+    assert.strictEqual(pTechFrac.project.bars[0].cols[0].autoPerc, frac);
+    assert.strictEqual(readBars(pTechFrac.project, { fromBar: 1, toBar: 1 }).bars[0].beats[0].autoPerc, frac);
+
+    // Event gains must match a directly constructed validated score (and 0.4 must NOT be suppressed to 0)
+    const direct = createBlankScore({ bars: 1 });
+    direct.bars[0].cols[0] = {
+      mode: 'down',
+      v: 76,
+      f: [null, null, null, null, 0, 0],
+      fx: { 4: { dead: true, len: 480 }, 5: { dead: true, len: 480 } },
+      autoPerc: frac,
+    };
+    const vDirect = core.validate(core.clone(direct));
+    const vPatched = core.validate(core.clone(pTechFrac.project));
+    const evDirect = core.arrangeAll(vDirect, core.timing(vDirect), 0).filter(e => e.s === 6 && e.fx?.autoPercScaled);
+    const evPatched = core.arrangeAll(vPatched, core.timing(vPatched), 0).filter(e => e.s === 6 && e.fx?.autoPercScaled);
+    assert(evDirect.length > 0 && evPatched.length === evDirect.length, `Expected non-zero autoPerc events for frac=${frac}`);
+    for (let k = 0; k < evDirect.length; k++) {
+      assert.strictEqual(evPatched[k].gain, evDirect[k].gain, `Gain mismatch for fractional autoPerc=${frac}`);
+    }
+  }
+
   // Reject invalid patch inputs atomically
   const rBadTone = patchBars(p, [{ op: 'set_hit', bar: 1, tick: 0, kind: 'body', transient: 120 }]);
   assert.strictEqual(rBadTone.ok, false);

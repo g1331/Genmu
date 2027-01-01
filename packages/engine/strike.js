@@ -14,9 +14,9 @@ const hands=[
  {name:'指关节',low:.6,detail:1.1,snap:.53,cut:5900,attack:.00044,damp:1.16}
 ]
 function hitInfo(h){
- let tap=h[2]==='tap'
+ let tap=h[2]==='tap',pm=h[2]==='pm'
  let tone=typeof normalizeHitTone==='function'?normalizeHitTone(h[5]):null
- return {spot:h[3]??(tap?3:0),hand:h[4]??(tap?2:1),v:h[1],tone}
+ return {spot:h[3]??(pm?2:tap?3:0),hand:h[4]??(pm?0:tap?2:1),v:h[1],tone}
 }
 function hitEvent(h,j,beat,human,from){
  let {spot,hand,v,tone}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16

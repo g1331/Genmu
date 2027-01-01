@@ -22,8 +22,7 @@ function strikeDialog(){
  const spotName=j=>en?GENMU_STRIKE_EN.spots[j].name:spots[j].name
  const spotDesc=j=>en?GENMU_STRIKE_EN.spots[j].desc:spots[j].desc
  const handName=j=>en?GENMU_STRIKE_EN.hands[j].name:hands[j].name
- let h=current().hits?.find(h=>h[0]===pos.x),prev=h?h[2]||'body':'body'
- if(prev==='slap'||prev==='pm')prev='body'
+ let h=current().hits?.find(h=>h[0]===pos.x),hitKind=h?h[2]||'body':'body'
  let {spot,hand,v}=hitInfo(h||[0,68,'body']),variant=0
  let tone=typeof hitToneValues==='function'?hitToneValues(h?.[5]):{transient:50,low:50,resonance:50,decay:50}
  const hasInitialTone=!!(typeof normalizeHitTone==='function'&&normalizeHitTone(tone))
@@ -50,13 +49,20 @@ function strikeDialog(){
   const normTone=typeof normalizeHitTone==='function'?normalizeHitTone(tone):null
   change(()=>{
    if($('applyHits').checked){
-    for(let b of project.bars)for(let e of b.hits||[])if((e[2]||'body')===prev){
-     e[3]=spot;e[4]=hand
-     if(normTone)e[5]={...normTone}
-     else if(e.length>5)e.length=5
+    for(let b of project.bars)for(let e of b.hits||[])if((e[2]||'body')===hitKind){
+     if(hitKind==='body'||hitKind==='tap'){e[3]=spot;e[4]=hand}
+     else if(hitKind==='pm'){e[3]=2;e[4]=0}
+     if(normTone){
+      if(e[2]==null)e[2]=hitKind
+      if(e[3]==null)e[3]=hitKind==='pm'?2:hitKind==='tap'?3:0
+      if(e[4]==null)e[4]=hitKind==='pm'?0:hitKind==='tap'?2:1
+      e[5]={...normTone}
+     }else if(e.length>5)e.length=5
     }
    }
-   const nextHit=normTone?[pos.x,v,prev,spot,hand,{...normTone}]:[pos.x,v,prev,spot,hand]
+   const nextSpot=hitKind==='pm'?2:spot
+   const nextHand=hitKind==='pm'?0:hand
+   const nextHit=normTone?[pos.x,v,hitKind,nextSpot,nextHand,{...normTone}]:[pos.x,v,hitKind,nextSpot,nextHand]
    replaceHitsAt(current(),pos.x,[nextHit],step);project.withBody=true
   });audition(column(),true)
  })
@@ -68,16 +74,31 @@ function strikeDialog(){
  let play=async()=>{
   let token=++trial;context();watchLevels()
   const normTone=typeof normalizeHitTone==='function'?normalizeHitTone(tone):null
-  let tuple=normTone?[0,v,prev,spot,hand,normTone]:[0,v,prev,spot,hand]
-  let e=hitEvent(tuple,variant,0,0,0),buf=await decode(e.id)
+  let tuple=hitKind==='pm'
+   ?(normTone?[0,v,'body',2,0,normTone]:[0,v,'body',2,0])
+   :(normTone?[0,v,hitKind,spot,hand,normTone]:[0,v,hitKind,spot,hand])
+  let e=hitEvent(tuple,variant,0,0,0)
+  if(hitKind==='pm'){
+   e.id=e.id.replace('hit_','kick_')
+   e.detune*=.42
+   e.fx.pm=true
+  }
+  let buf=await decode(e.id)
   if(token!==trial||!$('popup').open)return
   let dry={...preview,hits:preview.input}
   let cancel=voice(audio,dry,e,buf,audio.currentTime+.01)
   active=active.filter(n=>n.end>audio.currentTime);active.push({stop:cancel,s:6,end:audio.currentTime+.68})
  }
+ const fixedPmGeom=hitKind==='pm'
  function ui(){
-  document.querySelectorAll('[data-loc]').forEach(b=>b.classList.toggle('on',+b.dataset.loc===spot))
-  document.querySelectorAll('[data-hand]').forEach(b=>b.classList.toggle('on',+b.dataset.hand===hand))
+  document.querySelectorAll('[data-loc]').forEach(b=>{
+   b.classList.toggle('on',+b.dataset.loc===spot)
+   if(b.tagName==='BUTTON')b.disabled=fixedPmGeom
+  })
+  document.querySelectorAll('[data-hand]').forEach(b=>{
+   b.classList.toggle('on',+b.dataset.hand===hand)
+   if(b.tagName==='BUTTON')b.disabled=fixedPmGeom
+  })
   for(const btn of document.querySelectorAll('.strike button[data-loc],.strike button[data-hand]'))btn.setAttribute('aria-pressed',String(btn.classList.contains('on')))
   $('pointTitle').textContent=spotName(spot)+' · '+handName(hand)
   $('soundDesc').textContent=spotDesc(spot);range('force',v);$('forceV').value=v+' / 127'
@@ -91,8 +112,8 @@ function strikeDialog(){
   if($('hitToneBadge'))$('hitToneBadge').hidden=!custom
   if($('resetHitTone'))$('resetHitTone').disabled=!custom
  }
- document.querySelectorAll('[data-loc]').forEach(b=>b.onclick=()=>{spot=+b.dataset.loc;ui();listen()})
- document.querySelectorAll('[data-hand]').forEach(b=>b.onclick=()=>{hand=+b.dataset.hand;ui();listen()})
+ document.querySelectorAll('[data-loc]').forEach(b=>b.onclick=()=>{if(fixedPmGeom)return;spot=+b.dataset.loc;ui();listen()})
+ document.querySelectorAll('[data-hand]').forEach(b=>b.onclick=()=>{if(fixedPmGeom)return;hand=+b.dataset.hand;ui();listen()})
  function listen(){play().catch(e=>notify(e.message))}
  $('force').oninput=()=>{v=+$('force').value;ui()};$('force').onchange=listen
  for(const spec of toneSpecs){

@@ -129,8 +129,7 @@ function validateAutoPercInput(val) {
   if (val === undefined || val === null) return { ok: true, clear: true };
   if (typeof val === 'boolean') return { ok: true, clear: val === true, value: val };
   if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 100) {
-    const rounded = Math.round(val);
-    return { ok: true, clear: rounded === 100, value: rounded };
+    return { ok: true, clear: val === 100, value: val };
   }
   return { ok: false, error: `Invalid autoPerc: ${JSON.stringify(val)}. Expected boolean or number in 0..100.` };
 }
