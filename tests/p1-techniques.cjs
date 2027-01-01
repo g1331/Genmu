@@ -1950,11 +1950,96 @@ function parseMidiEvents(bytes) {
               assert.equal(rtp.bars[0].cols[0].fx[5].pitch, 52, `R8-P1-04 ${tag} must retain MIDI 52`);
             }
           }
+
+          // R9-P1-01: default th -> stopped th:12 -> th:off on shifted N.H. (+2) must preserve original node 7, capoShift +2, MIDI 61
+          {
+            let pR9Th = createBlankScore({ title: 'R9DefaultToStoppedTH', bars: 1, bpm: 100 });
+            pR9Th = patchBars(pR9Th, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+            ]).project;
+            const impR9Th = gpRtOnce(pR9Th); // f: 7, harmonicType: 1, capoShift: +2, pitch: 61
+            const rR9Th = patchBars(impR9Th, [
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th' },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 12 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false },
+            ]);
+            assert.equal(rR9Th.ok, true, `R9-P1-01 th -> th:12 -> th:off must succeed: ${JSON.stringify(rR9Th.errors)}`);
+            const pR9Out = rR9Th.project;
+            assert.equal(pR9Out.bars[0].cols[960].f[5], 7, 'R9-P1-01 must restore node fret 7');
+            assert.equal(pR9Out.bars[0].cols[960].fx[5].harmonicType, 1, 'R9-P1-01 must restore harmonicType=1');
+            assert.equal(pR9Out.bars[0].cols[960].fx[5].capoShift, 2, 'R9-P1-01 must restore capoShift=+2');
+            assert.equal(pR9Out.bars[0].cols[960].fx[5].pitch, 61, 'R9-P1-01 must restore MIDI 61');
+            const r9Rt1 = gpRtOnce(pR9Out);
+            const r9Rt3 = gpRtOnce(gpRtOnce(r9Rt1));
+            for (const [tag, rtp] of [['RT1', r9Rt1], ['RT3', r9Rt3]]) {
+              assert.equal(rtp.bars[0].cols[960].f[5], 7, `R9-P1-01 ${tag} fret must stay 7`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].capoShift, 2, `R9-P1-01 ${tag} capoShift must stay 2`);
+              assert.equal(rtp.bars[0].cols[960].fx[5].pitch, 61, `R9-P1-01 ${tag} pitch must stay 61`);
+            }
+            // Zero-folded stopped T.H. in patchBars (capo: 7, N.H. 7, capoShift: -7 -> folded fret 0): th:12 -> th:7 -> th:off
+            let pR9Zero = createBlankScore({ title: 'R9ZeroFoldAI', bars: 1, bpm: 100 });
+            pR9Zero.capo = 7; core.syncActiveTrack(pR9Zero);
+            pR9Zero = patchBars(pR9Zero, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+              { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+              { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+              { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+            ]).project;
+            const impR9Zero = gpRtOnce(pR9Zero); // capo: 7, f: 7, capoShift: -7, pitch: 59
+            const rZ1 = patchBars(impR9Zero, [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 12 }]);
+            assert.equal(rZ1.ok, true);
+            assert.equal(rZ1.project.bars[0].cols[960].f[5], 0);
+            assert.equal(rZ1.project.bars[0].cols[960].fx[5].pitch, 59);
+            const rZ2 = patchBars(rZ1.project, [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 7 }]);
+            assert.equal(rZ2.ok, true);
+            assert.equal(rZ2.project.bars[0].cols[960].f[5], 0, 'Zero-folded stopped T.H. th:7 must stay at fret 0');
+            assert.equal(rZ2.project.bars[0].cols[960].fx[5].harmonicType, 2);
+            assert.equal(rZ2.project.bars[0].cols[960].fx[5].pitch, 66);
+            const rZ3 = patchBars(rZ2.project, [{ op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', enabled: false }]);
+            assert.equal(rZ3.ok, true);
+            assert.equal(rZ3.project.bars[0].cols[960].f[5], 7);
+            assert.equal(rZ3.project.bars[0].cols[960].fx[5].harmonicType, 1);
+            assert.equal(rZ3.project.bars[0].cols[960].fx[5].capoShift, -7);
+            assert.equal(rZ3.project.bars[0].cols[960].fx[5].pitch, 59);
+          }
+
+          // R9-P1-02: set_note & set_beat with verifyNode:true without valid pitch must reject; verifyNode:false resolves ambiguous N.H.
+          {
+            const pBlank = createBlankScore({ title: 'R9VerifyNoPitch', bars: 1, bpm: 100 });
+            const rNoPitch = patchBars(pBlank, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960, fx: { harmonicType: 1, touch: 7, verifyNode: true } },
+            ]);
+            assert.equal(rNoPitch.ok, false, 'R9-P1-02 verifyNode:true without explicit/existing pitch must reject');
+            const rOrdVerify = patchBars(pBlank, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960, fx: { verifyNode: true } },
+            ]);
+            assert.equal(rOrdVerify.ok, false, 'R9-P1-02 verifyNode:true on ordinary note must reject');
+            const rBeatVerify = patchBars(pBlank, [
+              { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 7, fx: { harmonicType: 1, touch: 7, verifyNode: true } }] },
+            ]);
+            assert.equal(rBeatVerify.ok, false, 'R9-P1-02 set_beat verifyNode:true without pitch must reject');
+            const rWithPitch = patchBars(pBlank, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960, fx: { harmonicType: 1, touch: 7, verifyNode: true, pitch: 52 } },
+            ]);
+            assert.equal(rWithPitch.ok, true, `R9-P1-02 verifyNode:true with explicit valid pitch 52 must succeed: ${JSON.stringify(rWithPitch.errors)}`);
+            assert.equal(rWithPitch.project.bars[0].cols[0].fx[5].pitch, 52);
+            assert.equal(rWithPitch.project.bars[0].cols[0].fx[5].verifyNode, true);
+            assert.equal(gpRtOnce(rWithPitch.project).bars[0].cols[0].fx[5].pitch, 52, 'R9-P1-02 explicit verifyNode pitch 52 must survive GP7 RT');
+            const rResolve = patchBars(rWithPitch.project, [
+              { op: 'set_note', bar: 1, tick: 0, s: 5, f: 7, len: 960, fx: { verifyNode: false } },
+            ]);
+            assert.equal(rResolve.ok, true, `R9-P1-02 verifyNode:false must resolve ambiguous N.H.: ${JSON.stringify(rResolve.errors)}`);
+            assert.equal(rResolve.project.bars[0].cols[0].fx[5].verifyNode, undefined);
+            assert.equal(rResolve.project.bars[0].cols[0].fx[5].pitch, 59);
+          }
         }
       }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6/R7/R8 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5/R6/R7/R8/R9 regressions verified');
   }
 
   // =========================================================================
@@ -2669,6 +2754,24 @@ function parseMidiEvents(bytes) {
         });
       }
 
+      // R9-P1-01 (editor): normal T.H. -> Shift+T.H. -> normal T.H. off on shifted N.H. (+2) restores f:7, ht:1, capoShift:2, pitch:61
+      p.capo = 0; syncActiveTrack(p);
+      bEdSh.cols[960] = { mode: 'pick', v: 82, f: [null, null, null, null, null, 7], fx: { 5: { len: 960, harmonicType: 1, touch: 7, capoShift: 2, pitch: 61 } } };
+      pos.i = edShIdx; pos.x = 960; pos.s = 5; redraw();
+      const edR9Ok1 = GTPEditor.applyTechnique(null, 'th');
+      const edR9Ok2 = GTPEditor.applyTechnique(null, 'th', { shiftKey: true });
+      const edR9Ok3 = GTPEditor.applyTechnique(null, 'th');
+      const edR9State = {
+        ok: [edR9Ok1, edR9Ok2, edR9Ok3],
+        f: bEdSh.cols[960].f[5],
+        ht: bEdSh.cols[960].fx[5]?.harmonicType,
+        tapH: !!bEdSh.cols[960].fx[5]?.tapH,
+        capoShift: bEdSh.cols[960].fx[5]?.capoShift,
+        pitch: bEdSh.cols[960].fx[5]?.pitch,
+      };
+      let edR9Valid = false;
+      try { validate(clone(p)); edR9Valid = true; } catch (_) {}
+
       p.bars.pop();
       p.capo = savedCapoEd;
       syncActiveTrack(p);
@@ -2691,7 +2794,7 @@ function parseMidiEvents(bytes) {
         highThNormalOk, highThRollKept, clearRollRestoredPick, capturedPreviewTuning,
         mixHarmHasAH7, mixHarmHasWrongTH7, canvasTlBuilds,
         edShiftPosOk, edShiftPosState, edShiftPosValid, edShiftRestored, edShiftNegOk, edShiftNegState, edShiftNegValid,
-        edZeroFoldSteps,
+        edZeroFoldSteps, edR9State, edR9Valid,
       };
     });
 
@@ -2799,7 +2902,13 @@ function parseMidiEvents(bytes) {
       { f: 7, ht: 1, capoShift: -7, pitch: 59 },
       'R8-P1-03 click 5 must restore f:7, harmonicType:1, capoShift:-7, pitch:59'
     );
-    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3/R7/R8 regressions & zero overflow verified');
+    assert.deepEqual(
+      uiRes.edR9State,
+      { ok: [true, true, true], f: 7, ht: 1, tapH: false, capoShift: 2, pitch: 61 },
+      'R9-P1-01 editor normal T.H. -> Shift+T.H. -> off must restore f:7, ht:1, capoShift:2, pitch:61'
+    );
+    assert.equal(uiRes.edR9Valid, true, 'R9-P1-01 editor result must pass validate()');
+    console.log('  PASS  All P1 UI controls, Shift-cycles, #gtpPegDetuneModal, live fretboard, SVG engraving, R2/R3/R7/R8/R9 regressions & zero overflow verified');
 
     // =========================================================================
     // PART 4: Real OfflineAudioContext wood228 Acoustic Measurements

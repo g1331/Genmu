@@ -2776,6 +2776,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    }else{
     fx.beforeTH = null;
    }
+  }else if(foldedFret != null && fx.beforeTH && typeof fx.beforeTH === 'object' && fx.beforeTH.kind === 'nh' && fx.beforeTH.nodeFret === undefined){
+   const nhShift = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
+   if(nhShift !== 0) fx.beforeTH = { kind: 'nh', nodeFret: fv, capoShift: nhShift, foldedFret };
   }
  };
 
