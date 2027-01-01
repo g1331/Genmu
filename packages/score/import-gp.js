@@ -531,6 +531,22 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    }
   }
   flushPendingTuning(Infinity)
+  if(b.rhythm.length){
+   const restRuns=[...b.rhythm].filter(r=>r.rest&&r.len>0).sort((a,z)=>a.x-z.x)
+   let ri=0
+   while(ri<restRuns.length){
+    const runStart=restRuns[ri].x
+    let runEnd=restRuns[ri].x+restRuns[ri].len
+    while(ri+1<restRuns.length&&Math.abs(restRuns[ri+1].x-runEnd)<=2){
+     ri++;runEnd=Math.max(runEnd,restRuns[ri].x+restRuns[ri].len)
+    }
+    if((runEnd-runStart)>=240&&!(b.stops||[]).includes(runStart)){
+     b.stops??=[];b.stops.push(runStart)
+    }
+    ri++
+   }
+   if(b.stops&&b.stops.length>1)b.stops=[...new Set(b.stops)].sort((a,z)=>a-z)
+  }
   bars.push(b);absolute+=b.len
  }
  if((bars.some(b=>b.tuningChanges?.length)||importedTuningCarry.length)&&typeof reconcileTrackHarmonics==='function'){

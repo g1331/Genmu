@@ -800,7 +800,6 @@
       rk && includeSfx && !rk.rest && !rk.tie &&
       !(includeCols && colHasNotes(b.cols?.[rk.x])) &&
       !(includeHits && (b.hits || []).some(h => h[0] === rk.x)) &&
-      !(includeAnnotations && b.annotations?.[rk.x]) &&
       (b.sfx || []).some(se => Math.round(se[0]) === rk.x)
     );
     const ticks = new Set([0]);
@@ -1846,7 +1845,10 @@
             }
 
             if (gap >= 15) {
-              const keepRingGap = !bt.notes.length && !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat);
+              const hasDisplacedStandaloneSfxInGap = sfxAtBeat.some(se =>
+                se[5] && se[0] >= x + len && se[0] < nextTlTick && !isWrittenRestAt(b, se[0])
+              );
+              const keepRingGap = (!bt.notes.length && !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat)) || hasDisplacedStandaloneSfxInGap;
               const gapSpecs = splitDurationToGP(gap, m.Duration);
               let gapCursor = x + len;
               for (const gs of gapSpecs) {

@@ -44,7 +44,7 @@ function harmonicSlideDelta(e){
  return null
 }
 function slideJoins(a,e){
- if(!(a&&!a.chokedAt&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
+ if(!(a&&!a.chokedAt&&!e?.chokedAt&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
    a.f+a.fx.slide===e.f&&
    !a.fx.short&&!['damp','lift'].includes(a.fx.hold)&&
    (!a.fx.len||Math.abs(a.notatedEnd-e.beat)<.055)))return false

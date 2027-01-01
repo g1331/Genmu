@@ -1070,6 +1070,76 @@ function parseMidiEvents(bytes) {
         assert(!(gpMidS.bars[0].stops || []).includes(960), `R6-P2-3: short <240-tick gap before off-grid golpe must not add stop at 960, stops=${JSON.stringify(gpMidS.bars[0].stops)}`);
         assert(evGpMidS && Math.abs(evGpMidS.end - evOrig.end) < 0.05 && evGpMidS.damp === 'replace', `R6-P2-3: first note sustain must match native (${evGpMidS?.end?.toFixed(3)} ${evGpMidS?.damp} vs ${evOrig?.end?.toFixed(3)} ${evOrig?.damp})`);
       }
+
+      // --- Codex Round 7 Regressions (R7-P1-1, R7-P2-1, R7-P2-2, R7-P2-3) ---
+      // R7-P1-1: Standalone annotated off-grid SFX (90, 137, 930, 959) across MusicXML -> GP7 must preserve SFX, annotation & pitched note at 960 (0 drift)
+      for (const oddSfxAnnT of [90, 137, 930, 959]) {
+        const pSa = patchBars(createBlankScore({ title: `R7Sa_${oddSfxAnnT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: oddSfxAnnT, sfx: ['golpe'], annotation: 'hello' },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+        ]).project;
+        const mxSa = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pSa), 'utf8'), new core.alphaTab.Settings()), { name: 'R7MxSa' });
+        const gpSa = gpRtOnce(gpRtOnce(mxSa));
+        assert.equal(gpSa.bars[0].sfx?.[0]?.[0], oddSfxAnnT, `R7-P1-1 (${oddSfxAnnT}): golpe tick preserved`);
+        assert.equal(gpSa.bars[0].annotations?.[oddSfxAnnT], 'hello', `R7-P1-1 (${oddSfxAnnT}): annotation tick preserved`);
+        assert(gpSa.bars[0].cols[960] && gpSa.bars[0].cols[960].f[0] === 3, `R7-P1-1 (${oddSfxAnnT}): pitched note at 960 drifted! cols=${Object.keys(gpSa.bars[0].cols)}`);
+      }
+
+      // R7-P2-1: Direct GP7 export (without MusicXML) of mid-bar short gap + off-grid SFX (1050, 1097, 1150, 1199) must NOT add damping stop at 960
+      for (const sfxMidT of [1050, 1097, 1150, 1199]) {
+        const pDirGp = patchBars(createBlankScore({ title: `R7DirGp_${sfxMidT}`, bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: sfxMidT, len: 480, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 1920, s: 0, f: 5, len: 960 },
+        ]).project;
+        const evNatDir = core.arrangeAll(pDirGp, core.timing(pDirGp), 0).find(e => e.s === 0);
+        const gpDir = gpRtOnce(gpRtOnce(pDirGp));
+        const evGpDir = core.arrangeAll(gpDir, core.timing(gpDir), 0).find(e => e.s === 0);
+        assert(!(gpDir.bars[0].stops || []).includes(960), `R7-P2-1 (${sfxMidT}): direct GP7 must not add stop at 960, stops=${JSON.stringify(gpDir.bars[0].stops)}`);
+        assert(evGpDir && Math.abs(evGpDir.end - evNatDir.end) < 0.05 && evGpDir.damp === 'replace', `R7-P2-1 (${sfxMidT}): direct GP7 sustain (${evGpDir?.end?.toFixed(3)} ${evGpDir?.damp}) must match native (${evNatDir?.end?.toFixed(3)} ${evNatDir?.damp})`);
+      }
+
+      // R7-P2-2: Representable SFX shortly after written rest start (rest 960..1920, golpe at 1080) must preserve damping stop at 960 across GP7, MusicXML & MusicXML->GP7
+      {
+        const pRestSplit = patchBars(createBlankScore({ title: 'R7RestSplit', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 960, rest: true, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 1080, sfx: ['golpe'] },
+          { op: 'set_note', bar: 1, tick: 1920, s: 0, f: 5, len: 960 },
+        ]).project;
+        const gpRs = gpRtOnce(pRestSplit);
+        const mxRs = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pRestSplit), 'utf8'), new core.alphaTab.Settings()), { name: 'R7MxRs' });
+        const mxGpRs = gpRtOnce(mxRs);
+        for (const [label, rt] of [['GP7', gpRs], ['MusicXML', mxRs], ['MusicXML->GP7', mxGpRs]]) {
+          assert((rt.bars[0].stops || []).includes(960), `R7-P2-2 (${label}): written rest stop must stay at 960, got ${JSON.stringify(rt.bars[0].stops)}`);
+          const ev = core.arrangeAll(rt, core.timing(rt), 0).find(e => e.s === 0);
+          assert(ev && ev.end <= 0.605 && ev.damp === 'rest', `R7-P2-2 (${label}): first note must damp at 0.600s, got ${ev?.end?.toFixed(3)} ${ev?.damp}`);
+        }
+      }
+
+      // R7-P2-3: Choke shortly after spread 6-string strum (tick 60) or humanized legato slide destination (tick 965) must silence ALL earlier-beat strings
+      {
+        const pStrumCh = patchBars(createBlankScore({ title: 'R7StrumChoke', bars: 1, bpm: 100 }), [
+          { op: 'set_beat', bar: 1, tick: 0, len: 960, mode: 'down', notes: [0, 1, 2, 3, 4, 5].map(s => ({ s, f: 3 })) },
+          { op: 'set_technique', bar: 1, tick: 60, technique: 'choke' },
+        ]).project;
+        const strumEvs = core.arrangeAll(pStrumCh, core.timing(pStrumCh), 0).filter(e => e.s < 6);
+        assert.equal(strumEvs.length, 6);
+        for (const se of strumEvs) {
+          assert(se.gain === 0 || se.end <= 0.042, `R7-P2-3 (strum s=${se.s}): delayed strum string leaked past choke! at=${se.at.toFixed(4)} end=${se.end.toFixed(4)} gain=${se.gain}`);
+        }
+
+        const pSlide965 = patchBars(createBlankScore({ title: 'R7SlideChoke965', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 0, f: 3, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 5, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 0, technique: 'slide', value: 2 },
+          { op: 'set_technique', bar: 1, tick: 965, technique: 'choke' },
+        ]).project;
+        const s965Evs = core.arrangeAll(pSlide965, core.timing(pSlide965), 0).filter(e => e.s === 0);
+        for (const se of s965Evs) {
+          assert(se.gain === 0 || se.end <= 0.610, `R7-P2-3 (slide@965): note leaked past choke at 0.603s! at=${se.at.toFixed(4)} end=${se.end.toFixed(4)} gain=${se.gain}`);
+        }
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
