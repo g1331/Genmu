@@ -136,7 +136,7 @@ function _masterBarFromSegment(segment){
  if(m.isRepeatEnd)b.repeatEnd=m.repeatCount
  if(m.alternateEndings)b.ending=Array.from({length:8},(_,idx)=>m.alternateEndings&(1<<idx)?idx+1:null).filter(Boolean).join(',')
  b.rhythm=[]
- b.tempo=segment.tempoChanges.map(t=>[t.tick-segment.start,t.tempo]).filter(([x,v])=>x>=0&&x<b.len&&v>0)
+ b.tempo=segment.tempoChanges.map(t=>[Math.round(t.tick-segment.start),t.tempo]).filter(([x,v])=>x>=0&&x<b.len&&v>0)
  return b
 }
 function _importGuitarTrackData(score,g,staff,opts={}){
@@ -218,6 +218,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
   const pendingBarTuning=[]
   const barTickMarkers=new Map()
   const keepRingRestTicks=new Set()
+  const soundingSpans=[]
   const flushPendingTuning=upToTick=>{
    pendingBarTuning.sort((a,c)=>a.tick-c.tick)
    let write=0
@@ -378,6 +379,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      withBody=true;b.hits??=[];b.hits.push([x,58,'tap',2,bt.golpe===1?1:2])
     }
     if(!bt.notes.length)continue
+    if(effDur>0)soundingSpans.push([x,x+effDur])
     let mode=['pick','up','down','up','down'][bt.brushType]||'pick'
     if(am&&mode==='pick'&&parsed.amDir)mode=parsed.amDir
     let vel=[30,42,53,63,76,88,102,115][bt.dynamics]||79
@@ -386,7 +388,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     for(let n of bt.notes){
      let s=6-n.string;if(s<0||s>5)continue
      if(n.isTieDestination&&held[s]){
-       const h=held[s];if(h.fx.len)h.fx.len=absolute+x+effDur-h.start
+       const h=held[s];if(h.fx.len)h.fx.len=Math.max(1,Math.round(absolute+x+effDur-h.start))
        if((n.slideOutType===4&&n.fret>0)||(n.slideOutType===3&&n.fret<36)){
         h.fx.slide=n.slideOutType===4?-Math.min(3,n.fret):Math.min(3,36-n.fret)
         h.fx.exit=true;h.fx.slideLegato=false;h.fx.hold='lift'
@@ -433,7 +435,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      const fromGraceHp=!!(n.hammerPullOrigin?.beat?.graceType>0)
      const fromGraceSlide=!!(n.slideOrigin?.beat?.graceType>0)
      const realHpOrigin=fromGraceHp?null:n.hammerPullOrigin
-     let fx=c.fx[s]={len:n.isLetRing?0:Math.max(1,effDur),dead:!!n.isDead,short:!!n.isStaccato,mute:!!n.isPalmMute,legato:!!realHpOrigin||!!n.isLeftHandTapped||!!(bt.tap&&!n.harmonicType),accent:n.isGhost?-20:n.accentuated===2?24:n.accentuated?12:0,vib:!!n.vibrato}
+     let fx=c.fx[s]={len:n.isLetRing?0:Math.max(1,Math.round(effDur)),dead:!!n.isDead,short:!!n.isStaccato,mute:!!n.isPalmMute,legato:!!realHpOrigin||!!n.isLeftHandTapped||!!(bt.tap&&!n.harmonicType),accent:n.isGhost?-20:n.accentuated===2?24:n.accentuated?12:0,vib:!!n.vibrato}
      if(parsed.tremoloMap){
       if(parsed.tremoloMap[s]>=1&&!n.isDead)fx.tremolo=clamp(parsed.tremoloMap[s],1,3)
      }else if(bt.tremoloPicking?.marks>=1&&!n.isDead){
@@ -595,7 +597,10 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     }
     ri++
    }
-   if(b.stops&&b.stops.length>1)b.stops=[...new Set(b.stops)].sort((a,z)=>a-z)
+  }
+  if(b.stops&&b.stops.length){
+   b.stops=[...new Set(b.stops)].filter(sx=>!soundingSpans.some(([s0,s1])=>s0<=sx&&s1>sx)).sort((a,z)=>a-z)
+   if(!b.stops.length&&!keepRingRestTicks.size)delete b.stops
   }
   bars.push(b);absolute+=b.len
  }
