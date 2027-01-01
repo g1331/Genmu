@@ -18,10 +18,27 @@ function syncPreviewBus(p=project){
  preview.out.gain.value=+$('vol').value/100
  if(typeof reconnectMeters==='function')reconnectMeters()
 }
+function resumeAudioIfNeeded(){
+ if(audio&&(audio.state==='suspended'||audio.state==='interrupted')){
+  audio.resume().catch(()=>{})
+ }
+}
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function'&&!window.__genmuAudioUnlockBound){
+ window.__genmuAudioUnlockBound=true
+ const unlock=()=>resumeAudioIfNeeded()
+ window.addEventListener('pointerdown',unlock,{passive:true,capture:true})
+ window.addEventListener('touchend',unlock,{passive:true,capture:true})
+ window.addEventListener('keydown',unlock,{passive:true,capture:true})
+ if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  document.addEventListener('visibilitychange',()=>{
+   if(document.visibilityState==='visible')resumeAudioIfNeeded()
+  })
+ }
+}
 function context(){
  if(!audio)audio=new AudioContext({sampleRate:48000})
  syncPreviewBus(project)
- if(audio.state==='suspended')audio.resume()
+ resumeAudioIfNeeded()
  return audio
 }
 function decode(id){

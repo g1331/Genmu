@@ -1728,6 +1728,358 @@ function syncPalette(rawHost){
    btn.setAttribute('aria-label', finalTip);
   }
  }
+ if(_touchPadEl) syncTouchPad(host, activeMap);
+}
+
+// ============================================================================
+// 2b. Zero-IME On-Screen Touch Fret & Tab Input Pad (`#gtpTouchPad`)
+// ============================================================================
+const TOUCH_PAD_KEY = 'genmu_touchpad_v1';
+let _touchPadEl = null;
+let _touchPadOpen = false;
+let _touchRangeLatch = false;
+let _touchRepeatDelay = null;
+let _touchRepeatInterval = null;
+
+function isCoarseTouchEnv(){
+ try{
+  return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+ }catch(_){
+  return false;
+ }
+}
+
+let _touchRepeatPointerId = null;
+
+function stopTouchRepeat(){
+ if(_touchRepeatDelay){ clearTimeout(_touchRepeatDelay); _touchRepeatDelay = null; }
+ if(_touchRepeatInterval){ clearInterval(_touchRepeatInterval); _touchRepeatInterval = null; }
+ _touchRepeatPointerId = null;
+}
+
+function setTouchRangeMode(on){
+ _touchRangeLatch = !!on;
+ global.__genmuTouchRangeLatch = _touchRangeLatch;
+ const btn = _touchPadEl?.querySelector('[data-tp-act="range"]');
+ if(btn){
+  btn.classList.toggle('on', _touchRangeLatch);
+  btn.setAttribute('aria-pressed', String(_touchRangeLatch));
+ }
+ return _touchRangeLatch;
+}
+
+function isTouchRangeMode(){
+ return _touchRangeLatch;
+}
+
+function isTouchPadSuppressed(){
+ if(typeof document === 'undefined' || !document.body) return true;
+ const cl = document.body.classList;
+ return cl.contains('homing') || cl.contains('showcasing') || cl.contains('scoreReading') || cl.contains('reading') || cl.contains('standLocked');
+}
+
+function applyTouchPadVisibility(){
+ const visible = _touchPadOpen && !isTouchPadSuppressed();
+ if(!visible){
+  stopTouchRepeat();
+  if(_touchRangeLatch) setTouchRangeMode(false);
+ }
+ if(_touchPadEl){
+  _touchPadEl.hidden = !visible;
+ }
+ if(typeof document !== 'undefined' && document.body){
+  document.body.classList.toggle('touchPadOpen', visible);
+  const toggleBtn = document.getElementById('toggleTouchPad');
+  if(toggleBtn){
+   toggleBtn.classList.toggle('on', _touchPadOpen);
+   toggleBtn.setAttribute('aria-pressed', String(_touchPadOpen));
+  }
+ }
+}
+
+function toggleDeadAtCursor(rawHost){
+ const host = normalizeHost(rawHost);
+ const p = host.getProject(), cur = host.getPos();
+ if(!p || !cur) return false;
+ const tr = typeof activeTrackOf === 'function' ? activeTrackOf(p) : null;
+ if(tr && tr.kind === 'percussion'){
+  host.notify(isEn() ? 'Dead note × applies to guitar tracks' : '闷音 × 仅适用于吉他音轨');
+  return false;
+ }
+ const b = p.bars?.[cur.i];
+ if(!b) return false;
+ const col = b.cols?.[cur.x];
+ if(col && col.f?.[cur.s] != null){
+  host.applyTechnique('dead', {});
+  return true;
+ }
+ // Atomic single-undo dead-note insertion on empty cell (no open-string pitch audition)
+ host.change(() => {
+  const c = b.cols[cur.x] ??= makeColumn('pick', 76);
+  c.f[cur.s] = 0;
+  c.fx ??= {};
+  c.fx[cur.s] = { ...(c.fx[cur.s] || {}), dead: true };
+ }, true);
+ host.audition(b.cols[cur.x], false);
+ return true;
+}
+
+function setTouchPadOpen(open, persist = true){
+ _touchPadOpen = !!open;
+ if(persist){
+  try{ localStorage.setItem(TOUCH_PAD_KEY, _touchPadOpen ? 'open' : 'closed'); }catch(_){}
+ }
+ applyTouchPadVisibility();
+ if(_touchPadOpen && _defaultHost) syncTouchPad(_defaultHost);
+ return _touchPadOpen;
+}
+
+function isTouchPadOpen(){
+ return _touchPadOpen;
+}
+
+function syncTouchPad(rawHost, activeMap){
+ if(!_touchPadEl) return;
+ applyTouchPadVisibility();
+ const host = normalizeHost(rawHost);
+ if(!activeMap && _paletteEl && _paletteButtons.size){
+  syncPalette(host);
+  return;
+ }
+ const p = host.getProject();
+ const cur = host.getPos();
+ if(!p || !cur) return;
+ const en = isEn();
+ const b = p.bars?.[cur.i];
+ const tr = typeof activeTrackOf === 'function' ? activeTrackOf(p) : null;
+ const isPerc = !!(tr && tr.kind === 'percussion');
+ const c = b?.cols?.[cur.x] || null;
+ const f = c?.f?.[cur.s] ?? null;
+ const fx = c?.fx?.[cur.s] || {};
+ const pending = isPerc ? '' : (typeof global.genmuFretInput?.getPendingDigits === 'function' ? global.genmuFretInput.getPendingDigits() : '');
+
+ const locEl = _touchPadEl.querySelector('[data-tp-loc]');
+ if(locEl){
+  if(isPerc){
+   locEl.textContent = en
+    ? `Bar ${cur.i + 1} · Lane ${cur.s + 1} (Perc)`
+    : `第 ${cur.i + 1} 小节 · 通道 ${cur.s + 1}（打击乐）`;
+  }else{
+   let shownFret = f;
+   if(f != null && !fx.dead && host.getView?.()?.absoluteFrets){
+    const capos = getEffectiveCapoAt(p, cur.i, cur.x);
+    if(capos[cur.s] > 0) shownFret = f + capos[cur.s];
+   }
+   const fretTxt = fx.dead ? '×' : (shownFret != null ? (en ? `F${shownFret}` : `${shownFret}品`) : '—');
+   const pendTxt = pending ? ` [${pending}_]` : '';
+   locEl.textContent = en
+    ? `Bar ${cur.i + 1} · S${cur.s + 1} ${fretTxt}${pendTxt}`
+    : `第 ${cur.i + 1} 小节 · ${cur.s + 1}弦 ${fretTxt}${pendTxt}`;
+  }
+ }
+ const guitarOnlyActs = ['dead', 'tie', 'hp', 'slideLegato', 'down', 'up', 'pm', 'boardSlap'];
+ for(const gAct of guitarOnlyActs){
+  const gb = _touchPadEl.querySelector(`[data-tp-act="${gAct}"]`);
+  if(gb) gb.disabled = isPerc;
+ }
+
+ // Update localized labels
+ const labels = en ? {
+  range: 'Range', insp: 'Insp', hide: 'Hide', dead: '×', erase: '⌫', rest: 'Rest', tie: 'Tie',
+  up: 'Str▲', down: 'Str▼', left: '◀Beat', right: 'Beat▶', addBar: '+Bar',
+  hp: 'H/P', slide: 'Slide', strumD: '↓Strum', strumU: '↑Strum', pm: 'PM', slap: 'Slap',
+ } : {
+  range: '框选', insp: '属性', hide: '收起', dead: '×', erase: '⌫', rest: '休止', tie: '延音',
+  up: '弦▲', down: '弦▼', left: '◀拍', right: '拍▶', addBar: '+小节',
+  hp: 'H/P', slide: '滑', strumD: '↓扫', strumU: '↑扫', pm: 'PM', slap: '拍板',
+ };
+ _touchPadEl.setAttribute('aria-label', en ? 'Touch Fret Keypad' : '触屏品位键盘');
+ _touchPadEl.querySelectorAll('[data-tp-label]').forEach(el => {
+  const k = el.dataset.tpLabel;
+  if(labels[k]) el.textContent = labels[k];
+ });
+
+ const map = activeMap || {};
+ const syncAct = (sel, isOn) => {
+  const el = _touchPadEl.querySelector(sel);
+  if(!el) return;
+  el.classList.toggle('on', !!isOn);
+  el.setAttribute('aria-pressed', String(!!isOn));
+ };
+ syncAct('[data-tp-act="range"]', _touchRangeLatch);
+ if(activeMap){
+  syncAct('[data-tp-act="dead"]', !!fx.dead);
+  syncAct('[data-tp-act="tie"]', !!map.letRing);
+  syncAct('[data-tp-act="rest"]', !!map.rest);
+  syncAct('[data-tp-act="dur:960"]', !!map['dur:960']);
+  syncAct('[data-tp-act="dur:480"]', !!map['dur:480']);
+  syncAct('[data-tp-act="dur:240"]', !!map['dur:240']);
+  syncAct('[data-tp-act="dur:120"]', !!map['dur:120']);
+  syncAct('[data-tp-act="dot"]', !!map.dot);
+  syncAct('[data-tp-act="triplet"]', !!map.triplet);
+  syncAct('[data-tp-act="hp"]', !!map.hp);
+  syncAct('[data-tp-act="slideLegato"]', !!map.slideLegato);
+  syncAct('[data-tp-act="down"]', !!map.down);
+  syncAct('[data-tp-act="up"]', !!map.up);
+  syncAct('[data-tp-act="pm"]', !!map.pm);
+  syncAct('[data-tp-act="boardSlap"]', !!map.boardSlap);
+ }
+}
+
+function mountTouchPad(rawHost){
+ if(typeof document === 'undefined') return null;
+ _defaultHost = rawHost;
+ let el = document.getElementById('gtpTouchPad');
+ if(!el){
+  el = document.createElement('section');
+  el.id = 'gtpTouchPad';
+  el.className = 'gtpTouchPad';
+  el.setAttribute('role', 'region');
+  el.setAttribute('aria-label', isEn() ? 'Touch Fret Keypad' : '触屏品位键盘');
+  const scorePanel = document.getElementById('scorePanel');
+  const statusBar = document.getElementById('statusBar');
+  if(scorePanel && statusBar && statusBar.parentNode === scorePanel){
+   scorePanel.insertBefore(el, statusBar);
+  }else{
+   document.body.appendChild(el);
+  }
+ }
+ _touchPadEl = el;
+
+ el.innerHTML = `
+  <div class="tpHead">
+   <span class="tpLoc mono" data-tp-loc>第 1 小节 · 1弦 —</span>
+   <div class="tpHeadBtns">
+    <button type="button" class="tpChip" data-tp-act="range" aria-pressed="false" data-tp-label="range">框选</button>
+    <button type="button" class="tpChip" data-tp-act="insp" data-tp-label="insp">属性</button>
+    <button type="button" class="tpChip" data-tp-act="hide" data-tp-label="hide">收起</button>
+   </div>
+  </div>
+  <div class="tpRow tpDigitsRow">
+   ${[0,1,2,3,4,5,6,7,8,9].map(d => `<button type="button" class="tpKey tpDigit" data-tp-digit="${d}">${d}</button>`).join('')}
+   <button type="button" class="tpKey tpAction" data-tp-act="dead" aria-pressed="false" data-tp-label="dead">×</button>
+   <button type="button" class="tpKey tpAction" data-tp-act="erase" data-tp-label="erase">⌫</button>
+   <button type="button" class="tpKey tpAction" data-tp-act="tie" aria-pressed="false" data-tp-label="tie">延音</button>
+   <button type="button" class="tpKey tpAction" data-tp-act="rest" aria-pressed="false" data-tp-label="rest">休止</button>
+  </div>
+  <div class="tpRow tpToolsRow">
+   <div class="tpGroup tpNavGroup">
+    <button type="button" class="tpKey tpNav" data-tp-nav="-1,0" data-tp-label="left">◀拍</button>
+    <button type="button" class="tpKey tpNav" data-tp-nav="1,0" data-tp-label="right">拍▶</button>
+    <button type="button" class="tpKey tpNav" data-tp-nav="0,-1" data-tp-label="up">弦▲</button>
+    <button type="button" class="tpKey tpNav" data-tp-nav="0,1" data-tp-label="down">弦▼</button>
+    <button type="button" class="tpKey tpNav" data-tp-act="bar:add" data-tp-label="addBar">+小节</button>
+   </div>
+   <div class="tpGroup tpDurGroup">
+    <button type="button" class="tpKey tpMini" data-tp-act="dur:960" aria-pressed="false">1/4</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="dur:480" aria-pressed="false">1/8</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="dur:240" aria-pressed="false">1/16</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="dur:120" aria-pressed="false">1/32</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="dot" aria-pressed="false">.</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="triplet" aria-pressed="false">3</button>
+   </div>
+   <div class="tpGroup tpFxGroup">
+    <button type="button" class="tpKey tpMini" data-tp-act="hp" aria-pressed="false" data-tp-label="hp">H/P</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="slideLegato" aria-pressed="false" data-tp-label="slide">滑</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="down" aria-pressed="false" data-tp-label="strumD">↓扫</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="up" aria-pressed="false" data-tp-label="strumU">↑扫</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="pm" aria-pressed="false" data-tp-label="pm">PM</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="boardSlap" aria-pressed="false" data-tp-label="slap">拍板</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="undo" aria-label="撤销">↶</button>
+    <button type="button" class="tpKey tpMini" data-tp-act="redo" aria-label="重做">↷</button>
+   </div>
+  </div>`;
+
+ // Prevent focus steal / OS virtual keyboard (IME) on every keypad touch
+ el.addEventListener('pointerdown', ev => {
+  const btn = ev.target.closest('button');
+  if(!btn) return;
+  ev.preventDefault();
+  const nav = btn.dataset.tpNav;
+  if(nav){
+   const [dx, ds] = nav.split(',').map(Number);
+   const host = normalizeHost(_defaultHost);
+   const step = () => {
+    if(isTouchPadSuppressed() || !_touchPadOpen){ stopTouchRepeat(); return; }
+    global.genmuFretInput?.clearPending?.();
+    resetDigitBuffer();
+    host.move(dx, ds);
+    syncTouchPad(host);
+   };
+   step();
+   stopTouchRepeat();
+   _touchRepeatPointerId = ev.pointerId;
+   _touchRepeatDelay = setTimeout(() => {
+    _touchRepeatInterval = setInterval(step, 95);
+   }, 320);
+  }
+ });
+ const stopIfOwner = ev => {
+  if(_touchRepeatPointerId == null || ev.pointerId == null || ev.pointerId === _touchRepeatPointerId){
+   stopTouchRepeat();
+  }
+ };
+ window.addEventListener('pointerup', stopIfOwner);
+ window.addEventListener('pointercancel', stopIfOwner);
+ window.addEventListener('blur', stopTouchRepeat);
+ document.addEventListener('visibilitychange', () => { if(document.hidden) stopTouchRepeat(); });
+
+ el.addEventListener('click', ev => {
+  const btn = ev.target.closest('button');
+  if(!btn || btn.dataset.tpNav) return;
+  const host = normalizeHost(_defaultHost);
+  if(btn.dataset.tpDigit != null){
+   const d = btn.dataset.tpDigit;
+   const tr = typeof activeTrackOf === 'function' ? activeTrackOf(host.getProject()) : null;
+   if(tr && tr.kind === 'percussion'){
+    global.genmuFretInput?.clearPending?.();
+    host.put(Number(d));
+   }else if(typeof global.genmuFretInput?.digit === 'function'){
+    global.genmuFretInput.digit(d);
+   }else{
+    host.put(Number(d));
+   }
+   syncTouchPad(host);
+   return;
+  }
+  const act = btn.dataset.tpAct;
+  if(!act) return;
+  if(act === 'hide'){
+   setTouchPadOpen(false, true);
+  }else if(act === 'range'){
+   const on = setTouchRangeMode(!_touchRangeLatch);
+   host.notify(isEn()
+    ? (on ? 'Range select active — tap another beat to select range' : 'Range select off')
+    : (on ? '框选已开启 — 点击另一拍点即可选中区间' : '已关闭框选'));
+  }else if(act === 'insp'){
+   global.GenmuLayout?.toggleRight?.();
+  }else if(act === 'erase'){
+   if(typeof global.genmuFretInput?.erase === 'function') global.genmuFretInput.erase();
+   else host.put(null);
+  }else if(act === 'dead'){
+   toggleDeadAtCursor(host);
+  }else if(act === 'tie'){
+   host.applyTechnique('letRing', {});
+  }else if(act === 'rest'){
+   if(typeof global.toggleRest === 'function') global.toggleRest();
+   else host.applyTechnique('rest', {});
+  }else if(act === 'undo'){
+   host.undo();
+  }else if(act === 'redo'){
+   host.redo();
+  }else{
+   dispatchPaletteAction(host, act, {});
+  }
+  syncTouchPad(host);
+ });
+
+ // Default state: auto-open ONLY on coarse-pointer touch devices unless explicitly closed
+ let saved = null;
+ try{ saved = localStorage.getItem(TOUCH_PAD_KEY); }catch(_){}
+ _touchPadOpen = saved === 'open' ? true : saved === 'closed' ? false : isCoarseTouchEnv();
+ applyTouchPadVisibility();
+ syncTouchPad(rawHost);
+ return el;
 }
 
 // ============================================================================
@@ -6592,6 +6944,14 @@ const GTPEditor = {
  mountPalette,
  syncPalette,
  setPaletteCollapsed,
+ mountTouchPad,
+ setTouchPadOpen,
+ isTouchPadOpen,
+ syncTouchPad,
+ setTouchRangeMode,
+ isTouchRangeMode,
+ applyTouchPadVisibility,
+ toggleDeadAtCursor,
  setGroupFolded,
  toggleGroupFolded,
  getFoldedGroups,
@@ -6638,6 +6998,7 @@ const GTPEditor = {
 if(typeof document !== 'undefined'){
  document.addEventListener('genmu:langchange', () => {
   if(_paletteEl && _defaultHost) syncPalette(_defaultHost);
+  else if(_touchPadEl && _defaultHost) syncTouchPad(_defaultHost);
  });
 }
 

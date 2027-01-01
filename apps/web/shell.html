@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Genmu · 弦木 — Acoustic Fingerstyle Guitar Studio</title>
 <style>
 *{box-sizing:border-box} :root{color-scheme:dark;--bg:#121416;--paper:#1b1e21;--line:#32363a;--dim:#a1a6ab;--gold:#ffbe6d;--ink:#f3f1e9;--mono:Consolas,monospace}
@@ -198,6 +198,7 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button class="icon" data-i="redo" id="redo" title="重做 Ctrl+Y"></button>
 <button type="button" id="layoutToggle" class="box" aria-pressed="true" title="切换单页 / 双页对开 / 连续流式排版">页式</button>
 <button type="button" id="notationStyleToggle" class="box" aria-pressed="false" title="切换标准 GP 记号 / 日系指弹记号">标准记号</button>
+<button type="button" id="toggleTouchPad" class="box" aria-pressed="false" title="开关触屏品位数字键盘" aria-label="开关触屏品位数字键盘">品位盘</button>
 <select id="scoreZoom" aria-label="谱面缩放" title="谱面缩放比例"><option value="75">75%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="115">115%</option><option value="130">130%</option></select>
 <select aria-label="录入时值" id="step" title="新音符默认时值与光标步长"><option value="960">四分</option><option value="480" selected>八分</option><option value="240">十六分</option><option value="320">三连音</option></select>
 </div>
@@ -474,6 +475,7 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" id="barCheck" class="statusPill"></button>
 <button type="button" id="prevProblem" class="probNavBtn" hidden title="上一个问题小节 (Shift+F8)" aria-label="上一个问题小节">‹</button>
 <button type="button" id="nextProblem" class="probNavBtn" hidden title="下一个问题小节 (F8)" aria-label="下一个问题小节">›</button>
+<button type="button" id="barProblemsBtn" class="probNavBtn probListBtn" hidden title="查看全部拍数异常小节列表" aria-label="查看全部拍数异常小节列表">清单</button>
 <span id="annotation" class="muted"></span>
 </div>
 <div class="statusRight">

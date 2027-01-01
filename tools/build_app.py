@@ -1501,6 +1501,9 @@ def transform_shell_html(shell_html: str, extra_styles_css: str) -> tuple[str, s
     head_inject = (
         f'\n<meta http-equiv="Content-Security-Policy" content="{APP_CSP}">'
         '\n<meta name="theme-color" content="#14171a">'
+        '\n<meta name="mobile-web-app-capable" content="yes">'
+        '\n<meta name="apple-mobile-web-app-capable" content="yes">'
+        '\n<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
         '\n<meta name="description" content="Genmu · 弦木 — Open-Source Acoustic Steel-String Fingerstyle Guitar Studio">'
         '\n<link rel="manifest" href="./manifest.webmanifest">'
         '\n<link rel="icon" type="image/svg+xml" href="./icons/icon.svg">'

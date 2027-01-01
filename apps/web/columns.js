@@ -18,7 +18,7 @@ function meterFeedback(){
  const t=s=>window.GenmuI18n?.t?GenmuI18n.t(s):s
  const allIssues=collectScoreProblems()
  const badge=$('barCheck')
- const prevBtn=$('prevProblem'),nextBtn=$('nextProblem')
+ const prevBtn=$('prevProblem'),nextBtn=$('nextProblem'),listBtn=$('barProblemsBtn')
  if(r.message){
   const idx=allIssues.findIndex(p=>p.i===pos.i)
   const suffix=allIssues.length>1?` (${idx+1}/${allIssues.length})`:''
@@ -38,6 +38,7 @@ function meterFeedback(){
  }
  if(prevBtn)prevBtn.hidden=allIssues.length===0
  if(nextBtn)nextBtn.hidden=allIssues.length===0
+ if(listBtn)listBtn.hidden=allIssues.length===0
  $('restNote').classList.toggle('on',!!beatAt(b,x)?.rest&&!hasPitch(b.cols[x]))
  $('clear').disabled=!b.cols[x]&&!b.hits?.some(h=>h[0]===x)&&!beatAt(b,x)
  $('removeColumn').title=en?'Delete current beat and shift following beats left':'删除当前列并前移后续内容，最多到下一列'
@@ -167,6 +168,7 @@ function bindColumns(){
  $('barCheck').oncontextmenu=e=>{e.preventDefault();openProblemsDialog()}
  if($('prevProblem'))$('prevProblem').onclick=()=>locateProblem(-1)
  if($('nextProblem'))$('nextProblem').onclick=()=>locateProblem(1)
+ if($('barProblemsBtn'))$('barProblemsBtn').onclick=()=>openProblemsDialog()
  if($('menuLocateProblem'))$('menuLocateProblem').onclick=()=>locateProblem(1)
  $('restNote').onclick=toggleRest
  $('clear').onclick=()=>change(()=>removeContents(current(),pos.x))
