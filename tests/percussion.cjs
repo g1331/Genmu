@@ -350,6 +350,19 @@ const SHOTS=process.argv.includes('--screenshots')
   const taBefore=await ev(()=>[JSON.stringify(project),undo.length])
   await action('ta')
   assert.deepEqual(await ev(()=>[JSON.stringify(project),undo.length,!!beatAt(current(),0)]),[taBefore[0],taBefore[1],false])
+  // Issue #46: percussion track hit-only bars (sparse/quarter/half hits without b.rhythm) must not falsely underflow.
+  assert.deepEqual(await ev(()=>{
+   const duo=exampleDuo()
+   const percIssues=duo.tracks[2].bars.flatMap((b,i)=>{
+    const r=inspectRhythm(b)
+    return r.message?[[i+1,r.message]]:[]
+   })
+   const b=bar(4,4)
+   delete b.cols
+   b.hits=[[0,80,'pm',2,0],[960,72,'slap',3,1],[1920,80,'pm',2,0],[2880,72,'slap',3,1]]
+   const r=inspectRhythm(b)
+   return [percIssues,r.missing,r.over,r.beats.map(bt=>bt.len)]
+  }),[[],0,0,[960,960,960,960]])
   assert.deepEqual(err,[])
   console.log('25 percussion combinations, monitor, write, cancel and mobile OK')
  }finally{await b.close()}

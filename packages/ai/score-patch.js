@@ -37,7 +37,7 @@ const ALLOWED_FX_KEYS = new Set([
   'accent', 'ai', 'beforeTH', 'bend', 'buzzMode', 'capoShift', 'dead',
   'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn', 'grace',
   'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
-  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'short',
+  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'rightTap', 'short',
   'slide', 'slideLegato', 'snap', 'strict', 'tapH', 'thumbAdded', 'touch',
   'travelMs', 'tremolo', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing', 'zone',
 ]);
@@ -200,6 +200,7 @@ function collectBarTechniques(b, core) {
       if (fx.link === 'hammer') tags.add('hammer');
       if (fx.link === 'pull') tags.add('pull');
       if (fx.link === 'tap') tags.add('lht');
+      if (fx.rightTap) tags.add('rht');
       if (fx.slide) {
         if (fx.exit) tags.add('slideOut');
         else tags.add(fx.slideLegato ? 'slide' : 'shift');
@@ -378,6 +379,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
     const barTuningDiff = barTuning.some((v, s) => v !== tuning[s]);
     const hasMidTuning = Array.isArray(b.tuningChanges) && b.tuningChanges.length > 0;
     const summary = core.barSummary(b);
+    const eventLenByTick = new Map((summary.beats || []).map(ev => [ev.x, ev.len]));
 
     const tickSet = new Set();
     for (const k of Object.keys(b.cols || {})) tickSet.add(Number(k));
@@ -405,14 +407,19 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
 
       let len = r?.len;
       if (!len) {
-        const fxLens = c?.fx ? Object.values(c.fx).map(f => f?.len).filter(v => v > 0) : [];
-        len = fxLens.length ? Math.min(...fxLens) : Math.min(480, Math.max(15, nextTick - tick));
+        const evLen = eventLenByTick.get(tick);
+        if (evLen > 0) {
+          len = evLen;
+        } else {
+          const fxLens = c?.fx ? Object.values(c.fx).map(f => f?.len).filter(v => v > 0) : [];
+          len = fxLens.length ? Math.min(...fxLens) : Math.min(480, Math.max(15, nextTick - tick));
+        }
       }
 
       const notes = [];
       if (c && Array.isArray(c.f)) {
         const colPitchedCount = c.f.filter((v, j) => v != null && !c.fx?.[j]?.dead).length;
-        const hasExplicitTapH = !!(c.fx && Object.values(c.fx).some(v => v?.tapH));
+        const hasExplicitTapH = c.f.some((v, j) => v != null && c.fx?.[j]?.tapH);
         for (let s = 0; s < 6; s++) {
           const f = c.f[s];
           if (f == null) continue;
@@ -422,13 +429,13 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.am && c.nearBridge) fx.nearBridge = true;
           if (c.am && c.muteHigh) fx.muteHigh = true;
           if (c.arpeggio && colPitchedCount >= 2) fx.arpeggio = c.arpeggio;
-          if (c.rightTap) fx.rightTap = true;
+          if (c.rightTap || c.fx?.[s]?.rightTap) fx.rightTap = true;
           if (c.neckVib) fx.neckVib = true;
           if (c.catchBrush) fx.catchBrush = true;
           if (c.clearTop) fx.clearTop = true;
           if (c.roll) fx.roll = c.roll;
           if (c.tambora) fx.tambora = true;
-          if (c.tapH && !hasExplicitTapH && fx.tapH == null && fx.pitch != null) fx.tapH = true;
+          if (c.tapH && !hasExplicitTapH && fx.tapH == null && (fx.pitch != null || fx.harmonicType != null)) fx.tapH = true;
           if (c.thumb && s === 5) fx.thumb = true;
           if (c.boardSlap) fx.boardSlap = true;
           if (c.returnStyle === 'light') fx.lightMute = true;

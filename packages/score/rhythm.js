@@ -28,7 +28,7 @@ function beatAt(b,x){return b.rhythm?.find(r=>r.x===x)}
 function hasHitAt(b,x){return !!b.hits?.some(h=>h[0]===x)}
 function hasSfxAt(b,x){return !!b.sfx?.some(s=>s[0]===x)}
 function editableBeatAt(b,x){
- return beatAt(b,x)??((hasHitAt(b,x)||hasSfxAt(b,x))&&!hasPitch(b.cols[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
+ return beatAt(b,x)??((hasHitAt(b,x)||hasSfxAt(b,x))&&!hasPitch(b.cols?.[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
 }
 const BINARY_BEAT_LENS=[3840,3360,2880,1920,1680,1440,960,840,720,480,420,360,240,210,180,120,90,60]
 const TRIPLET_BEAT_LENS=[1280,768,640,384,320,192,160,96,80]
@@ -65,7 +65,7 @@ function replaceHitsAt(b,x,hits,len){
  b.hits=(b.hits||[]).filter(h=>h[0]!==x).concat(hits).sort((a,b)=>a[0]-b[0])
  if(hadHit===!!hits.length)return
  const r=beatAt(b,x)
- if(hasPitch(b.cols[x])||hasSfxAt(b,x)||r?.rest||r?.tie)return
+ if(hasPitch(b.cols?.[x])||hasSfxAt(b,x)||r?.rest||r?.tie)return
  if(hits.length){
   if(!r){
    const fitted=fitNewBeatLen(b,x,len)
@@ -84,7 +84,7 @@ function replaceSfxAt(b,x,sfxList,len){
  if(!b.sfx.length)delete b.sfx
  if(hadSfx===!!sfxList.length)return
  const r=beatAt(b,x)
- if(hasPitch(b.cols[x])||hasHitAt(b,x)||r?.rest||r?.tie)return
+ if(hasPitch(b.cols?.[x])||hasHitAt(b,x)||r?.rest||r?.tie)return
  if(sfxList.length){
   if(!r&&!coveredByPrimary){
    const fitted=fitNewBeatLen(b,x,len)
@@ -96,15 +96,24 @@ function replaceSfxAt(b,x,sfxList,len){
 }
 function rhythmEvents(b){
  const beats=new Map()
+ const cols=b.cols||{}
  const hits=new Set([...(b.hits||[]).map(h=>h[0]),...(b.sfx||[]).map(s=>s[0])].filter(x=>x<b.len))
+ const hasHitNear=x=>{
+  if(hits.has(x))return true
+  for(const h of hits)if(Math.abs(h-x)<=1)return true
+  return false
+ }
  for(const r of b.rhythm||[]){
-  if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(b.cols[r.x])||hits.has(r.x)))beats.set(r.x,r)
+  if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(cols[r.x])||hasHitNear(r.x)))beats.set(r.x,r)
  }
  // Older hand-entered scores have no separate beat list. One column is
  // one onset, even when several strings have different decay times.
- for(const [key,c] of Object.entries(b.cols)){
+ let hasPitchedCols=false
+ for(const [key,c] of Object.entries(cols)){
   const x=Number(key)
-  if(!hasPitch(c)||beats.has(x))continue
+  if(!hasPitch(c))continue
+  hasPitchedCols=true
+  if(beats.has(x))continue
   const lens=Object.values(c.fx||{}).map(f=>f.len).filter(v=>v>0)
   const next=b.rhythm?.find(r=>r.x>x)
   const len=lens.length?Math.min(...lens):Math.min(480,(next?.x??b.len)-x)
@@ -113,8 +122,11 @@ function rhythmEvents(b){
   const secondary=!!b.rhythm?.some(r=>r.x<x&&r.x+r.len>x)
   beats.set(x,{...writtenBeat(x,len),secondary})
  }
- // Older hits have an onset but no written length. Use at most an eighth,
- // bounded by the next onset. An overlay inside a written beat adds no time.
+ // Hits without an explicit written beat: on hit-only bars (no pitched guitar
+ // columns), span cleanly to the next onset or barline so quarter/half-note
+ // percussion grooves are not capped at an eighth note. When pitched columns
+ // exist, preserve the <=480 fallback so genuine missing beats still surface.
+ // An overlay inside a written beat adds no time.
  const starts=[...new Set([...beats.keys(),...hits])].sort((a,b)=>a-b)
  let covered=0
  for(const [i,x] of starts.entries()){
@@ -122,8 +134,11 @@ function rhythmEvents(b){
   if(r){
    if(!r.secondary)covered=Math.max(covered,x+r.len)
   }else{
-   const len=Math.min(480,(starts[i+1]??b.len)-x)
-   beats.set(x,{...writtenBeat(x,len),secondary:x<covered})
+   const span=(starts[i+1]??b.len)-x
+   const secondary=x<covered
+   const len=(!hasPitchedCols&&!secondary)?span:Math.min(480,span)
+   beats.set(x,{...writtenBeat(x,len),secondary})
+   if(!secondary)covered=Math.max(covered,x+len)
   }
  }
  return starts.map(x=>beats.get(x))
@@ -158,7 +173,7 @@ function inspectRhythm(b){
  return {beats,gaps,collisions,missing,over,message,isEmptyWholeRest:false}
 }
 function noteTimeChanged(b,x,before){
- const c=b.cols[x],on=!!hasPitch(c),r=beatAt(b,x)
+ const c=b.cols?.[x],on=!!hasPitch(c),r=beatAt(b,x)
  if(before&&!on){
   if(!hasHitAt(b,x)&&!hasSfxAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
@@ -187,7 +202,7 @@ function durationShift(b,x,len){
  const delta=Math.round(len-oldSpan)
  if(!delta)return null
  const from=x+oldSpan
- const ticks=[...Object.keys(b.cols),...Object.keys(b.annotations||{}),
+ const ticks=[...Object.keys(b.cols||{}),...Object.keys(b.annotations||{}),
   ...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.tuningChanges||[]).map(c=>c[0]),
   ...(b.rhythm||[]).map(r=>r.x),...(b.hits||[]).map(h=>h[0]),...(b.sfx||[]).map(s=>s[0])].map(Number)
  // A second voice inside the edited beat stays in place. Don't collapse it
@@ -251,7 +266,7 @@ function applyTimeMap(b,map){
   const a=map(+key)
   return a==null?[]:[[a,v]]
  }))
- b.cols=keyed(b.cols)
+ if(b.cols)b.cols=keyed(b.cols)
  if(b.annotations)b.annotations=keyed(b.annotations)
  if(b.hits)b.hits=b.hits.flatMap(([t,...v])=>{
   const a=map(t)

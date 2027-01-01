@@ -1050,6 +1050,63 @@ async function testLiveRealEngineIfPresent(tmpDir) {
     assert.equal(JSON.parse(cliGp.stdout).format, 'gp');
     assert.ok(fs.statSync(cliGpOut).size > 500);
 
+    // Issue #46 regression: plain-text `genmu-cli read` must show concise note techniques without leaking tapH
+    const techScorePath = path.join(tmpDir, 'cli-tech-read.genmu.json');
+    const { createBlankScore, saveScoreFile } = require('../packages/ai/runtime.js');
+    const { patchBars } = require('../packages/ai/score-patch.js');
+    let techProj = createBlankScore({ title: 'CLI Tech Read', bpm: 100, bars: 2 });
+    const techRes = patchBars(techProj, [
+      { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 8 }, { s: 0, f: 12 }] },
+      { op: 'set_technique', bar: 1, tick: 0, technique: 'rht' },
+      {
+        op: 'set_beat',
+        bar: 1,
+        tick: 960,
+        len: 960,
+        notes: [
+          { s: 5, f: 8 },
+          { s: 0, f: 19, fx: { harmonicType: 1, pitch: 83, tapH: true } },
+        ],
+      },
+      {
+        op: 'set_beat',
+        bar: 1,
+        tick: 1920,
+        len: 960,
+        notes: [
+          { s: 5, f: 8 },
+          { s: 0, f: 5, fx: { harmonicType: 2, pitch: 81, tapH: true, touch: 17 } },
+        ],
+      },
+      {
+        op: 'set_beat',
+        bar: 1,
+        tick: 2880,
+        len: 960,
+        notes: [
+          { s: 3, f: 0, fx: { dead: true } },
+          { s: 1, f: 5, fx: { vib: true, mute: true } },
+        ],
+      },
+      { op: 'set_note', bar: 2, tick: 0, string: 0, fret: 2, len: 960 },
+      { op: 'set_note', bar: 2, tick: 960, string: 0, fret: 4, len: 960 },
+      { op: 'set_technique', bar: 2, tick: 0, string: 0, technique: 'hp' },
+      { op: 'set_note', bar: 2, tick: 1920, string: 0, fret: 5, len: 960 },
+      { op: 'set_note', bar: 2, tick: 2880, string: 0, fret: 7, len: 960 },
+      { op: 'set_technique', bar: 2, tick: 1920, string: 0, technique: 'slide' },
+    ]);
+    assert.equal(techRes.ok, true, JSON.stringify(techRes.errors));
+    saveScoreFile(techRes.project, techScorePath);
+
+    const cliReadText = await runChildProcess(CLI_PATH, ['read', techScorePath, '--from', '1', '--to', '2']);
+    assert.equal(cliReadText.code, 0, cliReadText.stderr);
+    assert.match(cliReadText.stdout, /tick=0 len=960 .*s1f12\([^)]+\)\[rightTap\].*s6f8\([^)]+\)\[rightTap\]/);
+    assert.match(cliReadText.stdout, /tick=960 len=960 s1f19\([^)]+\)\[tapH\] s6f8\([^)]+\)(?!\[)/);
+    assert.match(cliReadText.stdout, /tick=1920 len=960 s1f5\([^)]+\)\[tapH,ah@17\] s6f8\([^)]+\)(?!\[)/);
+    assert.match(cliReadText.stdout, /tick=2880 len=960 s2f5\([^)]+\)\[vib,pm\] s4f0\([^)]+\)\[dead\]/);
+    assert.match(cliReadText.stdout, /s1f4\([^)]+\)\[hammer\]/);
+    assert.match(cliReadText.stdout, /s1f5\([^)]+\)\[slide\]/);
+
     // If built dist HTML & playwright-core exist, also test live wood228 render + self-diff!
     const distHtmlAscii = path.join(ROOT, 'dist', 'genmu-standalone.html');
     const distHtmlLegacy = path.join(ROOT, 'dist', '弦木-指弹版-2.28.html');
