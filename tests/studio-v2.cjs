@@ -100,9 +100,11 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => document.querySelectorAll('.menuBar details[open]').length), 0, 'Escape must close active menu');
 
-    // Bottom Drawer open / switch tabs / close back to 0px
+    // Bottom Drawer open / switch tabs / close back to 0px (duplicate #statusBar drawer tabs removed)
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#statusBar [data-drawer-tab]').length), 0, 'Duplicate #statusBar drawer tab bar must be removed');
+    await page.click('#toggleBottomDrawer');
     for (const tab of ['overview', 'mixer', 'fretboard', 'audiosync']) {
-      await page.click(`#statusBar [data-drawer-tab="${tab}"]`);
+      await page.click(`#bottomDrawer [data-drawer-head-tab="${tab}"]`);
       await page.waitForTimeout(40);
       const st = await page.evaluate(t => ({
         tab: window.GenmuLayout.getState().drawerTab,
@@ -302,13 +304,14 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     await page.click('#fileMenu summary');
     await page.click('#demoDuo');
     await page.waitForTimeout(120);
-    // Multi-track load updates Status Bar mixer badge cleanly without forcing drawer open
-    assert.equal(await page.textContent('#mixerCount'), '3 轨');
+    // Multi-track load updates Drawer mixer badge cleanly without forcing drawer open
+    assert.equal(await page.textContent('#drawerMixerBadge'), '3');
     await page.click('#viewMenu summary');
     await page.click('#staffToggle');
     await page.click('#viewMenu summary');
     await page.click('#grandToggle');
-    await page.click('#statusBar [data-drawer-tab="mixer"]');
+    if (await page.evaluate(() => document.getElementById('bottomDrawer').hidden)) await page.click('#toggleBottomDrawer');
+    await page.click('#bottomDrawer [data-drawer-head-tab="mixer"]');
     await page.waitForTimeout(120);
     const duoState = await page.evaluate(() => ({
       tracks: project.tracks.length,
@@ -486,7 +489,8 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     // Toggle 1-click Absolute Fret mode + open Fretboard drawer to visually verify Spider Capo brass clamps
     await page.click('#viewMenu summary');
     await page.click('#absFretToggle');
-    await page.click('#statusBar [data-drawer-tab="fretboard"]');
+    if (await page.evaluate(() => document.getElementById('bottomDrawer').hidden)) await page.click('#toggleBottomDrawer');
+    await page.click('#bottomDrawer [data-drawer-head-tab="fretboard"]');
     await page.waitForTimeout(100);
     const absCheck = await page.evaluate(() => ({
       absMode: ScoreCanvas.getView().absoluteFrets,

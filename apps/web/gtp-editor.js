@@ -1085,20 +1085,21 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 .gtp-pal-group.folded .gtp-pal-grid{display:none}
 .gtp-palette.collapsed button.gtp-pal-ghead{display:none}
 .gtp-palette.collapsed .gtp-pal-group.folded .gtp-pal-grid{display:grid}
-:where(.gtp-pal-grid){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+:where(.gtp-pal-grid){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;padding:2px;border-radius:7px;background:var(--ui-input,#101317);border:1px solid var(--ui-border,var(--line,#2b313a));box-shadow:inset 0 1px 2px rgba(0,0,0,.38)}
+:where(.gtp-pal-grid.cols-3){grid-template-columns:repeat(3,minmax(0,1fr))}
 :where(.gtp-pal-grid.cols-4){grid-template-columns:repeat(4,minmax(0,1fr))}
-:where(.gtp-pal-btn){display:flex;align-items:center;justify-content:center;gap:3px;height:27px;padding:0 4px;border-radius:5px;border:1px solid var(--ui-border,var(--line,#323840));background:var(--ui-elev,#252a30);color:var(--ui-ink,var(--ink,#eef1f4));font-size:11px;line-height:1;cursor:pointer;min-width:0;transition:background .12s,border-color .12s,color .12s;position:relative;overflow:hidden}
-:where(.gtp-pal-btn:hover){border-color:var(--ui-accent,var(--gold,#ffbe6d));color:var(--ui-accent,var(--gold,#ffbe6d))}
-:where(.gtp-pal-btn.on){background:rgba(245,166,66,.18);border-color:var(--ui-accent,var(--gold,#ffbe6d));color:var(--ui-accent,var(--gold,#ffbe6d));font-weight:600}
-:where(.gtp-pal-btn.dimmed){opacity:.48}
-:where(.gtp-pal-btn .sym){font-family:var(--mono,Consolas,monospace);font-weight:700;font-size:12px;flex:none}
-:where(.gtp-pal-btn .lbl){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
-:where(.gtp-pal-btn.dyn){font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:700;font-size:12px;height:25px}
-:where(.gtp-palette.collapsed){width:40px!important;min-width:40px!important}
-:where(.gtp-palette.collapsed .gtp-pal-title,:where(.gtp-palette.collapsed) .gtp-pal-ghead,:where(.gtp-palette.collapsed) .gtp-pal-btn .lbl){display:none}
+:where(.gtp-pal-btn){display:flex;align-items:center;justify-content:center;height:28px;padding:0;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--ui-ink,var(--ink,#eef1f4));font-size:11px;line-height:1;cursor:pointer;min-width:0;transition:background .12s,border-color .12s,color .12s,box-shadow .12s;position:relative;overflow:hidden}
+:where(.gtp-pal-btn:hover){background:var(--ui-hover,rgba(255,255,255,.07));color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-pal-btn.on){background:var(--ui-accent-soft,rgba(245,166,66,.16));border-color:var(--ui-accent-border,rgba(245,166,66,.44));color:var(--ui-accent,var(--gold,#ffbe6d));box-shadow:0 1px 2px rgba(0,0,0,.18)}
+:where(.gtp-pal-btn.dimmed){opacity:.40}
+:where(.gtp-pal-ico){display:block;width:18px;height:18px;flex:none;pointer-events:none}
+:where(.gtp-pal-btn.dyn .gtp-pal-ico){width:24px;height:14px}
+:where(.gtp-pal-btn.dyn){height:26px}
+:where(.gtp-palette.collapsed){width:44px!important;min-width:44px!important}
+:where(.gtp-palette.collapsed .gtp-pal-title,:where(.gtp-palette.collapsed) .gtp-pal-ghead){display:none}
 :where(.gtp-palette.collapsed .gtp-pal-head){justify-content:center;padding:7px 4px}
 :where(.gtp-palette.collapsed .gtp-pal-body){padding:4px 3px}
-:where(.gtp-palette.collapsed .gtp-pal-grid,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-4){grid-template-columns:1fr}
+:where(.gtp-palette.collapsed .gtp-pal-grid,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-3,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-4){grid-template-columns:1fr;padding:2px}
 :where(.gtp-palette.collapsed .gtp-pal-btn){padding:0;height:26px}
 :where(.gtp-modal){display:flex;flex-direction:column;gap:12px;margin-top:8px;font-size:13px}
 :where(.gtp-modal-sec){display:flex;flex-direction:column;gap:6px}
@@ -1119,9 +1120,21 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 :where(.gtp-chord-card:hover,:where(.gtp-chord-card).on){border-color:var(--ui-accent,var(--gold,#ffbe6d));background:var(--ui-accent-soft,rgba(245,166,66,.13))}
 :where(.gtp-chord-card strong){font:700 12px var(--mono,Consolas,monospace);color:var(--ui-ink,var(--ink,#eef1f4))}
 :where(.gtp-chord-card.on strong){color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-bend-svg){width:100%;max-width:396px;height:auto;display:block;border-radius:7px;background:var(--ui-bg,#111418);border:1px solid var(--ui-border,#323840);touch-action:none;user-select:none;cursor:crosshair}
+:where(.gtp-bend-pt){cursor:grab;outline:none}
+:where(.gtp-bend-pt.dragging){cursor:grabbing}
+:where(.gtp-bend-pt .gtp-bend-ring){fill:transparent;stroke:transparent;stroke-width:2;transition:stroke .12s,fill .12s}
+:where(.gtp-bend-pt:hover .gtp-bend-ring,:where(.gtp-bend-pt.active) .gtp-bend-ring,:where(.gtp-bend-pt:focus-visible) .gtp-bend-ring){fill:rgba(245,166,66,.22);stroke:var(--ui-accent,#ffbe6d)}
+:where(.gtp-bend-head){display:flex;align-items:center;justify-content:space-between;gap:8px}
+:where(.gtp-bend-readout){font:600 11px var(--mono,Consolas,monospace);color:var(--ui-accent,#ffbe6d);background:var(--ui-accent-soft,rgba(245,166,66,.12));border:1px solid var(--ui-accent-border,rgba(245,166,66,.35));padding:2px 7px;border-radius:4px;white-space:nowrap}
+:where(.gtp-bend-hint){font-size:11px;color:var(--ui-dim,#8e98a3);line-height:1.35}
+[data-ui-theme="light"] :where(.gtp-bend-svg){background:#f4f7fb;border-color:#cbd3df}
 [data-ui-theme="light"] :where(.gtp-input){background:#fff;color:#1b2026;border-color:#cbd2db}
-[data-ui-theme="light"] :where(.gtp-pal-btn,:where(.gtp-pill),:where(.gtp-tune-row),:where(.gtp-chord-card)){background:#f5f7fa;color:#1b2026;border-color:#d2d8e0}
-[data-ui-theme="light"] :where(.gtp-pal-btn.on,:where(.gtp-pill).on,:where(.gtp-chord-card).on){background:var(--ui-accent-soft,rgba(158,76,0,.10));border-color:var(--ui-accent-border,rgba(158,76,0,.38));color:var(--ui-accent,#9e4c00)}
+[data-ui-theme="light"] :where(.gtp-pal-grid){background:#e2e7ef;border-color:#ccd4df;box-shadow:inset 0 1px 2px rgba(15,23,42,.08)}
+[data-ui-theme="light"] :where(.gtp-pal-btn){background:transparent;color:#1b2026;border-color:transparent}
+[data-ui-theme="light"] :where(.gtp-pal-btn:hover){background:rgba(15,23,42,.07);color:#9e4c00}
+[data-ui-theme="light"] :where(.gtp-pill,:where(.gtp-tune-row),:where(.gtp-chord-card)){background:#f5f7fa;color:#1b2026;border-color:#d2d8e0}
+[data-ui-theme="light"] :where(.gtp-pal-btn.on,:where(.gtp-pill).on,:where(.gtp-chord-card).on){background:var(--ui-accent-soft,rgba(158,76,0,.12));border-color:var(--ui-accent-border,rgba(158,76,0,.42));color:var(--ui-accent,#9e4c00)}
 [data-ui-theme="light"] button.gtp-pal-ghead{color:var(--ui-text-muted,#5e6976)}
 [data-ui-theme="light"] button.gtp-pal-ghead:hover{background:var(--ui-hover,rgba(15,23,42,.06));color:var(--ui-text,#1b2026)}
 [data-ui-theme="light"] .gtp-pal-group.folded button.gtp-pal-ghead{color:var(--ui-text-secondary,#5c6672)}
@@ -1131,11 +1144,117 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 }
 
 // ============================================================================
-// 2. Left Vertical GTP-Style Symbol & Technique Palette
+// 2. Left Vertical GTP-Style Pure-Symbol Compact Palette (Bravura SMuFL + Fingerstyle SVG)
 // ============================================================================
+/* Bravura SMuFL glyphs — Copyright (c) Steinberg Media Technologies GmbH (SIL Open Font License 1.1) */
+const BRAVURA_GLYPHS = {
+ noteWhole:     ['-64 -200 588 402', 'M0 1c0 74 90 135 235 135c101 0 224 -58 224 -135c0 -76 -57 -138 -235 -138c-162 0 -224 65 -224 138zM117 41c0 -70 69 -153 141 -153c49 0 83 22 83 77c0 66 -60 146 -134 146c-51 0 -90 -14 -90 -70z'],
+ noteHalfUp:    ['-143 -1018 627 1306', 'M112 -145c-63 0 -112 35 -112 96c0 60 54 194 227 194c35 0 64 -10 84 -27v757h30v-827c0 -39 -39 -193 -229 -193zM34 -51c0 -28 26 -49 53 -49c25 0 61 12 113 47c81 53 105 81 105 104c0 26 -24 46 -49 46c-55 0 -222 -91 -222 -148z'],
+ noteQuarterUp: ['-142 -1017 616 1300', 'M109 -141c-61 0 -109 35 -109 94c0 97 99 188 222 188c33 0 61 -9 80 -26v760h30v-828c0 -95 -123 -188 -223 -188z'],
+ note8thUp:     ['-142 -1015 849 1294', 'M0 -44c0 97 99 188 222 188c33 0 61 -9 80 -26v746c1 7 5 9 10 9c19 0 27 -6 30 -22c16 -96 58 -178 109 -257c63 -100 115 -218 115 -343c0 -78 -26 -173 -26 -173c-5 -17 -17 -21 -26 -20l-2 1c-6 4 -16 13 -16 29c0 4 1 9 3 15c17 45 24 92 24 137 c0 59 -9 116 -24 150c-31 73 -105 183 -167 221v-561c0 -95 -123 -188 -223 -188c-61 0 -109 35 -109 94z'],
+ note16thUp:    ['-142 -1015 864 1294', 'M109 -138c-61 0 -109 35 -109 94c0 97 99 188 222 188c33 0 61 -9 80 -26v754s11 1 17 1s18 -2 20 -13c17 -106 73 -122 127 -180c72 -78 98 -106 108 -174c2 -12 3 -23 3 -36c0 -61 -22 -121 -25 -127c-1 -3 -1 -5 -1 -7c0 -4 1 -6 1 -9c18 -37 29 -78 29 -120v-22 c0 -48 -3 -105 -7 -110c-6 -13 -13 -17 -20 -17c-14 0 -22 13 -22 26c0 3 0 5 1 9c5 30 8 60 8 89c0 52 -9 101 -32 149c-60 122 -122 139 -177 143v-424c0 -95 -123 -188 -223 -188zM342 644c0 -1 0 -2 1 -3c21 -82 67 -106 114 -160c21 -24 38 -44 54 -69c2 -3 4 -4 7 -4 c5 0 12 3 13 6c5 8 5 18 7 26c1 7 1 13 1 20c0 32 -9 63 -27 89c-33 49 -87 105 -148 105h-8c-8 0 -14 -6 -14 -10z'],
+ note32ndUp:    ['-163 -1186 888 1486', 'M109 -138c-61 0 -109 35 -109 94c0 97 99 188 222 188c32 0 60 -9 80 -26v893s6 12 12 12s19 -10 20 -19c17 -100 71 -116 121 -170c67 -73 90 -100 101 -161c2 -9 2 -18 2 -28c0 -39 -11 -80 -20 -106c14 -29 21 -61 21 -93c0 -57 -21 -112 -23 -119c-1 -2 -1 -4 -1 -6 c0 -3 0 -5 1 -7c19 -45 27 -93 27 -141c0 -43 -4 -89 -7 -95c-7 -11 -14 -16 -20 -16c-2 0 -4 1 -6 2c-7 3 -13 12 -13 24c0 2 1 4 1 7c5 29 8 57 8 85c0 48 -9 93 -31 137c-55 112 -112 129 -164 133v-400c0 -95 -123 -188 -222 -188zM510 693c-55 93 -114 117 -169 117 c16 -97 65 -114 114 -168c23 -25 41 -44 55 -62c5 17 10 34 12 44c1 7 3 13 3 21c0 13 -4 28 -15 48zM340 606c20 -77 64 -98 107 -149l5 -5c17 -20 31 -37 46 -59c1 -3 4 -4 7 -4c5 0 10 3 11 6c3 7 3 15 5 23c1 8 2 16 2 24c0 81 -90 177 -170 177c-6 -1 -13 -12 -13 -13z'],
+ restQuarter:   ['-104 -478 478 957', 'M117 -366c-73 56 -116 105 -116 155c0 53 39 96 82 96c5 0 11 -3 16 -3c4 -1 12 -3 16 -3c5 0 9 1 11 5c1 1 1 3 1 4c0 2 -4 10 -6 14c-13 21 -27 40 -43 60l-49 60s-10 10 -10 24c0 8 4 19 14 29c45 47 60 90 60 127c0 72 -57 123 -61 134c-3 6 -4 11 -4 16 c0 14 10 21 20 21c6 0 13 -3 18 -8c17 -17 165 -193 165 -193s4 -9 4 -19c0 -5 -1 -10 -4 -15c-26 -41 -62 -89 -66 -147c0 -4 -1 -9 -1 -13c0 -56 31 -93 69 -139c11 -12 37 -45 37 -57c0 -3 -2 -4 -5 -4c-2 0 -4 0 -7 1c-1 0 -2 1 -3 1c-16 6 -49 17 -78 17 c-42 0 -63 -32 -63 -73c0 -9 1 -18 4 -26c2 -9 13 -36 26 -36c8 -7 16 -15 16 -24c0 -2 -1 -4 -2 -7c-1 -4 -8 -6 -15 -6c-8 0 -18 3 -26 9z'],
+ dynPPP:        ['-255 -437 1491 742', 'M-92 -130c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305c3 7 6 17 6 25c0 7 -3 12 -11 12c-18 0 -38 -26 -67 -76c-5 -9 -9 -15 -16 -15c-6 0 -11 4 -11 11c0 5 2 10 7 19c31 57 63 99 122 99c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26 c56 0 92 -31 92 -89c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193c-8 0 -12 4 -12 12zM618 -130c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305 c3 7 6 17 6 25c0 7 -3 12 -11 12c-15 0 -28 -17 -38 -30c-2 -2 -4 -6 -4 -6c-5 -7 -9 -12 -16 -12c-6 0 -11 3 -11 10c0 5 2 10 8 19c22 31 48 57 96 57c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26c56 0 92 -31 92 -89 c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193c-8 0 -12 4 -12 12zM263 -130c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305c3 7 6 17 6 25 c0 7 -3 12 -11 12c-15 0 -28 -17 -38 -30c-2 -2 -4 -6 -4 -6c-5 -7 -9 -12 -16 -12c-6 0 -11 3 -11 10c0 5 2 10 8 19c22 31 48 57 96 57c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26c56 0 92 -31 92 -89c0 -95 -78 -195 -174 -195 c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193c-8 0 -12 4 -12 12zM515 125c-11 -28 -19 -48 -19 -69s8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37 c-24 0 -50 -29 -64 -63zM851 56c0 -21 8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63l-20 -49c-11 -28 -19 -48 -19 -69zM160 125c-11 -28 -19 -48 -19 -69s8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63z'],
+ dynPP:         ['-195 -387 1037 643', 'M-70 -142c-8 0 -12 4 -12 12c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305c3 7 6 17 6 25c0 7 -3 12 -11 12c-18 0 -38 -26 -67 -76c-5 -9 -9 -15 -16 -15c-6 0 -11 4 -11 11c0 5 2 10 7 19c31 57 63 99 122 99c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20 c18 16 40 26 71 26c56 0 92 -31 92 -89c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193zM285 -142c-8 0 -12 4 -12 12c0 9 4 13 13 13h31 c10 0 12 2 15 10l123 305c3 7 6 17 6 25c0 7 -3 12 -11 12c-15 0 -28 -17 -38 -30c-2 -2 -4 -6 -4 -6c-5 -7 -9 -12 -16 -12c-6 0 -11 3 -11 10c0 5 2 10 8 19c22 31 48 57 96 57c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26c56 0 92 -31 92 -89 c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193zM506 56c0 -21 8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63 l-20 -49c-11 -28 -19 -48 -19 -69zM151 56c0 -21 8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63l-20 -49c-11 -28 -19 -48 -19 -69z'],
+ dynP:          ['-153 -338 582 543', 'M-89 -130c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305c3 7 6 17 6 25c0 7 -3 12 -11 12c-18 0 -38 -26 -67 -76c-5 -9 -9 -15 -16 -15c-6 0 -11 4 -11 11c0 5 2 10 7 19c31 57 63 99 122 99c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26 c56 0 92 -31 92 -89c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193c-8 0 -12 4 -12 12zM144 56c0 -21 8 -32 25 -32c48 0 101 127 101 176 c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63l-20 -49c-11 -28 -19 -48 -19 -69z'],
+ dynMP:         ['-138 -392 1082 653', 'M-9 144c-6 0 -11 4 -11 11c0 5 2 10 7 19c31 56 62 99 115 99c19 0 33 -10 39 -23c6 -14 3 -21 8 -21c4 0 5 4 15 14c16 17 39 31 68 31c25 0 38 -11 44 -24s3 -21 8 -21c4 0 5 4 15 14c16 17 39 31 68 31c41 0 54 -29 54 -54c0 -55 -58 -142 -58 -177c0 -6 2 -9 8 -9 c20 0 45 37 73 98l7 16c24 54 56 125 131 125c26 0 41 -9 48 -21c9 -17 6 -24 11 -24c4 0 7 8 21 20c18 16 40 26 71 26c56 0 92 -31 92 -89c0 -95 -78 -195 -174 -195c-17 0 -30 2 -44 9c-16 8 -19 18 -24 18s-7 -7 -9 -12l-45 -112c-1 -3 -2 -6 -2 -7c0 -3 3 -3 9 -3h40 c8 0 12 -4 12 -12c0 -9 -4 -13 -13 -13h-193c-8 0 -12 4 -12 12c0 9 4 13 13 13h31c10 0 12 2 15 10l123 305c3 7 6 17 6 25c0 7 -2 12 -10 12c-26 0 -52 -51 -82 -119c-31 -71 -71 -126 -134 -126c-29 0 -45 14 -45 40c0 42 62 145 62 180c0 8 -3 14 -15 14 c-22 0 -43 -21 -55 -50l-65 -162c-4 -10 -7 -12 -16 -12h-49c-8 0 -11 2 -11 6c0 3 1 6 3 11c62 155 63 155 63 156c6 14 10 25 10 37c0 8 -3 14 -15 14c-22 0 -43 -21 -55 -50l-65 -162c-4 -10 -7 -12 -16 -12h-49c-8 0 -11 2 -11 6c0 3 1 6 3 11l73 181c3 7 6 17 6 25 c0 7 -3 12 -11 12c-18 0 -38 -27 -68 -78c-5 -8 -8 -13 -15 -13zM603 56c0 -21 8 -32 25 -32c48 0 101 127 101 176c0 22 -6 37 -23 37c-24 0 -50 -29 -64 -63l-20 -49c-11 -28 -19 -48 -19 -69z'],
+ dynMF:         ['-137 -548 1073 831', 'M388 -165c-42 0 -75 23 -75 67c0 31 22 55 52 55c27 0 45 -15 45 -41c0 -16 -8 -29 -20 -37c-15 -10 -24 -5 -24 -13c0 -5 5 -9 18 -9c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-58c-10 0 -15 5 -15 15c0 11 5 16 16 16h58c14 0 15 0 20 15 c33 96 87 165 184 165c63 0 86 -30 86 -67s-23 -54 -49 -54c-25 0 -45 14 -45 42c0 18 8 32 21 38c11 5 16 4 16 10s-8 8 -16 8c-50 0 -72 -53 -92 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h60c10 0 15 -5 15 -15c0 -11 -5 -16 -16 -16h-65c-4 0 -14 -9 -14 -14 c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164zM-20 155c0 5 2 10 7 19c31 56 62 99 115 99c19 0 33 -10 39 -23c6 -14 3 -21 8 -21c4 0 5 4 15 14c16 17 39 31 68 31c25 0 38 -11 44 -24s3 -21 8 -21c4 0 5 4 15 14c16 17 39 31 68 31c41 0 54 -29 54 -54 c0 -55 -58 -142 -58 -177c0 -6 2 -9 8 -9c13 0 32 24 51 54c5 8 8 13 15 13c5 0 9 -3 9 -9c0 -5 -3 -11 -9 -21c-32 -53 -67 -81 -105 -81c-29 0 -45 14 -45 40c0 42 62 145 62 180c0 8 -3 14 -15 14c-22 0 -43 -21 -55 -50l-65 -162c-4 -10 -7 -12 -16 -12h-49 c-8 0 -11 2 -11 6c0 3 1 6 3 11c62 155 63 155 63 156c6 14 10 25 10 37c0 8 -3 14 -15 14c-22 0 -43 -21 -55 -50l-65 -162c-4 -10 -7 -12 -16 -12h-49c-8 0 -11 2 -11 6c0 3 1 6 3 11l73 181c3 7 6 17 6 25c0 7 -3 12 -11 12c-18 0 -38 -27 -68 -78c-5 -8 -8 -13 -15 -13 c-6 0 -11 4 -11 11z'],
+ dynF:          ['-224 -527 672 763', 'M-141 -85c0 31 22 55 52 55c27 0 45 -15 45 -41c0 -16 -8 -29 -20 -37c-15 -10 -24 -5 -24 -13c0 -5 5 -9 18 -9c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-58c-10 0 -15 5 -15 15c0 11 5 16 16 16h58c14 0 15 0 20 15c33 96 87 165 184 165 c63 0 86 -30 86 -67s-23 -54 -49 -54c-25 0 -45 14 -45 42c0 18 8 32 21 38c11 5 16 4 16 10s-8 8 -16 8c-50 0 -72 -53 -92 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h60c10 0 15 -5 15 -15c0 -11 -5 -16 -16 -16h-65c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207 c-55 -113 -102 -164 -178 -164c-42 0 -75 23 -75 67z'],
+ dynFF:         ['-239 -548 954 805', 'M-135 -85c0 31 22 55 52 55c27 0 45 -15 45 -41c0 -16 -8 -29 -20 -37c-15 -10 -24 -5 -24 -13c0 -5 5 -9 18 -9c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-58c-10 0 -15 5 -15 15c0 11 5 16 16 16h58c14 0 15 0 20 15c33 97 80 165 178 165 c57 0 77 -29 77 -55c0 -33 -17 -51 -44 -51c-24 0 -42 12 -42 41c0 27 18 31 18 38c0 3 -3 4 -8 4c-39 0 -54 -53 -74 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h107c14 0 15 0 20 15c33 96 87 165 184 165c63 0 86 -30 86 -67s-23 -54 -49 -54c-25 0 -45 14 -45 42 c0 18 8 32 21 38c11 5 16 4 16 10s-8 8 -16 8c-50 0 -72 -53 -92 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h60c10 0 15 -5 15 -15c0 -11 -5 -16 -16 -16h-65c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164c-42 0 -72 23 -72 62 c0 31 18 52 49 52c24 0 41 -15 41 -39c0 -16 -5 -27 -17 -35c-11 -7 -15 -9 -15 -13c0 -3 2 -5 10 -5c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-112c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164c-42 0 -75 23 -75 67z'],
+ dynFFF:        ['-293 -582 1261 872', 'M-80 -152c-42 0 -75 23 -75 67c0 31 22 55 52 55c27 0 45 -15 45 -41c0 -16 -8 -29 -20 -37c-15 -10 -24 -5 -24 -13c0 -5 5 -9 18 -9c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-58c-10 0 -15 5 -15 15c0 11 5 16 16 16h58c14 0 15 0 20 15 c33 97 80 165 178 165c57 0 77 -29 77 -55c0 -33 -17 -51 -44 -51c-24 0 -42 12 -42 41c0 27 18 31 18 38c0 3 -3 4 -8 4c-39 0 -54 -53 -74 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h107c14 0 15 0 20 15c33 97 80 165 178 165c57 0 77 -29 77 -55c0 -33 -17 -51 -44 -51 c-24 0 -42 12 -42 41c0 27 18 31 18 38c0 3 -3 4 -8 4c-39 0 -54 -53 -74 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h107c14 0 15 0 20 15c33 96 87 165 184 165c63 0 86 -30 86 -67s-23 -54 -49 -54c-25 0 -45 14 -45 42c0 18 8 32 21 38c11 5 16 4 16 10s-8 8 -16 8 c-50 0 -72 -53 -92 -140c-1 -6 -2 -9 -2 -12c0 -5 3 -5 10 -5h60c10 0 15 -5 15 -15c0 -11 -5 -16 -16 -16h-65c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164c-42 0 -72 23 -72 62c0 31 18 52 49 52c24 0 41 -15 41 -39 c0 -16 -5 -27 -17 -35c-11 -7 -15 -9 -15 -13c0 -3 2 -5 10 -5c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-112c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164c-42 0 -72 23 -72 62c0 31 18 52 49 52c24 0 41 -15 41 -39 c0 -16 -5 -27 -17 -35c-11 -7 -15 -9 -15 -13c0 -3 2 -5 10 -5c40 0 58 32 86 130l63 219c1 5 2 8 2 10c0 4 -2 4 -8 4h-112c-4 0 -14 -9 -14 -14c-24 -84 -46 -146 -75 -207c-55 -113 -102 -164 -178 -164z'],
+ accent:        ['-47 -292 434 339', 'M0 221c0 3 1 6 2 10c3 8 6 14 15 14c1 0 5 -1 9 -2l300 -102c13 -4 13 -10 13 -18s0 -15 -13 -18l-306 -103c-1 -1 -3 -1 -4 -1c-7 0 -11 8 -14 15c-1 3 -2 6 -2 9c0 5 3 10 14 15c0 0 214 73 225 76c6 2 8 4 8 7s-2 6 -7 7c-10 4 -226 77 -226 77c-11 4 -14 9 -14 14z'],
+ staccato:      ['-40 -124 164 164', 'M42 0c-23 0 -42 19 -42 42s19 42 42 42s42 -19 42 -42s-19 -42 -42 -42z'],
+ tremolo3:      ['-228 -356 456 714', 'M-150 -155l300 62v-125l-300 -62v125zM-150 -96v125l300 62v-125zM150 153l-300 -63v125l300 63v-125z'],
+ vib:           ['-50 -240 610 175', 'M-34 127c0 2 0 4 2 7c14 28 61 78 92 78c38 0 46 -51 58 -51c6 0 14 10 20 14c5 2 16 4 18 4l5 -3c1 -1 2 -2 2 -4s-1 -5 -2 -8c-15 -26 -62 -68 -91 -68c-34 0 -45 47 -53 47c-6 0 -16 -13 -24 -17c-7 -5 -13 -6 -19 -6l-6 3c-2 1 -2 2 -2 4z'],
+ wideVib:       ['-60 -255 720 200', 'M-40 124c-1 1 -2 2 -2 4c0 3 2 7 5 12l21 25c25 25 60 47 78 47c52 0 59 -54 85 -54c11 0 21 16 30 20c4 1 7 2 9 2s3 -1 3 -1l5 -4c1 -1 2 -1 2 -3c0 -24 -72 -77 -102 -77c-49 0 -61 53 -80 53c-11 0 -25 -22 -35 -26c-4 -2 -8 -3 -11 -3c-1 0 -2 1 -3 1z'],
+ arpUp:         ['-78 -164 416 210', 'M-20 29c-7 0 -13 3 -13 8c0 3 2 6 6 10c17 16 38 72 117 72c27 0 55 -13 77 -23c17 -7 34 -18 54 -21c4 -1 8 -1 11 -1c13 0 23 7 36 16c4 3 12 7 18 7c3 0 6 -2 6 -5c0 -1 0 -2 -1 -4c-6 -16 -40 -88 -119 -88c-78 0 -88 44 -133 44c-19 0 -31 -5 -46 -12 c-4 -2 -9 -3 -13 -3z'],
+ snap:          ['-42 -342 284 384', 'M100 0c-55 0 -100 44 -100 100c0 49 36 91 84 98v102h32v-102c47 -7 84 -49 84 -98c0 -56 -45 -100 -100 -100zM27 100c0 -41 32 -73 73 -73c40 0 73 32 73 73c0 34 -25 64 -57 71v-71h-32v71c-33 -7 -57 -37 -57 -71z'],
+ golpe:         ['-38 -321 348 361', 'M1 209c0 9 5 16 15 16c3 0 6 0 8 -2l95 -54v97c0 9 7 16 16 16s16 -7 16 -16v-97l95 54c3 2 5 2 8 2c5 0 11 -2 14 -7c1 -3 2 -5 2 -8c0 -6 -3 -11 -8 -14l-95 -55l95 -55c5 -3 8 -9 8 -14c0 -3 -1 -5 -2 -8c-3 -5 -9 -8 -14 -8c-3 0 -6 1 -8 2l-95 55v-97 c0 -9 -7 -16 -16 -16s-16 7 -16 16v97l-95 -55c-2 -1 -5 -2 -8 -2c-9 0 -15 8 -15 16c0 5 2 11 7 14l95 55l-95 55c-5 3 -7 7 -7 13z'],
+ deadX:         ['-41 -166 371 331', 'M0 -110c0 4 1 8 5 11l119 99l-119 100c-3 3 -5 8 -5 12c0 6 5 13 12 13c3 0 6 -1 8 -2l124 -105l126 105c2 1 5 2 7 2c6 0 13 -6 13 -14c0 -4 -2 -9 -5 -11l-119 -100l119 -99c3 -3 5 -7 5 -12c0 -6 -5 -14 -13 -14c-2 0 -5 1 -7 3l-126 105l-124 -105c-2 -2 -4 -3 -7 -3 c-8 0 -13 7 -13 15z'],
+ diamond:       ['-35 -160 320 320', 'M3 -5c-2 2 -3 4 -3 6s0 3 2 5l117 117c1 1 4 2 6 2c3 0 5 -1 6 -2l117 -117c1 -1 2 -3 2 -5s-1 -4 -2 -5l-118 -119c-2 -2 -4 -2 -5 -2c-2 0 -3 0 -5 2z'],
+ sharp:         ['-98 -448 444 893', 'M8 26c-5 0 -8 3 -8 9v71c0 6 5 14 12 16c0 0 20 8 26 11s12 13 12 27v135c0 6 6 11 16 11c7 0 14 -5 14 -11v-120c0 -8 3 -20 12 -20c17 4 51 18 63 25c9 6 12 19 13 29v130c0 6 6 11 16 11c8 0 14 -5 14 -11v-122c0 -8 7 -13 14 -13c5 1 25 9 25 9c2 1 3 1 5 1 c4 0 7 -3 7 -8v-71c0 -6 -5 -14 -12 -17l-26 -10c-8 -3 -13 -22 -13 -29v-93c0 -12 7 -18 13 -18l26 10c2 1 3 1 5 1c4 0 7 -3 7 -8v-71c0 -6 -5 -14 -12 -17c0 0 -21 -8 -28 -11s-11 -15 -11 -23v-142c0 -6 -6 -11 -17 -11c-7 0 -13 5 -13 11v125c0 6 -5 18 -13 18 c-1 0 -3 -1 -4 -1l-61 -25c-5 -2 -10 -9 -10 -22v-139c0 -6 -7 -11 -17 -11c-7 0 -13 5 -13 11v123c0 5 -5 16 -12 16c-1 0 -2 0 -3 -1c-9 -3 -23 -9 -23 -9c-1 0 -3 -1 -4 -1c-5 0 -8 3 -8 9v71c0 6 5 14 12 16c0 0 21 9 27 11c6 3 11 12 11 23v99c0 8 -6 18 -13 18 c-1 0 -2 -1 -3 -1c-3 -2 -22 -11 -26 -11zM77 -30c0 -24 1 -46 3 -50c1 -3 6 -5 12 -5c23 0 70 20 76 40c2 9 4 37 4 64s-2 52 -4 57c-2 4 -8 6 -15 6c-25 0 -71 -21 -73 -38c-2 -8 -3 -43 -3 -74z'],
+};
+
+function bravuraSvg(key, extra = ''){
+ const g = BRAVURA_GLYPHS[key];
+ if(!g) return '';
+ return `<svg class="gtp-pal-ico" viewBox="${g[0]}" fill="currentColor" aria-hidden="true"><g transform="scale(1,-1)"><path d="${g[1]}"/>${extra}</g></svg>`;
+}
+
+function customPalSvg(body, vb = '0 0 24 24'){
+ return `<svg class="gtp-pal-ico" viewBox="${vb}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+
+const DYN_GLYPH_MAP = { 'dyn:24': 'dynPPP', 'dyn:38': 'dynPP', 'dyn:52': 'dynP', 'dyn:66': 'dynMP', 'dyn:80': 'dynMF', 'dyn:96': 'dynF', 'dyn:110': 'dynFF', 'dyn:122': 'dynFFF' };
+const DIRECT_BRAVURA_MAP = {
+ 'dur:3840': 'noteWhole', 'dur:1920': 'noteHalfUp', 'dur:960': 'noteQuarterUp', 'dur:480': 'note8thUp', 'dur:240': 'note16thUp', 'dur:120': 'note32ndUp',
+ rest: 'restQuarter', dead: 'deadX', accent: 'accent', staccato: 'staccato', tremolo: 'tremolo3', snap: 'snap', golpe: 'golpe', 'bar:tuning': 'sharp',
+};
+
+function renderPaletteIcon(id){
+ if(DYN_GLYPH_MAP[id]) return bravuraSvg(DYN_GLYPH_MAP[id]);
+ if(DIRECT_BRAVURA_MAP[id]) return bravuraSvg(DIRECT_BRAVURA_MAP[id]);
+ switch(id){
+  case 'dot':        return customPalSvg('<ellipse cx="9" cy="14.5" rx="3.4" ry="2.4" fill="currentColor" stroke="none" transform="rotate(-18 9 14.5)"/><path d="M12 14V5.5"/><circle cx="17.2" cy="14.5" r="2.1" fill="currentColor" stroke="none"/>');
+  case 'triplet':    return customPalSvg('<path d="M3.5 9V6.5h4.2M20.5 9V6.5h-4.2" stroke-width="1.5"/><text x="12" y="10.2" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="700" font-family="Georgia,serif">3</text><circle cx="6.2" cy="17.5" r="1.9" fill="currentColor" stroke="none"/><circle cx="12" cy="17.5" r="1.9" fill="currentColor" stroke="none"/><circle cx="17.8" cy="17.5" r="1.9" fill="currentColor" stroke="none"/><path d="M7.8 17v-4.2h11.6v4.2M13.6 12.8V17" stroke-width="1.35"/>');
+  case 'letRing':    return customPalSvg('<path d="M3.5 14.5C7 8.5 17 8.5 20.5 14.5" stroke-width="2.1"/><circle cx="5.2" cy="16.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.8" cy="16.5" r="1.6" fill="currentColor" stroke="none"/>');
+  case 'autoShift':  return customPalSvg('<path d="M5 7v10M9 12h10.5M16 8.5L19.8 12L16 15.5" stroke-width="1.85"/>');
+  case 'vibrato':    return bravuraSvg('vib', `<path transform="translate(182,0)" d="${BRAVURA_GLYPHS.vib[1]}"/><path transform="translate(364,0)" d="${BRAVURA_GLYPHS.vib[1]}"/>`);
+  case 'wideVib':    return bravuraSvg('wideVib', `<path transform="translate(215,0)" d="${BRAVURA_GLYPHS.wideVib[1]}"/><path transform="translate(430,0)" d="${BRAVURA_GLYPHS.wideVib[1]}"/>`);
+  case 'arpeggio':   return customPalSvg('<path d="M12 4.5c2.2 1.4 2.2 2.9 0 4.3s-2.2 2.9 0 4.3s2.2 2.9 0 4.3"/><path d="M8.8 15.8L12 19.6L15.2 15.8"/>');
+  case 'nh':         return customPalSvg('<polygon points="12,5 18.2,12 12,19 5.8,12" stroke-width="2"/>');
+  case 'ah':         return customPalSvg('<polygon points="8.5,6 13.5,12 8.5,18 3.5,12" stroke-width="1.8"/><text x="17.8" y="15.5" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.2" font-weight="700" font-family="Consolas,monospace">A</text>');
+  case 'th':         return customPalSvg('<polygon points="12,9.5 17.4,14.8 12,20.1 6.6,14.8" stroke-width="1.8"/><path d="M12 3.2v5.4M9.5 6.4L12 8.9L14.5 6.4" stroke-width="1.6"/>');
+  case 'ras':        return customPalSvg('<path d="M5 17.5L9 5.5M9.5 18L13 5.5M14 18.2L17 6.5M18.2 18.5L20.5 9" stroke-width="1.7"/>');
+  case 'hp':         return customPalSvg('<path d="M5.5 11C8 5.2 16 5.2 18.5 11" stroke-width="1.7"/><text x="6" y="19.5" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.8" font-weight="700" font-family="Consolas,monospace">H</text><text x="18" y="19.5" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.8" font-weight="700" font-family="Consolas,monospace">P</text>');
+  case 'slideLegato':return customPalSvg('<path d="M5 9.5C8.5 5 15.5 5 19 9.5" stroke-width="1.6"/><path d="M5 18.5L19 11.5" stroke-width="2.1"/>');
+  case 'slideShift': return customPalSvg('<path d="M4.5 17.5L17 9.5" stroke-width="2.1"/><circle cx="19" cy="8.5" r="2" fill="currentColor" stroke="none"/>');
+  case 'slideIn':    return customPalSvg('<path d="M5 18.5Q12 16 18.5 7.5" stroke-width="2"/><path d="M14.2 7.4L18.8 7.2L18.2 11.8" stroke-width="1.7"/>');
+  case 'slideOut':   return customPalSvg('<path d="M5.5 7.5Q12 10 18.5 17.5" stroke-width="2"/><path d="M14 17.6L18.8 17.8L18.4 13.2" stroke-width="1.7"/>');
+  case 'bend':       return customPalSvg('<path d="M5.5 19.5C12.5 19.5 15 14.5 15 6" stroke-width="2.1"/><path d="M11.6 9.2L15 5.4L18.4 9.2" stroke-width="1.9"/>');
+  case 'grace':      return customPalSvg('<ellipse cx="9.2" cy="17.2" rx="3" ry="2.1" fill="currentColor" stroke="none" transform="rotate(-20 9.2 17.2)"/><path d="M11.6 16.5V6.2c2.8 1.4 4.2 3.4 3.4 6.1" stroke-width="1.65"/><path d="M7.5 11.8L16.5 7.5" stroke-width="1.65"/>');
+  case 'lht':        return customPalSvg('<circle cx="12" cy="16.5" r="2.6" stroke-width="1.8"/><text x="12" y="10.8" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.6" font-weight="700" font-family="Consolas,monospace">LH</text>');
+  case 'palmMute':   return customPalSvg('<text x="12" y="13.5" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.2" font-weight="700" font-family="Consolas,monospace">PM</text><path d="M4 17.8h16" stroke-dasharray="2.5 2" stroke-width="1.8"/>');
+  case 'buzz':       return customPalSvg('<path d="M4 12l2.6-3.8 2.8 7.6 2.8-7.6 2.8 7.6 2.6-3.8H20" stroke-width="1.85"/>');
+  case 'clearFx':    return customPalSvg('<circle cx="12" cy="12" r="7.5" stroke-width="1.75"/><path d="M7 17L17 7" stroke-width="1.9"/>');
+  case 'down':       return customPalSvg('<path d="M12 4.5v14.2M7.6 14.5L12 19.2L16.4 14.5" stroke-width="2.05"/>');
+  case 'up':         return customPalSvg('<path d="M12 19.5V5.3M7.6 9.5L12 4.8L16.4 9.5" stroke-width="2.05"/>');
+  case 'am':         return customPalSvg('<text x="12" y="15.2" text-anchor="middle" fill="currentColor" stroke="none" font-size="10.5" font-weight="800" font-family="Consolas,monospace">AM</text><path d="M5 18.8h14" stroke-width="1.5"/>');
+  case 'amDown':     return customPalSvg('<text x="9.5" y="14.8" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.4" font-weight="800" font-family="Consolas,monospace">AM</text><path d="M18.4 6.5v10.5M15.8 14.3L18.4 17.4L21 14.3" stroke-width="1.8"/>');
+  case 'amUp':       return customPalSvg('<text x="9.5" y="14.8" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.4" font-weight="800" font-family="Consolas,monospace">AM</text><path d="M18.4 17.5V7M15.8 9.7L18.4 6.6L21 9.7" stroke-width="1.8"/>');
+  case 'amMod':      return customPalSvg('<text x="9.2" y="14.2" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.6" font-weight="800" font-family="Consolas,monospace">AM</text><circle cx="17.8" cy="8.2" r="1.4" fill="currentColor" stroke="none"/><circle cx="17.8" cy="12.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="17.8" cy="16.8" r="1.4" fill="currentColor" stroke="none"/>');
+  case 'tambora':    return customPalSvg('<rect x="4.5" y="15.5" width="15" height="3.2" rx="1" stroke-width="1.6"/><path d="M12 4.5v8.5M9.2 10.2L12 13.2L14.8 10.2" stroke-width="1.8"/>');
+  case 'rht':        return customPalSvg('<circle cx="12" cy="16.5" r="2.6" fill="currentColor" stroke="none"/><text x="12" y="10.8" text-anchor="middle" fill="currentColor" stroke="none" font-size="8.6" font-weight="700" font-family="Consolas,monospace">RH</text>');
+  case 'ta':         return customPalSvg('<text x="12" y="13.8" text-anchor="middle" fill="currentColor" stroke="none" font-size="10.2" font-weight="800" font-family="Consolas,monospace">TA</text><path d="M4.5 18h15" stroke-width="2.2"/>');
+  case 'boardSlap':  return customPalSvg('<rect x="5" y="5" width="14" height="14" rx="2" stroke-width="1.75"/><path d="M5.6 5.6L18.4 18.4M18.4 5.6L5.6 18.4" stroke-width="1.6"/>');
+  case 'pm':         return customPalSvg('<circle cx="12" cy="12" r="6.8" stroke-width="1.8"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>');
+  case 'hitDialog':  return customPalSvg('<rect x="4.5" y="4.5" width="15" height="15" rx="3" stroke-width="1.5"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/>');
+  case 'lightMute':  return customPalSvg('<path d="M6.5 8.5l5 5M11.5 8.5l-5 5" stroke-width="1.7"/><path d="M16.8 18V7.5M14.2 10.2L16.8 7.2L19.4 10.2" stroke-width="1.6" stroke-dasharray="2 1.6"/>');
+  case 'bodyBrush':  return customPalSvg('<path d="M4 9.2c2.5-2.2 5.5-2.2 8 0s5.5 2.2 8 0M4 14.8c2.5-2.2 5.5-2.2 8 0s5.5 2.2 8 0" stroke-width="1.85"/>');
+  case 'scrape':     return customPalSvg('<path d="M5 7h8M5 12h8M5 17h8" stroke-width="1.6"/><path d="M17.5 5.5v13M15.2 8L17.5 5.3L19.8 8M15.2 16L17.5 18.7L19.8 16" stroke-width="1.6"/>');
+  case 'choke':      return customPalSvg('<path d="M6.2 5.5v13" stroke-width="2.2"/><path d="M10.5 8l7.5 8M18 8l-7.5 8" stroke-width="1.9"/>');
+  case 'ghost':      return customPalSvg('<path d="M7.5 6.5c-2.6 2.8-2.6 8.2 0 11M16.5 6.5c2.6 2.8 2.6 8.2 0 11" stroke-width="1.7"/><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>');
+  case 'neckVib':    return customPalSvg('<path d="M5 15.5c2-4 5.5-6.5 10.5-6.5H19" stroke-width="1.8"/><path d="M16.2 6.2L19.4 9L16.2 11.8" stroke-width="1.7"/><path d="M5 19c2-1.8 4 1.8 6 0s4 1.8 6 0" stroke-width="1.5"/>');
+  case 'catchBrush': return customPalSvg('<path d="M5 16.5L15 7.5M11.5 7.2h4v4" stroke-width="1.75"/><path d="M18.5 6.5v11" stroke-width="2.1"/>');
+  case 'clearTop':   return customPalSvg('<path d="M5.5 6v6M3.5 9.8L5.5 12.2L7.5 9.8" stroke-width="1.6"/><path d="M10.5 16.5c2-2 4 2 6 0s3.5 1.5 4.5 0" stroke-width="1.9"/>');
+  case 'nailClick':  return customPalSvg('<path d="M11.5 7L6.5 12L11.5 17" stroke-width="2"/><circle cx="16.2" cy="12" r="2.4" fill="currentColor" stroke="none"/>');
+  case 'zone':       return customPalSvg('<circle cx="12" cy="12" r="6.2" stroke-width="1.65"/><path d="M12 3.5v3.5M12 17v3.5M3.5 12H7M17 12h3.5" stroke-width="1.65"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>');
+  case 'bar:add':    return customPalSvg('<path d="M5.5 5v14M14 7.5v9M9.5 12h9" stroke-width="1.95"/>');
+  case 'bar:copy':   return customPalSvg('<rect x="8" y="4.5" width="10.5" height="11.5" rx="1.6" stroke-width="1.65"/><path d="M5.5 8.5v9.2c0 1 .8 1.8 1.8 1.8H15" stroke-width="1.65"/>');
+  case 'bar:delete': return customPalSvg('<path d="M5.5 5v14M10 12h9" stroke-width="1.95"/>');
+  case 'bar:timeSig':return customPalSvg('<text x="12" y="11" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="800" font-family="Georgia,serif">4</text><path d="M7.5 12.4h9" stroke-width="1.2"/><text x="12" y="20.2" text-anchor="middle" fill="currentColor" stroke="none" font-size="9.5" font-weight="800" font-family="Georgia,serif">4</text>');
+  case 'bar:section':return customPalSvg('<path d="M5.5 5.5v13M8.5 5.5v13M18.5 5.5v13M15.5 5.5v13" stroke-width="1.65"/><circle cx="12" cy="9.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="14.5" r="1.3" fill="currentColor" stroke="none"/>');
+  case 'bar:capo':   return customPalSvg('<rect x="4.5" y="7.5" width="15" height="4.2" rx="1.5" stroke-width="1.75"/><path d="M9 11.7v6.8M15 11.7v6.8" stroke-width="1.65"/>');
+  case 'bar:detune': return customPalSvg('<rect x="5" y="6.5" width="6.5" height="5" rx="1.5" stroke-width="1.65"/><path d="M11.5 9h3.5v8.5M12.5 14.5c2 2.2 4.5-2.2 6.5 0" stroke-width="1.65"/>');
+  case 'bar:chord':  return customPalSvg('<rect x="5" y="5" width="14" height="14" rx="1.5" stroke-width="1.6"/><path d="M5 8.5h14M9.7 5v14M14.3 5v14M5 13.8h14" stroke-width="1.2"/><circle cx="9.7" cy="11.2" r="1.5" fill="currentColor" stroke="none"/><circle cx="14.3" cy="16.3" r="1.5" fill="currentColor" stroke="none"/>');
+  default:           return customPalSvg('<circle cx="12" cy="12" r="4"/>');
+ }
+}
+
 const PALETTE_GROUPS = [
  {
-  id: 'duration', title: '时值', enTitle: 'Duration', cols: 2, items: [
+  id: 'duration', title: '时值', enTitle: 'Duration', cols: 4, items: [
    { id: 'dur:3840', sym: '𝅝', lbl: '全', tip: '全音符 (1) · -/+ 增减时值', enTip: 'Whole Note (1) · -/+ change duration' },
    { id: 'dur:1920', sym: '𝅗𝅥', lbl: '二', tip: '二分音符 (2)', enTip: 'Half Note (2)' },
    { id: 'dur:960',  sym: '♩', lbl: '四', tip: '四分音符 (4)', enTip: 'Quarter Note (4)' },
@@ -1155,7 +1274,7 @@ const PALETTE_GROUPS = [
   })),
  },
  {
-  id: 'lefthand', title: '左手与滑连', enTitle: 'Left Hand & Legato', cols: 2, items: [
+  id: 'lefthand', title: '左手与滑连', enTitle: 'Left Hand & Legato', cols: 4, items: [
    { id: 'hp',          sym: 'H/P', lbl: '击勾', tip: '击弦/勾弦自动判定 (H)', enTip: 'Hammer-On / Pull-Off (H)' },
    { id: 'slideLegato', sym: 'S',   lbl: '连滑', tip: '连滑 · 落点不重拨 (S)', enTip: 'Legato Slide · no re-pick (S)' },
    { id: 'slideShift',  sym: 'S·',  lbl: '滑拨', tip: '滑拨 · 落点重拨 (Shift+S)', enTip: 'Shift Slide · re-pick target (Shift+S)' },
@@ -1172,7 +1291,7 @@ const PALETTE_GROUPS = [
   ],
  },
  {
-  id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 2, items: [
+  id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 4, items: [
    { id: 'nh',  sym: 'N.H.', lbl: '自然', tip: '自然泛音 5/7/12/19 品 (N)', enTip: 'Natural Harmonic 5/7/12/19 (N)' },
    { id: 'ah',  sym: 'A.H.', lbl: '人工', tip: '人工泛音 +12 品（Shift+点击切换 +12/+7/+5/+9/+19 节点）(A)', enTip: 'Artificial Harmonic +12 (Shift+Click cycles +12/+7/+5/+9/+19) (A)' },
    { id: 'th',  sym: 'T.H.', lbl: '拍泛', tip: '右手拍泛音（支持任意按弦品位，Shift+点击切换 +12/+7/+5/+19）(T)', enTip: 'Tapped Harmonic (open & fretted; Shift+Click cycles +12/+7/+5/+19) (T)' },
@@ -1180,7 +1299,7 @@ const PALETTE_GROUPS = [
   ],
  },
  {
-  id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 2, items: [
+  id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 4, items: [
    { id: 'down',      sym: '↓',    lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
    { id: 'up',        sym: '↑',    lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
    { id: 'arpeggio',  sym: '〰',   lbl: '琶音', tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
@@ -1202,7 +1321,7 @@ const PALETTE_GROUPS = [
   ],
  },
  {
-  id: 'articulation', title: '表情与奏法', enTitle: 'Articulation', cols: 2, items: [
+  id: 'articulation', title: '表情与奏法', enTitle: 'Articulation', cols: 4, items: [
    { id: 'staccato',   sym: '•',   lbl: '跳音', tip: '跳音短促收音 Staccato', enTip: 'Staccato (Short Release)' },
    { id: 'accent',     sym: '>',   lbl: '重音', tip: '重音 >（Shift+点击切换强重音 ^）', enTip: 'Accent > (Shift+Click toggles Heavy ^)' },
    { id: 'ghost',      sym: '()',  lbl: '幽灵', tip: '幽灵音 Ghost Note', enTip: 'Ghost Note (Parenthesized)' },
@@ -1217,7 +1336,7 @@ const PALETTE_GROUPS = [
   ],
  },
  {
-  id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 2, items: [
+  id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 3, items: [
    { id: 'bar:add',     sym: '+',    lbl: '小节', tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
    { id: 'bar:copy',    sym: '⧉',    lbl: '复制', tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
    { id: 'bar:delete',  sym: '−',    lbl: '删节', tip: '删除当前小节', enTip: 'Delete current bar' },
@@ -1345,24 +1464,19 @@ function mountPalette(el, rawHost){
 
   const grid = document.createElement('div');
   grid.id = `gtp-pal-grid-${grp.id}`;
-  grid.className = 'gtp-pal-grid' + (grp.cols === 4 ? ' cols-4' : '');
+  grid.className = 'gtp-pal-grid' + (grp.cols === 3 ? ' cols-3' : ' cols-4');
 
   for(const item of grp.items){
    const btn = document.createElement('button');
    btn.type = 'button';
    btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '');
    btn.dataset.gtpAct = item.id;
-   if(item.id === 'autoShift') btn.style.gridColumn = '1 / -1';
    btn.dataset.gtpTip = item.tip;
    btn.dataset.gtpTipEn = item.enTip || item.tip;
    const initTip = en ? (item.enTip || item.tip) : item.tip;
    btn.title = initTip;
    btn.setAttribute('aria-label', initTip);
-   if(grp.isDyn){
-    btn.textContent = item.sym;
-   }else{
-    btn.innerHTML = `<span class="sym">${uEsc(item.sym)}</span>${item.lbl ? `<span class="lbl">${uEsc(item.lbl)}</span>` : ''}`;
-   }
+   btn.innerHTML = renderPaletteIcon(item.id);
    _paletteButtons.set(item.id, btn);
    grid.append(btn);
   }
@@ -1580,7 +1694,11 @@ function syncPalette(rawHost){
  const en = isEn();
  const foldedSet = getFoldedGroupSet();
  _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
-  const isFolded = foldedSet.has(gh.dataset.gtpGroupToggle);
+  const gid = gh.dataset.gtpGroupToggle;
+  const isFolded = foldedSet.has(gid);
+  const grp = PALETTE_GROUPS.find(g => g.id === gid);
+  const gtitle = gh.querySelector('.gtp-pal-gtitle');
+  if(grp && gtitle) gtitle.textContent = en ? (grp.enTitle || grp.title) : grp.title;
   gh.title = isFolded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
  });
  const collapseBtn = _paletteEl.querySelector('[data-gtp-collapse]');
@@ -5732,30 +5850,94 @@ const BEND_PRESETS = [
  { id: 'preRel',  zh: '预推回落', en: 'Pre+Rel', pts: [[0, 200], [0.2, 200], [0.7, 0], [1, 0]] },
 ];
 
-function renderBendCurveSVG(pts){
- const w = 280, h = 92, padL = 28, padR = 12, padT = 10, padB = 18;
- const iw = w - padL - padR, ih = h - padT - padB;
- const minCents = Math.min(0, ...pts.map(p => p[1] || 0));
- const maxCents = Math.max(200, ...pts.map(p => p[1] || 0));
- const yMin = Math.floor(minCents / 100) * 100;
- const yMax = Math.ceil(maxCents / 100) * 100;
- const span = Math.max(100, yMax - yMin);
- const px = x => (padL + uClamp(x, 0, 1) * iw).toFixed(1);
- const py = c => (padT + (1 - (uClamp(c, yMin, yMax) - yMin) / span) * ih).toFixed(1);
- let svg = `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="width:100%;max-width:${w}px;height:auto;display:block;border-radius:6px;background:var(--ui-bg,#14171a);border:1px solid var(--ui-border,#323840)">`;
- for(let c = yMin; c <= yMax; c += 100){
-  const yy = py(c);
-  svg += `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" stroke="currentColor" stroke-opacity="${c === 0 ? '.38' : '.16'}" stroke-dasharray="${c === 0 ? '' : '3 3'}"/>`;
-  const lbl = c === 0 ? '0' : c === 100 ? '½' : c === 200 ? '1' : c === 300 ? '1½' : (c / 200) + '';
-  svg += `<text x="${padL - 5}" y="${+yy + 3}" text-anchor="end" font-size="9" font-family="Consolas,monospace" fill="currentColor" opacity=".65">${lbl}</text>`;
+const BEND_SVG_GEOM = { w: 384, h: 168, padL: 36, padR: 14, padT: 14, padB: 22 };
+
+function computeBendYBounds(pts, opts = {}){
+ if(Number.isFinite(opts.lockedYMin) && Number.isFinite(opts.lockedYMax)){
+  return { yMin: opts.lockedYMin, yMax: opts.lockedYMax };
  }
- const sorted = [...pts].sort((a, b) => a[0] - b[0]);
- if(sorted.length >= 2){
-  const d = sorted.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${px(pt[0])} ${py(pt[1])}`).join(' ');
-  svg += `<path d="${d}" fill="none" stroke="var(--ui-accent,#ffbe6d)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
-  for(const pt of sorted){
-   svg += `<circle cx="${px(pt[0])}" cy="${py(pt[1])}" r="3.4" fill="var(--ui-accent,#ffbe6d)"/>`;
+ const minCents = Math.min(0, ...pts.map(p => Number(p[1]) || 0));
+ const maxCents = Math.max(200, ...pts.map(p => Number(p[1]) || 0));
+ const yMin = Math.floor(minCents / 100) * 100;
+ const yMax = Math.max(200, Math.ceil(maxCents / 100) * 100);
+ return { yMin, yMax };
+}
+
+function formatBendStepLabel(cents){
+ const abs = Math.abs(cents);
+ const sign = cents < 0 ? '-' : cents > 0 ? '+' : '';
+ if(abs === 0) return '0';
+ if(abs === 50) return sign + '¼';
+ if(abs === 100) return sign + '½';
+ if(abs === 150) return sign + '¾';
+ if(abs === 200) return sign + '1';
+ if(abs === 300) return sign + '1½';
+ if(abs === 400) return sign + '2';
+ return sign + (abs / 200).toFixed(2).replace(/\.?0+$/, '');
+}
+
+function renderBendCurveSVG(pts, opts = {}){
+ const { w, h, padL, padR, padT, padB } = BEND_SVG_GEOM;
+ const iw = w - padL - padR, ih = h - padT - padB;
+ const { yMin, yMax } = computeBendYBounds(pts, opts);
+ const span = Math.max(100, yMax - yMin);
+ const activeIdx = Number.isInteger(opts.activeIdx) ? opts.activeIdx : -1;
+ const dragging = !!opts.dragging;
+ const en = !!opts.en;
+ const px = x => padL + uClamp(Number(x) || 0, 0, 1) * iw;
+ const py = c => padT + (1 - (uClamp(Number(c) || 0, yMin, yMax) - yMin) / span) * ih;
+
+ let svg = `<svg class="gtp-bend-svg" id="gtpBendSvg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" data-ymin="${yMin}" data-ymax="${yMax}" role="application" aria-label="${en ? 'Interactive 2D Bend Curve Editor' : '交互式二维推弦曲线编辑器'}">`;
+ svg += `<defs><linearGradient id="gtpBendFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--ui-accent,#ffbe6d)" stop-opacity="0.24"/><stop offset="100%" stop-color="var(--ui-accent,#ffbe6d)" stop-opacity="0.02"/></linearGradient></defs>`;
+
+ // Vertical time gridlines (0%, 25%, 50%, 75%, 100%)
+ for(let pct = 0; pct <= 100; pct += 25){
+  const xx = px(pct / 100).toFixed(1);
+  svg += `<line x1="${xx}" y1="${padT}" x2="${xx}" y2="${h - padB}" stroke="currentColor" stroke-opacity="${pct === 0 || pct === 100 ? '.24' : '.10'}" stroke-dasharray="${pct === 0 || pct === 100 ? '' : '2 3'}"/>`;
+  svg += `<text x="${xx}" y="${h - 6}" text-anchor="middle" font-size="9" font-family="Consolas,monospace" fill="currentColor" opacity=".58">${pct}%</text>`;
+ }
+
+ // Horizontal pitch gridlines (50c minor dashed, 100c major labeled)
+ const stepMinor = span <= 600 ? 50 : 100;
+ for(let c = yMin; c <= yMax; c += stepMinor){
+  const yy = py(c).toFixed(1);
+  const isMajor = c % 100 === 0;
+  const isZero = c === 0;
+  svg += `<line x1="${padL}" y1="${yy}" x2="${w - padR}" y2="${yy}" stroke="currentColor" stroke-opacity="${isZero ? '.42' : isMajor ? '.18' : '.08'}" stroke-dasharray="${isZero ? '' : isMajor ? '3 3' : '1.5 3'}"/>`;
+  if(isMajor){
+   const lbl = c === 0 ? '0' : formatBendStepLabel(c);
+   svg += `<text x="${padL - 6}" y="${(+yy + 3).toFixed(1)}" text-anchor="end" font-size="9.5" font-family="Consolas,monospace" fill="currentColor" opacity="${isZero ? '.85' : '.65'}">${lbl}</text>`;
   }
+ }
+
+ const zeroY = py(0).toFixed(1);
+ if(pts.length >= 2){
+  const coords = pts.map(pt => [px(pt[0]), py(pt[1])]);
+  const lineD = coords.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
+  const areaD = `${lineD} L ${coords[coords.length - 1][0].toFixed(1)} ${zeroY} L ${coords[0][0].toFixed(1)} ${zeroY} Z`;
+  svg += `<path d="${areaD}" fill="url(#gtpBendFill)" pointer-events="none"/>`;
+  svg += `<path d="${lineD}" fill="none" stroke="var(--ui-accent,#ffbe6d)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" pointer-events="none"/>`;
+ }
+
+ for(let idx = 0; idx < pts.length; idx++){
+  const pt = pts[idx];
+  const cx = px(pt[0]).toFixed(1), cy = py(pt[1]).toFixed(1);
+  const isEnd = idx === 0 || idx === pts.length - 1;
+  const isAct = idx === activeIdx;
+  const pctVal = Math.round((Number(pt[0]) || 0) * 100);
+  const stVal = ((Number(pt[1]) || 0) / 100).toFixed(2).replace(/\.?0+$/, '');
+  const aria = en
+   ? `Point ${idx + 1}: ${pctVal}%, ${stVal} semitones`
+   : `控制点 ${idx + 1}：${pctVal}%，${stVal} 半音`;
+  svg += `<g class="gtp-bend-pt${isAct ? ' active' : ''}${isAct && dragging ? ' dragging' : ''}" data-bend-pt="${idx}" tabindex="0" role="slider" aria-label="${uEsc(aria)}" aria-valuenow="${Math.round(pt[1] || 0)}" aria-valuemin="-1200" aria-valuemax="1200">`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="11" fill="transparent"/>`;
+  svg += `<circle class="gtp-bend-ring" cx="${cx}" cy="${cy}" r="8.5"/>`;
+  if(isEnd){
+   svg += `<rect x="${(+cx - 4.8).toFixed(1)}" y="${(+cy - 4.8).toFixed(1)}" width="9.6" height="9.6" rx="2.4" fill="var(--ui-accent,#ffbe6d)" stroke="var(--ui-bg,#111418)" stroke-width="1.6"/>`;
+  }else{
+   svg += `<circle cx="${cx}" cy="${cy}" r="5.3" fill="var(--ui-accent,#ffbe6d)" stroke="var(--ui-bg,#111418)" stroke-width="1.6"/>`;
+  }
+  svg += '</g>';
  }
  svg += '</svg>';
  return svg;
@@ -5776,8 +5958,10 @@ function openBendDialog(rawHost){
  const existing = hasExisting
   ? c.fx[targetS].bend.map(pt => [Number(pt[0]), Number(pt[1])])
   : BEND_PRESETS[2].pts.map(pt => [...pt]);
- let draftPts = existing.map(pt => [...pt]);
+ let draftPts = existing.map(pt => [...pt]).sort((a, z) => a[0] - z[0]);
  let bendEdited = !hasExisting;
+ let activeIdx = -1;
+ let dragState = null;
 
  const html = `<div class="gtp-modal" id="gtpBendModal">
   <div class="gtp-modal-sec">
@@ -5787,12 +5971,16 @@ function openBendDialog(rawHost){
    </div>
   </div>
   <div class="gtp-modal-sec">
-   <span class="gtp-modal-label">${en ? 'Pitch Curve Preview (Whole Steps)' : '推弦音高曲线预览（全音刻度）'}</span>
-   <div id="gtpBendSvgWrap">${renderBendCurveSVG(draftPts)}</div>
+   <div class="gtp-bend-head">
+    <span class="gtp-modal-label">${en ? 'Interactive Pitch Curve (Drag Points)' : '交互式推弦曲线（可直接拖点）'}</span>
+    <span class="gtp-bend-readout" id="gtpBendReadout">${en ? 'Drag nodes · Shift fine' : '拖动节点 · Shift 微调'}</span>
+   </div>
+   <div id="gtpBendSvgWrap">${renderBendCurveSVG(draftPts, { activeIdx, en })}</div>
+   <span class="gtp-bend-hint">${en ? 'Drag points (¼-step / 5% snap, Shift = fine) · Click blank area to add (max 8) · Double-click / right-click interior point to delete' : '拖动节点（默认 ¼ 音 / 5% 吸附，按住 Shift 精细微调）· 点击空白加点（最多 8 点）· 双击或右键删除中间点'}</span>
   </div>
   <div class="gtp-modal-sec">
    <span class="gtp-modal-label">${en ? 'Control Points (Time % · Semitones)' : '控制点（时间位置 % · 推弦半音数）'}</span>
-   <div id="gtpBendPoints" style="display:flex;flex-direction:column;gap:5px;max-height:140px;overflow-y:auto"></div>
+   <div id="gtpBendPoints" style="display:flex;flex-direction:column;gap:5px;max-height:132px;overflow-y:auto"></div>
    <div class="gtp-row" style="justify-content:space-between;margin-top:4px">
     <button type="button" class="gtp-pill" id="gtpBendAddPt">${en ? '+ Add Point' : '+ 添加控制点'}</button>
     <div class="gtp-row">
@@ -5803,11 +5991,48 @@ function openBendDialog(rawHost){
   </div>
  </div>`;
 
+ const pctOf = x => Math.round(uClamp(Number(x) || 0, 0, 1) * 100);
+ const clampInteriorX = (idx, rawX) => {
+  if(idx <= 0) return 0;
+  if(idx >= draftPts.length - 1) return 1;
+  const loPct = pctOf(draftPts[idx - 1][0]) + 1;
+  const hiPct = pctOf(draftPts[idx + 1][0]) - 1;
+  if(loPct > hiPct) return draftPts[idx][0];
+  return uClamp(Math.round(uClamp(Number(rawX) || 0, 0, 1) * 100), loPct, hiPct) / 100;
+ };
+ const findAddPointInterval = () => {
+  if(draftPts.length >= 8) return null;
+  const lastIdx = draftPts.length - 1;
+  const lastLo = pctOf(draftPts[lastIdx - 1][0]) + 1;
+  const lastHi = pctOf(draftPts[lastIdx][0]) - 1;
+  if(lastHi >= lastLo) return { insIdx: lastIdx, loPct: lastLo, hiPct: lastHi };
+  let best = null, bestSpan = -1;
+  for(let k = 1; k < draftPts.length; k++){
+   const loPct = pctOf(draftPts[k - 1][0]) + 1;
+   const hiPct = pctOf(draftPts[k][0]) - 1;
+   if(hiPct >= loPct && (hiPct - loPct) > bestSpan){
+    bestSpan = hiPct - loPct;
+    best = { insIdx: k, loPct, hiPct };
+   }
+  }
+  return best;
+ };
+
  const normalizeBendDraft = () => {
   if(!bendEdited && hasExisting) return existing.map(pt => [...pt]);
-  return [...draftPts]
+  const clean = [...draftPts]
    .map(pt => [uClamp(Number(pt[0]) || 0, 0, 1), uClamp(Math.round(Number(pt[1]) || 0), -1200, 1200)])
    .sort((a, z) => a[0] - z[0]);
+  if(clean.length >= 2){
+   clean[0][0] = 0;
+   clean[clean.length - 1][0] = 1;
+   for(let i = 1; i < clean.length - 1; i++){
+    const lo = Math.min(99, pctOf(clean[i - 1][0]) + 1);
+    const hi = Math.max(lo, 99 - (clean.length - 2 - i));
+    clean[i][0] = uClamp(pctOf(clean[i][0]), lo, hi) / 100;
+   }
+  }
+  return clean;
  };
 
  host.dialog(en ? 'Bend Curve Editor' : '推弦编辑', html, en ? 'Apply Bend' : '应用推弦', () => {
@@ -5826,56 +6051,325 @@ function openBendDialog(rawHost){
  if(!modal) return;
  const svgWrap = document.getElementById('gtpBendSvgWrap');
  const ptsWrap = document.getElementById('gtpBendPoints');
+ const readoutEl = document.getElementById('gtpBendReadout');
 
- function syncBendUI(){
-  if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+ function updateReadout(idx){
+  if(!readoutEl) return;
+  if(idx >= 0 && idx < draftPts.length){
+   const pt = draftPts[idx];
+   const pct = Math.round((Number(pt[0]) || 0) * 100);
+   const st = ((Number(pt[1]) || 0) / 100).toFixed(2).replace(/\.?0+$/, '');
+   const stepStr = formatBendStepLabel(Math.round(pt[1] || 0));
+   readoutEl.textContent = en
+    ? `#${idx + 1} · ${pct}% · ${Number(st) > 0 ? '+' : ''}${st} st (${stepStr})`
+    : `#${idx + 1} · ${pct}% · ${Number(st) > 0 ? '+' : ''}${st} 半音 (${stepStr} 全音)`;
+  }else{
+   readoutEl.textContent = en ? 'Drag nodes · Shift fine' : '拖动节点 · Shift 微调';
+  }
+ }
+
+ function syncPresetHighlight(){
+  modal.querySelectorAll('[data-bend-preset]').forEach(btn => {
+   const pr = BEND_PRESETS.find(x => x.id === btn.dataset.bendPreset);
+   const match = pr && pr.pts.length === draftPts.length && pr.pts.every((p0, i) =>
+    Math.abs(p0[0] - draftPts[i][0]) < 0.005 && Math.abs(p0[1] - draftPts[i][1]) < 1
+   );
+   btn.classList.toggle('on', !!match);
+  });
+ }
+
+ function syncPointRowValues(idx){
   if(!ptsWrap) return;
-  ptsWrap.innerHTML = draftPts.map((pt, idx) => `
+  const xIn = ptsWrap.querySelector(`[data-pt-x="${idx}"]`);
+  const sIn = ptsWrap.querySelector(`[data-pt-st="${idx}"]`);
+  const pt = draftPts[idx];
+  if(!pt) return;
+  if(xIn) xIn.value = String(Math.round((Number(pt[0]) || 0) * 100));
+  if(sIn) sIn.value = (pt[1] / 100).toFixed(2).replace(/\.?0+$/, '');
+ }
+
+ function clientToBendCoords(svgEl, clientX, clientY, yMin, yMax){
+  const rect = svgEl.getBoundingClientRect();
+  if(!rect.width || !rect.height) return { x: 0.5, cents: 0 };
+  const { w, h, padL, padR, padT, padB } = BEND_SVG_GEOM;
+  const iw = w - padL - padR, ih = h - padT - padB;
+  const sx = ((clientX - rect.left) / rect.width) * w;
+  const sy = ((clientY - rect.top) / rect.height) * h;
+  const x = uClamp((sx - padL) / iw, 0, 1);
+  const normY = 1 - (sy - padT) / ih;
+  const cents = uClamp(yMin + normY * Math.max(100, yMax - yMin), -1200, 1200);
+  return { x, cents };
+ }
+
+ function redrawSvgOnly(restoreFocusIdx = -1){
+  if(!svgWrap) return;
+  svgWrap.innerHTML = renderBendCurveSVG(draftPts, {
+   activeIdx,
+   dragging: !!dragState,
+   lockedYMin: dragState?.yMin,
+   lockedYMax: dragState?.yMax,
+   en,
+  });
+  updateReadout(activeIdx);
+  syncPresetHighlight();
+  if(restoreFocusIdx >= 0){
+   svgWrap.querySelector(`[data-bend-pt="${restoreFocusIdx}"]`)?.focus({ preventScroll: true });
+  }
+ }
+
+ function syncBendUI(restoreFocusIdx = -1){
+  redrawSvgOnly(restoreFocusIdx);
+  const addBtn = document.getElementById('gtpBendAddPt');
+  if(addBtn) addBtn.disabled = !findAddPointInterval();
+  if(!ptsWrap) return;
+  ptsWrap.innerHTML = draftPts.map((pt, idx) => {
+   const isEnd = idx === 0 || idx === draftPts.length - 1;
+   return `
    <div class="gtp-row" data-pt-row="${idx}">
     <span style="font-size:11px;opacity:.7;width:24px">#${idx + 1}</span>
-    <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${Math.round(pt[0] * 100)}" style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
+    <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${pctOf(pt[0])}"${isEnd ? ' readonly disabled' : ''} style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
     <span style="font-size:11px;opacity:.7">%</span>
     <input type="number" class="gtp-input" data-pt-st="${idx}" min="-12" max="12" step="0.25" value="${(pt[1] / 100).toFixed(2).replace(/\.?0+$/, '')}" style="width:74px" aria-label="${en ? 'Semitones' : '半音数'}"/>
     <span style="font-size:11px;opacity:.7">${en ? 'st' : '半音'}</span>
-    ${draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
-   </div>`).join('');
+    ${!isEnd && draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
+   </div>`;
+  }).join('');
+ }
+
+ function applyDragAt(clientX, clientY, shiftKey){
+  if(!dragState) return;
+  const svgEl = svgWrap?.querySelector('#gtpBendSvg');
+  if(!svgEl) return;
+  const idx = dragState.idx;
+  const { x, cents } = clientToBendCoords(svgEl, clientX, clientY, dragState.yMin, dragState.yMax);
+  const yStep = shiftKey ? 1 : 25;
+  const snappedCents = uClamp(Math.round(cents / yStep) * yStep, -1200, 1200);
+  const xStep = shiftKey ? 0.01 : 0.05;
+  const snappedX = (idx === 0 || idx === draftPts.length - 1) ? (idx === 0 ? 0 : 1) : clampInteriorX(idx, Math.round(x / xStep) * xStep);
+  draftPts[idx][0] = snappedX;
+  draftPts[idx][1] = snappedCents;
+  bendEdited = true;
+  redrawSvgOnly();
+  syncPointRowValues(idx);
+  const addBtn = document.getElementById('gtpBendAddPt');
+  if(addBtn) addBtn.disabled = !findAddPointInterval();
+ }
+
+ let lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+
+ if(svgWrap){
+  svgWrap.addEventListener('pointerdown', ev => {
+   if(ev.button !== 0) return;
+   const svgEl = svgWrap.querySelector('#gtpBendSvg');
+   if(!svgEl) return;
+   const ptEl = ev.target.closest('[data-bend-pt]');
+   const bounds = computeBendYBounds(draftPts);
+   if(ptEl){
+    ev.preventDefault();
+    const idx = Number(ptEl.dataset.bendPt);
+    const now = performance.now();
+    if(idx > 0 && idx < draftPts.length - 1 && draftPts.length > 2 &&
+       lastTap.idx === idx && (now - lastTap.time) < 450 &&
+       Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) <= 12){
+     lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+     dragState = null;
+     draftPts.splice(idx, 1);
+     bendEdited = true;
+     activeIdx = Math.min(idx, draftPts.length - 1);
+     syncBendUI();
+     return;
+    }
+    activeIdx = idx;
+    dragState = { idx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax, moved: false, downX: ev.clientX, downY: ev.clientY };
+    try{ svgWrap.setPointerCapture(ev.pointerId); }catch{}
+    svgWrap.querySelectorAll('[data-bend-pt]').forEach(el => {
+     el.classList.toggle('is-active', Number(el.dataset.bendPt) === idx);
+    });
+    updateReadout(idx);
+    return;
+   }
+   // Click empty plot area -> insert new control point (max 8) and begin dragging immediately
+   lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+   if(draftPts.length >= 8) return;
+   ev.preventDefault();
+   const { x, cents } = clientToBendCoords(svgEl, ev.clientX, ev.clientY, bounds.yMin, bounds.yMax);
+   const stepPct = ev.shiftKey ? 1 : 5;
+   const yStep = ev.shiftKey ? 1 : 25;
+   const rawPct = uClamp(Math.round(x * 100), 1, 99);
+   const snappedY = uClamp(Math.round(cents / yStep) * yStep, -1200, 1200);
+   let insIdx = draftPts.findIndex((p0, k) => k > 0 && p0[0] > x);
+   if(insIdx <= 0) insIdx = Math.max(1, draftPts.length - 1);
+   const loPct = pctOf(draftPts[insIdx - 1][0]) + 1;
+   const hiPct = pctOf(draftPts[insIdx][0]) - 1;
+   if(loPct > hiPct) return;
+   const snappedPct = Math.round(rawPct / stepPct) * stepPct;
+   const clampedPct = uClamp(snappedPct, loPct, hiPct);
+   draftPts.splice(insIdx, 0, [clampedPct / 100, snappedY]);
+   bendEdited = true;
+   activeIdx = insIdx;
+   dragState = { idx: insIdx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax, moved: true, downX: ev.clientX, downY: ev.clientY };
+   try{ svgWrap.setPointerCapture(ev.pointerId); }catch{}
+   syncBendUI();
+  });
+
+  svgWrap.addEventListener('pointermove', ev => {
+   if(dragState && ev.pointerId === dragState.pointerId){
+    ev.preventDefault();
+    if(!dragState.moved){
+     if(Math.hypot(ev.clientX - dragState.downX, ev.clientY - dragState.downY) < 2) return;
+     dragState.moved = true;
+     lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+    }
+    applyDragAt(ev.clientX, ev.clientY, !!ev.shiftKey);
+    return;
+   }
+   const ptEl = ev.target.closest('[data-bend-pt]');
+   if(ptEl){
+    const idx = Number(ptEl.dataset.bendPt);
+    if(idx !== activeIdx){ activeIdx = idx; updateReadout(idx); }
+   }
+  });
+
+  const endDrag = ev => {
+   if(!dragState || ev.pointerId !== dragState.pointerId) return;
+   const keepIdx = dragState.idx;
+   const wasMoved = dragState.moved;
+   dragState = null;
+   try{ svgWrap.releasePointerCapture(ev.pointerId); }catch{}
+   activeIdx = keepIdx;
+   if(wasMoved){
+    redrawSvgOnly();
+   }else{
+    lastTap = { idx: keepIdx, time: performance.now(), x: ev.clientX, y: ev.clientY };
+    updateReadout(keepIdx);
+   }
+  };
+  svgWrap.addEventListener('pointerup', endDrag);
+  svgWrap.addEventListener('pointercancel', endDrag);
+
+  const deleteInteriorHandle = ev => {
+   const ptEl = ev.target.closest('[data-bend-pt]');
+   if(!ptEl) return;
+   const idx = Number(ptEl.dataset.bendPt);
+   if(idx > 0 && idx < draftPts.length - 1 && draftPts.length > 2){
+    ev.preventDefault();
+    lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+    draftPts.splice(idx, 1);
+    bendEdited = true;
+    activeIdx = Math.min(idx, draftPts.length - 1);
+    syncBendUI();
+   }
+  };
+  svgWrap.addEventListener('dblclick', ev => {
+   if(lastTap.idx === -1) return;
+   deleteInteriorHandle(ev);
+  });
+  svgWrap.addEventListener('contextmenu', ev => {
+   if(ev.target.closest('[data-bend-pt]')) deleteInteriorHandle(ev);
+  });
+
+  svgWrap.addEventListener('keydown', ev => {
+   const ptEl = ev.target.closest('[data-bend-pt]');
+   if(!ptEl) return;
+   const idx = Number(ptEl.dataset.bendPt);
+   if(idx < 0 || idx >= draftPts.length) return;
+   const isEnd = idx === 0 || idx === draftPts.length - 1;
+   if((ev.key === 'Delete' || ev.key === 'Backspace') && !isEnd && draftPts.length > 2){
+    ev.preventDefault();
+    draftPts.splice(idx, 1);
+    bendEdited = true;
+    activeIdx = Math.min(idx, draftPts.length - 1);
+    syncBendUI(activeIdx);
+    return;
+   }
+   const xStep = ev.shiftKey ? 0.01 : 0.05;
+   const yStep = ev.shiftKey ? 5 : 25;
+   let changed = false;
+   if(ev.key === 'ArrowUp'){ draftPts[idx][1] = uClamp(draftPts[idx][1] + yStep, -1200, 1200); changed = true; }
+   else if(ev.key === 'ArrowDown'){ draftPts[idx][1] = uClamp(draftPts[idx][1] - yStep, -1200, 1200); changed = true; }
+   else if(ev.key === 'ArrowLeft' && !isEnd){
+    draftPts[idx][0] = clampInteriorX(idx, draftPts[idx][0] - xStep);
+    changed = true;
+   }else if(ev.key === 'ArrowRight' && !isEnd){
+    draftPts[idx][0] = clampInteriorX(idx, draftPts[idx][0] + xStep);
+    changed = true;
+   }
+   if(changed){
+    ev.preventDefault();
+    bendEdited = true;
+    activeIdx = idx;
+    syncPointRowValues(idx);
+    redrawSvgOnly(idx);
+    const addBtn = document.getElementById('gtpBendAddPt');
+    if(addBtn) addBtn.disabled = !findAddPointInterval();
+   }
+  });
  }
 
  modal.addEventListener('click', ev => {
   const pb = ev.target.closest('[data-bend-preset]');
   if(pb){
    const pr = BEND_PRESETS.find(x => x.id === pb.dataset.bendPreset);
-   if(pr){ draftPts = pr.pts.map(pt => [...pt]); bendEdited = true; syncBendUI(); }
+   if(pr){ draftPts = pr.pts.map(pt => [...pt]); bendEdited = true; activeIdx = -1; lastTap = { idx: -1, time: 0, x: 0, y: 0 }; syncBendUI(); }
    return;
   }
   const del = ev.target.closest('[data-pt-del]');
   if(del && draftPts.length > 2){
-   draftPts.splice(Number(del.dataset.ptDel), 1);
-   bendEdited = true;
-   syncBendUI();
+   const delIdx = Number(del.dataset.ptDel);
+   if(delIdx > 0 && delIdx < draftPts.length - 1){
+    draftPts.splice(delIdx, 1);
+    bendEdited = true;
+    activeIdx = -1;
+    syncBendUI();
+   }
   }
  });
  ptsWrap?.addEventListener('input', ev => {
   const xIn = ev.target.closest('[data-pt-x]');
   if(xIn){
-   draftPts[Number(xIn.dataset.ptX)][0] = uClamp(Number(xIn.value) / 100, 0, 1);
+   const idx = Number(xIn.dataset.ptX);
+   if(idx <= 0 || idx >= draftPts.length - 1){ syncPointRowValues(idx); return; }
+   draftPts[idx][0] = clampInteriorX(idx, Number(xIn.value) / 100);
    bendEdited = true;
-   if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+   activeIdx = idx;
+   redrawSvgOnly();
+   const addBtn = document.getElementById('gtpBendAddPt');
+   if(addBtn) addBtn.disabled = !findAddPointInterval();
    return;
   }
   const sIn = ev.target.closest('[data-pt-st]');
   if(sIn){
-   draftPts[Number(sIn.dataset.ptSt)][1] = uClamp(Math.round(Number(sIn.value) * 100), -1200, 1200);
+   const idx = Number(sIn.dataset.ptSt);
+   draftPts[idx][1] = uClamp(Math.round(Number(sIn.value) * 100), -1200, 1200);
    bendEdited = true;
-   if(svgWrap) svgWrap.innerHTML = renderBendCurveSVG(draftPts);
+   activeIdx = idx;
+   redrawSvgOnly();
+  }
+ });
+ ptsWrap?.addEventListener('change', ev => {
+  const xIn = ev.target.closest('[data-pt-x]');
+  if(xIn){
+   const idx = Number(xIn.dataset.ptX);
+   if(idx > 0 && idx < draftPts.length - 1){
+    draftPts[idx][0] = clampInteriorX(idx, Number(xIn.value) / 100);
+   }
+   syncPointRowValues(idx);
+   redrawSvgOnly();
+   const addBtn = document.getElementById('gtpBendAddPt');
+   if(addBtn) addBtn.disabled = !findAddPointInterval();
   }
  });
  document.getElementById('gtpBendAddPt')?.addEventListener('click', () => {
-  if(draftPts.length >= 8) return;
-  const last = draftPts[draftPts.length - 1] || [1, 200];
-  const prev = draftPts[draftPts.length - 2] || [0, 0];
-  draftPts.splice(draftPts.length - 1, 0, [Math.round(((prev[0] + last[0]) / 2) * 100) / 100, Math.round((prev[1] + last[1]) / 2)]);
+  const gap = findAddPointInterval();
+  if(!gap) return;
+  const { insIdx, loPct, hiPct } = gap;
+  const prev = draftPts[insIdx - 1];
+  const next = draftPts[insIdx];
+  const midPct = uClamp(Math.round((pctOf(prev[0]) + pctOf(next[0])) / 2), loPct, hiPct);
+  const midY = uClamp(Math.round((prev[1] + next[1]) / 2), -1200, 1200);
+  draftPts.splice(insIdx, 0, [midPct / 100, midY]);
   bendEdited = true;
+  activeIdx = insIdx;
   syncBendUI();
  });
  document.getElementById('gtpBendTry')?.addEventListener('click', () => {

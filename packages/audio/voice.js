@@ -6,6 +6,7 @@ function voice(ctx,b,e,buf,zero){
    const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
    env.connect(pan);pan.connect(b.input)
   }else env.connect(b.input)
+  if(b.tapTrack&&e.trackIndex!=null)b.tapTrack(e.trackIndex,env)
   const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
   if(late>=buf.duration)return ()=>{}
   source.start(start+late,late)
@@ -421,12 +422,13 @@ function voice(ctx,b,e,buf,zero){
   route=ctx.createGain();route.gain.value=10**(e.roleDb/20);pan.connect(route)
  }
  const woodStr=(useWood&&!(e.s===5&&/^b[of]_/.test(e.id))||(b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah'||fx.wood228Harm==='tapAH'||(fx.wood228TapBody&&!(fx.origS===5&&/^b[of]_/.test(e.id)))||(fx.wood228RightTap&&!(e.s===5&&/^b[of]_/.test(e.id))))))&&b.stringInput
- let dest
+ let dest,usedHitInput=false
  if(fx.body||fx.hit){
   if(b.hits===b.input){
    dest=b.hits
   }else if(e.trackIndex!=null&&typeof b.hitInput==='function'){
    dest=b.hitInput(e.trackIndex,fx.hitGain)
+   usedHitInput=true
   }else if(fx.hitGain!=null&&fx.hitGain!==1){
    const hg=ctx.createGain();hg.gain.value=Math.max(0,fx.hitGain);hg.connect(b.hits);dest=hg
   }else{
@@ -436,6 +438,7 @@ function voice(ctx,b,e,buf,zero){
   dest=woodStr?b.stringInput:b.input
  }
  route.connect(dest)
+ if(b.tapTrack&&e.trackIndex!=null&&!usedHitInput)b.tapTrack(e.trackIndex,(fx.body||fx.hit)?dest:route)
  if(b.isWood228&&fx.wood228Harm&&b.roomSend){
   // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
   const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
