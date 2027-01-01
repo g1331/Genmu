@@ -5991,11 +5991,48 @@ function openBendDialog(rawHost){
   </div>
  </div>`;
 
+ const pctOf = x => Math.round(uClamp(Number(x) || 0, 0, 1) * 100);
+ const clampInteriorX = (idx, rawX) => {
+  if(idx <= 0) return 0;
+  if(idx >= draftPts.length - 1) return 1;
+  const loPct = pctOf(draftPts[idx - 1][0]) + 1;
+  const hiPct = pctOf(draftPts[idx + 1][0]) - 1;
+  if(loPct > hiPct) return draftPts[idx][0];
+  return uClamp(Math.round(uClamp(Number(rawX) || 0, 0, 1) * 100), loPct, hiPct) / 100;
+ };
+ const findAddPointInterval = () => {
+  if(draftPts.length >= 8) return null;
+  const lastIdx = draftPts.length - 1;
+  const lastLo = pctOf(draftPts[lastIdx - 1][0]) + 1;
+  const lastHi = pctOf(draftPts[lastIdx][0]) - 1;
+  if(lastHi >= lastLo) return { insIdx: lastIdx, loPct: lastLo, hiPct: lastHi };
+  let best = null, bestSpan = -1;
+  for(let k = 1; k < draftPts.length; k++){
+   const loPct = pctOf(draftPts[k - 1][0]) + 1;
+   const hiPct = pctOf(draftPts[k][0]) - 1;
+   if(hiPct >= loPct && (hiPct - loPct) > bestSpan){
+    bestSpan = hiPct - loPct;
+    best = { insIdx: k, loPct, hiPct };
+   }
+  }
+  return best;
+ };
+
  const normalizeBendDraft = () => {
   if(!bendEdited && hasExisting) return existing.map(pt => [...pt]);
-  return [...draftPts]
+  const clean = [...draftPts]
    .map(pt => [uClamp(Number(pt[0]) || 0, 0, 1), uClamp(Math.round(Number(pt[1]) || 0), -1200, 1200)])
    .sort((a, z) => a[0] - z[0]);
+  if(clean.length >= 2){
+   clean[0][0] = 0;
+   clean[clean.length - 1][0] = 1;
+   for(let i = 1; i < clean.length - 1; i++){
+    const lo = Math.min(99, pctOf(clean[i - 1][0]) + 1);
+    const hi = Math.max(lo, 99 - (clean.length - 2 - i));
+    clean[i][0] = uClamp(pctOf(clean[i][0]), lo, hi) / 100;
+   }
+  }
+  return clean;
  };
 
  host.dialog(en ? 'Bend Curve Editor' : '推弦编辑', html, en ? 'Apply Bend' : '应用推弦', () => {
@@ -6082,16 +6119,21 @@ function openBendDialog(rawHost){
 
  function syncBendUI(restoreFocusIdx = -1){
   redrawSvgOnly(restoreFocusIdx);
+  const addBtn = document.getElementById('gtpBendAddPt');
+  if(addBtn) addBtn.disabled = !findAddPointInterval();
   if(!ptsWrap) return;
-  ptsWrap.innerHTML = draftPts.map((pt, idx) => `
+  ptsWrap.innerHTML = draftPts.map((pt, idx) => {
+   const isEnd = idx === 0 || idx === draftPts.length - 1;
+   return `
    <div class="gtp-row" data-pt-row="${idx}">
     <span style="font-size:11px;opacity:.7;width:24px">#${idx + 1}</span>
-    <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${Math.round(pt[0] * 100)}" style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
+    <input type="number" class="gtp-input" data-pt-x="${idx}" min="0" max="100" step="5" value="${pctOf(pt[0])}"${isEnd ? ' readonly disabled' : ''} style="width:68px" aria-label="${en ? 'Time percent' : '时间百分比'}"/>
     <span style="font-size:11px;opacity:.7">%</span>
     <input type="number" class="gtp-input" data-pt-st="${idx}" min="-12" max="12" step="0.25" value="${(pt[1] / 100).toFixed(2).replace(/\.?0+$/, '')}" style="width:74px" aria-label="${en ? 'Semitones' : '半音数'}"/>
     <span style="font-size:11px;opacity:.7">${en ? 'st' : '半音'}</span>
-    ${draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
-   </div>`).join('');
+    ${!isEnd && draftPts.length > 2 ? `<button type="button" class="gtp-pill" data-pt-del="${idx}" aria-label="${en ? 'Delete point' : '删除控制点'}">×</button>` : ''}
+   </div>`;
+  }).join('');
  }
 
  function applyDragAt(clientX, clientY, shiftKey){
@@ -6102,24 +6144,18 @@ function openBendDialog(rawHost){
   const { x, cents } = clientToBendCoords(svgEl, clientX, clientY, dragState.yMin, dragState.yMax);
   const yStep = shiftKey ? 1 : 25;
   const snappedCents = uClamp(Math.round(cents / yStep) * yStep, -1200, 1200);
-  let nextX;
-  if(idx === 0){
-   nextX = 0;
-  }else if(idx === draftPts.length - 1){
-   nextX = 1;
-  }else{
-   const lo = uClamp((draftPts[idx - 1]?.[0] ?? 0) + 0.01, 0.01, 0.98);
-   const hi = uClamp((draftPts[idx + 1]?.[0] ?? 1) - 0.01, lo, 0.99);
-   const xStep = shiftKey ? 0.01 : 0.05;
-   nextX = uClamp(Math.round(x / xStep) * xStep, lo, hi);
-   nextX = Math.round(nextX * 100) / 100;
-  }
-  draftPts[idx][0] = nextX;
+  const xStep = shiftKey ? 0.01 : 0.05;
+  const snappedX = (idx === 0 || idx === draftPts.length - 1) ? (idx === 0 ? 0 : 1) : clampInteriorX(idx, Math.round(x / xStep) * xStep);
+  draftPts[idx][0] = snappedX;
   draftPts[idx][1] = snappedCents;
   bendEdited = true;
   redrawSvgOnly();
   syncPointRowValues(idx);
+  const addBtn = document.getElementById('gtpBendAddPt');
+  if(addBtn) addBtn.disabled = !findAddPointInterval();
  }
+
+ let lastTap = { idx: -1, time: 0, x: 0, y: 0 };
 
  if(svgWrap){
   svgWrap.addEventListener('pointerdown', ev => {
@@ -6131,29 +6167,47 @@ function openBendDialog(rawHost){
    if(ptEl){
     ev.preventDefault();
     const idx = Number(ptEl.dataset.bendPt);
+    const now = performance.now();
+    if(idx > 0 && idx < draftPts.length - 1 && draftPts.length > 2 &&
+       lastTap.idx === idx && (now - lastTap.time) < 450 &&
+       Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) <= 12){
+     lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+     dragState = null;
+     draftPts.splice(idx, 1);
+     bendEdited = true;
+     activeIdx = Math.min(idx, draftPts.length - 1);
+     syncBendUI();
+     return;
+    }
     activeIdx = idx;
-    dragState = { idx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax };
+    dragState = { idx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax, moved: false, downX: ev.clientX, downY: ev.clientY };
     try{ svgWrap.setPointerCapture(ev.pointerId); }catch{}
-    redrawSvgOnly();
+    svgWrap.querySelectorAll('[data-bend-pt]').forEach(el => {
+     el.classList.toggle('is-active', Number(el.dataset.bendPt) === idx);
+    });
+    updateReadout(idx);
     return;
    }
    // Click empty plot area -> insert new control point (max 8) and begin dragging immediately
+   lastTap = { idx: -1, time: 0, x: 0, y: 0 };
    if(draftPts.length >= 8) return;
    ev.preventDefault();
    const { x, cents } = clientToBendCoords(svgEl, ev.clientX, ev.clientY, bounds.yMin, bounds.yMax);
-   const xStep = ev.shiftKey ? 0.01 : 0.05;
+   const stepPct = ev.shiftKey ? 1 : 5;
    const yStep = ev.shiftKey ? 1 : 25;
-   const rawX = uClamp(Math.round(x / xStep) * xStep, 0.01, 0.99);
+   const rawPct = uClamp(Math.round(x * 100), 1, 99);
    const snappedY = uClamp(Math.round(cents / yStep) * yStep, -1200, 1200);
-   let insIdx = draftPts.findIndex(p0 => p0[0] > rawX);
+   let insIdx = draftPts.findIndex((p0, k) => k > 0 && p0[0] > x);
    if(insIdx <= 0) insIdx = Math.max(1, draftPts.length - 1);
-   const lo = uClamp((draftPts[insIdx - 1]?.[0] ?? 0) + 0.01, 0.01, 0.98);
-   const hi = uClamp((draftPts[insIdx]?.[0] ?? 1) - 0.01, lo, 0.99);
-   const clampedX = Math.round(uClamp(rawX, lo, hi) * 100) / 100;
-   draftPts.splice(insIdx, 0, [clampedX, snappedY]);
+   const loPct = pctOf(draftPts[insIdx - 1][0]) + 1;
+   const hiPct = pctOf(draftPts[insIdx][0]) - 1;
+   if(loPct > hiPct) return;
+   const snappedPct = Math.round(rawPct / stepPct) * stepPct;
+   const clampedPct = uClamp(snappedPct, loPct, hiPct);
+   draftPts.splice(insIdx, 0, [clampedPct / 100, snappedY]);
    bendEdited = true;
    activeIdx = insIdx;
-   dragState = { idx: insIdx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax };
+   dragState = { idx: insIdx, pointerId: ev.pointerId, yMin: bounds.yMin, yMax: bounds.yMax, moved: true, downX: ev.clientX, downY: ev.clientY };
    try{ svgWrap.setPointerCapture(ev.pointerId); }catch{}
    syncBendUI();
   });
@@ -6161,6 +6215,11 @@ function openBendDialog(rawHost){
   svgWrap.addEventListener('pointermove', ev => {
    if(dragState && ev.pointerId === dragState.pointerId){
     ev.preventDefault();
+    if(!dragState.moved){
+     if(Math.hypot(ev.clientX - dragState.downX, ev.clientY - dragState.downY) < 2) return;
+     dragState.moved = true;
+     lastTap = { idx: -1, time: 0, x: 0, y: 0 };
+    }
     applyDragAt(ev.clientX, ev.clientY, !!ev.shiftKey);
     return;
    }
@@ -6174,10 +6233,16 @@ function openBendDialog(rawHost){
   const endDrag = ev => {
    if(!dragState || ev.pointerId !== dragState.pointerId) return;
    const keepIdx = dragState.idx;
+   const wasMoved = dragState.moved;
    dragState = null;
    try{ svgWrap.releasePointerCapture(ev.pointerId); }catch{}
    activeIdx = keepIdx;
-   redrawSvgOnly();
+   if(wasMoved){
+    redrawSvgOnly();
+   }else{
+    lastTap = { idx: keepIdx, time: performance.now(), x: ev.clientX, y: ev.clientY };
+    updateReadout(keepIdx);
+   }
   };
   svgWrap.addEventListener('pointerup', endDrag);
   svgWrap.addEventListener('pointercancel', endDrag);
@@ -6188,13 +6253,17 @@ function openBendDialog(rawHost){
    const idx = Number(ptEl.dataset.bendPt);
    if(idx > 0 && idx < draftPts.length - 1 && draftPts.length > 2){
     ev.preventDefault();
+    lastTap = { idx: -1, time: 0, x: 0, y: 0 };
     draftPts.splice(idx, 1);
     bendEdited = true;
     activeIdx = Math.min(idx, draftPts.length - 1);
     syncBendUI();
    }
   };
-  svgWrap.addEventListener('dblclick', deleteInteriorHandle);
+  svgWrap.addEventListener('dblclick', ev => {
+   if(lastTap.idx === -1) return;
+   deleteInteriorHandle(ev);
+  });
   svgWrap.addEventListener('contextmenu', ev => {
    if(ev.target.closest('[data-bend-pt]')) deleteInteriorHandle(ev);
   });
@@ -6219,12 +6288,10 @@ function openBendDialog(rawHost){
    if(ev.key === 'ArrowUp'){ draftPts[idx][1] = uClamp(draftPts[idx][1] + yStep, -1200, 1200); changed = true; }
    else if(ev.key === 'ArrowDown'){ draftPts[idx][1] = uClamp(draftPts[idx][1] - yStep, -1200, 1200); changed = true; }
    else if(ev.key === 'ArrowLeft' && !isEnd){
-    const lo = (draftPts[idx - 1]?.[0] ?? 0) + 0.01;
-    draftPts[idx][0] = Math.round(uClamp(draftPts[idx][0] - xStep, lo, draftPts[idx][0]) * 100) / 100;
+    draftPts[idx][0] = clampInteriorX(idx, draftPts[idx][0] - xStep);
     changed = true;
    }else if(ev.key === 'ArrowRight' && !isEnd){
-    const hi = (draftPts[idx + 1]?.[0] ?? 1) - 0.01;
-    draftPts[idx][0] = Math.round(uClamp(draftPts[idx][0] + xStep, draftPts[idx][0], hi) * 100) / 100;
+    draftPts[idx][0] = clampInteriorX(idx, draftPts[idx][0] + xStep);
     changed = true;
    }
    if(changed){
@@ -6233,6 +6300,8 @@ function openBendDialog(rawHost){
     activeIdx = idx;
     syncPointRowValues(idx);
     redrawSvgOnly(idx);
+    const addBtn = document.getElementById('gtpBendAddPt');
+    if(addBtn) addBtn.disabled = !findAddPointInterval();
    }
   });
  }
@@ -6241,25 +6310,31 @@ function openBendDialog(rawHost){
   const pb = ev.target.closest('[data-bend-preset]');
   if(pb){
    const pr = BEND_PRESETS.find(x => x.id === pb.dataset.bendPreset);
-   if(pr){ draftPts = pr.pts.map(pt => [...pt]); bendEdited = true; activeIdx = -1; syncBendUI(); }
+   if(pr){ draftPts = pr.pts.map(pt => [...pt]); bendEdited = true; activeIdx = -1; lastTap = { idx: -1, time: 0, x: 0, y: 0 }; syncBendUI(); }
    return;
   }
   const del = ev.target.closest('[data-pt-del]');
   if(del && draftPts.length > 2){
-   draftPts.splice(Number(del.dataset.ptDel), 1);
-   bendEdited = true;
-   activeIdx = -1;
-   syncBendUI();
+   const delIdx = Number(del.dataset.ptDel);
+   if(delIdx > 0 && delIdx < draftPts.length - 1){
+    draftPts.splice(delIdx, 1);
+    bendEdited = true;
+    activeIdx = -1;
+    syncBendUI();
+   }
   }
  });
  ptsWrap?.addEventListener('input', ev => {
   const xIn = ev.target.closest('[data-pt-x]');
   if(xIn){
    const idx = Number(xIn.dataset.ptX);
-   draftPts[idx][0] = uClamp(Number(xIn.value) / 100, 0, 1);
+   if(idx <= 0 || idx >= draftPts.length - 1){ syncPointRowValues(idx); return; }
+   draftPts[idx][0] = clampInteriorX(idx, Number(xIn.value) / 100);
    bendEdited = true;
    activeIdx = idx;
    redrawSvgOnly();
+   const addBtn = document.getElementById('gtpBendAddPt');
+   if(addBtn) addBtn.disabled = !findAddPointInterval();
    return;
   }
   const sIn = ev.target.closest('[data-pt-st]');
@@ -6272,19 +6347,29 @@ function openBendDialog(rawHost){
   }
  });
  ptsWrap?.addEventListener('change', ev => {
-  if(ev.target.closest('[data-pt-x]')){
-   draftPts.sort((a, z) => a[0] - z[0]);
-   activeIdx = -1;
-   syncBendUI();
+  const xIn = ev.target.closest('[data-pt-x]');
+  if(xIn){
+   const idx = Number(xIn.dataset.ptX);
+   if(idx > 0 && idx < draftPts.length - 1){
+    draftPts[idx][0] = clampInteriorX(idx, Number(xIn.value) / 100);
+   }
+   syncPointRowValues(idx);
+   redrawSvgOnly();
+   const addBtn = document.getElementById('gtpBendAddPt');
+   if(addBtn) addBtn.disabled = !findAddPointInterval();
   }
  });
  document.getElementById('gtpBendAddPt')?.addEventListener('click', () => {
-  if(draftPts.length >= 8) return;
-  const last = draftPts[draftPts.length - 1] || [1, 200];
-  const prev = draftPts[draftPts.length - 2] || [0, 0];
-  draftPts.splice(draftPts.length - 1, 0, [Math.round(((prev[0] + last[0]) / 2) * 100) / 100, Math.round((prev[1] + last[1]) / 2)]);
+  const gap = findAddPointInterval();
+  if(!gap) return;
+  const { insIdx, loPct, hiPct } = gap;
+  const prev = draftPts[insIdx - 1];
+  const next = draftPts[insIdx];
+  const midPct = uClamp(Math.round((pctOf(prev[0]) + pctOf(next[0])) / 2), loPct, hiPct);
+  const midY = uClamp(Math.round((prev[1] + next[1]) / 2), -1200, 1200);
+  draftPts.splice(insIdx, 0, [midPct / 100, midY]);
   bendEdited = true;
-  activeIdx = draftPts.length - 2;
+  activeIdx = insIdx;
   syncBendUI();
  });
  document.getElementById('gtpBendTry')?.addEventListener('click', () => {

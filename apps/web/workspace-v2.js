@@ -695,7 +695,7 @@
 
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'icon';
+      delBtn.className = 'icon trackDelBtn';
       delBtn.title = t('删除轨道');
       delBtn.textContent = '×';
       delBtn.disabled = tracks.length <= 1;

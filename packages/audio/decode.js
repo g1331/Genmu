@@ -13,7 +13,7 @@ function syncPreviewBus(p=project){
  const monitor=audio.createGain()
  monitor.gain.value=previewMuted?0:1
  monitor.connect(audio.destination)
- preview=bus(audio,p,true,monitor)
+ preview=bus(audio,p,true,monitor,true)
  preview.monitor=monitor
  preview.out.gain.value=+$('vol').value/100
  if(typeof reconnectMeters==='function')reconnectMeters()

@@ -48,7 +48,44 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.notEqual(homeCheck.libSvgs[0].fretTexts, homeCheck.libSvgs[1].fretTexts, 'Different scores must render distinct 2-bar SVG fret contents');
     assert(homeCheck.quickThumbs >= 4, `Expected >=4 quick-start 2-bar previews, got ${homeCheck.quickThumbs}`);
     assert(homeCheck.ov <= 0, `Home view horizontal overflow: ${homeCheck.ov}`);
-    console.log('  PASS  [1/4] Home screen library & quick cards render distinct 2-bar ScoreCanvas SVG previews');
+
+    // 1b. Malformed desktop score with huge bar len (1e9) must be rejected cleanly without freezing;
+    //     cross-bar hammer-on from bar 1 -> bar 2 must extend into bar 2 in renderPreviewSVG!
+    const previewEdgeCheck = await page.evaluate(() => {
+      const bad = blank();
+      bad.bars = [{ ...bar(4, 4), len: 1000000000 }];
+      bad.tracks[0].bars = bad.bars;
+      const t0 = performance.now();
+      const badSvg = ScoreCanvas.renderPreviewSVG(bad, { maxBars: 2 });
+      const badMs = performance.now() - t0;
+
+      const xbar = blank();
+      xbar.bars = [bar(4, 4), bar(4, 4)];
+      xbar.bars[0].cols[2880] = { mode: 'pick', v: 84, f: [3, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      xbar.bars[1].cols[0] = { mode: 'pick', v: 84, f: [5, null, null, null, null, null], fx: { 0: { len: 960, link: 'hammer' } } };
+      xbar.tracks[0].bars = xbar.bars;
+      syncActiveTrack(xbar);
+      const xbarSvg = ScoreCanvas.renderPreviewSVG(xbar, { maxBars: 2 });
+      const host = document.createElement('div');
+      host.innerHTML = xbarSvg;
+      // Find the cubic Bezier cross-bar H/P slur spanning from Bar 1 into Bar 2 (non-wrapsLine path uses C, broken wrapsLine uses Q)
+      const paths = [...host.querySelectorAll('path')].map(p => p.getAttribute('d') || '');
+      const barlineXs = paths
+        .map(d => d.match(/^M\s*([0-9.]+)\s+18\s+V\s+73$/))
+        .filter(Boolean)
+        .map(m => Number(m[1]))
+        .sort((a, b) => a - b);
+      const midBarline = barlineXs.length >= 2 ? barlineXs[1] : 289;
+      const arcMatch = paths.find(d => {
+        const m = d.match(/^M\s*([0-9.]+)\s+[0-9.]+\s+C\s*[0-9.]+\s+[0-9.]+,\s*[0-9.]+\s+[0-9.]+,\s*([0-9.]+)\s+[0-9.]+$/);
+        return m && Number(m[1]) < midBarline && Number(m[2]) > midBarline;
+      });
+      return { badSvg, badMs, hasCrossBarArc: !!arcMatch, arcMatch, midBarline };
+    });
+    assert.equal(previewEdgeCheck.badSvg, '', 'Malformed score with huge bar len must return empty preview');
+    assert(previewEdgeCheck.badMs < 100, `Malformed preview must bail quickly, took ${previewEdgeCheck.badMs.toFixed(1)}ms`);
+    assert.equal(previewEdgeCheck.hasCrossBarArc, true, `2-bar preview must preserve cross-bar hammer-on arc: ${JSON.stringify(previewEdgeCheck)}`);
+    console.log('  PASS  [1/5] Home screen 2-bar SVG previews (distinct renders, malformed score guard, cross-bar arc)');
 
     // -----------------------------------------------------------------------
     // 2. Left Palette: Pure-Symbol 3-4 Col Compact Grid Inside Segmented Dark Wells
@@ -90,7 +127,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     await page.click('#bottomDrawer [data-drawer-head-tab="mixer"]');
     await page.waitForTimeout(120);
 
-    const sliderCheck = await page.evaluate(() => {
+    const sliderCheck = await page.evaluate(async () => {
       const dupTabs = document.querySelectorAll('#statusBar [data-drawer-tab]').length;
       const mixerRows = document.querySelectorAll('#mixerTracks .mixerRow').length;
       const trackMeters = document.querySelectorAll('#mixerTracks canvas.trackMeterCanvas[data-track-meter]').length;
@@ -112,17 +149,69 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const panAfterDbl = Number(panInputs[0].value);
       const inspL = inspectPan(inspPan, -50);
 
-      // Verify offline bus does NOT attach analysers while live bus DOES
-      const octx = new OfflineAudioContext(2, 4800, 48000);
-      const offBus = bus(octx, project, false, octx.destination);
-      offBus.tapTrack(0, offBus.input);
-      const offAnalysers = offBus.trackAnalysers.size;
+      // Verify offline renderWav() allocates ZERO AnalyserNodes for BOTH wood228 & classic engines!
+      const origCreateAnalyser = OfflineAudioContext.prototype.createAnalyser;
+      let offlineAnalyserCalls = 0;
+      OfflineAudioContext.prototype.createAnalyser = function () {
+        offlineAnalyserCalls++;
+        return origCreateAnalyser.apply(this, arguments);
+      };
+      let woodOffCalls = 0, classicOffCalls = 0;
+      try {
+        const pw = clone(project);
+        pw.bars = pw.bars.slice(0, 1);
+        pw.tracks.forEach(tr => { tr.bars = tr.bars.slice(0, 1); tr.firstString = 'wood228'; });
+        pw.firstString = 'wood228';
+        await renderWav(pw);
+        woodOffCalls = offlineAnalyserCalls;
+
+        offlineAnalyserCalls = 0;
+        const pc = clone(pw);
+        pc.firstString = 'classic';
+        pc.tracks.forEach(tr => { tr.firstString = 'classic'; });
+        await renderWav(pc);
+        classicOffCalls = offlineAnalyserCalls;
+      } finally {
+        OfflineAudioContext.prototype.createAnalyser = origCreateAnalyser;
+      }
+
+      // Verify downstream body-percussion meter tap: hitVolume=0 produces 0 peak, hitVolume=85 > 0
+      async function measurePercMeterPeak(hitVol) {
+        const pHit = blank();
+        pHit.bars = [bar(4, 4)];
+        pHit.bars[0].hits = [[0, 100, 'pm', 2, 0]];
+        pHit.withBody = true;
+        pHit.hitVolume = hitVol;
+        pHit.tracks[0].bars = pHit.bars;
+        pHit.tracks[0].withBody = true;
+        pHit.tracks[0].hitVolume = hitVol;
+        const clock = timing(pHit);
+        const evs = arrangeAll(pHit, clock, 0);
+        const octx = new OfflineAudioContext(2, 24000, 48000);
+        const meteredBus = bus(octx, pHit, true, octx.destination, true);
+        const bufs = await Promise.all(evs.map(eventAudio));
+        evs.forEach((e, idx) => voice(octx, meteredBus, e, bufs[idx], 0.01));
+        let maxPk = 0;
+        const entry = meteredBus.trackAnalysers.get(0);
+        if (entry) {
+          octx.suspend(0.05).then(() => {
+            entry.analyser.getFloatTimeDomainData(entry.data);
+            for (let i = 0; i < entry.data.length; i++) maxPk = Math.max(maxPk, Math.abs(entry.data[i]));
+            octx.resume();
+          });
+        }
+        await octx.startRendering();
+        return maxPk;
+      }
+      const percPeakZero = await measurePercMeterPeak(0);
+      const percPeakLoud = await measurePercMeterPeak(85);
 
       // Verify 0px horizontal overflow at current 1360x840
       const ov1360 = document.documentElement.scrollWidth - document.documentElement.clientWidth;
       return {
         dupTabs, mixerRows, trackMeters, panCount: panInputs.length,
-        panL, panC, panR, panAfterDbl, inspL, offAnalysers, ov1360,
+        panL, panC, panR, panAfterDbl, inspL, woodOffCalls, classicOffCalls,
+        percPeakZero, percPeakLoud, ov1360,
         hasSeek: !!document.querySelector('.clock #seek'),
       };
     });
@@ -135,9 +224,47 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.deepEqual(sliderCheck.panR, { l: '50%', r: '80%', side: 'R' }, 'Right pan +60 must light 50%..80%');
     assert.equal(sliderCheck.panAfterDbl, 0, 'Double-clicking bipolar Pan must reset to 0 (C)');
     assert.deepEqual(sliderCheck.inspL, { l: '25%', r: '50%', side: 'L' }, 'Inspector #trackPanRange must also use bipolar Pan fill');
-    assert.equal(sliderCheck.offAnalysers, 0, 'Offline export bus must not attach track analysers');
+    assert.equal(sliderCheck.woodOffCalls, 0, 'renderWav() on wood228 must allocate 0 AnalyserNodes');
+    assert.equal(sliderCheck.classicOffCalls, 0, 'renderWav() on classic must allocate 0 AnalyserNodes');
+    assert(sliderCheck.percPeakZero < 1e-6, `hitVolume=0 must read 0 on track meter, got ${sliderCheck.percPeakZero}`);
+    assert(sliderCheck.percPeakLoud > 0.01, `hitVolume=85 must drive track meter > 0.01, got ${sliderCheck.percPeakLoud}`);
     assert.equal(sliderCheck.hasSeek, true);
     assert(sliderCheck.ov1360 <= 0, `Overflow with mixer open at 1360x840: ${sliderCheck.ov1360}`);
+
+    // Verify compact mixer bounding boxes & non-overlap at 768px, 700px, and 520px
+    for (const w of [768, 700, 520]) {
+      await page.setViewportSize({ width: w, height: 840 });
+      await page.waitForTimeout(80);
+      const boxCheck = await page.evaluate(() => {
+        const row = document.querySelector('#mixerTracks .mixerRow');
+        const rect = sel => {
+          const el = row.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height };
+        };
+        const overlaps = (a, b) => a && b && a.l < b.r - 1 && b.l < a.r - 1 && a.t < b.b - 1 && b.t < a.b - 1;
+        const sw = rect('.trackSwatch'), vol = rect('.trackVolControl'), pan = rect('.trackPanControl'),
+          mtr = rect('.trackMeterCanvas'), ms = rect('.trackMS'), del = rect('.trackDelBtn');
+        const ov = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        return {
+          ov, volW: vol?.w || 0, panW: pan?.w || 0,
+          volPastSwatch: vol && sw ? vol.l >= sw.r - 1 : false,
+          volPanOverlap: overlaps(vol, pan),
+          volDelOverlap: overlaps(vol, del),
+          panDelOverlap: overlaps(pan, del),
+          mtrMsOverlap: overlaps(mtr, ms),
+        };
+      });
+      assert(boxCheck.ov <= 0, `Horizontal overflow at ${w}px: ${boxCheck.ov}`);
+      assert(boxCheck.volW >= 80, `Volume control too narrow at ${w}px: ${boxCheck.volW}px`);
+      assert(boxCheck.panW >= 80, `Pan control too narrow at ${w}px: ${boxCheck.panW}px`);
+      assert.equal(boxCheck.volPastSwatch, true, `Volume control must sit right of swatch column at ${w}px`);
+      assert.equal(boxCheck.volPanOverlap, false, `Volume & Pan overlap at ${w}px`);
+      assert.equal(boxCheck.volDelOverlap, false, `Volume & Delete overlap at ${w}px`);
+      assert.equal(boxCheck.panDelOverlap, false, `Pan & Delete overlap at ${w}px`);
+      assert.equal(boxCheck.mtrMsOverlap, false, `Meter & M/S overlap at ${w}px`);
+    }
 
     // Verify 1024x768 + Light theme + EN zero overflow
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -240,13 +367,61 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.equal(curPts[2][0], 85, `ArrowRight must step X to 85%, got ${curPts[2][0]}`);
     assert.equal(curPts[2][1], 1.75, `ArrowUp must step Y to 1.75 st, got ${curPts[2][1]}`);
 
-    // Right-click interior handle #2 -> deletes back to 3 points
+    // Genuine Playwright dblclick() on interior handle #2 -> deletes back to 3 points
+    await page.locator('#gtpBendSvg [data-bend-pt="2"]').dblclick();
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts.length, 3, `Double-click interior handle must delete exactly 1 point (4 -> 3), got ${curPts.length}`);
+
+    // Re-insert & verify right-click deletion still works too
+    await page.mouse.click(insPt.x, insPt.y);
     await page.locator('#gtpBendSvg [data-bend-pt="2"]').click({ button: 'right' });
     curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
       Number(r.querySelector('[data-pt-x]').value),
       Number(r.querySelector('[data-pt-st]').value),
     ]));
     assert.equal(curPts.length, 3, `Right-click interior handle must delete point (4 -> 3), got ${curPts.length}`);
+
+    // Numeric controls: endpoints locked/no delete btn; interior clamps cleanly; narrow 1% interval rejects duplicate insert
+    const numGuard = await page.evaluate(() => {
+      const x0 = document.querySelector('#gtpBendPoints [data-pt-x="0"]');
+      const xLast = document.querySelector('#gtpBendPoints [data-pt-x="2"]');
+      const del0 = document.querySelector('#gtpBendPoints [data-pt-del="0"]');
+      const delLast = document.querySelector('#gtpBendPoints [data-pt-del="2"]');
+      return {
+        x0Disabled: !!(x0?.disabled && x0?.readOnly),
+        xLastDisabled: !!(xLast?.disabled && xLast?.readOnly),
+        hasEndDel: !!(del0 || delLast),
+      };
+    });
+    assert.equal(numGuard.x0Disabled, true, 'Endpoint #0 X numeric input must be readonly/disabled');
+    assert.equal(numGuard.xLastDisabled, true, 'Last endpoint X numeric input must be readonly/disabled');
+    assert.equal(numGuard.hasEndDel, false, 'Endpoints must not render numeric delete buttons');
+
+    // Narrow-interval guard: add a 4th point, push #1 to 50% and #2 to 51%, try clicking blank area at 50%
+    await page.click('#gtpBendAddPt');
+    await page.evaluate(() => {
+      const x1 = document.querySelector('#gtpBendPoints [data-pt-x="1"]');
+      const x2 = document.querySelector('#gtpBendPoints [data-pt-x="2"]');
+      x1.value = '50'; x1.dispatchEvent(new Event('input', { bubbles: true })); x1.dispatchEvent(new Event('change', { bubbles: true }));
+      x2.value = '51'; x2.dispatchEvent(new Event('input', { bubbles: true })); x2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const tightPt = plotXY(0.505, 0.25);
+    await page.mouse.click(tightPt.x, tightPt.y);
+    curPts = await page.evaluate(() => [...document.querySelectorAll('#gtpBendPoints [data-pt-row]')].map(r => [
+      Number(r.querySelector('[data-pt-x]').value),
+      Number(r.querySelector('[data-pt-st]').value),
+    ]));
+    assert.equal(curPts.length, 4, `Clicking inside a 1% gap (50%..51%) must reject duplicate insertion, got ${JSON.stringify(curPts)}`);
+    assert.equal(new Set(curPts.map(pt => pt[0])).size, curPts.length, 'No duplicate X timestamps allowed');
+    // Delete the extra point back to 3 and restore #1 to (60%, 1 st) for Shift fine drag check
+    await page.locator('#gtpBendPoints [data-pt-del="2"]').click();
+    await page.evaluate(() => {
+      const x1 = document.querySelector('#gtpBendPoints [data-pt-x="1"]');
+      x1.value = '60'; x1.dispatchEvent(new Event('input', { bubbles: true })); x1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
 
     // Shift fine drag on interior handle #1 -> non-25c / non-5% fine precision!
     const fineFrom = plotXY(0.60, 0.50);

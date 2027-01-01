@@ -1,5 +1,5 @@
-function bus(ctx,p,master=true,destination=ctx.destination){
- if(typeof isWood228==='function'&&isWood228(p))return wood228Bus(ctx,p,master,destination)
+function bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
+ if(typeof isWood228==='function'&&isWood228(p))return wood228Bus(ctx,p,master,destination,enableMeters)
  let input=ctx.createGain(),tone=ctx.createBiquadFilter(),conv=ctx.createConvolver(),wet=ctx.createGain(),lim=ctx.createDynamicsCompressor(),out=ctx.createGain()
  let body=ctx.createBiquadFilter(),edge=ctx.createBiquadFilter()
  body.type='peaking';body.frequency.value=263;body.Q.value=1.05;body.gain.value=-1.0
@@ -42,6 +42,18 @@ function bus(ctx,p,master=true,destination=ctx.destination){
   phrasing.connect(ceiling);ceiling.connect(out)
  }else phrasing.connect(out)
  out.connect(destination)
+ const trackAnalysers=new Map()
+ function tapTrack(ti,node){
+  if(!enableMeters||ti==null||!node||typeof ctx.createAnalyser!=='function')return
+  let entry=trackAnalysers.get(ti)
+  if(!entry){
+   const sumNode=ctx.createGain(),analyser=ctx.createAnalyser()
+   analyser.fftSize=512;sumNode.connect(analyser)
+   entry={sumNode,analyser,data:new Float32Array(analyser.fftSize),peak:0}
+   trackAnalysers.set(ti,entry)
+  }
+  try{node.connect(entry.sumNode)}catch{}
+ }
  let hits=ctx.createGain();hits.gain.value=1;hits.connect(input)
  const trackHits=new Map()
  function hitInput(ti,initialGain=1){
@@ -52,20 +64,9 @@ function bus(ctx,p,master=true,destination=ctx.destination){
    node.gain.value=Math.max(0,initialGain??1)
    node.connect(hits)
    trackHits.set(key,node)
+   tapTrack(key,node)
   }
   return node
- }
- const trackAnalysers=new Map()
- function tapTrack(ti,node){
-  if(!master||ti==null||!node||typeof ctx.createAnalyser!=='function')return
-  let entry=trackAnalysers.get(ti)
-  if(!entry){
-   const sumNode=ctx.createGain(),analyser=ctx.createAnalyser()
-   analyser.fftSize=512;sumNode.connect(analyser)
-   entry={sumNode,analyser,data:new Float32Array(analyser.fftSize),peak:0}
-   trackAnalysers.set(ti,entry)
-  }
-  try{node.connect(entry.sumNode)}catch{}
  }
  return {
   input,out,roomSend:roomLow,wet,tone,conv,hits,hitInput,tapTrack,trackAnalysers,phrasing,air:airPath(ctx,input,p.room??37),

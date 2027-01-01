@@ -67,7 +67,7 @@ function wood228ToneDb(tone){
  return clamp(((tone??62)-62)*.12,-4.5,4.5)
 }
 
-function wood228Bus(ctx,p,master=true,destination=ctx.destination){
+function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
  const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
@@ -113,6 +113,19 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination){
  }else phrasing.connect(out)
  out.connect(destination)
 
+ const trackAnalysers=new Map()
+ function tapTrack(ti,node){
+  if(!enableMeters||ti==null||!node||typeof ctx.createAnalyser!=='function')return
+  let entry=trackAnalysers.get(ti)
+  if(!entry){
+   const sumNode=ctx.createGain(),analyser=ctx.createAnalyser()
+   analyser.fftSize=512;sumNode.connect(analyser)
+   entry={sumNode,analyser,data:new Float32Array(analyser.fftSize),peak:0}
+   trackAnalysers.set(ti,entry)
+  }
+  try{node.connect(entry.sumNode)}catch{}
+ }
+
  const hits=ctx.createGain()
  hits.gain.value=1
  hits.connect(sum)
@@ -125,21 +138,9 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination){
    node.gain.value=Math.max(0,initialGain??1)
    node.connect(hits)
    trackHits.set(key,node)
+   tapTrack(key,node)
   }
   return node
- }
-
- const trackAnalysers=new Map()
- function tapTrack(ti,node){
-  if(!master||ti==null||!node||typeof ctx.createAnalyser!=='function')return
-  let entry=trackAnalysers.get(ti)
-  if(!entry){
-   const sumNode=ctx.createGain(),analyser=ctx.createAnalyser()
-   analyser.fftSize=512;sumNode.connect(analyser)
-   entry={sumNode,analyser,data:new Float32Array(analyser.fftSize),peak:0}
-   trackAnalysers.set(ti,entry)
-  }
-  try{node.connect(entry.sumNode)}catch{}
  }
 
  return {

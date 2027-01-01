@@ -4449,14 +4449,33 @@
       return { ...lastLayoutInfo };
     }
 
-    function renderPreviewSVG(project, opts = {}) {
-      if (typeof document === 'undefined' || !project) return '';
+    function renderPreviewSVG(rawProject, opts = {}) {
+      if (typeof document === 'undefined' || !rawProject || typeof rawProject !== 'object') return '';
       try {
+        const reqBars = Math.max(1, Math.min(Number(opts.maxBars) || 2, 8));
+        if (Array.isArray(rawProject.tracks) && rawProject.tracks.length > 32) return '';
+        const slim = {
+          ...rawProject,
+          bars: Array.isArray(rawProject.bars) ? rawProject.bars.slice(0, reqBars + 1) : rawProject.bars,
+          tracks: Array.isArray(rawProject.tracks)
+            ? rawProject.tracks.map(t => (t && typeof t === 'object'
+              ? { ...t, bars: Array.isArray(t.bars) ? t.bars.slice(0, reqBars + 1) : t.bars }
+              : t))
+            : rawProject.tracks
+        };
+        const cloned = JSON.parse(JSON.stringify(slim));
+        const project = typeof validate === 'function' ? validate(cloned) : cloned;
         const { tracks, activeIdx } = getProjectTracks(project);
         if (!tracks.length) return '';
         const tr = tracks.find(t => t.kind !== 'percussion' && Array.isArray(t.bars) && t.bars.length) || tracks[activeIdx] || tracks[0];
         if (!tr || !Array.isArray(tr.bars) || !tr.bars.length) return '';
-        const maxBars = Math.max(1, Math.min(opts.maxBars || 2, tr.bars.length));
+        const maxBars = Math.max(1, Math.min(reqBars, tr.bars.length));
+        for (let i = 0; i < maxBars; i++) {
+          const b = tr.bars[i];
+          if (!b || !Number.isFinite(b.len) || b.len < 1 || b.len > 245760 ||
+              !Number.isFinite(b.n) || b.n < 1 || b.n > 64 ||
+              !Number.isFinite(b.d) || b.d < 1 || b.d > 128) return '';
+        }
         const isPerc = tr.kind === 'percussion';
         const isFS = view.notationStyle === 'fingerstyle';
         const W = 540, H = 126;
@@ -4517,6 +4536,8 @@
 
         let curX = staffStartX;
         const barGeoms = [];
+        const sysBarSet = new Set();
+        const sysBeatCx = new Map();
         for (let i = 0; i < maxBars; i++) {
           const bd = barDatas[i];
           const mb = bd.masterBar;
@@ -4536,13 +4557,18 @@
           let accW = 0;
           for (let ti = 0; ti < ticks.length; ti++) {
             const frac = ticks.length <= 1 ? 0.14 : (accW / sumW);
-            tickToCx.set(ticks[ti], barLeft + padLeft + frac * usable);
+            const cx = barLeft + padLeft + frac * usable;
+            tickToCx.set(ticks[ti], cx);
+            sysBeatCx.set(`${i}:${ticks[ti]}`, cx);
             accW += weights[ti] || 1;
           }
+          sysBarSet.add(i);
           barGeoms.push({ bd, barIdx: i, mb, showTS, barLeft, barRight, padLeft, tickToCx });
         }
 
         const sysCtx = {
+          barSet: sysBarSet,
+          beatCx: sysBeatCx,
           barGeoms,
           barMap: new Map(barGeoms.map(bg => [bg.barIdx, bg]))
         };
