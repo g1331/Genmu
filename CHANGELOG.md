@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.4] — Fingerstyle Technique Completeness, Wood228 Acoustic Upgrade, Touch Ergonomics & Full-Range Fretboard
+
+### Added
+- **P0 Fingerstyle Articulations, Modals & Interop (#36)**:
+  - Exposed P0 fingerstyle articulations in the notation palette and shortcuts (`staccato`, `accent`/`^`, `ghost`, `wideVib`, `neckVib`, `catchBrush`, `clearTop`, `L.H.`/`R.H.T.` tapping, `AM↑`, `arpeggio` `↓`/`↑`, `Shift+V` vibrato cycling).
+  - Added interactive Bend Curve (`Shift+B`), Grace Note (`Shift+G`), and AM Acoustic Modifiers modals with live auditioning, plus full Guitar Pro 7 (`.gp`), MusicXML 4.0, and AI/MCP round-trip support.
+- **P1 Advanced Fingerstyle Techniques (#37)**:
+  - Added end-to-end score, `wood228` engine, SVG engraving, UI, virtual fretboard, GP7/MusicXML/MIDI interop, and AI/MCP support for multi-node harp harmonics (`+5/+7/+9/+12/+19` with harmonic slides/bends/vibrato), tambora (`Tamb.`), 4- and 5-finger rasgueado (`Ras.×4/×5`), fingerstyle tremolo, and dynamic peg detuning.
+- **P2 Fingerstyle Techniques & Bar-Level Acoustic SFX (#38)**:
+  - Added string-level Bartók snap pizzicato (`⊕`), pre-pluck fingernail plant click (`‹`), and special pluck zones & short-string chimes (`bridge` / `capo` / `nut` — `Pont.` / `夹后` / `枕后`).
+  - Added bar-level acoustic guitar SFX (`b.sfx`): Golpe pickguard tap (`Π`/`Π↑`), sustained body brush / wood swish (`擦箱`), wound-string longitudinal scrape (`刮↓`/`刮↑`), and audible right-hand choke (`切`/`Choke`), reusing existing CC0 soundbanks.
+- **Bravura Palette, 2D Bend Editor, Mixer Meters & Home SVG Previews (#39, #43)**:
+  - Replaced text-heavy palette buttons with locally embedded Bravura SMuFL glyphs and custom fingerstyle SVGs in recessed segmented wells, introducing a hybrid icon + short-label default layout with a persisted compact icon-only (`Text / Icon`) toggle (#43).
+  - Differentiated transport, volume fader, and pan slider morphologies with live per-track level meters in the mixer, added cached 2-bar SVG score previews on Home library cards, and upgraded the Bend modal with direct 2D pointer-capture curve editing.
+- **Tablet & Mobile Touch Ergonomics (#42)**:
+  - Added OS safe-area inset handling, a zero-IME touch fret keypad (`#gtpTouchPad`), single-finger scroll / tap / long-press / range-selection gesture disambiguation, and a guitar-in-lap Reading Practice HUD with large touch transport and speed controls.
+- **Complete Technique Editing Pipelines & Capo-Aware Full-Range Fretboard (#44)**:
+  - Wired all 11 remaining technique and score-editing pipelines end-to-end: touch-accessible multi-variant picker (`#gtpVariantMenu` via long-press / `Alt+Click` with active badges), left-hand fingering (`T/1–4`), beat text annotations (`Shift+T`), custom strum speed (`c.spread`), mid-bar capo/Spider Capo and mid-bar tempo editing, grace note placement (`beforeBeat`/`onBeat`), slide pickup & grace-slide controls, `muteStop` / keep-ring rest, double-dot & 5-/6-tuplets, and `amUp`/`amMod` controls.
+  - Upgraded the virtual fretboard to a Capo-aware full-range input surface supporting `15`/`20`/`24+` fret ranges, Capo Focus view, click-to-toggle note entry, right-click erase, and auto-advance.
+- **Acoustic Diagnostics & Automated Web/PWA Deployment (#34, #41)**:
+  - Added zero-overhead 7-layer `wood228` diagnostic isolation and portable `tools/wood228-eval.cjs` (`render` / `blind` / `ref` R-A-B evaluation harness), along with core acoustic fingerstyle vision documentation (#41).
+  - Added `.github/workflows/pages.yml` to automatically build and deploy the split-asset Web/PWA (`dist/app/`) to GitHub Pages (#34).
+
+### Changed
+- **`wood228` Acoustic Engine Physics & Continuity Upgrade (#40, #41)**:
+  - Enabled calibrated dynamic pluck-touch shaping, pre-audited 183-take timbre-continuous round-robin rotation, altered-tuning formant/air compensation with down-tuned `repluck` lead parity, 8-harmonic + 8-plate modal body coupling with pre-bend tracking and mid-song damp recovery, unified wound-string grip shifts, and spot-aware body-hit sympathetic coupling (#40).
+  - Restored expressive accented strum and open-chord timbral contrast with two-stage upper-partial sustain evolution, and tightened body-hit soundbox fusion and seek-damping physics (#41).
+
+### Fixed
+- **Auto-Shift Barline Clamping, Tie Sustain & Percussion Palette Polish (#35)**:
+  - Clamped newly inserted beats to available room before the next onset or barline (`fitNewBeatLen`), blocked auto-shift overflow past barlines with bilingual feedback, fixed 1-tick tie chain and legacy `tieOrigLen` edge cases, and aligned `boardSlap` / `lightMute` / `TA` / palette `PM` written rhythm state.
+- **Muted AM Rendering & Interop (#38)**:
+  - Preserved dead-note (`×`) and palm-mute (`P.M.`) states when applying `AM`/`AM↓`/`AM↑` across UI editing, SVG engraving, GP7/MusicXML/AI round-trips, and `wood228` playback instead of clearing mute flags to ringing open strings.
+- **TAB Strum & Arpeggio Arrow Alignment (#39)**:
+  - Aligned internal cross-string TAB strum and arpeggio arrowhead orientation with standard Guitar Pro / alphaTab conventions.
+
+---
+
 ## [0.2.3] — Percussion Beat Durations & Auto-Shift Rhythm Editing
 
 ### Added
