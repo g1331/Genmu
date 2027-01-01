@@ -1925,7 +1925,7 @@ function clearNoteAndBeatFx(host){
   const fxKeys = [
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
-   'beforeAH', 'beforeTH', 'tapH', 'wasNatural', 'wasFrettedTH', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
+   'beforeAH', 'beforeTH', 'tapH', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
    'short', 'accent', 'grace', 'tremolo',
   ];
   for(const j of targets){
@@ -2660,8 +2660,9 @@ function applyTechniqueInternal(host, id, opts = {}){
    delete fx.beforeTH;
    if(prev && typeof prev === 'object'){
     if(prev.fret !== undefined){
-     col.f[j] = prev.fret;
-     delete fx.harmonicType; delete fx.pitch; delete fx.touch; delete fx.verifyNode;
+     const shift = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
+     col.f[j] = uClamp(Math.round(prev.fret + shift), 0, 36);
+     delete fx.harmonicType; delete fx.pitch; delete fx.touch; delete fx.verifyNode; delete fx.capoShift;
     }else if(prev.kind === 'ah'){
      const fv = col.f[j];
      const off = prev.nodeOff || 12;
@@ -2732,7 +2733,7 @@ function applyTechniqueInternal(host, id, opts = {}){
    const curFx = c.fx?.[s] || {};
    const isOpenCanonical = !!(curFx.tapH && curFx.beforeTH?.fret === 0);
    const baseFret = isOpenCanonical ? 0 : c.f[s];
-   const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s];
+   const open = (barTuning[s] ?? STD_TUNING[s]) + barCapos[s] + (Number.isFinite(curFx.capoShift) ? Math.round(curFx.capoShift) : 0);
    const avail = TH_NODE_CYCLE.filter(off => baseFret + off <= 36);
    const isCurShiftTH = !!(curFx.tapH && (isOpenCanonical || curFx.harmonicType === 2));
    const curOff = isCurShiftTH

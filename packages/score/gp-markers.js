@@ -64,6 +64,7 @@
       boardSlap: false,
       roll: 0,
       tremoloMap: null,
+      harmCapoShiftMap: null,
       tuningChanges: [],
       tuningCarry: [],
       openTapStrings: null,
@@ -159,6 +160,19 @@
         for (const sStr of m[1].split(',')) {
           const sIdx = Number(sStr) - 1;
           if (sIdx >= 0 && sIdx <= 5 && !res.openTapStrings.includes(sIdx)) res.openTapStrings.push(sIdx);
+        }
+        entry.kind = 'canonical';
+        continue;
+      }
+      if ((m = seg.match(/^泛音夹((?:[1-6]:[+-]?\d+)(?:,[1-6]:[+-]?\d+)*)$/))) {
+        for (const pair of m[1].split(',')) {
+          const [sStr, dStr] = pair.split(':');
+          const sIdx = Number(sStr) - 1;
+          const delta = Number(dStr);
+          if (sIdx >= 0 && sIdx <= 5 && Number.isFinite(delta) && delta !== 0) {
+            res.harmCapoShiftMap ??= {};
+            res.harmCapoShiftMap[sIdx] = Math.round(delta);
+          }
         }
         entry.kind = 'canonical';
         continue;
@@ -326,6 +340,7 @@
       hasPickupSlide = false,
       singleString = false,
       tremoloMap = null,
+      harmCapoShiftMap = null,
       tuningChanges = null,
       tuningCarry = null,
       prevTuning = null,
@@ -403,6 +418,18 @@
         .sort((a, z) => a - z)
         .map(s => `${s + 1}:${tremoloMap[s] === 1 ? 8 : tremoloMap[s] === 2 ? 16 : 32}`);
       if (pairs.length) labels.push('颤拨' + pairs.join(','));
+    }
+
+    if (harmCapoShiftMap && Object.keys(harmCapoShiftMap).length && !existing.harmCapoShiftMap) {
+      const pairs = Object.keys(harmCapoShiftMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => {
+          const d = Math.round(Number(harmCapoShiftMap[s]) || 0);
+          return d !== 0 ? `${s + 1}:${d > 0 ? '+' + d : d}` : '';
+        })
+        .filter(Boolean);
+      if (pairs.length) labels.push('泛音夹' + pairs.join(','));
     }
 
     if (hasPickupSlide && !existing.pickupSlide) {

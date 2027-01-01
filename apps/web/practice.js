@@ -1362,21 +1362,22 @@ function encodeMidiBytes(project, tm){
   const AH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28, 3: 31 };
   const NH_SEMI = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 16: 28 };
   const resolveSemiAboveOpen = (s, parentStartG, fret, fx, beatCapo) => {
+   const capoShift = Number.isFinite(fx.capoShift) ? fx.capoShift : 0;
    if(fx.pitch != null){
     const settledBase = openAt(s, parentStartG, { settled: true });
     if(typeof harmonicSemitonesAboveOpen === 'function'){
-     return harmonicSemitonesAboveOpen(fx, fret, settledBase + beatCapo);
+     return capoShift + harmonicSemitonesAboveOpen(fx, fret, settledBase + beatCapo + capoShift);
     }
     return fx.pitch - (settledBase + beatCapo);
    }
    if(fx.harmonicType === 2){
     const nodeOff = (fx.touch != null && fx.touch > fret) ? (fx.touch - fret) : 12;
-    return fret + (AH_SEMI[Math.round(nodeOff)] ?? 12);
+    return capoShift + fret + (AH_SEMI[Math.round(nodeOff)] ?? 12);
    }
    if(fx.harmonicType === 1){
-    return NH_SEMI[fret] ?? fret;
+    return capoShift + (NH_SEMI[fret] ?? fret);
    }
-   return fret;
+   return capoShift + fret;
   };
 
   // Resolve bounded per-string note intervals first (including rests & dead notes),

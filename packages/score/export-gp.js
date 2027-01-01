@@ -884,6 +884,7 @@
         hasPickupSlide,
         singleString: !!extra.singleString,
         tremoloMap: extra.tremoloMap || null,
+        harmCapoShiftMap: extra.harmCapoShiftMap || null,
         tuningChanges: extra.tuningChanges || null,
         tuningCarry: extra.tuningCarry || null,
         prevTuning: extra.prevTuning || null
@@ -906,6 +907,17 @@
     if (c?.neckVib || (c?.fx && Object.values(c.fx).some(fx => fx?.neckVib))) labels.push('琴颈揉弦');
     if (c?.graceSlide) labels.push('倚滑');
     if (hasPickupSlide) labels.push('起音即滑');
+    if (extra.harmCapoShiftMap && Object.keys(extra.harmCapoShiftMap).length) {
+      const pairs = Object.keys(extra.harmCapoShiftMap)
+        .map(Number)
+        .sort((a, z) => a - z)
+        .map(s => {
+          const d = Math.round(Number(extra.harmCapoShiftMap[s]) || 0);
+          return d !== 0 ? `${s + 1}:${d > 0 ? '+' + d : d}` : '';
+        })
+        .filter(Boolean);
+      if (pairs.length) labels.push('泛音夹' + pairs.join(','));
+    }
     return labels.join(' · ');
   }
 
@@ -1320,9 +1332,39 @@
               }
             }
 
+            const someExplicitTapH = activeStrings.some(str => c?.fx?.[str]?.tapH);
+            let harmCapoShiftMap = null;
+            for (const s of activeStrings) {
+              const rawFretS = c.f[s];
+              const fxS = c.fx?.[s] || {};
+              if (fxS.dead) continue;
+              const openMidiS = curTuning[s] + curCapos[s];
+              const isTapHarmS = !!(fxS.tapH || (c.tapH && !someExplicitTapH && (fxS.harmonicType || fxS.pitch != null)));
+              const isOpenTapProvS = !!(
+                fxS.beforeTH?.fret === 0 ||
+                fxS.harmonicType === 1 ||
+                (fxS.harmonicType === 4 && Number.isFinite(fxS.touch) && Math.abs(fxS.touch - rawFretS) < 1)
+              );
+              const isFrettedTapAHS = isTapHarmS && !isOpenTapProvS && (
+                fxS.harmonicType === 2 ||
+                (typeof stoppedHarmonic === 'function'
+                  ? stoppedHarmonic(fxS, openMidiS, rawFretS)
+                  : (fxS.pitch != null && rawFretS > 0 && !isOpenHarmonicPartial(fxS.pitch - openMidiS, rawFretS)))
+              );
+              const isOpenNodeHarmS = (isTapHarmS && !isFrettedTapAHS) || (!isTapHarmS && fxS.harmonicType !== 2 && (fxS.harmonicType === 1 || fxS.pitch != null));
+              if (isOpenNodeHarmS) {
+                const effShift = Math.round((curCapos[s] - headerCapos[s]) + (Number.isFinite(fxS.capoShift) ? fxS.capoShift : 0));
+                if (effShift !== 0) {
+                  harmCapoShiftMap ??= {};
+                  harmCapoShiftMap[s] = effShift;
+                }
+              }
+            }
+
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
               tremoloMap,
+              harmCapoShiftMap,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick
@@ -1400,7 +1442,6 @@
               if (c.slap || c.boardSlap) bt.slap = true;
               if (c.mode === 'mute') bt.isPalmMute = true;
 
-              const someExplicitTapH = activeStrings.some(str => c.fx?.[str]?.tapH);
               const colHasNeckVib = !!(c.neckVib || activeStrings.some(str => c.fx?.[str]?.neckVib));
               const curBeatTies = [];
 
@@ -1422,7 +1463,8 @@
                 );
                 // Offset fret by mid-song capo delta relative to track header; preserve physical TAB frets across mid-song peg detuning
                 const capoDelta = curCapos[s] - headerCapos[s];
-                const keepNode = capoDelta !== 0 && (fx.harmonicType === 1 || (isTapHarm && !isFrettedTapAH));
+                const effCapoShift = Math.round(capoDelta + (Number.isFinite(fx.capoShift) ? fx.capoShift : 0));
+                const keepNode = effCapoShift !== 0 && (fx.harmonicType === 1 || (!isTapHarm && fx.harmonicType !== 2 && fx.pitch != null) || (isTapHarm && !isFrettedTapAH));
                 const exportFret = keepNode ? rawFret : uClamp(Math.round(rawFret + capoDelta), 0, 36);
 
                 const note = new m.Note();

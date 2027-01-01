@@ -172,8 +172,9 @@ function harmonicSemitonesAboveOpen(fx,fret,settledOpenFallback=null){
 }
 function noteSoundingMidiAt(fx,fret,onsetOpen,settledOpen=onsetOpen){
  if(fret==null)return null
- if(!fx||fx.pitch==null)return onsetOpen+fret
- return onsetOpen+harmonicSemitonesAboveOpen(fx,fret,settledOpen)
+ const shift=Number.isFinite(fx?.capoShift)?fx.capoShift:0
+ if(!fx||fx.pitch==null)return onsetOpen+shift+fret
+ return onsetOpen+shift+harmonicSemitonesAboveOpen(fx,fret,settledOpen+shift)
 }
 function harmonicsCanSlide(aFx,aFret,aOpen,bFx,bFret,bOpen){
  const aHarm=aFx?.pitch!=null,bHarm=bFx?.pitch!=null
@@ -429,7 +430,8 @@ function snapshotSettledHarmonics(tr,strings=null){
     const fx=col.fx[s]
     if(fx&&fx.pitch!=null){
      if(!capos)capos=effectiveCapoAt(tr,bi,cx)
-     snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)})
+     const shift=Number.isFinite(fx.capoShift)?Math.round(fx.capoShift):0
+     snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)+shift})
     }
    }
   }
@@ -461,7 +463,8 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
      if(!includeNewStructured||!isStructured)continue
     }
     if(!capos)capos=effectiveCapoAt(tr,bi,cx)
-    const newSettledOpen=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)
+    const shift=Number.isFinite(fx.capoShift)?Math.round(fx.capoShift):0
+    const newSettledOpen=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)+shift
     if(hasSnap&&snap.has(fx)&&newSettledOpen===snap.get(fx).oldSettled)continue
     if(isStructured){
      const semi=harmonicSemitonesAboveOpen(fx,fret,newSettledOpen)
@@ -580,9 +583,13 @@ function makeTrack(kind='guitar',opts={}){
  if(trackCapos)tr.capos=trackCapos
  return tr
 }
+const _trackBasePitch=new WeakMap()
 function _mirrorTrackToTop(p,tr){
  p.bars=tr.bars
  p.tuning=tr.tuning
+ if(Array.isArray(tr.tuning)&&tr.tuning.length===6){
+  _trackBasePitch.set(tr,{tuning:baseTuningOf(tr),capos:baseCaposOf(tr)})
+ }
  if(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length)p.tuningCarry=tr.tuningCarry.map(e=>[...e])
  else delete p.tuningCarry
  if(Array.isArray(tr.capos)&&tr.capos.length===6){
@@ -739,6 +746,18 @@ function syncActiveTrack(p){
  if(!Array.isArray(p.tracks)||!p.tracks.length)return ensureMultiTrack(p)
  p.activeTrack=Number.isInteger(p.activeTrack)?clamp(p.activeTrack,0,p.tracks.length-1):0
  const tr=p.tracks[p.activeTrack]
+ const cachedBase=_trackBasePitch.get(tr)
+ const prevTuning=cachedBase?cachedBase.tuning:baseTuningOf(tr)
+ const prevCapos=cachedBase?cachedBase.capos:baseCaposOf(tr)
+ const nextTuning=(Array.isArray(p.tuning)&&p.tuning.length===6)
+  ?p.tuning.map((v,i)=>Number.isFinite(+v)?clamp(Math.round(+v),15,95):std[i])
+  :baseTuningOf(tr)
+ const nextCapos=(Array.isArray(p.capos)&&p.capos.length===6)
+  ?normalizeCapos(p.capos,0)
+  :(p.capo!=null?normalizeCapos(p.capo,0):baseCaposOf(tr))
+ const activePitchChanged=tr.kind!=='percussion'&&(nextTuning.some((v,i)=>v!==prevTuning[i])||!caposEqual(prevCapos,nextCapos))
+ const prevSnapTrack=activePitchChanged?{...tr,tuning:prevTuning,capo:isUniformCapo(prevCapos)?prevCapos[0]:0,capos:isUniformCapo(prevCapos)?undefined:prevCapos}:null
+ const activeSnap=prevSnapTrack?snapshotSettledHarmonics(prevSnapTrack):null
  if(Array.isArray(p.bars)&&p.bars.length)tr.bars=p.bars
  if(Array.isArray(p.tuning)&&p.tuning.length===6)tr.tuning=p.tuning
  if(Array.isArray(p.capos)&&p.capos.length===6){
@@ -749,6 +768,12 @@ function syncActiveTrack(p){
   if(p.capo!=null)tr.capo=p.capo
   delete tr.capos
  }
+ if(activeSnap&&activeSnap.size){
+  reconcileTrackHarmonics(tr,activeSnap)
+ }else if(tr.kind!=='percussion'&&Array.isArray(tr.bars)&&tr.bars.some(b=>b?.cols&&Object.values(b.cols).some(c=>c?.fx&&Object.values(c.fx).some(fx=>fx&&fx.pitch!=null&&(fx.harmonicType===1||fx.harmonicType===2||fx.harmonicType===4||fx.tapH))))){
+  reconcileTrackHarmonics(tr,new Map(),null,{includeNewStructured:true})
+ }
+ _trackBasePitch.set(tr,{tuning:nextTuning,capos:nextCapos})
  tr.firstString=p.firstString??'wood228'
  if(p.withBody!=null)tr.withBody=tr.kind==='percussion'?true:!!p.withBody
  if(p.pmBass!=null)tr.pmBass=!!p.pmBass

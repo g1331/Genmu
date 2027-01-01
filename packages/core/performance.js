@@ -239,10 +239,11 @@ function performanceNotes(p,tm,from=0){
     if(fx.pitch!=null){
      // Derive exact onset pitch from physical harmonic interval BEFORE slideJoins()
      const settledBase=tuningTl.hasChanges?tuningTl.openMidiAtTick(s,t,{settled:true}):strBaseMidi
+     const capoShift=Number.isFinite(fx.capoShift)?fx.capoShift:0
      const semiAbove=typeof harmonicSemitonesAboveOpen==='function'
-      ?harmonicSemitonesAboveOpen(fx,f,settledBase+strCapo)
-      :(fx.pitch-(settledBase+strCapo))
-     fx.pitch=strBaseMidi+strCapo+semiAbove
+      ?harmonicSemitonesAboveOpen(fx,f,settledBase+strCapo+capoShift)
+      :(fx.pitch-(settledBase+strCapo+capoShift))
+     fx.pitch=strBaseMidi+strCapo+capoShift+semiAbove
     }
     if(c.tambora&&!mute&&!fx.am&&!fx.tapH)fx.tambora=true
     if(c.neckVib)fx.neckVib=true

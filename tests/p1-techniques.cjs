@@ -1309,9 +1309,142 @@ function parseMidiEvents(bytes) {
         const ev15 = core.performanceNotesAll(p15, tm15, 0).find(e => e.s === 0);
         assert(Math.abs(ev15.notatedEnd - tm15.at(15)) < 1e-6, `15-tick rest must set notatedEnd to 9.375ms, got ${ev15.notatedEnd} (R4-P2-07)`);
       }
+
+      // ---- Round 5 Node Regressions (R5-P1-01..03 & R5-P2-01..02) ----
+      // R5-P1-01: Surviving mid-bar capo changes preserve open-string T.H. & N.H. physical node AND sounding pitch across 3x GP7 RT
+      {
+        const gpRtOnce = (proj) => {
+          const bts = core.exportGPBytes(proj);
+          const sc = core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(bts, new core.alphaTab.Settings());
+          return core.fromGPProject(sc, { name: proj.title || 'rt' });
+        };
+        let pCap12 = createBlankScore({ title: 'MidCapo12TH', bars: 1, bpm: 100 });
+        pCap12 = patchBars(pCap12, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: 7 },
+          { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 12]] },
+        ]).project;
+        let rtC12 = pCap12;
+        for (let r = 0; r < 3; r++) rtC12 = gpRtOnce(rtC12);
+        const c960 = rtC12.bars[0].cols[960];
+        assert.equal(c960.f[5], 7, `Mid-bar Capo 12 open T.H.+7 must keep physical node 7 (got ${c960.f[5]}, R5-P1-01)`);
+        assert.equal(c960.fx[5].beforeTH?.fret, 0, 'Mid-bar Capo 12 open T.H. must preserve beforeTH.fret=0 (R5-P1-01)');
+        assert.equal(c960.fx[5].pitch, 71, `Mid-bar Capo 12 open T.H.+7 must preserve fx.pitch=71 (got ${c960.fx[5].pitch}, R5-P1-01)`);
+        assert.equal(rtC12.bars[0].annotations?.[960], 'Capo 12', `Annotations must stay clean 'Capo 12' across 3x RT (got ${rtC12.bars[0].annotations?.[960]}, R5-P1-01)`);
+        const rbC12 = readBars(rtC12, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0];
+        assert.equal(rbC12.midi, 71, `readBars().midi must be 71 after GP7 RT (got ${rbC12.midi}, R5-P1-01)`);
+        const perfC12 = core.performanceNotesAll(rtC12, core.timing(rtC12), 0).find(e => e.s === 5 && e.at > 0.1);
+        assert.equal(perfC12?.fx?.pitch, 71, `Audio event pitch must stay 71 after GP7 RT (got ${perfC12?.fx?.pitch}, R5-P1-01)`);
+
+        // Two-fret capo change across all 4 open T.H. nodes (+5, +7, +12, +19)
+        for (const [nodeVal, expectedMidi] of [[5, 66], [7, 61], [12, 54], [19, 61]]) {
+          let pCap2 = createBlankScore({ title: `MidCapo2_${nodeVal}`, bars: 1, bpm: 100 });
+          pCap2 = patchBars(pCap2, [
+            { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+            { op: 'set_note', bar: 1, tick: 960, s: 5, f: 0, len: 960 },
+            { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'th', value: nodeVal },
+            { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 2]] },
+          ]).project;
+          const rtC2 = gpRtOnce(gpRtOnce(pCap2));
+          assert.equal(rtC2.bars[0].cols[960].f[5], nodeVal, `Capo 2 open T.H.+${nodeVal} must keep node ${nodeVal} (R5-P1-01)`);
+          assert.equal(rtC2.bars[0].cols[960].fx[5].pitch, expectedMidi, `Capo 2 open T.H.+${nodeVal} must keep pitch ${expectedMidi} (got ${rtC2.bars[0].cols[960].fx[5].pitch}, R5-P1-01)`);
+          const rbC2 = readBars(rtC2, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 960).notes[0];
+          assert.equal(rbC2.midi, expectedMidi, `Capo 2 open T.H.+${nodeVal} readBars().midi must be ${expectedMidi} (R5-P1-01)`);
+        }
+
+        // Negative capo delta (track header Capo 4 -> mid-bar Capo Off) on open N.H. +7 (59)
+        let pCapNeg = createBlankScore({ title: 'MidCapoNeg', bars: 1, bpm: 100 });
+        pCapNeg.capo = 4;
+        core.syncActiveTrack(pCapNeg);
+        pCapNeg = patchBars(pCapNeg, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_note', bar: 1, tick: 960, s: 5, f: 7, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 960, s: 5, technique: 'nh' },
+          { op: 'set_bar_meta', bar: 1, capoChanges: [[960, 0]] },
+        ]).project;
+        const rtNeg = gpRtOnce(gpRtOnce(pCapNeg));
+        assert.equal(rtNeg.bars[0].cols[960].f[5], 7, 'Negative capo delta open N.H. must keep node 7 (R5-P1-01)');
+        assert.equal(rtNeg.bars[0].cols[960].fx[5].pitch, 59, `Negative capo delta open N.H. must keep pitch 59 (got ${rtNeg.bars[0].cols[960].fx[5].pitch}, R5-P1-01)`);
+      }
+
+      // R5-P1-02: Ordinary fret edit on GP7-imported open T.H. (harmonicType=4) clears harmonic & beforeTH cleanly
+      {
+        let pImp = createBlankScore({ title: 'ImpType4Edit', bars: 1, bpm: 100 });
+        pImp = patchBars(pImp, [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 7 },
+        ]).project;
+        const rt1 = core.fromGPProject(
+          core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(pImp), new core.alphaTab.Settings()),
+          { name: 'imp_t4' }
+        );
+        assert.equal(rt1.bars[0].cols[0].fx[5].harmonicType, 4);
+        const edited = patchBars(rt1, [{ op: 'set_note', bar: 1, tick: 0, s: 5, f: 2, len: 960 }]).project;
+        assert.equal(edited.bars[0].cols[0].f[5], 2);
+        assert.equal(edited.bars[0].cols[0].fx[5].harmonicType, undefined, 'Ordinary fret edit on GP7-imported open T.H. must clear harmonicType (R5-P1-02)');
+        assert.equal(edited.bars[0].cols[0].fx[5].pitch, undefined, 'Ordinary fret edit on GP7-imported open T.H. must clear fx.pitch (R5-P1-02)');
+        assert.equal(edited.bars[0].cols[0].fx[5].beforeTH, undefined, 'Ordinary fret edit on GP7-imported open T.H. must clear beforeTH (R5-P1-02)');
+        assert.equal(edited.bars[0].cols[0].fx[5].tapH, undefined, 'Ordinary fret edit on GP7-imported open T.H. must clear tapH (R5-P1-02)');
+        const afterDis = patchBars(edited, [{ op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', enabled: false }]).project;
+        assert.equal(afterDis.bars[0].cols[0].f[5], 2, 'Disabling T.H. after ordinary edit on GP7-imported T.H. must stay fret 2, not 0 (R5-P1-02)');
+        const rt2 = core.fromGPProject(
+          core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(core.exportGPBytes(edited), new core.alphaTab.Settings()),
+          { name: 'imp_t4_rt2' }
+        );
+        assert.equal(rt2.bars[0].cols[0].f[5], 2);
+        assert.equal(rt2.bars[0].cols[0].fx[5].pitch, undefined);
+        assert.equal(readBars(rt2, { fromBar: 1, toBar: 1 }).bars[0].beats[0].notes[0].midi, 42);
+      }
+
+      // R5-P1-03: set_beat rejects unsupported harmonicType=4 with omitted touch & rolls back transactionally
+      {
+        const pSb4 = createBlankScore({ title: 'SetBeatType4Bad', bars: 1, bpm: 100 });
+        const badRes = patchBars(pSb4, [
+          { op: 'set_note', bar: 1, tick: 960, s: 0, f: 3, len: 960 },
+          { op: 'set_beat', bar: 1, tick: 0, len: 960, notes: [{ s: 5, f: 6, fx: { harmonicType: 4 } }] },
+        ]);
+        assert.equal(badRes.ok, false, 'set_beat with unsupported harmonicType=4 (fret 6, omitted touch) must fail (R5-P1-03)');
+        assert.equal(pSb4.bars[0].cols[960], undefined, 'Failed set_beat batch must roll back preceding ops (R5-P1-03)');
+      }
+
+      // R5-P2-01: Direct syncActiveTrack() reconciles active-track harmonic pitch after global capo or tuning replacement
+      {
+        const mkOpenTh7 = () => patchBars(createBlankScore({ title: 'SyncActiveHarm', bars: 1, bpm: 100 }), [
+          { op: 'set_note', bar: 1, tick: 0, s: 5, f: 0, len: 960 },
+          { op: 'set_technique', bar: 1, tick: 0, s: 5, technique: 'th', value: 7 },
+        ]).project;
+        const pSyncCapo = mkOpenTh7();
+        pSyncCapo.capo = 2;
+        core.syncActiveTrack(pSyncCapo);
+        assert.equal(pSyncCapo.bars[0].cols[0].fx[5].pitch, 61, 'syncActiveTrack() after project.capo=2 must update fx.pitch 59->61 (R5-P2-01)');
+
+        const pSyncTune = mkOpenTh7();
+        pSyncTune.tuning = [64, 59, 55, 50, 45, 38];
+        core.syncActiveTrack(pSyncTune);
+        assert.equal(pSyncTune.bars[0].cols[0].fx[5].pitch, 57, 'syncActiveTrack() after project.tuning replacement must update fx.pitch 59->57 (R5-P2-01)');
+
+        const pSyncInPlace = mkOpenTh7();
+        pSyncInPlace.tuning[5] = 38;
+        core.syncActiveTrack(pSyncInPlace);
+        assert.equal(pSyncInPlace.bars[0].cols[0].fx[5].pitch, 57, 'syncActiveTrack() after in-place project.tuning[5]=38 must update fx.pitch 59->57 (R5-P2-01)');
+      }
+
+      // R5-P2-02: readBars().midiExact preserves full IEEE-754 precision for non-terminating ramp fractions
+      {
+        let pThird = createBlankScore({ title: 'ReadBarsThird', bars: 1, bpm: 100 });
+        pThird = patchBars(pThird, [
+          { op: 'set_bar_meta', bar: 1, tuningChanges: [[0, 5, 38, 1440]] },
+          { op: 'set_note', bar: 1, tick: 480, s: 5, f: 0, len: 960 },
+        ]).project;
+        const nThird = readBars(pThird, { fromBar: 1, toBar: 1 }).bars[0].beats.find(bt => bt.tick === 480).notes[0];
+        const expectedExact = 40 - (2 * 480) / 1440;
+        assert(Math.abs(nThird.midiExact - expectedExact) < 1e-12, `readBars().midiExact must return exact ${expectedExact}, got ${nThird.midiExact} (R5-P2-02)`);
+        assert.equal(nThird.midi, 39);
+      }
     }
 
-    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4 regressions verified');
+    console.log('  PASS  3x GP7 binary RT (RT1 == RT3), MusicXML 4.0 & all Node R3/R4/R5 regressions verified');
   }
 
   // =========================================================================

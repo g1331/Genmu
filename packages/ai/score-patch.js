@@ -393,9 +393,8 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           if (c.thumb && s === 5) fx.thumb = true;
           if (c.boardSlap) fx.boardSlap = true;
           if (c.returnStyle === 'light') fx.lightMute = true;
-          const midiExactRaw = core.noteSoundingMidiAt(c.fx?.[s], f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]);
-          const midiExact = Math.round(midiExactRaw * 1000) / 1000;
-          const midi = Math.round(midiExactRaw);
+          const midiExact = core.noteSoundingMidiAt(c.fx?.[s], f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]);
+          const midi = Math.round(midiExact);
           notes.push({
             s,
             f,
@@ -541,6 +540,7 @@ function clearHarmonicFx(fx) {
   delete fx.wasFrettedTH;
   delete fx.beforeTH;
   delete fx.beforeAH;
+  delete fx.capoShift;
 }
 
 function trimBarEvents(b, newLen) {
@@ -702,6 +702,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
         const prevPitch = curFx.pitch;
         const prevTouch = curFx.touch;
         const prevTapH = !!curFx.tapH;
+        const prevBeforeTH = curFx.beforeTH;
 
         const incomingFx = op.fx && typeof op.fx === 'object' ? sanitizeFxObject(op.fx) : null;
         const hasOwn = (obj, k) => !!(obj && Object.prototype.hasOwnProperty.call(obj, k));
@@ -874,7 +875,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
             delete curFx.wasFrettedTH;
           }
         } else if (fretChanged) {
-          if (prevHarmonicType === 2 || (prevTapH && prevFret > 0 && prevHarmonicType !== 1)) {
+          const prevFxSnap = { harmonicType: prevHarmonicType, pitch: prevPitch, touch: prevTouch, tapH: prevTapH, beforeTH: prevBeforeTH };
+          if (core.stoppedHarmonic(prevFxSnap, openMidi, prevFret)) {
             // Keep artificial or fretted tapped harmonic on new fret with preserved node offset
             const rawPrevOff = Number.isFinite(prevTouch) && prevTouch > prevFret
               ? Math.round(prevTouch - prevFret)
@@ -1204,6 +1206,13 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 const effOff = n.fx.touch != null ? (n.fx.touch - nf) : 12;
                 if (effOff <= 0 || core.HARMONIC_NODE_SEMITONES[effOff] == null || nf + effOff > 36) {
                   badNote = `Invalid artificial harmonic touch fret ${nf + effOff} for fret ${nf}.`;
+                  break;
+                }
+              }
+              if (n.fx.harmonicType === 4) {
+                const effNode = n.fx.touch != null ? n.fx.touch : nf;
+                if (NH_OFFSETS[effNode] == null || effNode !== nf) {
+                  badNote = `Invalid open tapped harmonic node ${effNode} for fret ${nf}.`;
                   break;
                 }
               }
@@ -1803,8 +1812,9 @@ function patchBars(project, ops, { trackIndex } = {}) {
                 delete fx.beforeTH;
                 if (prev && typeof prev === 'object') {
                   if (prev.fret !== undefined) {
-                    col.f[j] = prev.fret;
-                    delete fx.harmonicType; delete fx.pitch; delete fx.touch;
+                    const shift = Number.isFinite(fx.capoShift) ? Math.round(fx.capoShift) : 0;
+                    col.f[j] = core.clamp(Math.round(prev.fret + shift), 0, 36);
+                    delete fx.harmonicType; delete fx.pitch; delete fx.touch; delete fx.capoShift;
                   } else if (prev.kind === 'ah') {
                     const fv = col.f[j];
                     const off = prev.nodeOff || 12;
@@ -1898,7 +1908,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
                     for (const j of targets) {
                       const isOpenCanon = !!(c.fx[j]?.tapH && c.fx[j]?.beforeTH?.fret === 0);
                       const fv = isOpenCanon ? 0 : c.f[j];
-                      const open = tuning[j] + effCapos[j];
+                      const capoShift = Number.isFinite(c.fx[j]?.capoShift) ? Math.round(c.fx[j].capoShift) : 0;
+                      const open = tuning[j] + effCapos[j] + capoShift;
                       c.fx[j] ??= {};
                       delete c.fx[j].tremolo;
                       if (!c.fx[j].tapH && !Object.prototype.hasOwnProperty.call(c.fx[j], 'beforeTH')) {

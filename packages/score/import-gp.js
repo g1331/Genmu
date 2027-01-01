@@ -373,7 +373,9 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(bt.brushDuration>0&&mode!=='pick')c.brushTicks=bt.brushDuration
      else if(bt.brushType>=3)c.spread=.098
      const tuneDelta=activeTuning[s]-baseTuning[s]
-     const keepNodeFret=delta!==0&&(n.harmonicType===1||(n.harmonicType===4&&n.fret===0))
+     const harmCapoShift=(parsed.harmCapoShiftMap&&Number.isFinite(parsed.harmCapoShiftMap[s]))?Math.round(parsed.harmCapoShiftMap[s]):0
+     const isOpenHarmImport=n.harmonicType===1||(n.harmonicType===4&&n.fret===0)
+     const keepNodeFret=delta!==0&&isOpenHarmImport
      const dispFret=keepNodeFret?n.fret:(n.fret+delta)
      c.f[s]=clamp(Math.round(dispFret),0,36)
      const fromGraceHp=!!(n.hammerPullOrigin?.beat?.graceType>0)
@@ -388,7 +390,8 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(pg?.byString?.has(s)){
       fx.grace={...pg.byString.get(s)}
      }
-     if(keepNodeFret)fx.capoShift=delta
+     const totalCapoShift=(keepNodeFret?delta:0)+(isOpenHarmImport?harmCapoShift:0)
+     if(totalCapoShift!==0)fx.capoShift=totalCapoShift
      if(vel!==c.v)fx.force=vel // simultaneous voices can have independent dynamics
      if(c.clearTop&&s===5)fx.travelMs=226
      if(c.rightTap&&s===5&&n.slideOutType===4)fx.travelMs=96
@@ -434,9 +437,15 @@ function _importGuitarTrackData(score,g,staff,opts={}){
        fx.touch=openTapFret
        fx.beforeTH={kind:'open',fret:0}
        const nhSemi=(typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[openTapFret]!=null)?NH_FRET_SEMITONES[openTapFret]:null
-       fx.pitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+nhSemi):(n.realValue+tuneDelta)
+       fx.pitch=nhSemi!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi):(n.realValue+tuneDelta+totalCapoShift)
       }else{
-       fx.pitch=n.realValue+tuneDelta
+       if(n.harmonicType===1){
+        const nhNodeFret=Math.round(c.f[s])
+        const nhSemi1=(typeof NH_FRET_SEMITONES!=='undefined'&&NH_FRET_SEMITONES[nhNodeFret]!=null)?NH_FRET_SEMITONES[nhNodeFret]:null
+        fx.pitch=nhSemi1!=null?(Math.round(activeTuning[s])+(activeCapo||0)+totalCapoShift+nhSemi1):(n.realValue+tuneDelta+harmCapoShift)
+       }else{
+        fx.pitch=n.realValue+tuneDelta
+       }
        if(n.harmonicType===1&&n.harmonicValue>0&&n.harmonicValue<=24&&Math.abs(n.harmonicValue-n.fret)<1)fx.touch=n.harmonicValue
        if(noteTapH&&n.harmonicType===1&&Array.isArray(parsed.openTapStrings)&&parsed.openTapStrings.includes(s)){
         fx.beforeTH={kind:'open',fret:0}
