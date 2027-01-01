@@ -6,7 +6,9 @@
 // gets its own history, including during offline export.
 function planPlucks(events,p,from){
  const wood=typeof isWood228==='function'&&isWood228(p)
+ const humanScale=wood?clamp((p.human??50)/50,0,1.3):1
  const lanes=Array.from({length:6},()=>({last:null,sequence:[],n:0}))
+ let handPos=0,touchBias=0,lastHandBeat=-1e9,handStep=0
  for(const e of events){
   if(!(e.s<6)||e.chokeSuppressed)continue
   const lane=lanes[e.s],a=lane.last,f=e.fx
@@ -25,6 +27,19 @@ function planPlucks(events,p,from){
   const seed=(Math.floor(e.beat*17341)^Math.imul(++lane.n,2341043)^Math.imul(8353,e.s+3))>>>0
   const choose=random(seed),dice=()=>choose()*2-1
   const ideal=clamp((loud-34)/66,0,1)
+  // Phrase- & chord-correlated right-hand touch state: simultaneous chord notes share
+  // one hand posture and consecutive strokes evolve smoothly rather than jumping randomly.
+  if(wood&&e.beat>lastHandBeat+.001){
+   if(humanScale>0){
+    const dtHand=lastHandBeat>-1e8?Math.max(0,e.beat-lastHandBeat):1.5
+    const corr=Math.exp(-Math.min(2.2,dtHand)/.68)
+    const hRng=random((Math.floor(e.beat*9173)^Math.imul(++handStep,14017)^7919)>>>0)
+    const hStep=hRng()*2-1,tStep=hRng()*2-1
+    handPos=clamp(handPos*corr+hStep*Math.sqrt(Math.max(.05,1-corr*corr))*.68,-1,1)
+    touchBias=clamp(touchBias*corr+tStep*Math.sqrt(Math.max(.05,1-corr*corr))*.62,-1,1)
+   }else{handPos=0;touchBias=0}
+   lastHandBeat=e.beat
+  }
   if(low){
    const layers=[.16,.47,.26,.57,.85,.54,.97]
    for(let v=0;v<7;v++){
@@ -33,19 +48,43 @@ function planPlucks(events,p,from){
    }
   }
   if(!candidates.length){
-   const rel=note-std[e.s],base=open?0:clamp(Math.round(rel),1,20)
-   const offsets=wood?(open?[0,1,2]:[base,base+1,base-1,base+2,base-2]):(open?[0]:[base,base+1,base-1])
-   for(const k of offsets){
-    if(k<0||k>20||(!wood&&!open&&!k))continue
-    for(let j=1;j<=3;j++){
-     const id=[e.s,k,j].join('_')
-     if(!bank[id])continue
-     if(wood&&WOOD228_QUARANTINED.has(id))continue
-     candidates.push({id,base:std[e.s]+k,colour:[0,.22,.57,.96][j],cost:Math.abs(k-base)*.57})
+   const rel=note-std[e.s]
+   if(wood){
+    const center=open?0:clamp(Math.round(rel),rel<=.5?0:1,20)
+    const offsets=open?[0,1,2,3]:[center,center+1,center-1,center+2,center-2,center+3,center-3]
+    if(!open&&rel<=.5&&e.f<=2&&!offsets.includes(0))offsets.push(0)
+    const seenK=new Set()
+    for(const k of offsets){
+     if(k<0||k>20||seenK.has(k))continue
+     if(!open&&k===0&&!(rel<=.5&&e.f<=2))continue
+     seenK.add(k)
+     const shiftSemis=(std[e.s]+k)-note
+     const absShift=Math.abs(shiftSemis)
+     // Penalize true pitch transposition nonlinearly (large downward shifts deform body formants & stretch attacks).
+     const pitchCost=absShift*.62+Math.max(0,absShift-2)*.55+(shiftSemis>1.5?(shiftSemis-1.5)*.25:0)
+     const charCost=(open!==(k===0))?.65:0
+     for(let j=1;j<=3;j++){
+      const id=[e.s,k,j].join('_')
+      if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
+      const cal=typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id]
+      candidates.push({id,k,base:std[e.s]+k,colour:cal?cal[0]:[0,.22,.57,.96][j],hfDb:cal?cal[1]:null,cost:pitchCost+charCost})
+     }
+    }
+   }else{
+    const base=open?0:clamp(Math.round(rel),1,20)
+    const offsets=open?[0]:[base,base+1,base-1]
+    for(const k of offsets){
+     if(k<0||k>20||(!open&&!k))continue
+     for(let j=1;j<=3;j++){
+      const id=[e.s,k,j].join('_')
+      if(!bank[id])continue
+      candidates.push({id,base:std[e.s]+k,colour:[0,.22,.57,.96][j],cost:Math.abs(k-base)*.57})
+     }
     }
    }
    // Safety fallback if every neighbor was quarantined
    if(!candidates.length){
+    const base=open?0:clamp(Math.round(rel),1,20)
     for(const k of open?[0]:[base,base+1,base-1]){
      if(k<0||k>20||(!open&&!k))continue
      for(let j=1;j<=3;j++){
@@ -57,25 +96,74 @@ function planPlucks(events,p,from){
   }
   if(!candidates.length)continue
   const same=a&&a.f===e.f&&a.fx.voiced&&e.at-a.at<1.7
-  if(!same)prev.length=0
-  for(const d of candidates){
-   let cost=d.cost+2.25*Math.abs(d.colour-ideal)+.24*dice()
-   // A repeat changes the contact point more readily than the attack layer.
-   // Penalise jumping from the softest take straight to the hardest one.
-   if(same)cost+=1.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.39)
-   for(let k=1;k<=prev.length;k++){
-    if(prev.at(-k)!==d.id)continue
-    cost+=k===1?100:k===2?1.15:k===3?.52:k===4?.76:k===8?.51:.12
-    // Reject a short pattern completing itself. A three-layer open note
-    // must be able to reuse a take without repeating a whole motif.
-    let run=0
-    while(run<prev.length-k&&prev.at(-1-run)===prev.at(-1-k-run))run++
-    if(k>1)cost+=.74*run+(run>=k-1?(k<=4?5.5:1.4):0)
+  if(!wood&&!same)prev.length=0
+  if(wood&&prev.length&&e.at-prev.at(-1).at>1.8)prev.length=0
+  const adjIdeal=clamp(ideal+(wood?.045*humanScale*touchBias:0),0,1)
+  let anchorHfDb=null
+  if(wood){
+   let bestBase=Infinity
+   for(const d of candidates){
+    const cErr=Math.abs(d.colour-ideal)
+    const bc=d.cost+2.25*cErr+(cErr>.36?4.5*(cErr-.36):0)
+    if(bc<bestBase){bestBase=bc;anchorHfDb=d.hfDb??null}
    }
+   // Hysteresis across tiny humanization velocity jitters on the same fret: never flip across a
+   // > 4.2 dB layer cliff merely because human velocity jitter crossed a midpoint (e.g. v=80 vs 84).
+   if(lane.lastNote&&lane.lastNote.f===e.f&&Math.abs(ideal-lane.lastNote.ideal)<.11&&lane.lastNote.hfDb!=null){
+    anchorHfDb=lane.lastNote.hfDb
+   }
+  }
+  for(const d of candidates){
+   const colourErr=Math.abs(d.colour-adjIdeal)
+   let cost=d.cost+2.25*colourErr+(wood&&colourErr>.36?4.5*(colourErr-.36):0)+(wood?.07*humanScale*dice():.24*dice())
+   // A repeat changes the contact point more readily than the attack layer.
+   // In wood228, acoustic continuity (both vs deterministic target anchor and vs previous
+   // note on the same string) strictly dominates capped anti-repeat pressure so dark/bright
+   // layer cliffs (> 4 dB) are never crossed merely to avoid repeating a take.
+   if(wood&&anchorHfDb!=null&&d.hfDb!=null){
+    const anchorExcess=Math.max(0,Math.abs(d.hfDb-anchorHfDb)-3.2)
+    cost+=.85*anchorExcess+2.20*Math.max(0,anchorExcess-1.0)
+   }
+   if(wood&&a&&a.fx.voiced&&e.at-a.at<1.25){
+    cost+=2.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.36)
+    if(a.fx.hfDb!=null&&d.hfDb!=null){
+     const expJump=(ideal-(a.fx.prevIdeal??ideal))*(e.s<=2?9.5:7.5)+((std[e.s]+(d.k??e.f))-(a.midiOpen+a.f))*.35
+     const excessDb=Math.max(0,Math.abs((d.hfDb-a.fx.hfDb)-expJump)-2.6)
+     cost+=.95*excessDb+2.40*Math.max(0,excessDb-1.2)
+    }
+   }
+   else if(same)cost+=1.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.39)
+   let repCost=0
+   for(let k=1;k<=prev.length;k++){
+    const entry=prev.at(-k)
+    const pid=wood?entry.id:entry
+    if(pid!==d.id)continue
+    if(wood){
+     const age=Math.max(0,e.at-entry.at)
+     if(age>2.2)continue
+     const ageDecay=Math.exp(-age/.85)
+     repCost+=(k===1?1.55:k===2?.78:k===3?.38:k===4?.45:k===8?.25:.08)*ageDecay
+     let run=0
+     while(run<prev.length-k){
+      const p1=prev.at(-1-run),p2=prev.at(-1-k-run)
+      if(p1.id!==p2.id)break
+      run++
+     }
+     if(k>1)repCost+=(.38*run+(run>=k-1?(k<=4?1.25:.60):0))*ageDecay
+    }else{
+     cost+=k===1?100:k===2?1.15:k===3?.52:k===4?.76:k===8?.51:.12
+     // Reject a short pattern completing itself. A three-layer open note
+     // must be able to reuse a take without repeating a whole motif.
+     let run=0
+     while(run<prev.length-k&&prev.at(-1-run)===prev.at(-1-k-run))run++
+     if(k>1)cost+=.74*run+(run>=k-1?(k<=4?5.5:1.4):0)
+    }
+   }
+   if(wood&&repCost>0)cost+=Math.min(2.1,repCost)
    d.cost=cost
   }
   let take=candidates.sort((x,y)=>x.cost-y.cost)[0]
-  prev.push(take.id);if(prev.length>18)prev.shift()
+  prev.push(wood?{id:take.id,at:e.at}:take.id);if(prev.length>18)prev.shift()
   const id=take.id,rec=bank[id]
   const rawCents=e.detune+steelPitchComp(original[3],.79)
   let playCents=rawCents-Math.round(rawCents/100)*100
@@ -84,10 +172,17 @@ function planPlucks(events,p,from){
   e.delay=Math.max(0,rec[0]*.001-.003)
   if(low)f.lowProjection=true
   if(wood)f.wood228=true
-  f.voiced=true;f.colour=take.colour
+  f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal
+  if(wood)lane.lastNote={f:e.f,ideal,hfDb:take.hfDb??null}
   f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4),-4.4,4.4)
-  f.pluckPoint=clamp(.15+.023*dice()+.011*(1-ideal),.09,.22)
-  f.variation=dice()
+  if(wood){
+   const edgePos=(f.edge!=null?(f.edge-.5):0)*-.032
+   f.pluckPoint=clamp(.155+.022*humanScale*handPos+.018*(1-ideal)+edgePos+.006*humanScale*dice(),.095,.215)
+   f.variation=clamp((.65*touchBias+.35*dice())*humanScale,-1,1)
+  }else{
+   f.pluckPoint=clamp(.15+.023*dice()+.011*(1-ideal),.09,.22)
+   f.variation=dice()
+  }
   target*=Math.pow(clamp(loud,28,127)/80,.16)
   f.target=target
   e.gain=target/rec[2]
@@ -102,7 +197,7 @@ function planPlucks(events,p,from){
    a.fx.catchTime=Math.max(contact,Math.min(.027,e.at-a.end))
    a.end=e.at
    f.repluck={id:a.id,elapsed:dt,rate:2**(a.detune/1200),strength:a.fx.target,
-    catchTime:a.fx.catchTime,lead:pluckLead(a),hz:440*2**((note-69)/12)}
+    catchTime:a.fx.catchTime,lead:effectivePluckLead(a,wood),hz:440*2**((note-69)/12)}
   }
  }
 }
@@ -113,7 +208,11 @@ function plainString(e){
     !f.wood228SnapPizz&&!f.wood228ChimeZone&&
     !f.entry&&!f.bend&&f.pitch==null&&typeof e.id==='string'&&/^[0-5]_\d+_[123]$/.test(e.id)
 }
-function pluckLead(e){return e.fx.pinch?.0038:e.fx.pulseBass?.0062:.0051}
+function pluckLead(e){return e.fx.pinch?.0038:(e.fx.pressure!=null||e.fx.pulseBass)?.0062:.0051}
+function effectivePluckLead(e,wood=false){
+ const base=pluckLead(e),rate=2**(e.detune/1200)
+ return base*(wood&&e.fx.wood228&&rate<.92?clamp(rate,.74,1):1)
+}
 function sourceStart(buf,lead,rate){return Math.max(0,measuredAttack(buf)-lead*rate)}
 // Measure a post-attack window, not the energy averaged across a whole sample.
 // A small presence contribution compensates for picks with a very thin attack.
@@ -136,5 +235,11 @@ function pluckGain(e,buf,offset,rate){
  const length=clamp(e.end-e.at-.012,.053,f.thumbFilter?.19:.175)
  const power=f.airTake?takeEnergy(buf,0,rate,length,true):takeEnergy(buf,offset,rate,length,!!f.thumbFilter)
  const compensation=f.lowProjection?(hz<85?.765:.85):1
- return f.target*compensation*trebleRatio(e,buf,offset,rate,length)/power
+ // In wood228 mode, voice.js skips legacy topResponse(); do NOT apply trebleRatio()'s
+ // +2..+3.5 dB soft-treble boost designed for topResponse() cuts! Use a gentle tilt+edge-matched
+ // compensation so pp -> ff dynamic contrast stays natural and uncompressed.
+ const defEdge=e.s>=4?.27:e.s===3?.42:.56
+ const eqDb=.20*(f.tilt||0)+1.15*((f.edge??defEdge)-defEdge)
+ const ratio=f.wood228?clamp(10**(-eqDb/20),.88,1.14):trebleRatio(e,buf,offset,rate,length)
+ return f.target*compensation*ratio/power
 }

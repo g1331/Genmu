@@ -3,9 +3,12 @@
 // energy between the collective bridge velocity and the plate, in both directions.
 function resonanceTrack(p,events,from,end,probe,tm){
  const wood=typeof isWood228==='function'&&isWood228(p)
- const six=typeof sixEnabled==="function"&&sixEnabled(p),H=six?12:4
- const port=six?sixPort():null,amp=new Float64Array(6),begin=new Float64Array(6)
- const sr=16000,B=6*H,N=B+(six?sixBoard.length:5),decay=new Float64Array(N),cs=new Float64Array(N),sn=new Float64Array(N),q=new Float64Array(N),v=new Float64Array(N)
+ const six=typeof sixEnabled==="function"&&sixEnabled(p)
+ const woodModal=wood&&!six&&typeof sixBoard!=='undefined'&&typeof sixProfiles!=='undefined'&&typeof sixPort==='function'
+ const useBoard=six||woodModal,H=six?12:woodModal?8:4
+ const port=useBoard?sixPort():null,amp=new Float64Array(6),begin=new Float64Array(6)
+ const wPortAngle=.0086,wPortC=Math.cos(wPortAngle)-1,wPortS=Math.sin(wPortAngle)
+ const sr=16000,B=6*H,N=B+(useBoard?sixBoard.length:5),decay=new Float64Array(N),cs=new Float64Array(N),sn=new Float64Array(N),q=new Float64Array(N),v=new Float64Array(N)
  const weights=new Float64Array(N),stop=new Float64Array(6),target=new Float64Array(6)
  stop.fill(Infinity)
  const rebound=new Int32Array(6)
@@ -81,12 +84,12 @@ function resonanceTrack(p,events,from,end,probe,tm){
  }
  function tune(s,m){
   let f=440*2**((m-69)/12)
-  if(six){
+  if(useBoard){
    const profile=sixProfiles[s],stiffness=profile[3]*Math.max(.6,2**((m-openMidi[s])/7))
    let norm=0
    for(let h=1;h<=H;h++){
     const i=s*H+h-1,hz=f*h*Math.sqrt(1+stiffness*(h*h-1))
-    const loss=profile[2]+(h-1)*(s<3?.86:.58)+.023*h*h
+    const loss=woodModal?(profile[2]*1.45+(h-1)*(s<3?1.15:.78)+.03*h*h):(profile[2]+(h-1)*(s<3?.86:.58)+.023*h*h)
     set(i,hz,loss)
     weights[i]=hz>7300?0:(h%2?1:-1)/Math.pow(h,.82)
     norm+=weights[i]**2
@@ -102,6 +105,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  }
  for(let s=0;s<6;s++)tune(s,openMidi[s])
  if(six)sixBoard.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss);weights[B+i]=w/port.norm})
+ else if(woodModal)sixBoard.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss*(i<2?1.45:1.05));weights[B+i]=w/port.norm})
  else for(let i=0;i<5;i++){set(B+i,[96,182,211,352,531][i],[15,18,23,37,48][i]);weights[B+i]=[.62,.54,-.43,.32,-.19][i]/Math.sqrt(.9994)}
  const continuous=p.firstString==='live227'
  let lastPitch=openMidi[0]
@@ -124,12 +128,14 @@ function resonanceTrack(p,events,from,end,probe,tm){
   // Filter only that contact before it excites the string and soundboard.
   const smoothing=unloaded?1-Math.exp(-2*Math.PI*(2450+2200*clamp(pressure,0,1))/sr):1
   timeline.push({at,rub:{s,at,span,smoothing,skin:0,pad:0,phase:0,prev:0,slow:0,fine:0,hz:spacing?speed/spacing:0,style:e.motion?.style||'auto',
-    gain:rubGain*pressure*Math.min(1.45,speed/870)*(spacing?(six&&e.shift?.grip?.044:.017):.0016)*Math.sqrt(e.velocity/84)}})
+    gain:rubGain*pressure*Math.min(1.45,speed/870)*(spacing?(six&&e.shift?.grip?.044:woodModal&&e.shift?.grip?.034:.017):.0016)*Math.sqrt(e.velocity/84)}})
  }
+ let nextNid=1
  for(let e of events){
   if(e.chokeSuppressed)continue
+  const nid=nextNid++
   let at=Math.max(0,Math.round((e.at-from)*sr))
-  timeline.push({at,e})
+  timeline.push({at,e,nid})
   if(e.s<6&&e.damp&&e.damp!=='link'&&e.damp!=='replace')timeline.push({at:Math.round((e.end-from)*sr),off:e})
   if(e.shift&&(e.chokedAt==null||e.shift.until<=e.chokedAt+.001))scrape(e,e.shift.to,e.shift.until,e.shift.dt,e.shift.pressure??.54)
   if(e.s<6&&e.mute&&!e.fx.strict&&e.fx.hold!=='damp'&&e.chokedAt==null){
@@ -151,6 +157,29 @@ function resonanceTrack(p,events,from,end,probe,tm){
      const stepSec=fullStart+e.motion.length*step.u
      if(e.chokedAt!=null&&stepSec>e.chokedAt+.0005)continue
      timeline.push({at:Math.round((stepSec-from)*sr),friction:1,s:e.s,speed:step.speed,offset:baseOffset+step.offset})
+    }
+   }
+  }
+  if(woodModal&&e.s<6&&Array.isArray(e.fx.bend)&&e.fx.bend.length){
+   const rawEnd=(Number.isFinite(e.notatedEnd)&&e.notatedEnd>e.at)?Math.min(e.end,e.notatedEnd):e.end
+   const bDur=Math.max(.002,rawEnd-e.at)
+   const evOpen=e.midiOpen??openMidi[e.s]
+   const baseOffset=(e.fx.pitch!=null?e.fx.pitch:(evOpen+e.f))-evOpen
+   const pts=e.fx.bend
+   for(let pi=0;pi<pts.length;pi++){
+    const x0=clamp(Number(pts[pi][0])||0,0,1),c0=(Number(pts[pi][1])||0)/100
+    const t0=e.at+bDur*x0
+    if(x0>.0001&&t0>=from&&t0<end&&(e.chokedAt==null||t0<=e.chokedAt+.0005))timeline.push({at:Math.max(0,Math.round((t0-from)*sr)),bend:{s:e.s,offset:baseOffset+c0,nid}})
+    if(pi+1<pts.length){
+     const x1=clamp(Number(pts[pi+1][0])||0,0,1),c1=(Number(pts[pi+1][1])||0)/100
+     const spanSec=bDur*(x1-x0)
+     if(spanSec>.015&&Math.abs(c1-c0)>.03){
+      const steps=clamp(Math.ceil(spanSec/.015),2,48)
+      for(let k=1;k<steps;k++){
+       const u=k/steps,tk=t0+spanSec*u
+       if(tk>=from&&tk<end&&(e.chokedAt==null||tk<=e.chokedAt+.0005))timeline.push({at:Math.max(0,Math.round((tk-from)*sr)),bend:{s:e.s,offset:baseOffset+c0+(c1-c0)*u,nid}})
+      }
+     }
     }
    }
   }
@@ -191,7 +220,47 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  let cursor=0,index=0
- const activeOffset=[0,0,0,0,0,0]
+ const activeOffset=[0,0,0,0,0,0],activeNoteId=[-1,-1,-1,-1,-1,-1],dampedStr=new Uint8Array(6)
+ // Recover per-string damped state prior to `from` on mid-song seeks & segmented offline renders.
+ if(woodModal&&from>.0001&&tm&&Array.isArray(tm.bars)&&Array.isArray(p.bars)){
+  const priorEvs=[]
+  for(let bi=0;bi<Math.min(p.bars.length,tm.bars.length);bi++){
+   const b=p.bars[bi],bt=tm.bars[bi]
+   if(!b?.cols||bt.time>from+.00001)break
+   const xs=Object.keys(b.cols).map(Number).sort((a,b)=>a-b)
+   for(const tx of xs){
+    const c=b.cols[tx]
+    if(!c)continue
+    const tSec=tm.at(bt.tick+tx)
+    if(tSec>from+.00001)break
+    if(c.mode==='choke'||c.choke||c.mode==='rest'){
+     priorEvs.push({t:tSec,all:1})
+     continue
+    }
+    const allMuted=c.mode==='mute'
+    for(let s=0;s<6;s++){
+     if(c.f?.[s]==null)continue
+     const fx=c.fx?.[s]||{}
+     if(allMuted||fx.dead){
+      priorEvs.push({t:tSec,s,damp:1})
+     }else{
+      priorEvs.push({t:tSec,s,damp:0})
+      const lenTicks=fx.len||c.len||480
+      const endSec=tm.at(bt.tick+tx+lenTicks)
+      if(endSec<=from+.00001){
+       if(fx.hold==='damp'||fx.strict)priorEvs.push({t:endSec,s,damp:1})
+       else if(fx.hold==='lift')priorEvs.push({t:endSec,s,damp:0})
+      }
+     }
+    }
+   }
+  }
+  priorEvs.sort((a,b)=>a.t-b.t)
+  for(const pe of priorEvs){
+   if(pe.all)dampedStr.fill(1)
+   else dampedStr[pe.s]=pe.damp
+  }
+ }
  function chunk(length){
   let buf=context().createBuffer(1,length,sr),out=buf.getChannelData(0)
   const guarded=p.guard
@@ -223,6 +292,14 @@ function resonanceTrack(p,events,from,end,probe,tm){
      }
      continue
     }
+    if(entry.bend){
+     const {s,offset,nid}=entry.bend
+     if(activeNoteId[s]===nid&&stop[s]>cursor){
+      activeOffset[s]=offset
+      tune(s,openMidi[s]+offset)
+     }
+     continue
+    }
     if(entry.rub){rubbing.push(entry.rub);continue}if(entry.friction){fretNoise+=(entry.s<2?.0017:.0042)*rubGain*entry.speed
      // A finger passing a fret gives a short, partly muted bridge impulse.
      let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
@@ -237,7 +314,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
+      activeOffset[n.s]=0;dampedStr[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -250,11 +327,17 @@ function resonanceTrack(p,events,from,end,probe,tm){
         const residual=Math.min(1,n.velocity/108)**2*Math.exp(-3.4*(n.end-n.at))*rubGain
         fretNoise+=.00042*residual
         v[B+1]+=.003*residual
+       }else if(wood&&n.f>0){
+        const residual=Math.min(1,(n.velocity||80)/104)**1.6*Math.exp(-2.8*Math.max(0,n.end-n.at))*rubGain
+        fretNoise+=.00075*residual
+        v[B+1]+=.0026*residual
+        if(N>B+2)v[B+2]-=.0018*residual
        }else fretNoise+=.00085
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){activeOffset[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      if(n.damp==='lift'){activeOffset[n.s]=0;dampedStr[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      else if(n.damp==='damp'||n.damp==='rest'||n.damp==='grip')dampedStr[n.s]=1
      }
      continue
     }
@@ -273,8 +356,33 @@ function resonanceTrack(p,events,from,end,probe,tm){
       knock+=impulse*.26
      }else if(fx.body){
       let strength=(p.hitVolume??74)/74*e.gain
-      if(fx.pm)palm=sr*(.052+.018*strength)
-      for(let i=B;i<N;i++)v[i]+=strength*weights[i]*(fx.pm?.64:.31)
+      const isPalmHit=woodModal?!!(fx.pm||fx.hitHand===0):!!fx.pm
+      if(isPalmHit)palm=Math.max(palm,sr*(.048+.018*strength))
+      const spot=fx.hitSpot??(fx.golpeHit?3:fx.pm?2:0)
+      if(woodModal){
+       // Spot-aware soundboard excitation + sympathetic bridge-to-string coupling on unmuted/undamped strings.
+       const spotW=spot===1?[0.65,1.05,1.10,1.00,0.85,0.65,0.45,0.35]:
+        spot===2?[0.85,0.75,0.95,1.05,0.80,0.55,0.40,0.30]:
+        spot===3?[0.30,0.45,0.75,1.05,1.00,0.85,0.65,0.50]:
+        spot===4?[0.15,0.25,0.45,0.70,1.15,1.05,0.85,0.65]:
+        [1.00,0.95,0.85,0.70,0.50,0.35,0.25,0.20]
+       const scale=fx.pm?.68:.38
+       for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale*(spotW[i-B]??.6)
+       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&p.resonate!==false){
+        const strCoup=(spot===1?.085:fx.pm||spot===0?.058:spot===2?.050:spot===3?.028:.020)*strength
+        const dMask=fx.deadMask||0
+        for(let lane=0;lane<6;lane++){
+         if(target[lane]||dampedStr[lane]||guarded?.[lane]||stop[lane]<cursor||(dMask&(1<<lane)))continue
+         const laneW=lane>=3?1.08:.82
+         for(let h=1;h<=Math.min(4,H);h++){
+          const idx=lane*H+h-1
+          if(weights[idx])v[idx]+=strCoup*laneW*Math.sin(1.22*h)/Math.pow(h,.95)
+         }
+        }
+       }
+      }else{
+       for(let i=B;i<N;i++)v[i]+=strength*weights[i]*(fx.pm?.64:.31)
+      }
       knock+=strength*(fx.pm?.22:.09)
      }else if(fx.slap)buzz+=.021
      continue
@@ -282,8 +390,11 @@ function resonanceTrack(p,events,from,end,probe,tm){
     excite(e,cursor);let contact=fx.contact??1
     let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
     const baseOpen=e.midiOpen??openMidi[s]
-    const frequencyKey=fx.chimeMidi??fx.pitch??(baseOpen+e.f)
+    const preBendSemis=woodModal&&Array.isArray(fx.bend)&&fx.bend.length&&(Number(fx.bend[0][0])||0)<=.0001?(Number(fx.bend[0][1])||0)/100:0
+    const frequencyKey=(fx.chimeMidi??fx.pitch??(baseOpen+e.f))+preBendSemis
     activeOffset[s]=frequencyKey-baseOpen
+    activeNoteId[s]=entry.nid
+    dampedStr[s]=e.mute?1:0
     const moving=continuous&&movingFinger(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal
@@ -329,6 +440,22 @@ function resonanceTrack(p,events,from,end,probe,tm){
       v[B+6]+=force*.010
      }
      force*=10**((e.roleDb??0)/20)
+    }else if(woodModal){
+     if(!e.sweep&&!e.mute&&!fx.dead&&!fx.am&&!fx.tapH&&!held){
+      // Restrained upper-wood transient bridge load (308/391/512 Hz) without adding sub-200 Hz double-body boom.
+      const woodImpulse=force*.042/Math.sqrt(Math.max(1,fx.count||1))
+      v[B+2]+=woodImpulse
+      v[B+3]-=woodImpulse*.78
+      v[B+4]+=woodImpulse*.45
+     }
+     if(!held&&!e.mute&&!fx.dead){
+      // Subtle fingertip-catch contact proportional to residual string velocity on same-string re-plucks.
+      const prevMotion=Math.min(.25,Math.abs(v[s*H])+.4*Math.abs(v[s*H+1]))
+      if(prevMotion>.012){
+       knock+=prevMotion*.085*(1-(fx.edge??.45))
+       v[B+2]+=prevMotion*.065
+      }
+     }
     }
     if(fx.am||fx.tapH||fx.dead){
      if(fx.atBoard){
@@ -412,9 +539,9 @@ function resonanceTrack(p,events,from,end,probe,tm){
        v[i]+=(h===1?.16:h<=4?.117:.103)*force*Math.sin(h*1.02)/Math.sqrt(h)
        continue
       }
-      if(six){
+      if(useBoard){
        if(!weights[i])continue
-       if(e.modal){
+       if(six&&e.modal){
         const load=sign*.044*force*modalRelease(e,j+1)
         // Release from a displaced string. Harder contact transfers more
         // initial velocity. Vary the release phase across partials.
@@ -424,7 +551,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
         continue
        }
        if(j>=4){
-        if(!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)v[i]+=.022*force*modalRelease(e,j+1)
+        if(!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)v[i]+=(six?.022:.018)*force*modalRelease(e,j+1)
         continue
        }
       }
@@ -461,7 +588,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     // as the finger moves faster over the wraps.
     r.fine+=.61*(noise-r.fine);r.slow+=.20*(r.fine-r.slow)
     // Short stick-slip bursts on wound strings. Plain steel has no wrap pitch.
-    const texture=six&&r.s>=2?
+    const texture=(six||woodModal)&&r.s>=2?
      (.31*ridges+.56*(r.fine-r.slow))*(.65+.35*Math.cos(19*u+r.s))*(1-u*.42):
      (.11*ridges+.73*(r.fine-r.slow))
     let sample=r.gain*speed*texture
@@ -479,18 +606,18 @@ function resonanceTrack(p,events,from,end,probe,tm){
    v[B+2]+=grain*.049
    let press=palm>0?Math.min(1,palm/160):0;if(palm>0)palm--
    for(let i=0;i<N;i++){
-    let s=six?Math.floor(i/H):i>>2,drag=i>=B?1-press*(i===B?.00033:.0016):cursor>stop[s]?.996:target[s]?.997:1
+    let s=useBoard?Math.floor(i/H):i>>2,drag=i>=B?1-press*(i===B?.00033:.0016):cursor>stop[s]?.996:target[s]?.997:1
     if(i<B&&rebound[s]&&cursor>=rebound[s]&&cursor<=stop[s]){
      target[s]=0
      drag=1-(3.25+.19*(i%H))/sr
     }
-    if(six&&i<B){
-     if(amp[s]&&cursor-begin[s]<1120){
+    if(useBoard&&i<B){
+     if(six&&amp[s]&&cursor-begin[s]<1120){
       // Lossy high partials during the loading/release transient.
       drag*=1-(i%H)*.000096
      }
      if(guarded?.[s])drag*=.978
-     if(press)drag*=1-press*(.000035+.000009*(i%H))
+     if(press)drag*=1-press*(woodModal?(.000065+.000014*(i%H)):(.000035+.000009*(i%H)))
     }
     let d=decay[i]*drag,x=q[i],y=v[i]
     q[i]=(cs[i]*x+sn[i]*y)*d;v[i]=(cs[i]*y-sn[i]*x)*d
@@ -513,6 +640,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
     dv=port.c*bridge+port.s*plate
     dp=-port.s*bridge+port.c*plate
     if(p.resonate===false)dv=dp=str=plate=0
+   }else if(woodModal){
+    dv=wPortC*bridge+wPortS*plate
+    dp=-wPortS*bridge+wPortC*plate
+    if(p.resonate===false)dv=dp=str=plate=0
    }
    for(let i=0;i<B;i++)v[i]+=weights[i]*dv
    for(let i=B;i<N;i++)v[i]+=weights[i]*dp
@@ -530,7 +661,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     }
     zing+=mix*Math.min(1,(cursor-part[0].begin)/125,(part[0].end-cursor)/94)
    }
-   out[k]=Math.tanh(direct+(six?.235:.20)*plate+(six?.109:.092)*str+grain*.64+zing)
+   out[k]=Math.tanh(direct+(six?.235:woodModal?.195:.20)*plate+(six?.109:woodModal?.096:.092)*str+grain*.64+zing)
   }
   if(probe)probe(Array.from({length:6},(_,s)=>{let en=0;for(let j=H*s;j<H*s+H;j++)en+=v[j]**2+q[j]**2;return en}))
   return buf

@@ -92,7 +92,8 @@ function voice(ctx,b,e,buf,zero){
  let sustainDb=0,sustainAt=0
  if(fx.voiced){
   const rate=2**(e.detune/1200)
-  e.gain=pluckGain(e,buf,sourceStart(buf,pluckLead(e),rate),rate)
+  const lead=effectivePluckLead(e,b.isWood228)
+  e.gain=pluckGain(e,buf,sourceStart(buf,lead,rate),rate)
   if(b.isWood228&&fx.wood228&&e.s===5&&/^b[of]_/.test(e.id))e.gain*=1.18
  }
  if(b.isWood228&&fx.wood228&&fx.link&&!fx.voiced){
@@ -446,8 +447,9 @@ function voice(ctx,b,e,buf,zero){
  }
  let offset=e.path?0:e.delay+(fx.node?0:fx.rake?(fx.nailSweep?.001:.003):fx.edge!=null?.004*(1-fx.edge)**2:fx.glideIn?.074:fx.handTap?.015:fx.link==='pull'?.022:fx.legato?.042:fx.pitch!=null?.008:0)
  if(fx.voiced||fx.pinch||fx.pressure!=null||fx.pulseBass||(!e.sweep&&fx.edge!=null&&!fx.slide&&!fx.legato&&!fx.link&&!fx.rake&&!e.path&&!fx.fan&&!e.mute)){
-  const lead=fx.pinch?.0038:fx.pressure!=null||fx.pulseBass?.0062:.0051
-  offset=Math.max(0,measuredAttack(buf)-lead*2**(e.detune/1200))
+  const rate=2**(e.detune/1200)
+  const lead=effectivePluckLead(e,b.isWood228)
+  offset=Math.max(0,measuredAttack(buf)-lead*rate)
  }
  if(b.isWood228&&fx.wood228&&!fx.leftVoice&&!e.path&&!fx.voiced&&!fx.rake&&!fx.handTap&&!e.mute&&fx.pitch==null&&(fx.legato||fx.link||fx.glideIn)){
   const rate=2**(e.detune/1200)
