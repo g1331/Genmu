@@ -62,7 +62,7 @@ function planPlucks(events,p,from){
      const absShift=Math.abs(shiftSemis)
      // Penalize true pitch transposition nonlinearly (large downward shifts deform body formants & stretch attacks).
      const pitchCost=absShift*.62+Math.max(0,absShift-2)*.55+(shiftSemis>1.5?(shiftSemis-1.5)*.25:0)
-     const charCost=(open!==(k===0))?.65:0
+     const charCost=(open!==(k===0))?1.35:0
      for(let j=1;j<=3;j++){
       const id=[e.s,k,j].join('_')
       if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
@@ -124,7 +124,7 @@ function planPlucks(events,p,from){
     const anchorExcess=Math.max(0,Math.abs(d.hfDb-anchorHfDb)-3.2)
     cost+=.85*anchorExcess+2.20*Math.max(0,anchorExcess-1.0)
    }
-   if(wood&&a&&a.fx.voiced&&e.at-a.at<1.25){
+   if(wood&&a&&a.fx.voiced&&e.at-a.at<1.25&&(a.f===0)===open){
     cost+=2.4*Math.max(0,Math.abs(d.colour-a.fx.colour)-.36)
     if(a.fx.hfDb!=null&&d.hfDb!=null){
      const expJump=(ideal-(a.fx.prevIdeal??ideal))*(e.s<=2?9.5:7.5)+((std[e.s]+(d.k??e.f))-(a.midiOpen+a.f))*.35
