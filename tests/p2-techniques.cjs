@@ -1263,6 +1263,30 @@ function parseMidiEvents(bytes) {
           assert.equal(keptText, barName, `R9-P2-3 (${lbl}, bar.name="${barName}"): literal text corrupted to "${keptText}"`);
         }
       }
+
+      // --- Codex Round 10 Regressions (R10-P2-1, R10-P2-2) ---
+      // R10-P2-1: Multi-voice MusicXML chord (tremolo on s:0 forces voice split) must preserve s:1 P2 techniques (nut, bridge, snap, nailClick)
+      for (const [label, fx1, check] of [
+        ['zone:nut', { zone: 'nut' }, fx => fx?.zone === 'nut'],
+        ['zone:bridge', { zone: 'bridge' }, fx => fx?.zone === 'bridge'],
+        ['snap', { snap: true }, fx => fx?.snap === true && (!fx.accent || fx.accent === 0)],
+        ['nailClick', { nailClick: true }, fx => fx?.nailClick === true],
+      ]) {
+        const pMv = patchBars(createBlankScore({ title: `R10Mv_${label}`, bars: 1, bpm: 100 }), [{
+          op: 'set_beat',
+          bar: 1,
+          tick: 0,
+          len: 960,
+          notes: [
+            { s: 0, f: 2, fx: { tremolo: 2 } },
+            { s: 1, f: 0, fx: fx1 },
+          ],
+        }]).project;
+        const mxMv = core.fromGPProject(core.alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(core.exportMusicXML(pMv), 'utf8'), new core.alphaTab.Settings()), { name: 'R10MxMv' });
+        const cMv = mxMv.bars[0].cols[0];
+        assert(cMv && cMv.fx?.[0]?.tremolo === 2, `R10-P2-1 (${label}): voice-1 tremolo lost`);
+        assert(check(cMv.fx?.[1]), `R10-P2-1 (${label}): voice-2 companion P2 technique lost on MusicXML RT! fx[1]=${JSON.stringify(cMv.fx?.[1])}`);
+      }
     }
 
     // 2d. MIDI export binary checks (short-string chime MIDI pitch, choke truncation, Ch 10 SFX)
@@ -1751,6 +1775,52 @@ function parseMidiEvents(bytes) {
         if (d > snapPostDiff) snapPostDiff = d;
       }
       assert(snapPostDiff < 1e-4, `R9-P2-1/2 audio: choked delayed snap s=0 leaked into post-choke audio! maxDiff=${snapPostDiff}`);
+
+      // R10-P2-2: Short-string chimes in resonanceTrack() must resonate at fx.chimeMidi (independent of written fret for behind-nut,
+      // and following capo for behind-capo), NOT at the ordinary fretted pitch (82/111/165 Hz)
+      {
+        const chimeResCheck = await apage.evaluate(() => {
+          const probeDominant = (s, fret, zone, capoVal) => {
+            const po = blank();
+            po.bpm = po.base = 100; po.room = 0; po.buzz = 0; po.human = 0; po.resonate = true;
+            po.capo = capoVal; po.tracks[0].capo = capoVal;
+            po.bars = [bar(4, 4)]; po.tracks[0].bars = po.bars;
+            po.bars[0].cols[0] = { mode: 'pick', v: 88, f: Array.from({ length: 6 }, (_, i) => i === s ? fret : null), fx: { [s]: { len: 960, zone } } };
+            const proj = validate(clone(po));
+            const tmC = timing(proj);
+            const evsC = arrangeAll(proj, tmC, 0).filter(e => !e.fx?.model);
+            const noteEv = evsC.find(e => e.s === s);
+            const blocks = resonanceTrack(proj, evsC, 0, 0.5, null, tmC);
+            const pcm = blocks[0].id.create().getChannelData(0);
+            const sr = 16000;
+            const dftMag = hz => {
+              let re = 0, im = 0;
+              const start = Math.floor(0.05 * sr), end = Math.min(pcm.length, Math.floor(0.35 * sr));
+              for (let i = start; i < end; i++) {
+                const ph = 2 * Math.PI * hz * i / sr;
+                re += pcm[i] * Math.cos(ph);
+                im -= pcm[i] * Math.sin(ph);
+              }
+              return Math.hypot(re, im) * 2 / (end - start);
+            };
+            const targetHz = 440 * 2 ** ((noteEv.fx.chimeMidi - 69) / 12);
+            const fretHz = 440 * 2 ** (((noteEv.midiOpen + fret) - 69) / 12);
+            return { chimeMidi: noteEv.fx.chimeMidi, targetHz, fretHz, ampTarget: dftMag(targetHz), ampFret: dftMag(fretHz) };
+          };
+          return {
+            nutF0: probeDominant(5, 0, 'nut', 0),
+            nutF5: probeDominant(5, 5, 'nut', 0),
+            nutF12: probeDominant(5, 12, 'nut', 0),
+            capo5S0: probeDominant(0, 0, 'capo', 5),
+          };
+        });
+        for (const [tag, r] of [['nut f=0', chimeResCheck.nutF0], ['nut f=5', chimeResCheck.nutF5], ['nut f=12', chimeResCheck.nutF12]]) {
+          assert.equal(r.chimeMidi, 81, `R10-P2-2 (${tag}): expected chimeMidi=81`);
+          assert(r.ampTarget > r.ampFret * 20, `R10-P2-2 (${tag}): resonance must concentrate at chime ${r.targetHz.toFixed(0)} Hz (${r.ampTarget.toFixed(6)}) not fret ${r.fretHz.toFixed(0)} Hz (${r.ampFret.toFixed(6)})`);
+        }
+        assert(Math.abs(chimeResCheck.capo5S0.chimeMidi - 88) < 0.1, `R10-P2-2 (capo5 s=0): expected chimeMidi ~88, got ${chimeResCheck.capo5S0.chimeMidi}`);
+        assert(chimeResCheck.capo5S0.ampTarget > chimeResCheck.capo5S0.ampFret * 15, `R10-P2-2 (capo5 s=0): behind-capo resonance must concentrate at ${chimeResCheck.capo5S0.targetHz.toFixed(0)} Hz (${chimeResCheck.capo5S0.ampTarget.toFixed(6)}) not ${chimeResCheck.capo5S0.fretHz.toFixed(0)} Hz (${chimeResCheck.capo5S0.ampFret.toFixed(6)})`);
+      }
     }
 
     await apage.close();

@@ -170,8 +170,8 @@ function resonanceTrack(p,events,from,end,probe,tm){
   upper[s].length=0
   const bounce=thumbLifts(e)
   if(fx.thumb&&!bounce)return
-  const reboundWire=bounce||(fx.handTap&&!e.mute&&!fx.dead&&fx.pitch==null)
-  if(!reboundWire&&(!e.sweep||e.mute||fx.am||fx.legato||fx.glideIn||fx.pitch!=null||fx.slide))return
+  const reboundWire=bounce||(fx.handTap&&!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)
+  if(!reboundWire&&(!e.sweep||e.mute||fx.am||fx.legato||fx.glideIn||fx.pitch!=null||fx.chimeMidi!=null||fx.slide))return
   const f=440*2**(((e.midiOpen??openMidi[s])+e.f-69)/12)
   const contact=(fx.up?.157:.184)+.013*Math.sin(e.beat*15.1+s)
   const strength=(e.velocity/88)**1.16*(e.f?.52:1)*(fx.fan===1?.74:1)
@@ -282,7 +282,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     excite(e,cursor);let contact=fx.contact??1
     let force=e.velocity/90*(fx.ghostBrush??1),held=fx.legato||fx.glideIn,sign=fx.up?-1:1
     const baseOpen=e.midiOpen??openMidi[s]
-    const frequencyKey=fx.pitch??(baseOpen+e.f)
+    const frequencyKey=fx.chimeMidi??fx.pitch??(baseOpen+e.f)
     activeOffset[s]=frequencyKey-baseOpen
     const moving=continuous&&movingFinger(e)
     if(continuous&&s===0){
@@ -374,7 +374,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
      if(fx.tapH)strength*=fx.strike*1.08/Math.sqrt(fx.count)
      if(wood&&fx.dead&&!fx.thumb&&!fx.am)strength*=.42
      impulse[s]=strength*(rebound[s]?.52:1);sounding[s]=cursor+(fx.am?820:780)
-     period[s]=Math.min(249,Math.max(5,Math.round(sr/(440*2**(((fx.pitch??((e.midiOpen??openMidi[s])+e.f))-69)/12)))))
+     period[s]=Math.min(249,Math.max(5,Math.round(sr/(440*2**(((fx.chimeMidi??fx.pitch??((e.midiOpen??openMidi[s])+e.f))-69)/12)))))
      // Keep 100% of `tapH` fret-collision transient, `am`, and `thumb` intact!
      nail+=strength*(wood&&!fx.am&&!fx.thumb&&!fx.tapH?.38:.55);buzz+=strength*(wood&&fx.dead&&!fx.thumb&&!fx.am?.36:.46)
     }
@@ -424,7 +424,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
         continue
        }
        if(j>=4){
-        if(!e.mute&&!fx.dead&&fx.pitch==null)v[i]+=.022*force*modalRelease(e,j+1)
+        if(!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)v[i]+=.022*force*modalRelease(e,j+1)
         continue
        }
       }
@@ -433,9 +433,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
        v[i]+=sign*kick*Math.sin((j+1)*(fx.nearBridge?.42:1.26))
        if(Math.abs(q[i])+kick>.10)buzz+=.009*Math.min(1,kick*5)
       }
-      let amount=fx.pressure!=null?.043-.014*fx.pressure:e.mute?.023:fx.pitch!=null?.068:held?.032:.055
+      const isPureHarmonic=fx.pitch!=null||fx.chimeMidi!=null
+      let amount=fx.pressure!=null?.043-.014*fx.pressure:e.mute?.023:isPureHarmonic?.068:held?.032:.055
       if(fx.edge!=null)amount*=Math.exp((fx.edge-.5)*j*.64)
-      v[i]+=amount*force*(fx.pitch!=null?[1,.32,.13,.035][j]:[1,.63,-.4,.23][j])
+      v[i]+=amount*force*(isPureHarmonic?[1,.32,.13,.035][j]:[1,.63,-.4,.23][j])
     }
    }
    let direct=0,noise=randomUnit()*2-1,bridge=0,plate=0,str=0
