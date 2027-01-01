@@ -12,7 +12,7 @@ function voice(ctx,b,e,buf,zero){
   return ()=>{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}
  }
  if(e.fx.model)return modelVoice(ctx,b,e,buf,zero)
- if(e.nailReturn&&e.gain===0)return ()=>{}
+ if(e.chokeSuppressed||(e.nailReturn&&e.gain===0))return ()=>{}
  let moving=false
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
  buf=sustainedTake(ctx,e,buf,dur)
@@ -118,6 +118,7 @@ function voice(ctx,b,e,buf,zero){
  let dry=useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env)
  if(!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
  if(!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
+ if(fx.wood228Ponticello&&typeof wood228PonticelloChain==='function')dry=wood228PonticelloChain(ctx,e,dry)
  if(fx.pulseBass&&!fx.voiced&&e.s>=3&&!e.path){
   // Model radiation in absolute Hz separately from the winding. Transposing
   // a whole recording otherwise moves the strong air/top modes with the note.
@@ -165,6 +166,11 @@ function voice(ctx,b,e,buf,zero){
  if(fx.airTake&&!fx.leftVoice)onset=.003+.004*(1-(fx.edge??.47))
  if(fx.leftVoice)onset=fx.link==="hammer"?.00065:.00125
  if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004
+ if(fx.wood228SnapPizz)onset=.0008
+ if(fx.wood228Ponticello&&!fx.leftVoice)onset=.0010
+ if(fx.wood228ChimeZone)onset=.0016
+ if(fx.bodyBrush)onset=Math.min(.022,dur*.25)
+ if(fx.woundScrape)onset=Math.min(.016,dur*.2)
  let hard=!!e.damp
  if(hard){
   const isSingleWoodHarm=b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')
@@ -235,6 +241,61 @@ function voice(ctx,b,e,buf,zero){
   wood228TapStringVoice(ctx,v,env,e,start,dur)
  }else if(b.isWood228&&fx.wood228RightTap){
   wood228RightTapVoice(ctx,v,env,e,start,dur)
+ }else if(fx.wood228SnapPizz&&typeof wood228SnapPizzVoice==='function'){
+  wood228SnapPizzVoice(ctx,v,env,e,start,dur)
+ }else if(fx.wood228ChimeZone){
+  const hz=440*2**(((fx.chimeMidi??84)-69)/12)
+  const hp=ctx.createBiquadFilter(),pk=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=Math.max(420,hz*.65);hp.Q.value=.72
+  pk.type='peaking';pk.frequency.value=Math.min(7200,hz*2);pk.Q.value=1.4;pk.gain.value=3.2
+  v.connect(hp);hp.connect(pk);pk.connect(env)
+  env.gain.setValueAtTime(e.gain,start+Math.min(.02,dur*.15))
+  env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.04),start+dur)
+ }else if(fx.golpeHit){
+  const hp=ctx.createBiquadFilter(),pk=ctx.createBiquadFilter(),sh=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=fx.golpeThumb?620:950;hp.Q.value=.7
+  pk.type='peaking';pk.frequency.value=fx.golpeThumb?2300:3400;pk.Q.value=1.3;pk.gain.value=5.5
+  sh.type='highshelf';sh.frequency.value=5800;sh.gain.value=3.2
+  v.connect(hp);hp.connect(pk);pk.connect(sh);sh.connect(env)
+  env.gain.setValueAtTime(e.gain,start+Math.min(.004,dur*.2))
+  env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.015),start+dur)
+ }else if(fx.bodyBrush){
+  if(buf.duration>0.04&&dur>buf.duration*.85){
+   v.loop=true;v.loopStart=Math.min(.02,buf.duration*.12);v.loopEnd=Math.max(v.loopStart+.02,buf.duration*.88)
+  }
+  const hp=ctx.createBiquadFilter(),bp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=260;hp.Q.value=.65
+  bp.type='bandpass';bp.Q.value=.85
+  bp.frequency.setValueAtTime(780,start)
+  bp.frequency.linearRampToValueAtTime(2450,start+dur*.45)
+  bp.frequency.linearRampToValueAtTime(920,start+dur)
+  v.connect(hp);hp.connect(bp);bp.connect(env)
+  env.gain.setValueAtTime(e.gain,start+Math.max(onset,dur-Math.min(.045,dur*.3)))
+  env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.015),start+dur)
+  env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+ }else if(fx.woundScrape){
+  if(buf.duration>0.04&&dur>buf.duration*.85){
+   v.loop=true;v.loopStart=Math.min(.015,buf.duration*.1);v.loopEnd=Math.max(v.loopStart+.02,buf.duration*.88)
+  }
+  const c0=fx.scrapeUp?-420:420,c1=fx.scrapeUp?420:-420
+  v.detune.setValueAtTime(c0,start)
+  v.detune.linearRampToValueAtTime(c1,start+dur)
+  const hp=ctx.createBiquadFilter(),bp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=380;hp.Q.value=.65
+  bp.type='bandpass';bp.Q.value=1.4
+  bp.frequency.setValueAtTime(fx.scrapeUp?850:3800,start)
+  bp.frequency.linearRampToValueAtTime(fx.scrapeUp?3800:850,start+dur)
+  v.connect(hp);hp.connect(bp);bp.connect(env)
+  env.gain.setValueAtTime(e.gain,start+Math.max(onset,dur-Math.min(.035,dur*.25)))
+  env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.015),start+dur)
+  env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
+ }else if(fx.chokeHit){
+  const hp=ctx.createBiquadFilter(),lp=ctx.createBiquadFilter()
+  hp.type='highpass';hp.frequency.value=140;hp.Q.value=.65
+  lp.type='lowpass';lp.frequency.value=2400;lp.Q.value=.62
+  v.connect(hp);hp.connect(lp);lp.connect(env)
+  env.gain.setValueAtTime(e.gain,start+Math.min(.008,dur*.2))
+  env.gain.exponentialRampToValueAtTime(Math.max(.00001,e.gain*.018),start+dur)
  }else if(fx.tambora&&typeof wood228TamboraVoice==='function'){
   wood228TamboraVoice(ctx,v,env,e,start,dur)
  }else if(b.isWood228&&fx.wood228SlapCrack){

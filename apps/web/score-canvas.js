@@ -876,6 +876,7 @@
         ...ev,
         c: bar.cols?.[ev.x] || null,
         hits: (bar.hits || []).filter(h => h[0] === ev.x),
+        sfx: (bar.sfx || []).filter(se => se[0] === ev.x),
         emptySlot: false
       });
     }
@@ -896,6 +897,30 @@
           tie: false,
           c: bar.cols?.[x] || null,
           hits: (bar.hits || []).filter(h => h[0] === x),
+          sfx: (bar.sfx || []).filter(se => se[0] === x),
+          emptySlot: false
+        });
+      }
+    }
+
+    // Include bar-level guitar acoustic SFX (golpe/brush/scrape/choke)
+    for (const se of bar.sfx || []) {
+      const x = se[0];
+      if (!byX.has(x)) {
+        const dur = (se[1] === 'brush' || se[1] === 'scrape') && se[4] > 0 ? Math.min(se[4], barLen - x) : Math.min(safeStep, Math.max(120, barLen - x));
+        const inf = _inferredValue(dur);
+        byX.set(x, {
+          x,
+          len: dur,
+          den: inf.den,
+          dots: inf.dots,
+          flags: Math.max(0, Math.log2(inf.den) - 2),
+          tuplet: 0,
+          rest: false,
+          tie: false,
+          c: bar.cols?.[x] || null,
+          hits: (bar.hits || []).filter(h => h[0] === x),
+          sfx: (bar.sfx || []).filter(s2 => s2[0] === x),
           emptySlot: false
         });
       }
@@ -967,7 +992,8 @@
         tie: false,
         c: bar.cols?.[activePosX] || null,
         hits: (bar.hits || []).filter(h => h[0] === activePosX),
-        emptySlot: !bar.cols?.[activePosX] && !(bar.hits || []).some(h => h[0] === activePosX),
+        sfx: (bar.sfx || []).filter(se => se[0] === activePosX),
+        emptySlot: !bar.cols?.[activePosX] && !(bar.hits || []).some(h => h[0] === activePosX) && !(bar.sfx || []).some(se => se[0] === activePosX),
         missing: false
       });
     }
@@ -1227,6 +1253,9 @@
       const cCapos = track ? _effectiveCapoAt(track, bi, tx) : fallbackCapos;
       const onsetT = track ? _effectiveTuningAt(track, bi, tx, { settled: false, exact: true, timeline: tl }) : tuning;
       const settledT = track ? _effectiveTuningAt(track, bi, tx, { settled: true, exact: true, timeline: tl }) : tuning;
+      if ((fx.zone === 'capo' || fx.zone === 'nut') && !fx.dead && typeof shortStringChimeMidi === 'function') {
+        return Math.round(shortStringChimeMidi(s, onsetT[s], cCapos[s] || 0, fx.zone));
+      }
       if (typeof noteSoundingMidiAt === 'function') {
         return Math.round(noteSoundingMidiAt(fx, col.f[s], onsetT[s] + (cCapos[s] || 0), settledT[s] + (cCapos[s] || 0)));
       }
@@ -1449,7 +1478,7 @@
         stemMetaMain.push(null);
         continue;
       }
-      if (!e.rest && !_hasPitch(c) && e.hits?.length) {
+      if (!e.rest && !_hasPitch(c) && (e.hits?.length || e.sfx?.length)) {
         // Unpitched cross on the middle line. No synthetic string in the score.
         const head = { diat: 34, y: staffTop + 2 * staffGap, dead: true };
         const sm = drawNoteGroup(cx, [head], e.den, !isDual, []);
@@ -1603,6 +1632,8 @@
     const harmItems = [];
     const neckVibs = [];
     const pegItems = [];
+    const snapItems = [];
+    const zoneItems = [];
     const belowRaw = [];
     const barPolys = new Map();
     const barStr0Slur = new Map();
@@ -1832,6 +1863,25 @@
           if (c.neckVib) {
             neckVibs.push({ kind: 'neckVib', x1: cx - 10, x2: cx + 10, startY: startAboveY });
           }
+          if (!isBoard && playedStrings.some(ps => c.fx?.[ps]?.snap && !c.fx?.[ps]?.dead)) {
+            snapItems.push({ kind: 'bartokSnap', x: cx, x1: cx - 6, x2: cx + 6, startY: startAboveY });
+          }
+          if (!isBoard) {
+            const zSet = [];
+            for (const ps of playedStrings) {
+              const z = c.fx?.[ps]?.zone;
+              if (z && !c.fx?.[ps]?.dead) {
+                const zLbl = z === 'bridge' ? 'Pont.' : z === 'capo' ? (_isEn() ? 'B.Capo' : '夹后') : (_isEn() ? 'B.Nut' : '枕后');
+                if (!zSet.includes(zLbl)) zSet.push(zLbl);
+              }
+            }
+            if (zSet.length) {
+              const lbl = zSet.join('/');
+              const tw = estimateTextWidth(lbl, 9.0) + 6;
+              const zx = _clamp(cx, clampMinX + tw / 2, clampMaxX - tw / 2);
+              zoneItems.push({ kind: 'pluckZone', label: lbl, x: zx, x1: zx - tw / 2, x2: zx + tw / 2, startY: startAboveY });
+            }
+          }
           if (isFS && !isBoard && !c.roll && c.arpeggio !== 'down' && c.arpeggio !== 'up' && (c.mode === 'down' || c.mode === 'up') && playedStrings.length >= 2) {
             strumArrows.push({
               kind: 'strumArrow',
@@ -1899,6 +1949,23 @@
             tags.push({ t: sym, col: isFS ? pal.ink : (kind === 'pm' ? pal.teal : pal.accent), size: isFS && sym === '+' ? 13 : 9.5 });
           }
         }
+        if (e.sfx && e.sfx.length) {
+          for (const se of e.sfx) {
+            const kind = se[1], arg = se[3] || 0;
+            if (kind === 'golpe') {
+              const lbl = arg === 1
+                ? (isFS ? 'Π↑' : (_isEn() ? 'Golpe↑' : 'Π↑'))
+                : (isFS ? 'Π' : (_isEn() ? 'Golpe' : 'Π护板'));
+              tags.push({ t: lbl, col: isFS ? pal.ink : pal.accent, size: 9.2, cls: 'scSfxTag scSfxGolpe' });
+            } else if (kind === 'brush') {
+              tags.push({ t: _isEn() ? 'Swish' : '擦箱', col: isFS ? pal.ink : pal.teal, size: 9.0, cls: 'scSfxTag scSfxBrush' });
+            } else if (kind === 'scrape') {
+              tags.push({ t: arg === 1 ? (_isEn() ? 'Scr↑' : '刮↑') : (_isEn() ? 'Scr↓' : '刮↓'), col: isFS ? pal.ink : pal.blue, size: 9.0, cls: 'scSfxTag scSfxScrape' });
+            } else if (kind === 'choke') {
+              tags.push({ t: _isEn() ? 'Choke' : '切', col: isFS ? pal.ink : pal.danger, size: 9.2, cls: 'scSfxTag scSfxChoke' });
+            }
+          }
+        }
         if (tags.length) belowRaw.push({ cx, tags });
       }
       flushHarmRun();
@@ -1915,8 +1982,10 @@
       }
     };
     placeAboveList(strumArrows, 6.6);
+    placeAboveList(snapItems, 6.5);
     placeAboveList(pmSpans, 6.2);
     placeAboveList(harmItems, 6.2);
+    placeAboveList(zoneItems, 6.2);
     placeAboveList(neckVibs, 4.8);
     placeAboveList(pegItems, 6.6);
     if (hasDualInSys) {
@@ -1966,6 +2035,15 @@
       } else if (it.kind === 'harmSingle') {
         const col = isFS ? pal.ink : pal.accent;
         svgText(parent, it.x, y, it.label, col, 9.5, 'middle', 700, harmFont);
+      } else if (it.kind === 'bartokSnap') {
+        const col = isFS ? pal.ink : pal.accent;
+        const cy = y - 2.5;
+        const g = svgEl(parent, 'g', { class: 'scBartokSnap', 'aria-hidden': 'true' });
+        svgEl(g, 'circle', { cx: it.x.toFixed(1), cy: cy.toFixed(1), r: 3.9, fill: 'none', stroke: col, 'stroke-width': 1.25 });
+        svgPath(g, `M ${it.x.toFixed(1)} ${(cy - 0.8).toFixed(1)} V ${(cy - 6.6).toFixed(1)}`, col, 1.35);
+      } else if (it.kind === 'pluckZone') {
+        const col = isFS ? pal.ink : pal.teal;
+        svgText(parent, it.x, y, it.label, col, 9.0, 'middle', 700, { class: 'scArcLabel scPluckZone', 'font-style': 'italic' });
       } else if (it.kind === 'neckVib') {
         drawVibratoWave(parent, it.x1, it.x2, y - 3.5, isFS ? pal.ink : pal.accent);
       } else if (it.kind === 'pegDetune') {
@@ -1981,8 +2059,10 @@
 
     for (const it of plan.belowPlaced) {
       const tg = it.tg;
-      svgText(parent, it.x, tabBot + it.yOff, tg.t, tg.col, tg.size || 9.5, 'middle', 700,
-        tg.serif ? { 'font-family': 'Georgia, "Times New Roman", serif' } : {});
+      const attrs = {};
+      if (tg.serif) attrs['font-family'] = 'Georgia, "Times New Roman", serif';
+      if (tg.cls) attrs.class = tg.cls;
+      svgText(parent, it.x, tabBot + it.yOff, tg.t, tg.col, tg.size || 9.5, 'middle', 700, attrs);
     }
   }
 
@@ -2247,6 +2327,22 @@
             // Manual Buzz marker
             if (['auto', 'light', 'grit'].includes(fx.buzzMode) && !fx.dead && !fx.glideIn && !isHarm) {
               svgText(parent, cx - 9.5, y - 3.5, 'B', pal.accent, 8.5, 'middle', 700, { class: 'scArcLabel' });
+            }
+
+            // Pre-pluck fingernail plant click marker (‹)
+            if (fx.nailClick && !fx.dead) {
+              const ncCol = isFS ? pal.ink : pal.accent;
+              const nx = cx - (String(dispF).length > 1 ? 10.6 : 8.2);
+              svgPath(parent, `M ${nx + 2.4} ${y - 2.6} L ${nx} ${y} L ${nx + 2.4} ${y + 2.6}`, ncCol, 1.35, { class: 'scNailClick' });
+            }
+
+            // Short-string chime zone subtle halo ring
+            if ((fx.zone === 'capo' || fx.zone === 'nut') && !fx.dead) {
+              svgEl(parent, 'rect', {
+                x: (cx - 6.8).toFixed(1), y: (y - 5.8).toFixed(1), width: 13.6, height: 11.6, rx: 3,
+                fill: 'none', stroke: isFS ? pal.ink : pal.teal, 'stroke-width': 0.95, 'stroke-dasharray': '2 1.5',
+                class: 'scChimeZone'
+              });
             }
 
             // Entry slide (↗ / ↘)

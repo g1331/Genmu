@@ -1137,11 +1137,11 @@ function normalizeTracksForMidi(p){
  }];
 }
 
-function collectPercEvents(bars, pmBass, orderRef, seenHits){
+function collectPercEvents(bars, pmBass, orderRef, seenHits, includeHits = true){
  const events = [];
  let barTick = 0;
  for(const b of bars){
-  for(const h of b.hits || []){
+  if(includeHits) for(const h of b.hits || []){
    const [x, rawV, rawType = 'body', loc] = h;
    let kind = rawType || 'body';
    if(kind === 'body' && pmBass && loc == null) kind = 'pm';
@@ -1155,6 +1155,25 @@ function collectPercEvents(bars, pmBass, orderRef, seenHits){
     seenHits.add(key);
    }
    const offTick = onTick + 120; // 16th note percussive impulse
+   events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | DRUM_CHANNEL, note, vel] });
+   events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | DRUM_CHANNEL, note, 0] });
+  }
+  for(const sfx of b.sfx || []){
+   const [sx, kind, rawV = 80, arg = 0, durTicks = 0] = sfx;
+   const note = kind === 'golpe' ? (arg === 1 ? 76 : 37)
+    : kind === 'brush' ? 82
+    : kind === 'scrape' ? (arg === 1 ? 74 : 73)
+    : kind === 'choke' ? 42
+    : null;
+   if(note == null) continue;
+   const vel = uClamp(Math.round(rawV ?? 80), 1, 127);
+   const onTick = genmuToMidiTick(barTick + sx);
+   if(seenHits){
+    const key = `${onTick}:${note}`;
+    if(seenHits.has(key)) continue;
+    seenHits.add(key);
+   }
+   const offTick = onTick + Math.max(90, genmuToMidiTick(durTicks || 240));
    events.push({ tick: onTick, prio: 3, order: orderRef.n++, bytes: [0x90 | DRUM_CHANNEL, note, vel] });
    events.push({ tick: offTick, prio: 2, order: orderRef.n++, bytes: [0x80 | DRUM_CHANNEL, note, 0] });
   }
@@ -1303,10 +1322,20 @@ function encodeMidiBytes(project, tm){
   const tremRestStops = [];
   let barTick = 0;
   let hasHits = false;
+  let hasSfx = false;
 
   for(let barIdx = 0; barIdx < bars.length; barIdx++){
    const b = bars[barIdx];
    if(b.hits?.length) hasHits = true;
+   if(Array.isArray(b.sfx) && b.sfx.length){
+    hasSfx = true;
+    for(const se of b.sfx){
+     if(se[1] === 'choke' && Number.isFinite(se[0]) && se[0] >= 0 && se[0] < b.len){
+      barStops.push(barTick + se[0]);
+      tremRestStops.push(barTick + se[0]);
+     }
+    }
+   }
    if(Array.isArray(b.stops)){
     for(const sx of b.stops){
      if(Number.isFinite(sx) && sx >= 0 && sx < b.len) barStops.push(barTick + sx);
@@ -1338,8 +1367,8 @@ function encodeMidiBytes(project, tm){
       deadOnsets[s].push(barTick + x);
       continue;
      }
-     const vel = uClamp(Math.round(fx.force ?? c.v ?? 76), 1, 127);
-     const writtenLen = fx.len || beatObj?.len || 480;
+     const vel = uClamp(Math.round((fx.force ?? c.v ?? 76) + (fx.snap ? 14 : 0)), 1, 127);
+     const writtenLen = fx.len || ((fx.writtenRing || fx.hold === 'hold') ? Math.max(beatObj?.len || 480, b.len - x) : (beatObj?.len || 480));
      rawPerString[s].push({
       startGenmu: barTick + x,
       lenGenmu: Math.max(60, writtenLen),
@@ -1431,20 +1460,23 @@ function encodeMidiBytes(project, tm){
       const subEnd = k === cnt - 1 ? tremEndGenmu : Math.min(tremEndGenmu, cur.startGenmu + (k + 1) * subTicks);
       if(subEnd <= subStart) break;
       const subVel = uClamp(Math.round(cur.vel * (k % 3 === 0 ? 1 : k % 3 === 1 ? 0.87 : 0.92)), 1, 127);
-      expanded.push({ startGenmu: subStart, endGenmu: subEnd, semiAboveOpen, beatCapo: cur.beatCapo, vel: subVel });
+      expanded.push({ startGenmu: subStart, endGenmu: subEnd, semiAboveOpen, beatCapo: cur.beatCapo, vel: subVel, fx: cur.fx });
      }
     }else{
-     expanded.push({ startGenmu: cur.startGenmu, endGenmu: tremMarks ? tremEndGenmu : endGenmu, semiAboveOpen, beatCapo: cur.beatCapo, vel: cur.vel });
+     expanded.push({ startGenmu: cur.startGenmu, endGenmu: tremMarks ? tremEndGenmu : endGenmu, semiAboveOpen, beatCapo: cur.beatCapo, vel: cur.vel, fx: cur.fx });
     }
    }
 
    const segs = tl ? tl.byStr[s] : [];
    for(const n of expanded){
     const onsetBase = openAt(s, n.startGenmu, { settled: false });
-    const rawPitch = onsetBase + n.beatCapo + n.semiAboveOpen;
+    const chimeZone = n.fx?.zone === 'capo' || n.fx?.zone === 'nut';
+    const rawPitch = (chimeZone && typeof shortStringChimeMidi === 'function')
+     ? shortStringChimeMidi(s, onsetBase, n.beatCapo, n.fx.zone)
+     : (onsetBase + n.beatCapo + n.semiAboveOpen);
     const midiPitch = uClamp(Math.round(rawPitch), 0, 127);
-    const initSemi = rawPitch - midiPitch;
-    const overlapping = segs.filter(seg =>
+    const initSemi = chimeZone ? 0 : (rawPitch - midiPitch);
+    const overlapping = chimeZone ? [] : segs.filter(seg =>
      (seg.endTick > seg.startTick && seg.endTick > n.startGenmu && seg.startTick < n.endGenmu) ||
      (seg.endTick <= seg.startTick && seg.startTick > n.startGenmu && seg.startTick < n.endGenmu)
     );
@@ -1541,6 +1573,7 @@ function encodeMidiBytes(project, tm){
    volCC,
    panCC,
    hasHits,
+   hasSfx,
    finalPerString,
    strChannel,
    baseCh,
@@ -1705,16 +1738,17 @@ function encodeMidiBytes(project, tm){
 
   chunks.push(buildMidiTrackChunk(events));
 
-  if(plan.hasHits && (tr.withBody ?? project.withBody) !== false){
-   companionPercBars.push({ bars, pmBass: tr.pmBass ?? project.pmBass });
+  const includeHits = plan.hasHits && (tr.withBody ?? project.withBody) !== false;
+  if(includeHits || plan.hasSfx){
+   companionPercBars.push({ bars, pmBass: tr.pmBass ?? project.pmBass, includeHits });
   }
  }
 
- // Companion guitar-body percussion track for guitar tracks with inline body hits
+ // Companion guitar-body percussion track for guitar tracks with inline body hits or bar SFX
  if(companionPercBars.length){
   const percEvents = [];
   for(const src of companionPercBars){
-   percEvents.push(...collectPercEvents(src.bars, src.pmBass, orderRef, seenPercHits));
+   percEvents.push(...collectPercEvents(src.bars, src.pmBass, orderRef, seenPercHits, src.includeHits));
   }
   if(percEvents.length){
    const events = [

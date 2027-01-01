@@ -12,8 +12,9 @@ function writeBeat(b,x,len,rest=false,tie=false){
 }
 function beatAt(b,x){return b.rhythm?.find(r=>r.x===x)}
 function hasHitAt(b,x){return !!b.hits?.some(h=>h[0]===x)}
+function hasSfxAt(b,x){return !!b.sfx?.some(s=>s[0]===x)}
 function editableBeatAt(b,x){
- return beatAt(b,x)??(hasHitAt(b,x)&&!hasPitch(b.cols[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
+ return beatAt(b,x)??((hasHitAt(b,x)||hasSfxAt(b,x))&&!hasPitch(b.cols[x])?rhythmEvents(b).find(r=>r.x===x):undefined)
 }
 const BINARY_BEAT_LENS=[3840,2880,1920,1440,960,720,480,360,240,180,120,90,60]
 const TRIPLET_BEAT_LENS=[1280,640,320,160,80]
@@ -50,14 +51,28 @@ function replaceHitsAt(b,x,hits,len){
  b.hits=(b.hits||[]).filter(h=>h[0]!==x).concat(hits).sort((a,b)=>a[0]-b[0])
  if(hadHit===!!hits.length)return
  const r=beatAt(b,x)
- if(hasPitch(b.cols[x])||r?.rest||r?.tie)return
+ if(hasPitch(b.cols[x])||hasSfxAt(b,x)||r?.rest||r?.tie)return
  if(hits.length){
   if(!r)writeBeat(b,x,fitNewBeatLen(b,x,len))
  }else if(r)writeBeat(b,x,0)
 }
+function replaceSfxAt(b,x,sfxList,len){
+ const hadSfx=hasSfxAt(b,x)
+ const prevEvents=rhythmEvents(b)
+ const coveredByPrimary=prevEvents.some(e=>!e.secondary&&e.x<x&&e.x+e.len>x)
+ const next=[...(b.sfx||[]).filter(s=>s[0]!==x),...sfxList]
+ b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(next,b.len||3840):next.sort((a,z)=>a[0]-z[0])
+ if(!b.sfx.length)delete b.sfx
+ if(hadSfx===!!sfxList.length)return
+ const r=beatAt(b,x)
+ if(hasPitch(b.cols[x])||hasHitAt(b,x)||r?.rest||r?.tie)return
+ if(sfxList.length){
+  if(!r&&!coveredByPrimary)writeBeat(b,x,fitNewBeatLen(b,x,len))
+ }else if(r)writeBeat(b,x,0)
+}
 function rhythmEvents(b){
  const beats=new Map()
- const hits=new Set((b.hits||[]).map(h=>h[0]).filter(x=>x<b.len))
+ const hits=new Set([...(b.hits||[]).map(h=>h[0]),...(b.sfx||[]).map(s=>s[0])].filter(x=>x<b.len))
  for(const r of b.rhythm||[]){
   if(r.len>0&&r.x<b.len&&(r.rest||r.tie||hasPitch(b.cols[r.x])||hits.has(r.x)))beats.set(r.x,r)
  }
@@ -92,7 +107,7 @@ function rhythmEvents(b){
 function inspectRhythm(b){
  const beats=rhythmEvents(b),gaps=[],collisions=[]
  const hasCols=Object.values(b.cols||{}).some(c=>hasPitch(c))
- const hasHits=Array.isArray(b.hits)&&b.hits.length>0
+ const hasHits=(Array.isArray(b.hits)&&b.hits.length>0)||(Array.isArray(b.sfx)&&b.sfx.length>0)
  // Completely empty bar is a valid whole-bar rest (matches GP8/MuseScore), never flagged red.
  if(!beats.length&&!hasCols&&!hasHits){
   return {beats,gaps:[],collisions:[],missing:0,over:0,message:'',isEmptyWholeRest:true}
@@ -121,7 +136,7 @@ function inspectRhythm(b){
 function noteTimeChanged(b,x,before){
  const c=b.cols[x],on=!!hasPitch(c),r=beatAt(b,x)
  if(before&&!on){
-  if(!hasHitAt(b,x))writeBeat(b,x,0)
+  if(!hasHitAt(b,x)&&!hasSfxAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
   const len=r?.len||fitNewBeatLen(b,x,step)
   // Record the written slot only. The performance engine may continue
@@ -148,7 +163,7 @@ function durationShift(b,x,len){
  const from=x+oldSpan
  const ticks=[...Object.keys(b.cols),...Object.keys(b.annotations||{}),
   ...(b.stops||[]),...(b.capoChanges||[]).map(c=>c[0]),...(b.tuningChanges||[]).map(c=>c[0]),
-  ...(b.rhythm||[]).map(r=>r.x),...(b.hits||[]).map(h=>h[0])].map(Number)
+  ...(b.rhythm||[]).map(r=>r.x),...(b.hits||[]).map(h=>h[0]),...(b.sfx||[]).map(s=>s[0])].map(Number)
  // A second voice inside the edited beat stays in place. Don't collapse it
  // onto the following beat or silently turn it into a primary voice.
  if(ticks.some(t=>t>x&&t<from&&t>=x+len))return {blocked:true}
@@ -197,7 +212,7 @@ function carryColumn(b,x,size){
  for(const r of beats.slice().reverse())if(r.x>=x&&r.x<split&&r.x+r.len>split)split=r.x
  split=Math.max(x,split)
  const next=bar(b.n,b.d)
- for(const k of ['cols','hits','stops','rhythm','annotations','capoChanges','tuningChanges'])if(b[k])next[k]=clone(b[k])
+ for(const k of ['cols','hits','stops','rhythm','annotations','capoChanges','tuningChanges','sfx'])if(b[k])next[k]=clone(b[k])
  applyTimeMap(next,t=>t>=split?t-split:null)
  applyTimeMap(b,t=>t>=split?null:t>=x?t+size:t)
  if(!x)b.name=''
@@ -234,5 +249,12 @@ function applyTimeMap(b,map){
    return a==null?[]:[[a,s,m,r??0]]
   })
   if(!b.tuningChanges.length)delete b.tuningChanges
+ }
+ if(b.sfx){
+  b.sfx=b.sfx.flatMap(([t,...rest])=>{
+   const a=map(t)
+   return a==null?[]:[[a,...rest]]
+  })
+  if(!b.sfx.length)delete b.sfx
  }
 }

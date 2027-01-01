@@ -407,22 +407,64 @@ const WOOD228_CONTACT_CAL={
 // Uses onset-aligned real `mu_*` muted guitar recordings with crisp steel-on-fret bite.
 function wood228DeadVoice(ctx,v,env,e,start,dur){
  const s=e.s,ghost=e.fx.ghostBrush!=null?clamp(e.fx.ghostBrush,.35,1):1
- const isSlap=!!e.fx.wood228SlapDead
+ const isSlap=!!e.fx.wood228SlapDead,isAmDead=!!e.fx.wood228AmDead
  const lp=ctx.createBiquadFilter(),warm=ctx.createBiquadFilter(),bite=ctx.createBiquadFilter()
  lp.type='lowpass';lp.Q.value=.62
- const hiStart=isSlap?(s>=4?5600:6800):((s>=4?3400:4400)*(.80+.20*ghost))
- const hiEnd=isSlap?(s>=4?2200:2800):((s>=4?1350:1750)*(.82+.18*ghost))
+ const hiStart=isAmDead?(e.fx.nearBridge?8200:7200):isSlap?(s>=4?5600:6800):((s>=4?3400:4400)*(.80+.20*ghost))
+ const hiEnd=isAmDead?2600:isSlap?(s>=4?2200:2800):((s>=4?1350:1750)*(.82+.18*ghost))
  lp.frequency.setValueAtTime(hiStart,start)
- lp.frequency.setTargetAtTime(hiEnd,start+.003,isSlap?.016:.014)
- warm.type='peaking';warm.frequency.value=s>=4?220:290;warm.Q.value=1.1;warm.gain.value=isSlap?-.8:1.8
- bite.type='peaking';bite.frequency.value=isSlap?3250:2350;bite.Q.value=1.2;bite.gain.value=isSlap?4.6:2.6
- bite.gain.setValueAtTime(isSlap?4.6:2.6,start)
- bite.gain.setTargetAtTime(0,start+.003,isSlap?.016:.012)
+ lp.frequency.setTargetAtTime(hiEnd,start+.003,isAmDead?.014:isSlap?.016:.014)
+ warm.type='peaking';warm.frequency.value=isAmDead?210:(s>=4?220:290);warm.Q.value=1.1;warm.gain.value=isAmDead?-1.8:isSlap?-.8:1.8
+ bite.type='peaking';bite.frequency.value=isAmDead?3450:isSlap?3250:2350;bite.Q.value=1.2;bite.gain.value=isAmDead?5.4:isSlap?4.6:2.6
+ bite.gain.setValueAtTime(isAmDead?5.4:isSlap?4.6:2.6,start)
+ bite.gain.setTargetAtTime(0,start+.003,isAmDead?.014:isSlap?.016:.012)
  v.connect(lp);lp.connect(warm);warm.connect(bite);bite.connect(env)
  // The mu recording already decays. Keep the wire audible through a light backswing.
  const back=e.nailReturn
  env.gain.setValueAtTime(e.gain,start+(back?Math.min(.016,dur*.35):Math.min(.005,dur*.16)))
- env.gain.exponentialRampToValueAtTime(e.gain*(isSlap?.015:back?.30:.022),start+dur)
+ env.gain.exponentialRampToValueAtTime(e.gain*(isAmDead?.012:isSlap?.015:back?.30:.022),start+dur)
+}
+
+// Bartok Snap Pizzicato voice: vertical upward pull snapping wire onto nickel fret crown.
+function wood228SnapPizzVoice(ctx,v,env,e,start,dur){
+ const s=e.s,vel=clamp((e.velocity||92)/90,.7,1.35)
+ const baseDetune=e.path?0:e.detune
+ if(!e.path&&!e.fx.bend?.length&&!e.fx.tailBends?.length){
+  v.detune.setValueAtTime(baseDetune+18*vel,start)
+  v.detune.setTargetAtTime(baseDetune,start+.0015,.014)
+ }
+ let head=env
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ const clang=add('peaking',2950,1.05,5.2*vel)
+ clang.gain.setValueAtTime(5.2*vel,start)
+ clang.gain.setTargetAtTime(1.4,start+.005,.048)
+ const sheen=add('highshelf',5400,.7,2.8*vel)
+ sheen.gain.setValueAtTime(2.8*vel,start)
+ sheen.gain.setTargetAtTime(.4,start+.004,.036)
+ add('peaking',185,1.2,-2.0)
+ if(s===5&&/^b[of]_/.test(e.id))add('peaking',82,1.0,1.6)
+ v.connect(head)
+ env.gain.setValueAtTime(e.gain,start+dur)
+}
+
+// Sul Ponticello (near-bridge pluck) post-chain EQ: thinned fundamental, glassy upper-harmonic saddle bite.
+function wood228PonticelloChain(ctx,e,dst){
+ const f0=440*2**(((e.midiOpen??std[e.s])+(e.f||0)-69)/12)
+ let head=dst
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ add('highpass',clamp(f0*1.75,180,920),.82,null)
+ add('peaking',clamp(f0,82,780),1.35,-8.5)
+ add('peaking',3600,1.0,8.2)
+ add('highshelf',5400,.7,6.8)
+ return head
 }
 
 // Vertical single-finger / flat-hand slap-struck real steel string voice (`R.H.T.` & `tapH` bass companion).
@@ -644,12 +686,12 @@ function wood228PolishStrokes(events,p){
  const BRIGHT_SLAPS=['slap5','slap1','slap2','slap6']
  const byBeat=new Map()
  for(const e of events){
-  if(e.fx.model)continue
+  if(e.fx.model||e.chokeSuppressed)continue
   const k=Math.round(e.beat*1000)
   let g=byBeat.get(k)
   if(!g){g={deadStr:[],normStr:[],normSweep:0,fan:0,tapH:0,tapHHarms:[],handTapStr:[],tex:[],wire:[],pad:[],hand:[],slapEv:[],isUp:false,ghost:1};byBeat.set(k,g)}
   if(e.s<6){
-   if(e.fx.dead&&!e.fx.thumb&&!e.fx.am){
+   if(e.fx.dead&&!e.fx.thumb){
     g.deadStr.push(e)
     if(e.fx.up)g.isUp=true
     if(e.fx.ghostBrush!=null)g.ghost=Math.min(g.ghost,e.fx.ghostBrush)
@@ -813,6 +855,7 @@ function wood228PolishStrokes(events,p){
    const at0=g.handTapStr[0].at,beat0=g.handTapStr[0].beat
    let avgVel=0
    for(const e of g.handTapStr){
+    if(e.chokeSuppressed){e.gain=0;continue}
     avgVel+=clamp(e.velocity||86,32,127)
     const baseMidi=e.midiOpen+e.f
     const isOpen=e.f===0
@@ -867,6 +910,7 @@ function wood228PolishStrokes(events,p){
   // 1. Real onset-aligned damped steel strings (`mu_{s}_{base}_{l}`) for `xx` dead-note strokes,
   //    preserving full punchy `atBoard` (`boardSlap`) and crisp `slapDead` fret-snap!
   for(const e of g.deadStr){
+   if(e.chokeSuppressed){e.gain=0;continue}
    const s=e.s,base=clamp(e.f+(e.f?e.capo:0),0,15)
    let l=1+((Math.floor(e.beat*19)+s*3+base)%3)
    const prefix='mu_'+s+'_'+base+'_'
@@ -889,6 +933,13 @@ function wood228PolishStrokes(events,p){
      const target=.052*Math.pow(clamp(e.velocity,24,127)/84,1.15)*(s>=4?1.08:.94)/Math.sqrt(Math.max(1,deadCount))
      e.gain=target/Math.max(.015,rec[2])
      e.end=Math.max(e.at+.026,Math.min(e.end,e.at+.044))
+    }else if(e.fx.am){
+     // `AM + ×` dead-note nail attack: crisp damped-wire nail flick, zero open-string pitch bleed!
+     e.fx.wood228AmDead=true
+     const modScale=e.fx.nearBridge?1.14:e.fx.glance?.82:1
+     const target=.058*Math.pow(clamp(e.velocity,24,127)/84,1.15)*modScale*(s>=4?1.08:.96)/Math.sqrt(Math.max(1,deadCount))
+     e.gain=target/Math.max(.015,rec[2])
+     e.end=Math.max(e.at+.026,Math.min(e.end,e.at+(e.sweep?.044:.036)))
     }else if(e.nailReturn){
      // Preserve quietReturn's gate and use the recovery as an energy ratio.
      const target=.054*Math.pow(e.velocity/84,1.15)*Math.sqrt((e.fx.ghostBrush??1)/deadCount)
@@ -901,6 +952,7 @@ function wood228PolishStrokes(events,p){
      const maxDur=(s>=4?.048:.038)*(e.fx.up?.80:1)*(.82+.18*ghost)
      e.end=Math.max(e.at+.022,Math.min(e.end,e.at+maxDur))
     }
+    if(e.chokedAt!=null)e.end=Math.min(e.end,e.chokedAt)
    }
   }
 
@@ -1016,7 +1068,7 @@ function wood228PolishStrokes(events,p){
  for(const e of events){
   if(e.s<6&&!e.fx.model){
    const prev=lastClean[e.s]
-   if(!e.fx.dead&&e.fx.pitch==null){
+   if(!e.fx.dead&&e.fx.pitch==null&&!e.fx.wood228ChimeZone){
     wood228CleanEvent(e,prev?.id,{setWood228:false})
     if(e.fx.rake&&e.fx.nailSweep&&!e.path&&bank[e.id])e.wood228Nail=true
     if(e.fx.leftVoice&&prev&&WOOD228_QUARANTINED.has(e.fx.leftVoice.old)&&!WOOD228_QUARANTINED.has(prev.id)){
@@ -1044,5 +1096,9 @@ function wood228PolishStrokes(events,p){
   }
  }
  if(extra.length)events.push(...extra)
+ for(const e of events){
+  if(e.chokeSuppressed){e.gain=0;if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}}
+  else if(e.chokedAt!=null)e.end=Math.min(e.end,e.chokedAt)
+ }
  return events
 }

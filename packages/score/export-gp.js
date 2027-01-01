@@ -363,6 +363,15 @@
         if (Array.isArray(b.tuningChanges) && b.tuningChanges.length) {
           midTuningBars.add(i + 1);
         }
+        if (Array.isArray(b.sfx) && b.sfx.length) {
+          fxBars.add(i + 1);
+          for (const se of b.sfx) {
+            if (se[1] === 'golpe') { fxKindsZh.add('护板敲击 (Golpe)'); fxKindsEn.add('Golpe'); }
+            else if (se[1] === 'brush') { fxKindsZh.add('擦琴箱 (Body Brush)'); fxKindsEn.add('Body Brush'); }
+            else if (se[1] === 'scrape') { fxKindsZh.add('刮弦 (String Scrape)'); fxKindsEn.add('String Scrape'); }
+            else if (se[1] === 'choke') { fxKindsZh.add('有声切音 (Audible Choke)'); fxKindsEn.add('Audible Choke'); }
+          }
+        }
         if (tr.withBody && Array.isArray(b.hits) && b.hits.length) {
           bodyHitBars.add(i + 1);
           bodyHitCount += b.hits.length;
@@ -403,6 +412,9 @@
                 }
               }
               if (fx.neckVib) { fxBars.add(i + 1); fxKindsZh.add('琴颈揉弦'); fxKindsEn.add('Neck Vibrato'); }
+              if (fx.snap) { fxBars.add(i + 1); fxKindsZh.add('巴托克击品 (Snap)'); fxKindsEn.add('Bartók Snap'); }
+              if (fx.nailClick) { fxBars.add(i + 1); fxKindsZh.add('拨前甲触 (Nail Click)'); fxKindsEn.add('Pre-Pluck Nail Click'); }
+              if (fx.zone) { fxBars.add(i + 1); fxKindsZh.add('特殊拨弦区/短弦风铃'); fxKindsEn.add('Pluck Zone / Chime'); }
               if (fx.slide && fx.slideLegato && fx.motion === 'pickup') {
                 fxBars.add(i + 1); fxKindsZh.add('起音即滑'); fxKindsEn.add('Pickup Slide');
               }
@@ -750,14 +762,54 @@
       includeHits = false,
       includeCapoChanges = false,
       includeTuningChanges = false,
+      includeSfx = false,
       includeAnnotations = false
     } = opts;
+    const colHasNotes = col => !!(col && Array.isArray(col.f) && col.f.some(v => v != null));
+    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
+    const exactGpSpan = span => {
+      if (span < 60) return false;
+      const parts = splitDurationToGP(span, FAKE_DUR);
+      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
+    };
+    const effRhythm = [];
+    if (includeRhythm && Array.isArray(b.rhythm)) {
+      const rawR = [...b.rhythm]
+        .filter(rk => rk && rk.len > 0 && rk.x >= 0 && rk.x < b.len)
+        .sort((a, z) => a.x - z.x);
+      for (const rk of rawR) {
+        const prev = effRhythm.length ? effRhythm[effRhythm.length - 1] : null;
+        const hasEventAtRk = !!(
+          (includeCols && colHasNotes(b.cols?.[rk.x])) ||
+          (includeHits && (b.hits || []).some(h => h[0] === rk.x)) ||
+          (includeCapoChanges && (b.capoChanges || []).some(cc => cc[0] === rk.x)) ||
+          (includeTuningChanges && (b.tuningChanges || []).some(tc => Math.round(tc[0]) === rk.x))
+        );
+        const adjacent = !!(prev && Math.abs((prev.x + prev.len) - rk.x) <= 2);
+        const canMergeTie = !!(prev && !prev.rest && rk.tie && !rk.rest && !hasEventAtRk && adjacent);
+        const canMergeRest = !!(prev && prev.rest && rk.rest && !hasEventAtRk && adjacent);
+        const canMergeNonRestCont = !!(prev && !prev.rest && !rk.rest && !colHasNotes(b.cols?.[prev.x]) && !hasEventAtRk && !(includeSfx && (b.sfx || []).some(se => Math.round(se[0]) === rk.x)) && adjacent);
+        if (canMergeTie || canMergeRest || canMergeNonRestCont) {
+          prev.len = Math.min(b.len - prev.x, (rk.x + rk.len) - prev.x);
+        } else {
+          effRhythm.push({ ...rk });
+        }
+      }
+    }
+    const isSfxOnlyBeat = rk => !!(
+      rk && includeSfx && !rk.rest && !rk.tie &&
+      !(includeCols && colHasNotes(b.cols?.[rk.x])) &&
+      !(includeHits && (b.hits || []).some(h => h[0] === rk.x)) &&
+      (b.sfx || []).some(se => Math.round(se[0]) === rk.x)
+    );
     const ticks = new Set([0]);
     if (includeCols) {
       for (const k of Object.keys(b.cols || {})) ticks.add(Number(k));
     }
     if (includeRhythm) {
-      for (const r of b.rhythm || []) if (r.x >= 0 && r.x < b.len) ticks.add(r.x);
+      for (const r of effRhythm) {
+        if (r.x >= 0 && r.x < b.len && !isSfxOnlyBeat(r)) ticks.add(r.x);
+      }
     }
     if (includeHits) {
       for (const h of b.hits || []) if (h[0] >= 0 && h[0] < b.len) ticks.add(h[0]);
@@ -765,19 +817,20 @@
     if (includeCapoChanges && Array.isArray(b.capoChanges)) {
       for (const [tx] of b.capoChanges) if (tx >= 0 && tx < b.len) ticks.add(tx);
     }
-    const FAKE_DUR = { Whole: 1, Half: 2, Quarter: 4, Eighth: 8, Sixteenth: 16, ThirtySecond: 32, SixtyFourth: 64 };
-    const exactGpSpan = span => {
-      if (span < 60) return false;
-      const parts = splitDurationToGP(span, FAKE_DUR);
-      return parts.reduce((sum, pt) => sum + pt.ticks, 0) === span;
-    };
     const canEmitExactSpan = (x, nextX) => {
       const avail = nextX - x;
       if (avail < 60) return false;
-      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
       const colAt = includeCols ? (b.cols?.[x] || null) : null;
-      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
-        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+      if (r && !colAt && !r.tie && (isSfxOnlyBeat(r) || r.rest)) {
+        const candLen = Math.max(15, Math.min(avail, r.len || avail));
+        const candGap = Math.max(0, avail - candLen);
+        if (!exactGpSpan(candLen) || (candGap > 0 && (candGap < 15 || !exactGpSpan(candGap)))) {
+          r = undefined;
+        }
+      }
+      if (!r && !colAt && includeRhythm && effRhythm.length) {
+        const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
           r = { x, len: Math.min(avail, (enc.x + enc.len) - x), tie: true };
         }
@@ -818,7 +871,7 @@
       for (const x0 of colTicks) {
         const c = b.cols[x0];
         if (!c?.fx) continue;
-        const rAt = includeRhythm ? b.rhythm?.find(r => r.x === x0) : undefined;
+        const rAt = includeRhythm ? effRhythm.find(r => r.x === x0) : undefined;
         const finEnds = new Set();
         const finLens = new Set();
         for (let s = 0; s < 6; s++) {
@@ -841,9 +894,9 @@
           }
         }
       }
-      if (includeRhythm && Array.isArray(b.rhythm) && activeFiniteSpans.length) {
+      if (includeRhythm && effRhythm.length && activeFiniteSpans.length) {
         const rEnds = new Set();
-        for (const r of b.rhythm) {
+        for (const r of effRhythm) {
           if (!r || r.rest || !(r.len > 0)) continue;
           const rEnd = r.x + r.len;
           if (rEnd > 0 && rEnd < b.len && activeFiniteSpans.some(sp => sp.start < rEnd && sp.end > rEnd)) {
@@ -861,18 +914,33 @@
         tryInjectTick(baseSorted, tx);
       }
     }
-    if (includeAnnotations) {
-      for (const k of Object.keys(b.annotations || {})) ticks.add(Number(k));
+    if (includeSfx && Array.isArray(b.sfx)) {
+      const sfxTicks = [...new Set(b.sfx.map(e => Math.round(e[0])))].sort((a, z) => a - z);
+      for (const tx of sfxTicks) {
+        tryInjectTick(baseSorted, tx);
+      }
+    }
+    if (includeAnnotations && b.annotations) {
+      const annTicks = Object.keys(b.annotations).map(Number).filter(t => Number.isFinite(t) && t > 0 && t < b.len).sort((a, z) => a - z);
+      for (const tx of annTicks) tryInjectTick(baseSorted, tx);
     }
     const sorted = [...ticks].filter(t => Number.isFinite(t) && t >= 0 && t < b.len).sort((a, c) => a - c);
     const out = [];
     for (let j = 0; j < sorted.length; j++) {
       const x = sorted[j];
       const next = j + 1 < sorted.length ? sorted[j + 1] : b.len;
-      let r = includeRhythm ? b.rhythm?.find(k => k.x === x) : undefined;
+      let r = includeRhythm ? effRhythm.find(k => k.x === x) : undefined;
       const colAt = includeCols ? (b.cols?.[x] || null) : null;
-      if (!r && !colAt && includeRhythm && Array.isArray(b.rhythm)) {
-        const enc = b.rhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
+      if (r && !colAt && !r.tie && (isSfxOnlyBeat(r) || r.rest)) {
+        const avail = next - x;
+        const candLen = Math.max(15, Math.min(avail, r.len || avail));
+        const candGap = Math.max(0, avail - candLen);
+        if (!exactGpSpan(candLen) || (candGap > 0 && (candGap < 15 || !exactGpSpan(candGap)))) {
+          r = undefined;
+        }
+      }
+      if (!r && !colAt && includeRhythm && effRhythm.length) {
+        const enc = effRhythm.find(k => !k.rest && k.x < x && k.x + k.len > x);
         if (enc) {
           r = { x, len: Math.min(next - x, (enc.x + enc.len) - x), tie: true };
         }
@@ -911,6 +979,13 @@
         singleString: !!extra.singleString,
         tremoloMap: extra.tremoloMap || null,
         harmCapoShiftMap: extra.harmCapoShiftMap || null,
+        snapMap: extra.snapMap || null,
+        nailClickStrings: extra.nailClickStrings || null,
+        zoneMap: extra.zoneMap || null,
+        sfxList: extra.sfxList || null,
+        sfxRest: !!extra.sfxRest,
+        sfxKeepRing: !!extra.sfxKeepRing,
+        offsetAnnotations: extra.offsetAnnotations || null,
         tuningChanges: extra.tuningChanges || null,
         tuningCarry: extra.tuningCarry || null,
         prevTuning: extra.prevTuning || null
@@ -991,6 +1066,7 @@
         includeCols: false,
         includeRhythm: !isInlineBody,
         includeHits: true,
+        includeSfx: !isInlineBody,
         includeAnnotations: !isInlineBody
       });
 
@@ -1000,7 +1076,16 @@
         rest.isEmpty = false;
         voice.addBeat(rest);
       } else {
-        for (const item of timeline) {
+        let gpTick = 0;
+        for (let tj = 0; tj < timeline.length; tj++) {
+          const item = timeline[tj];
+          const nextItemX = tj + 1 < timeline.length ? timeline[tj + 1].x : b.len;
+          const sfxAtBeat = !isInlineBody && Array.isArray(b.sfx)
+            ? b.sfx.filter(se => se[0] >= item.x && se[0] < nextItemX).map(se => {
+                const needAt = se[0] !== item.x || gpTick !== item.x;
+                return [se[0], se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, needAt];
+              })
+            : [];
           const specs = splitDurationToGP(item.len, m.Duration);
           const bt = new m.Beat();
           bt.duration = specs[0].duration;
@@ -1008,8 +1093,22 @@
           bt.tupletNumerator = specs[0].tupletNumerator;
           bt.tupletDenominator = specs[0].tupletDenominator;
           bt.isEmpty = false;
-          if (!isInlineBody && b.annotations?.[item.x]) {
-            bt.text = String(b.annotations[item.x]);
+          if (!isInlineBody) {
+            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && !se[5]);
+            if (golpeAtStart && m.GolpeType) {
+              bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
+            }
+            const percOffsetAnns = b.annotations
+              ? Object.entries(b.annotations)
+                  .map(([k, v]) => [Number(k), String(v || '').trim()])
+                  .filter(([tx, v]) => Number.isFinite(tx) && tx > item.x && tx < nextItemX && v)
+                  .sort((a, z) => a[0] - z[0])
+              : [];
+            const percText = makeBeatText(b, item.x, null, '', {
+              sfxList: sfxAtBeat.length ? sfxAtBeat : null,
+              offsetAnnotations: percOffsetAnns.length ? percOffsetAnns : null
+            });
+            if (percText) bt.text = percText;
           }
 
           if (item.hits && item.hits.length) {
@@ -1041,7 +1140,8 @@
           }
 
           if (item.gap >= 15) {
-            for (const gs of splitDurationToGP(item.gap, m.Duration)) {
+            const gapSpecs = splitDurationToGP(item.gap, m.Duration);
+            for (const gs of gapSpecs) {
               const rb = new m.Beat();
               rb.duration = gs.duration;
               rb.dots = gs.dots;
@@ -1049,8 +1149,10 @@
               rb.tupletDenominator = gs.tupletDenominator;
               rb.isEmpty = false;
               voice.addBeat(rb);
+              gpTick += gs.ticks;
             }
           }
+          for (const sp of specs) gpTick += sp.ticks;
         }
       }
       bar.addVoice(voice);
@@ -1278,7 +1380,9 @@
           includeRhythm: true,
           includeHits: false,
           includeCapoChanges: true,
-          includeTuningChanges: true
+          includeTuningChanges: true,
+          includeSfx: true,
+          includeAnnotations: true
         });
         if (!timeline.length) {
           const rest = new m.Beat();
@@ -1290,6 +1394,8 @@
           lastBeatTies = [];
         } else {
           let chordApplied = false;
+          let gpTick = 0;
+          let seenNonRestSfxInBar = false;
           for (let tlIdx = 0; tlIdx < timeline.length; tlIdx++) {
             const item = timeline[tlIdx];
             const { x, len, gap, r, c } = item;
@@ -1390,10 +1496,89 @@
               }
             }
 
+            const sfxAtBeat = [];
+            if (Array.isArray(b.sfx)) {
+              for (const se of b.sfx) {
+                const tx = Math.round(se[0]);
+                if (tx === x) {
+                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, gpTick !== x]);
+                } else if (tx > x && tx < nextTlTick) {
+                  sfxAtBeat.push([tx, se[1], se[2] ?? 80, se[3] ?? 0, se[4] ?? 0, true]);
+                }
+              }
+            }
+            const golpeAtStart = sfxAtBeat.find(se => se[1] === 'golpe' && !se[5]);
+            if (golpeAtStart && m.GolpeType) {
+              bt.golpe = golpeAtStart[3] === 1 ? m.GolpeType.Thumb : m.GolpeType.Finger;
+            }
+
+            let snapMap = null;
+            let nailClickStrings = null;
+            let zoneMap = null;
+            for (const s of activeStrings) {
+              const fxS = c.fx?.[s];
+              if (!fxS || fxS.dead) continue;
+              if (fxS.snap) {
+                snapMap ??= {};
+                snapMap[s] = fxS.accent >= 20 ? 'heavy' : true;
+              }
+              if (fxS.nailClick) {
+                nailClickStrings ??= [];
+                nailClickStrings.push(s);
+              }
+              if (fxS.zone === 'bridge' || fxS.zone === 'capo' || fxS.zone === 'nut') {
+                zoneMap ??= {};
+                zoneMap[s] = fxS.zone;
+              }
+            }
+
+            const isWrittenRestAt = (barObj, tickX) => {
+              if (Array.isArray(barObj.stops) && barObj.stops.includes(tickX)) return true;
+              if (!Array.isArray(barObj.rhythm)) return false;
+              const sortedR = [...barObj.rhythm].filter(rk => rk && rk.rest && rk.len > 0).sort((a, z) => a.x - z.x);
+              for (let ri = 0; ri < sortedR.length; ri++) {
+                const rk = sortedR[ri];
+                if (!(rk.x <= tickX && rk.x + rk.len > tickX)) continue;
+                let spanStart = rk.x;
+                let spanEnd = rk.x + rk.len;
+                for (let j = ri - 1; j >= 0; j--) {
+                  if (Math.abs((sortedR[j].x + sortedR[j].len) - spanStart) <= 2) spanStart = sortedR[j].x;
+                  else break;
+                }
+                for (let j = ri + 1; j < sortedR.length; j++) {
+                  if (Math.abs(sortedR[j].x - spanEnd) <= 2) spanEnd = sortedR[j].x + sortedR[j].len;
+                  else break;
+                }
+                if ((spanEnd - spanStart) >= 240) return true;
+              }
+              return false;
+            };
+            const hasNoteOrTie = activeStrings.length > 0 || !!r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick));
+            const isWrittenRestBeat = !hasNoteOrTie && isWrittenRestAt(b, x);
+            if (hasNoteOrTie || isWrittenRestBeat) {
+              seenNonRestSfxInBar = false;
+            } else if (sfxAtBeat.length > 0) {
+              seenNonRestSfxInBar = true;
+            }
+            const needKeepRingOnMainBeat = !hasNoteOrTie && !sfxAtBeat.length && !isWrittenRestBeat && ((r && !r.rest) || seenNonRestSfxInBar);
+            const offsetAnnotations = b.annotations
+              ? Object.entries(b.annotations)
+                  .map(([k, v]) => [Number(k), String(v || '').trim()])
+                  .filter(([tx, v]) => Number.isFinite(tx) && tx > x && tx < nextTlTick && v)
+                  .sort((a, z) => a[0] - z[0])
+              : [];
+
             const textStr = makeBeatText(b, x, c, capoAnno, {
               singleString: activeStrings.length === 1,
               tremoloMap,
               harmCapoShiftMap,
+              snapMap,
+              nailClickStrings,
+              zoneMap,
+              sfxList: sfxAtBeat.length ? sfxAtBeat : null,
+              sfxRest: !!(sfxAtBeat.length && isWrittenRestBeat),
+              sfxKeepRing: needKeepRingOnMainBeat,
+              offsetAnnotations: offsetAnnotations.length ? offsetAnnotations : null,
               tuningChanges: tuningChangesAtBeat,
               tuningCarry: (i === 0 && x === 0 && Array.isArray(trSrc.tuningCarry) && trSrc.tuningCarry.length) ? trSrc.tuningCarry : null,
               prevTuning: prevTuningAtTick
@@ -1507,6 +1692,7 @@
                 if (fx.accent < -5) note.isGhost = true;
                 else if (fx.accent >= 20) note.accentuated = m.AccentuationType.Heavy;
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
+                else if (fx.snap) note.accentuated = m.AccentuationType.Heavy;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
 
                 // Harmonics (Natural, Artificial, Open-String Tap, Fretted Tap Artificial)
@@ -1585,7 +1771,8 @@
             } else if (r?.tie || (!r && heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick))) {
               // Native GP tie continuation (intra-bar, cross-bar, or mid-beat peg/capo marker split)
               const finiteHeld = heldByString.filter(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick > absTick);
-              const tieTargets = finiteHeld.length ? finiteHeld : (r?.tie ? lastBeatTies : []);
+              const anyExpiredFinite = heldByString.some(h => h && Number.isFinite(h.endAbsTick) && h.endAbsTick <= absTick);
+              const tieTargets = finiteHeld.length ? finiteHeld : ((r?.tie && !anyExpiredFinite) ? lastBeatTies : []);
               for (const h of tieTargets) {
                 const note = new m.Note();
                 note.string = 6 - h.s;
@@ -1642,6 +1829,7 @@
                   voice.addBeat(tb);
                 }
               } else {
+                const keepRingCont = !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat);
                 for (let si = 1; si < specs.length; si++) {
                   const rb = new m.Beat();
                   rb.duration = specs[si].duration;
@@ -1649,6 +1837,7 @@
                   rb.tupletNumerator = specs[si].tupletNumerator;
                   rb.tupletDenominator = specs[si].tupletDenominator;
                   rb.isEmpty = false;
+                  if (keepRingCont) rb.text = '[续响]';
                   voice.addBeat(rb);
                 }
                 lastBeatTies = [];
@@ -1656,17 +1845,27 @@
             }
 
             if (gap >= 15) {
-              for (const gs of splitDurationToGP(gap, m.Duration)) {
+              const hasDisplacedStandaloneSfxInGap = sfxAtBeat.some(se =>
+                se[5] && se[0] >= x + len && se[0] < nextTlTick && !isWrittenRestAt(b, se[0])
+              );
+              const keepRingGap = (!bt.notes.length && !!((sfxAtBeat.length && !isWrittenRestBeat) || needKeepRingOnMainBeat)) || hasDisplacedStandaloneSfxInGap;
+              const gapSpecs = splitDurationToGP(gap, m.Duration);
+              let gapCursor = x + len;
+              for (const gs of gapSpecs) {
                 const rb = new m.Beat();
                 rb.duration = gs.duration;
                 rb.dots = gs.dots;
                 rb.tupletNumerator = gs.tupletNumerator;
                 rb.tupletDenominator = gs.tupletDenominator;
                 rb.isEmpty = false;
+                if (keepRingGap && !isWrittenRestAt(b, gapCursor)) rb.text = '[续响]';
                 voice.addBeat(rb);
+                gpTick += gs.ticks;
+                gapCursor += gs.ticks;
               }
               lastBeatTies = [];
             }
+            for (const sp of specs) gpTick += sp.ticks;
           }
         }
 

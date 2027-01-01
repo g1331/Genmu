@@ -44,7 +44,7 @@ function harmonicSlideDelta(e){
  return null
 }
 function slideJoins(a,e){
- if(!(a&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
+ if(!(a&&!a.chokedAt&&!e?.chokeSuppressed&&a.fx.slide&&a.fx.slideLegato&&!a.mute&&!e.mute&&
    a.f+a.fx.slide===e.f&&
    !a.fx.short&&!['damp','lift'].includes(a.fx.hold)&&
    (!a.fx.len||Math.abs(a.notatedEnd-e.beat)<.055)))return false
@@ -99,7 +99,7 @@ function collectSlides(notes){
    }else if(v.bendDur!=null){
     v.bendDur=Math.min(v.bendDur,onset)
    }
-   v.end=n.end;v.damp=n.damp;v.tailStop=n.tailStop
+   v.end=n.end;v.damp=n.damp;v.tailStop=n.tailStop;if(n.chokedAt!=null)v.chokedAt=n.chokedAt
    v.tailVib=n.fx.vib;v.tailWideVib=n.fx.wideVib;v.neckTail=n.fx.neckVib;v.vibStart=onset;v.lastFret=n.f
    if(Array.isArray(n.fx?.bend)&&n.fx.bend.length){
     if(!v.tailBends)v.tailBends=[]

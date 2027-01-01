@@ -105,6 +105,28 @@ function validate(p){
    b.tuningChanges=[...dedup.values()].sort((a,c)=>(a[0]-c[0])||(a[1]-c[1]))
    if(!b.tuningChanges.length)delete b.tuningChanges
   }
+  if(b.sfx===undefined||b.sfx===null){
+   delete b.sfx
+  }else{
+   check(Array.isArray(b.sfx)&&b.sfx.length<=512)
+   const validSfxKinds=typeof VALID_BAR_SFX_KINDS!=='undefined'?VALID_BAR_SFX_KINDS:['golpe','brush','scrape','choke']
+   const dedupSfx=new Map()
+   for(const entry of b.sfx){
+    check(Array.isArray(entry)&&entry.length>=2&&entry.length<=5)
+    check(num(entry[0],0,b.len-1)&&typeof entry[1]==='string'&&validSfxKinds.includes(entry[1]))
+    const tx=Math.round(entry[0]),kind=entry[1]
+    const vel=entry.length>=3&&entry[2]!=null?entry[2]:80
+    check(num(vel,1,127))
+    const arg=entry.length>=4&&entry[3]!=null?entry[3]:0
+    check(Number.isInteger(arg)&&(kind==='golpe'||kind==='scrape'?(arg===0||arg===1):arg===0))
+    const dur=entry.length>=5&&entry[4]!=null?entry[4]:((kind==='brush'||kind==='scrape')?480:0)
+    if(kind==='brush'||kind==='scrape')check(num(dur,60,15360))
+    else check(num(dur,0,0))
+    dedupSfx.set(`${tx}:${kind}`,[tx,kind,Math.round(vel),arg,Math.round(dur)])
+   }
+   b.sfx=[...dedupSfx.values()].sort((a,c)=>(a[0]-c[0])||(validSfxKinds.indexOf(a[1])-validSfxKinds.indexOf(c[1])))
+   if(!b.sfx.length)delete b.sfx
+  }
   if(b.rhythm)check(Array.isArray(b.rhythm)&&b.rhythm.length<8192&&b.rhythm.every(r=>num(r.x,0,b.len)&&num(r.len,0,Math.max(3840,b.len))&&num(r.den,1,512)&&num(r.dots,0,4)))
   if(b.hits)check(Array.isArray(b.hits)&&b.hits.length<2048&&b.hits.every(([x,v,type='body',loc=0,contact=1])=>Number.isInteger(loc)&&num(loc,0,4)&&Number.isInteger(contact)&&num(contact,0,4)&&num(x,0,b.len)&&num(v,1,127)&&['body','slap','tap','pm'].includes(type)))
   check(b.cols&&typeof b.cols==='object'&&!Array.isArray(b.cols))
@@ -157,6 +179,23 @@ function validate(p){
      if(fx.wideVib!=null)check(typeof fx.wideVib==='boolean')
      if(fx.neckVib!=null)check(typeof fx.neckVib==='boolean')
      if(fx.tremolo!=null)check(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)
+     if(fx.snap!=null){
+      check(typeof fx.snap==='boolean')
+      if(fx.snap){
+       check(!fx.dead&&fx.pitch==null&&fx.harmonicType==null&&!fx.tapH&&!fx.tremolo&&fx.zone!=='nut'&&fx.zone!=='capo')
+      }else delete fx.snap
+     }
+     if(fx.nailClick!=null){
+      check(typeof fx.nailClick==='boolean')
+      if(fx.nailClick)check(!fx.dead)
+      else delete fx.nailClick
+     }
+     if(fx.zone!=null){
+      check((fx.zone==='bridge'||fx.zone==='capo'||fx.zone==='nut')&&!fx.dead)
+      if(fx.zone==='capo'||fx.zone==='nut'){
+       check(c.mode!=='mute'&&fx.pitch==null&&fx.harmonicType==null&&!fx.tapH&&!fx.bend&&!fx.slide&&!fx.glideIn&&!fx.link&&!fx.snap&&!fx.mute&&!fx.tremolo)
+      }
+     }
      if(fx.touch!=null)check(Number.isInteger(fx.touch)&&num(fx.touch,0,36))
      if(fx.harmonicType===2&&c.f[+sk]!=null){
       const effTouch=fx.touch??(c.f[+sk]+12)

@@ -169,6 +169,7 @@
   for(const k of Object.keys(b.cols||{}))ticks.add(Number(k))
   for(const r of b.rhythm||[])if(r.x>=0&&r.x<b.len)ticks.add(r.x)
   for(const h of b.hits||[])if(h[0]>=0&&h[0]<b.len)ticks.add(h[0])
+  for(const se of b.sfx||[])if(se[0]>=0&&se[0]<b.len)ticks.add(se[0])
   const sorted=[...ticks].filter(t=>Number.isFinite(t)&&t>=0&&t<b.len).sort((a,c)=>a-c)
   const out=[]
   for(let j=0;j<sorted.length;j++){
@@ -177,7 +178,8 @@
    const r=b.rhythm?.find(k=>k.x===x)
    const len=Math.max(15,Math.min(next-x,r?.len||next-x))
    const hits=(b.hits||[]).filter(h=>h[0]===x)
-   out.push({x,len,gap:Math.max(0,(next-x)-len),r,c:b.cols?.[x]||null,hit:hits[0]||null,hits})
+   const sfx=(b.sfx||[]).filter(se=>se[0]===x)
+   out.push({x,len,gap:Math.max(0,(next-x)-len),r,c:b.cols?.[x]||null,hit:hits[0]||null,hits,sfx})
   }
   return out
  }
@@ -631,7 +633,8 @@
     }
     prevCapos=barCapos
     if(b.name&&!isPerc){
-     lines.push('      <direction placement="above"><direction-type><words font-weight="bold">'+escXml(b.name)+'</words></direction-type></direction>')
+     const safeBarName=typeof escapeLiteralGpUserText==='function'?escapeLiteralGpUserText(b.name):b.name
+     lines.push('      <direction placement="above"><direction-type><words font-weight="bold">'+escXml(safeBarName)+'</words></direction-type></direction>')
     }
 
     // Master tempo events for this bar (only emitted on part 1 / ti === 0)
@@ -651,11 +654,19 @@
       lines.push('      <note><rest measure="yes"/><duration>'+bLen+'</duration><voice>1</voice></note>')
      }else{
       for(const item of timeline){
-       const {x,len,gap,hits}=item
+       const {x,len,gap,hits,sfx}=item
        const parts=splitDuration(len)
        let curPos=x
        parts.forEach((spec,pi)=>{
         flushTemposInRange(curPos,curPos+spec.dur)
+        if(pi===0&&(sfx?.length||b.annotations?.[x])){
+         const pWords=typeof formatGpBeatText==='function'
+          ?formatGpBeatText({userText:b.annotations?.[x]||'',sfxList:sfx?.length?sfx:null})
+          :String(b.annotations?.[x]||'')
+         if(pWords){
+          lines.push('      <direction placement="above"><direction-type><words>'+escXml(pWords)+'</words></direction-type></direction>')
+         }
+        }
         const timeMod=spec.triplet?'<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>':''
         const dotsXml='<dot/>'.repeat(spec.dots)
         if(!hits.length||pi>0){
@@ -693,6 +704,12 @@
      if(Array.isArray(b.capoChanges)){
       for(const cc of b.capoChanges){
        const tx=Math.round(Number(cc?.[0]))
+       if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
+      }
+     }
+     if(Array.isArray(b.sfx)){
+      for(const se of b.sfx){
+       const tx=Math.round(Number(se?.[0]))
        if(Number.isFinite(tx)&&tx>0&&tx<bLen)anchorSet.add(tx)
       }
      }
@@ -753,7 +770,10 @@
         if(!labels.includes(tok))labels.push(tok)
        }
       }
-      if(b.annotations?.[x])labels.push(b.annotations[x])
+      if(b.annotations?.[x]){
+       const escAnn=typeof escapeLiteralGpUserText==='function'?escapeLiteralGpUserText(b.annotations[x]):b.annotations[x]
+       if(escAnn)labels.push(escAnn)
+      }
       if(c?.am&&!labels.some(t=>/AM/.test(t)))labels.push(c.mode==='down'?'AM↓':c.mode==='up'?'AM↑':'AM')
       if(c?.am&&c.glance&&!labels.some(t=>/轻触/.test(t)))labels.push('轻触')
       if(c?.am&&c.nearBridge&&!labels.some(t=>/琴桥/.test(t)))labels.push('琴桥')
@@ -769,12 +789,54 @@
       if(c?.returnStyle==='light'&&!labels.some(t=>/轻闷扫/.test(t)))labels.push('轻闷扫')
       if(c?.fx){
        const openTapStrs=[]
+       const snapToks=[]
+       const nailStrs=[]
+       const zonePairs=[]
        for(let s=0;s<6;s++){
-        if(c.f?.[s]!=null&&c.fx[s]?.tapH&&c.fx[s]?.beforeTH?.fret===0)openTapStrs.push(s+1)
+        const fxS=c.fx[s]
+        if(c.f?.[s]==null||!fxS)continue
+        if(fxS.tapH&&fxS.beforeTH?.fret===0)openTapStrs.push(s+1)
+        if(!fxS.dead){
+         if(fxS.snap)snapToks.push((s+1)+(fxS.accent>=20?'!':''))
+         if(fxS.nailClick)nailStrs.push(s+1)
+         if(fxS.zone==='bridge'||fxS.zone==='capo'||fxS.zone==='nut'){
+          zonePairs.push((s+1)+':'+(fxS.zone==='bridge'?'桥':fxS.zone==='capo'?'夹':'枕'))
+         }
+        }
        }
        if(openTapStrs.length){
         const tok='空弦拍泛音'+openTapStrs.join(',')
         if(!labels.includes(tok))labels.push(tok)
+       }
+       if(snapToks.length){
+        const tok='巴托克'+snapToks.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+       if(nailStrs.length){
+        const tok='甲触'+nailStrs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+       if(zonePairs.length){
+        const tok='弦区'+zonePairs.join(',')
+        if(!labels.includes(tok))labels.push(tok)
+       }
+      }
+      const isWrittenRestAt=(barObj,tickX)=>!!(
+       (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
+       (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
+      )
+      if(Array.isArray(b.sfx)){
+       const restSfxSuf=(!c&&isWrittenRestAt(b,x))?'!休':''
+       for(const se of b.sfx){
+        if(Math.round(se[0])!==x)continue
+        const [,kind,vel=80,arg=0,dur=0]=se
+        const vSuf=(Number.isFinite(vel)&&Math.round(vel)!==80)?(':v'+Math.max(1,Math.min(127,Math.round(vel)))):''
+        let tok=''
+        if(kind==='golpe')tok=(arg===1?'上':'')+'护板'+vSuf+restSfxSuf
+        else if(kind==='brush')tok='擦箱'+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf+restSfxSuf
+        else if(kind==='scrape')tok='刮弦'+(arg===1?'↑':'↓')+(dur&&dur!==480?('('+Math.round(dur)+')'):'')+vSuf+restSfxSuf
+        else if(kind==='choke')tok='切音止弦'+vSuf+restSfxSuf
+        if(tok&&!labels.includes(tok))labels.push(tok)
        }
       }
       const hit=(b.hits||[]).find(h=>h[0]===x)
@@ -785,12 +847,43 @@
       return labels
      }
 
+     const isWrittenRestAtBar=(barObj,tickX)=>!!(
+      (Array.isArray(barObj.rhythm)&&barObj.rhythm.some(rk=>rk.rest&&rk.x<=tickX&&rk.x+rk.len>tickX))||
+      (Array.isArray(barObj.stops)&&barObj.stops.includes(tickX))
+     )
+     const isStandaloneNonRestSfxAt=sx=>{
+      if(isWrittenRestAtBar(b,sx))return false
+      if(b.cols?.[sx]?.f?.some(v=>v!=null))return false
+      for(const [ck,col] of Object.entries(b.cols||{})){
+       const cx=Number(ck)
+       if(!(cx<sx)||!col?.f?.some(v=>v!=null))continue
+       const rC=(b.rhythm||[]).find(rk=>rk.x===cx&&!rk.rest)
+       const fxLens=Object.values(col.fx||{}).map(f=>f?.len).filter(v=>v>0)
+       const spanEnd=cx+Math.max(rC?.len||0,fxLens.length?Math.max(...fxLens):0)
+       if(spanEnd>sx)return false
+      }
+      return true
+     }
      const emitVoice1RestGap=(startTick,gapDur)=>{
       let cur=startTick
       for(const gs of splitSpanAtAnchors(startTick,gapDur,labelAnchorTicks)){
        flushTemposInRange(cur,cur+gs.dur)
        if(!emittedLabelsAtTick.has(cur)&&!b.cols?.[cur]){
         const labels=buildTickLabels(cur,null)
+        const hasSfxHere=Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===cur)
+        const inNonRestSpan=!isWrittenRestAtBar(b,cur)&&(
+         (Array.isArray(b.rhythm)&&b.rhythm.some(rk=>!rk.rest&&!rk.tie&&!b.cols?.[rk.x]?.f?.some(v=>v!=null)&&rk.x<cur&&rk.x+rk.len>cur))||
+         (Array.isArray(b.sfx)&&b.sfx.some(se=>{
+          const sx=Math.round(se[0])
+          if(!(sx<cur)||!isStandaloneNonRestSfxAt(sx))return false
+          const hasNoteBetween=Object.keys(b.cols||{}).some(ck=>{const cx=Number(ck);return cx>sx&&cx<=cur&&b.cols[ck]?.f?.some(v=>v!=null)})
+          const hasRestBetween=Array.isArray(b.rhythm)&&b.rhythm.some(rk=>rk.rest&&rk.x>sx&&rk.x<=cur)
+          return !hasNoteBetween&&!hasRestBetween
+         }))
+        )
+        if(!hasSfxHere&&inNonRestSpan&&!labels.includes('[续响]')){
+         labels.push('[续响]')
+        }
         if(labels.length){
          lines.push('      <direction placement="above"><direction-type><words>'+escXml(labels.join(' · '))+'</words></direction-type></direction>')
          emittedLabelsAtTick.add(cur)
@@ -978,10 +1071,12 @@
          if(emitSlideIn)nots.push('<slide type="stop" number="'+num+'"/>')
          if(emitSlideOut)nots.push('<slide type="start" number="'+num+'"/>')
 
-         // Bends & Left-hand fingering (onset only)
+         // Bends, Bartok Snap, Golpe & Left-hand fingering (onset only)
          if(isFirstPart&&sl.isOnset){
           const bendXml=buildBendXml(fx.bend)
           if(bendXml)tech.push(bendXml)
+          if(fx.snap&&!fx.dead)tech.push('<snap-pizzicato/>')
+          if(ni===0&&Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===g.x&&se[1]==='golpe'))tech.push('<golpe/>')
           if(fx.finger>0)tech.push('<fingering>'+Math.round(fx.finger)+'</fingering>')
          }
 

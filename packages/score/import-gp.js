@@ -152,7 +152,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
  const activeTuning=baseTuning.slice()
  const importedTuningCarry=[]
  let activeCapo=capo
- let held=Array(6),absolute=0,notes=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
+ let held=Array(6),absolute=0,notes=0,sfxCount=0,withBody=body.length>0,percussionSource=companions.length?'GP':null
  const bars=[]
  for(let segment of g.tickLookup.masterBars){
   if(bars.length>=5000)break
@@ -216,6 +216,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    slices.push({src:cur.staff.bars[k],delta:segDelta,minX,maxX})
   }
   const pendingBarTuning=[]
+  const barTickMarkers=new Map()
   const flushPendingTuning=upToTick=>{
    pendingBarTuning.sort((a,c)=>a.tick-c.tick)
    let write=0
@@ -279,6 +280,13 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     const parsed=typeof parseGpBeatText==='function'
      ?parseGpBeatText(tag,{thumbKey,hasNotes:bt.notes.length>0,hasSlideLegato:hasSlideLegatoBeat,thumbEligible:hasDeadStr6})
      :{am:/^AM(?:$|[ +，\n])|此处AM/.test(tag),amDir:null,glance:tag.includes('轻触'),nearBridge:tag.includes('琴桥'),muteHigh:tag.includes('闷住高音'),thumb:thumbKey&&/(?:^M$|底\+M|拇指击[ -]*M)/.test(tag),tambora:/(?:^|\s)Tamb\.(?:$|\s)/.test(tag),boardSlap:/拍指板与面板|指板拍|拍板止弦/.test(tag),roll:+(tag.match(/小轮扫([2345])/)?.[1]||0),tremoloMap:null,tuningChanges:[],rightTap:tag.includes('R.H.T.'),catchBrush:tag.includes('轻扫收弦'),clearTop:tag.includes('短扫留低音'),returnStyle:tag.includes('轻闷扫')?'light':null,neckVib:tag.includes('琴颈揉弦'),graceSlide:tag.includes('倚滑'),pickupSlide:tag.includes('起音即滑'),pm:/^PM(?:$|[ +，\n])|掌根敲音孔/.test(tag)||tag.endsWith(' PM'),hitBoard:tag.includes('Hit 击板'),slapPrefix:/^拍(?:$|[\s+，,/·\-—(（\n]|泛音|弦|板|打|击|指板|面板|琴箱|琴体|箱|音孔|扫|闷|止|\d+\s*品)/.test(tag),userText:tag}
+    if(parsed.snapMap||parsed.nailClickStrings?.length||parsed.zoneMap){
+     let tm=barTickMarkers.get(x)
+     if(!tm){tm={snapMap:{},nailClickStrings:new Set(),zoneMap:{}};barTickMarkers.set(x,tm)}
+     if(parsed.snapMap)Object.assign(tm.snapMap,parsed.snapMap)
+     if(parsed.nailClickStrings?.length)for(const ns of parsed.nailClickStrings)tm.nailClickStrings.add(ns)
+     if(parsed.zoneMap)Object.assign(tm.zoneMap,parsed.zoneMap)
+    }
     flushPendingTuning(x)
     if(bars.length===0&&x===0&&Array.isArray(parsed.tuningCarry)&&parsed.tuningCarry.length){
      for(const tc of parsed.tuningCarry){
@@ -302,13 +310,40 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      }
      b.tuningChanges.sort((u,v)=>(u[0]-v[0])||(u[1]-v[1]))
     }
-    if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
-    if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
-     b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
-      dots:bt.dots||0,tuplet:bt.tupletNumerator>1?bt.tupletNumerator:0,rest:bt.isRest,
-      tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
+    let hasGolpeSfxAtX=false
+    if(Array.isArray(parsed.sfxList)&&parsed.sfxList.length){
+     b.sfx??=[]
+     for(const entry of parsed.sfxList){
+      const [sKind,sVel,sArg,sDur,explicitTick]=entry
+      const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
+      if(sKind==='golpe')hasGolpeSfxAtX=true
+      b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+      sfxCount++
+     }
+     b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
     }
-    if(bt.isRest&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
+    if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
+    if(Array.isArray(parsed.offsetAnnotations)&&parsed.offsetAnnotations.length){
+     b.annotations??={}
+     for(const [oaTick,oaTxt] of parsed.offsetAnnotations){
+      const tk=clamp(Math.round(oaTick),0,Math.max(0,b.len-1))
+      if(oaTxt)b.annotations[tk]=oaTxt
+     }
+    }
+    const hasSfxOnBeat=!!(Array.isArray(parsed.sfxList)&&parsed.sfxList.length)
+    const isNonRestSfxSlot=bt.isRest&&((hasSfxOnBeat&&!parsed.sfxRest)||!!parsed.sfxKeepRing)
+    if(bt.voice===firstVoice&&effDur>0&&!bt.isEmpty){
+     const prevR=b.rhythm.length?b.rhythm[b.rhythm.length-1]:null
+     const prevHasPitch=!!(prevR&&b.cols?.[prevR.x]?.f?.some(v=>v!=null))
+     if(bt.isRest&&parsed.sfxKeepRing&&!hasSfxOnBeat&&!parsed.userText&&prevR&&!prevR.rest&&!prevR.tie&&!prevHasPitch&&!b.cols?.[x]&&!(b.hits||[]).some(h=>h[0]===x)&&prevR.x+prevR.len===x){
+      prevR.len=Math.min(sl.maxX-prevR.x,prevR.len+effDur)
+     }else{
+      b.rhythm.push({x,len:Math.min(sl.maxX-x,effDur),den:bt.duration>0?bt.duration:1,
+       dots:bt.dots||0,tuplet:bt.tupletNumerator>1?bt.tupletNumerator:0,rest:isNonRestSfxSlot?false:bt.isRest,
+       tie:bt.notes.length>0&&bt.notes.every(n=>n.isTieDestination)})
+     }
+    }
+    if(bt.isRest&&!isNonRestSfxSlot&&!bt.isEmpty&&bt.voice===firstVoice&&bt.playbackDuration>=240){b.stops??=[];b.stops.push(x)}
     let am=parsed.am
     let pm=parsed.pm
     let tapText=parsed.slapPrefix&&bt.notes.some(n=>n.harmonicType)
@@ -323,7 +358,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      const hit=findHitByKind('pm')||b.hits?.find(h=>h[0]===x&&h[2]==null&&h[3]==null)
      withBody=true;b.hits??=[];if(hit)hit.splice(2,3,'pm',2,0);else b.hits.push([x,72,'pm',2,0])
     }
-    if(!parsed.hitBoard&&!pm&&bt.golpe&&!am&&!tapH&&!bt.slap&&!parsed.slapPrefix&&!parsed.boardSlap&&!hasExtKind('tap')&&!findHitByKind('tap')){
+    if(!parsed.hitBoard&&!pm&&bt.golpe&&!hasGolpeSfxAtX&&!am&&!tapH&&!bt.slap&&!parsed.slapPrefix&&!parsed.boardSlap&&!hasExtKind('tap')&&!findHitByKind('tap')){
      withBody=true;b.hits??=[];b.hits.push([x,58,'tap',2,bt.golpe===1?1:2])
     }
     if(!bt.notes.length)continue
@@ -387,6 +422,19 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       if(parsed.tremoloMap[s]>=1&&!n.isDead)fx.tremolo=clamp(parsed.tremoloMap[s],1,3)
      }else if(bt.tremoloPicking?.marks>=1&&!n.isDead){
       fx.tremolo=clamp(bt.tremoloPicking.marks,1,3)
+     }
+     if(!n.isDead){
+      if(parsed.snapMap?.[s]&&!n.harmonicType&&!fx.tremolo){
+       fx.snap=true
+       if(parsed.snapMap[s]!=='heavy'&&fx.accent===24)fx.accent=0
+      }
+      if(parsed.nailClickStrings?.includes(s))fx.nailClick=true
+      if(parsed.zoneMap?.[s]){
+       const z=parsed.zoneMap[s]
+       if(z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
+        fx.zone=z
+       }
+      }
      }
      if(pg?.byString?.has(s)){
       fx.grace={...pg.byString.get(s)}
@@ -490,7 +538,45 @@ function _importGuitarTrackData(score,g,staff,opts={}){
     }
    }
   }
+  for(const [tx,tm] of barTickMarkers.entries()){
+   const c=b.cols[tx]
+   if(!c)continue
+   for(const [sStr,snapVal] of Object.entries(tm.snapMap)){
+    const s=+sStr,fx=c.fx?.[s]
+    if(c.f[s]==null||!fx||fx.dead||fx.snap||fx.pitch!=null||fx.tremolo)continue
+    fx.snap=true
+    if(snapVal!=='heavy'&&fx.accent===24)fx.accent=0
+   }
+   for(const s of tm.nailClickStrings){
+    const fx=c.fx?.[s]
+    if(c.f[s]==null||!fx||fx.dead||fx.nailClick)continue
+    fx.nailClick=true
+   }
+   for(const [sStr,z] of Object.entries(tm.zoneMap)){
+    const s=+sStr,fx=c.fx?.[s]
+    if(c.f[s]==null||!fx||fx.dead||fx.zone)continue
+    if(z==='bridge'||(fx.pitch==null&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!fx.bend&&!fx.slide&&!fx.link&&!fx.glideIn)){
+     fx.zone=z
+    }
+   }
+  }
   flushPendingTuning(Infinity)
+  if(b.rhythm.length){
+   const restRuns=[...b.rhythm].filter(r=>r.rest&&r.len>0).sort((a,z)=>a.x-z.x)
+   let ri=0
+   while(ri<restRuns.length){
+    const runStart=restRuns[ri].x
+    let runEnd=restRuns[ri].x+restRuns[ri].len
+    while(ri+1<restRuns.length&&Math.abs(restRuns[ri+1].x-runEnd)<=2){
+     ri++;runEnd=Math.max(runEnd,restRuns[ri].x+restRuns[ri].len)
+    }
+    if((runEnd-runStart)>=240&&!(b.stops||[]).includes(runStart)){
+     b.stops??=[];b.stops.push(runStart)
+    }
+    ri++
+   }
+   if(b.stops&&b.stops.length>1)b.stops=[...new Set(b.stops)].sort((a,z)=>a-z)
+  }
   bars.push(b);absolute+=b.len
  }
  if((bars.some(b=>b.tuningChanges?.length)||importedTuningCarry.length)&&typeof reconcileTrackHarmonics==='function'){
@@ -511,11 +597,11 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    }
   }
  }
- return {bars,notes,withBody,pmBass,percussionSource,conts,tuningCarry:importedTuningCarry}
+ return {bars,notes,sfxCount,withBody,pmBass,percussionSource,conts,tuningCarry:importedTuningCarry}
 }
 function _importPercussionTrackData(g,staff,isBody=false){
  const bars=[]
- let hitCount=0
+ let hitCount=0,sfxCount=0
  for(const segment of g.tickLookup.masterBars){
   if(bars.length>=5000)break
   const k=segment.masterBar.index,b=_masterBarFromSegment(segment)
@@ -528,7 +614,25 @@ function _importPercussionTrackData(g,staff,isBody=false){
     for(const beat of voice.beats){
      const x=clamp(Math.round(beat.playbackStart),0,b.len-1)
      const tag=decodeScoreText(beat.text)
-     if(tag){b.annotations??={};b.annotations[x]=tag}
+     const parsed=tag&&typeof parseGpBeatText==='function'?parseGpBeatText(tag):{userText:tag,sfxList:null}
+     if(Array.isArray(parsed.sfxList)&&parsed.sfxList.length){
+      b.sfx??=[]
+      for(const entry of parsed.sfxList){
+       const [sKind,sVel,sArg,sDur,explicitTick]=entry
+       const sTick=Number.isInteger(explicitTick)?clamp(explicitTick,0,Math.max(0,b.len-1)):x
+       b.sfx.push([sTick,sKind,sVel??80,sArg??0,sDur??0])
+       sfxCount++
+      }
+      b.sfx=typeof normalizeBarSfx==='function'?normalizeBarSfx(b.sfx,b.len):b.sfx
+     }
+     if(parsed.userText){b.annotations??={};b.annotations[x]=parsed.userText}
+     if(Array.isArray(parsed.offsetAnnotations)&&parsed.offsetAnnotations.length){
+      b.annotations??={}
+      for(const [oaTick,oaTxt] of parsed.offsetAnnotations){
+       const tk=clamp(Math.round(oaTick),0,Math.max(0,b.len-1))
+       if(oaTxt)b.annotations[tk]=oaTxt
+      }
+     }
      if(voice===firstVoice&&beat.playbackDuration>0&&!beat.isEmpty){
       b.rhythm.push({x,len:Math.min(b.len-x,beat.playbackDuration),den:beat.duration>0?beat.duration:1,
        dots:beat.dots||0,tuplet:beat.tupletNumerator>1?beat.tupletNumerator:0,rest:beat.isRest,tie:false})
@@ -556,13 +660,13 @@ function _importPercussionTrackData(g,staff,isBody=false){
   }
   bars.push(b)
  }
- return {bars,hitCount}
+ return {bars,hitCount,sfxCount}
 }
 function fromGP(score,staff,name,usePercussion=false){
  const a=alphaTab,midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
  g.generate()
  const data=_importGuitarTrackData(score,g,staff,{mergeScrollCapo:true,inlineBody:true,inlineCompanions:usePercussion})
- if(!data.notes)throw Error('这条轨道没有可演奏的吉他音符，请换一轨。')
+ if(!data.notes&&!data.sfxCount)throw Error('这条轨道没有可演奏的吉他音符，请换一轨。')
  const p=blank()
  p.title=(decodeScoreText(score.title)||decodeScoreText(name)||'未命名曲谱').slice(0,60)
  const trName=decodeScoreText(staff?.track?.name)
@@ -602,7 +706,7 @@ function fromGPProject(score,opts={}){
  const externalPercHits=new Map()
  for(const item of percEntries){
   const data=_importPercussionTrackData(g,item.staff,item.isBody)
-  if(!data.hitCount)continue
+  if(!data.hitCount&&!data.sfxCount)continue
   importedPercs.push({item,data})
   for(const b of data.bars){
    if(!b.hits?.length)continue
@@ -625,7 +729,7 @@ function fromGPProject(score,opts={}){
    externalPercHits
   })
   for(const c of data.conts)consumed.add(c.staff)
-  if(!data.notes)continue
+  if(!data.notes&&!data.sfxCount)continue
   const tr=makeTrack('guitar',{
    id:'tr_'+(tracks.length+1),
    name:(decodeScoreText(item.name)||'原声吉他').slice(0,60),

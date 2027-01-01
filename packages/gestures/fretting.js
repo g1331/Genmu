@@ -1,6 +1,6 @@
 // Follow the left hand in score time. A note length is not proof of a lift.
 // A written rest, explicit release and same-string replacement outrank inference.
-function resolveFingers(p,events,cuts,final){
+function resolveFingers(p,events,cuts,final,chokes=[]){
  const held=Array(6),groups=new Map()
  const hasFinger=v=>Number.isInteger(v)&&v>=0
  
@@ -19,14 +19,26 @@ function resolveFingers(p,events,cuts,final){
   // Count a repeated fret as a possible barré. Estimate spread along a 648 mm neck.
   return new Set(frets).size<=4&&648*(2**(-min/12)-2**(-max/12))<=129
  }
- let boundaries=[...new Set([...groups.keys(),...cuts])].sort((a,b)=>a-b)
- const rests=new Set(cuts)
+ let boundaries=[...new Set([...groups.keys(),...cuts,...chokes])].sort((a,b)=>a-b)
+ const rests=new Set(cuts),chokeSet=new Set(chokes)
  for(let t of boundaries){
   let chord=groups.get(t)||[],next=chord.map(e=>e.s)
   let fingers=chord.filter(e=>e.f>0&&!e.fx.dead&&(e.fx.pitch==null||e.fx.harmonicType===2)).map(e=>e.f)
   for(let n of held){
-   if(!n||n.end<=t-.08||next.includes(n.s))continue
-   if(chord.some(e=>e.fx.fullStop)){stop(n,t,'damp');continue}
+   if(!n||n.end<=t-.08)continue
+   if(chokeSet.has(t)||chord.some(e=>e.fx.fullStop)){
+    if(n.beat<t-.0001){
+     if(n.at>=t-.001){
+      n.end=n.at+.002;n.gain=0;n.chokedAt=n.end;n.chokeSuppressed=true;n.damp='damp'
+      if(n.fx){delete n.fx.palmTarget;delete n.fx.palmSample;delete n.fx.voiced}
+     }else{
+      stop(n,t,'damp');n.chokedAt=n.end
+     }
+     if(held[n.s]===n)held[n.s]=null
+     continue
+    }
+   }
+   if(next.includes(n.s))continue
    if(n.s<2&&chord.some(e=>e.fx.muteHigh)){stop(n,t,'damp');continue}
    if(rests.has(t)&&n.fx.hold!=='hold'&&!n.fx.writtenRing&&(t>=n.notatedEnd-.02||!n.fx.len)){stop(n,t,'rest');continue}
    if(n.at>=t||n.mute||n.fx.hold==='hold'||n.fx.strict||n.fx.writtenRing||(n.fx.pitch!=null&&n.fx.harmonicType!==2))continue
@@ -43,11 +55,19 @@ function resolveFingers(p,events,cuts,final){
    let prior=held[e.s]
    if(prior){
     let move=e.at-prior.at
-    if(e.fx.link||e.fx.glideIn){
-     if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5)prior.end=e.at
+    if(e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>prior.at+.005){
+     stop(prior,e.fx.nailPlantAt+.004,'damp')
+    }else if(!prior.chokedAt){
+     if(e.fx.link||e.fx.glideIn){
+      if(!prior.mute&&!prior.fx.strict&&!prior.damp&&prior.fx.hold!=='lift'&&prior.fx.hold!=='damp'&&move<1.5){
+       prior.end=prior.fx.maxEnd!=null?Math.min(e.at,prior.fx.maxEnd):e.at
+      }
+     }
+     if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08){
+      prior.end=prior.fx.maxEnd!=null?Math.min(e.at,prior.fx.maxEnd):e.at
+     }
+     stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
     }
-    if(prior.fx.slide&&Math.abs(prior.notatedEnd-e.at)<.08)prior.end=e.at
-    stop(prior,e.at,e.fx.link||e.fx.glideIn?'link':'replace')
    }
    let action=e.fx.hold
    if(!e.mute&&!e.fx.slide&&!e.fx.short&&!e.fx.tambora){
@@ -61,15 +81,20 @@ function resolveFingers(p,events,cuts,final){
      else e.end=Math.min(final,Math.max(e.ringUntil??e.notatedEnd,Math.min(e.notatedEnd+.92,e.barEnd+.26)))
     }
    }
+   if(e.fx.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
    held[e.s]=e
   }
+ }
+ for(const e of events)if(e.s<6){
+  if(e.fx?.maxEnd!=null)e.end=Math.min(e.end,e.fx.maxEnd)
+  if(e.chokedAt!=null){e.end=Math.min(e.end,e.chokedAt);e.damp='damp'}
  }
  // A fretted grip displaced as a unit is stronger evidence of sliding
  // contact than an isolated change of fret. Even two frets can span 4 cm.
  if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'){
   const lane=[]
   for(const t of boundaries){
-   if(rests.has(t))lane.fill(null)
+   if(rests.has(t)||chokeSet.has(t))lane.fill(null)
    const chord=groups.get(t)||[],movements=new Map()
    for(const e of chord){
     const a=lane[e.s]
@@ -125,8 +150,38 @@ function resolveFingers(p,events,cuts,final){
     let dt=Math.min(.084,.024+.006*Math.abs(e.f-a.f),(e.at-a.at)*.32)
     if(!a.shift&&dt>.014)a.shift={to:e.f,dt,until:e.at}
   }
-  if(a&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  if(a&&!a.chokedAt&&e.fx.nailPlantAt!=null&&e.fx.nailPlantAt>a.at+.005&&a.end>e.fx.nailPlantAt+.004){
+   a.end=Math.max(a.at+.002,e.fx.nailPlantAt+.004);a.damp='damp'
+  }else if(a&&!a.chokedAt&&a.end>=e.at-.012){a.end=Math.max(a.at+.002,e.at-(a.fx.retouch||0));a.damp=e.fx.link||e.fx.glideIn?'link':'replace'}
+  if(a&&a.chokedAt!=null){a.end=Math.min(a.end,a.chokedAt);a.damp='damp'}
   last[e.s]=e
+ }
+ if(chokes.length){
+  for(const ct of chokes){
+   for(const e of events){
+    if(!(e.beat<ct-.0001))continue
+    if(e.s<6){
+     if(e.at>=ct-.001){
+      e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true;e.damp='damp'
+      if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}
+     }else if(e.end>ct+.0001){
+      e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end;e.damp='damp'
+     }
+     if(e.chokedAt!=null&&e.shift&&e.shift.until>e.chokedAt+.001)delete e.shift
+    }else if(e.stringDerived){
+     if(e.at>=ct-.001){
+      e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true
+     }else if(e.fx?.node&&e.end>ct+.0001){
+      e.end=Math.max(e.at+.002,ct);e.chokedAt=e.end
+     }
+    }
+   }
+   for(const e of events){
+    if(e.s>=6&&e.sourceEvent?.chokeSuppressed&&!e.chokeSuppressed){
+     e.end=e.at+.002;e.gain=0;e.chokedAt=e.end;e.chokeSuppressed=true
+    }
+   }
+  }
  }
 }
 
