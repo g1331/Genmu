@@ -1,4 +1,18 @@
 function voice(ctx,b,e,buf,zero){
+ const diagLayer=b?.diagLayer||null
+ if(diagLayer&&diagLayer!=='full_mix'&&diagLayer!=='room_ir'){
+  const ef=e.fx||{}
+  const isCoupling=!!(ef.model||ef.physicalString)
+  const isHit=!isCoupling&&!!(ef.body||ef.hit||ef.slap||ef.hand)
+  const isPitchedAux=!isCoupling&&!isHit&&!!(ef.wood228Harm||ef.wood228TapBody||ef.node||ef.pitch!=null)
+  const isString=!isCoupling&&!isHit&&(e.s<6||isPitchedAux)
+  const isContact=!isCoupling&&!isHit&&!isString&&e.s>=6
+  if(diagLayer==='raw_sample'&&!isString)return ()=>{}
+  if(diagLayer==='processed_string'&&!isString)return ()=>{}
+  if(diagLayer==='body_coupling'&&!isCoupling)return ()=>{}
+  if(diagLayer==='contact_friction'&&!isContact)return ()=>{}
+  if(diagLayer==='body_hits'&&!isHit)return ()=>{}
+ }
  if(e.fx.physicalString){
   const source=ctx.createBufferSource(),env=ctx.createGain()
   source.buffer=buf;source.connect(env)
@@ -117,10 +131,11 @@ function voice(ctx,b,e,buf,zero){
   const power=takeEnergy(buf,nailOffset,rate,clamp(dur,.05,.12))
   e={...e,gain:e.gain*clamp(nominal/power,.55,1.4)**weight}
  }
- let dry=useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env)
- if(!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
- if(!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
- if(fx.wood228Ponticello&&typeof wood228PonticelloChain==='function')dry=wood228PonticelloChain(ctx,e,dry)
+ const rawDiag=diagLayer==='raw_sample'
+ let dry=rawDiag?env:(useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env))
+ if(!rawDiag&&!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
+ if(!rawDiag&&!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
+ if(!rawDiag&&fx.wood228Ponticello&&typeof wood228PonticelloChain==='function')dry=wood228PonticelloChain(ctx,e,dry)
  if(fx.pulseBass&&!fx.voiced&&e.s>=3&&!e.path){
   // Model radiation in absolute Hz separately from the winding. Transposing
   // a whole recording otherwise moves the strong air/top modes with the note.
@@ -161,7 +176,13 @@ function voice(ctx,b,e,buf,zero){
  }
  let release=fx.pressure!=null?.025:fx.wood228TapBody?.035:e.mute?.046:fx.body||fx.slap?.07:fx.slide?.056:fx.pitch!=null?.30:.17
  if(fx.glance)onset=.0045
- if(fx.edge!=null)onset=.00065+.008*(1-fx.edge)**2+(fx.repeat?.0012:0)
+ if(fx.edge!=null){
+  onset=.00065+.008*(1-fx.edge)**2+(fx.repeat?.0012:0)
+  if(useWood&&!e.mute&&((e.sweep&&e.velocity>=82)||(fx.accent||0)>=6||e.velocity>=90)){
+   const maxWoodOnset=(e.sweep&&!fx.up)||(fx.accent||0)>=6?.0014:.0024
+   onset=Math.min(onset,maxWoodOnset)
+  }
+ }
  if(fx.handTap)onset=(b.isWood228&&fx.wood228RightTap)?.0014:.007
  if(fx.directTake&&!fx.leftVoice)onset=fx.natural?.0013:.0018
  if(fx.palmSample)onset=.016+.016*fx.flex
@@ -424,7 +445,9 @@ function voice(ctx,b,e,buf,zero){
  }
  const woodStr=(useWood&&!(e.s===5&&/^b[of]_/.test(e.id))||(b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah'||fx.wood228Harm==='tapAH'||(fx.wood228TapBody&&!(fx.origS===5&&/^b[of]_/.test(e.id)))||(fx.wood228RightTap&&!(e.s===5&&/^b[of]_/.test(e.id))))))&&b.stringInput
  let dest,usedHitInput=false
- if(fx.body||fx.hit){
+ if(rawDiag&&b.rawInput){
+  dest=b.rawInput
+ }else if(fx.body||fx.hit){
   if(b.hits===b.input){
    dest=b.hits
   }else if(e.trackIndex!=null&&typeof b.hitInput==='function'){
@@ -440,7 +463,7 @@ function voice(ctx,b,e,buf,zero){
  }
  route.connect(dest)
  if(b.tapTrack&&e.trackIndex!=null&&!usedHitInput)b.tapTrack(e.trackIndex,(fx.body||fx.hit)?dest:route)
- if(b.isWood228&&fx.wood228Harm&&b.roomSend){
+ if(!rawDiag&&b.isWood228&&fx.wood228Harm&&b.roomSend){
   // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
   const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
   route.connect(hSend);hSend.connect(b.roomSend)
@@ -494,15 +517,16 @@ function voice(ctx,b,e,buf,zero){
  if(e.sixBody&&dur>.34&&(fx.airTake||fx.natural||fx.octaveNode)&&
     !moving&&!e.mute&&!fx.leftVoice&&!fx.tapH&&!e.sweep&&!fx.bend&&!fx.vib)
   target=passiveTail(ctx,target,buf,start,dur,offset,2**(e.detune/1200),sustainDb,sustainAt)
- if(fx.strokeStress){
+ if(!rawDiag&&fx.strokeStress){
   const push=ctx.createGain(),strength=fx.strokeStress
   const presence=fx.palmSpace&&e.s<3?.205:.147
   push.gain.setValueAtTime(10**(presence*strength),start)
   push.gain.setTargetAtTime(1,start+fx.stressHold,.028)
   push.connect(target);target=push
  }
- if(fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
- attachFretContact(ctx,env,target,e,buf,start,offset)
+ if(!rawDiag&&fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
+ if(!rawDiag)attachFretContact(ctx,env,target,e,buf,start,offset)
+ else env.connect(target)
  v.start(start,offset);v.stop(start+dur+release)
  if(vibNode)vibNode.stop(start+dur+release)
  if(harmSlideNode)harmSlideNode.stop(start+dur+release)

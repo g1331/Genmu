@@ -226,7 +226,18 @@ function resonanceTrack(p,events,from,end,probe,tm){
   const priorEvs=[]
   for(let bi=0;bi<Math.min(p.bars.length,tm.bars.length);bi++){
    const b=p.bars[bi],bt=tm.bars[bi]
-   if(!b?.cols||bt.time>from+.00001)break
+   if(!b||bt.time>from+.00001)break
+   for(const sx of (b.stops||[])){
+    const tSec=tm.at(bt.tick+sx)
+    if(tSec<=from+.00001)priorEvs.push({t:tSec,all:1})
+   }
+   for(const se of (b.sfx||[])){
+    if(se?.[1]==='choke'){
+     const tSec=tm.at(bt.tick+(Number(se[0])||0))
+     if(tSec<=from+.00001)priorEvs.push({t:tSec,all:1})
+    }
+   }
+   if(!b.cols)continue
    const xs=Object.keys(b.cols).map(Number).sort((a,b)=>a-b)
    for(const tx of xs){
     const c=b.cols[tx]
@@ -241,12 +252,17 @@ function resonanceTrack(p,events,from,end,probe,tm){
     for(let s=0;s<6;s++){
      if(c.f?.[s]==null)continue
      const fx=c.fx?.[s]||{}
+     const lenTicks=fx.len||c.len||480
+     const endSec=tm.at(bt.tick+tx+lenTicks)
      if(allMuted||fx.dead){
       priorEvs.push({t:tSec,s,damp:1})
+      // Ordinary dead/muted notes release the string after their short contact unless explicitly held/damped.
+      const releaseSec=fx.dead?Math.min(endSec,tSec+.068):endSec
+      if(!fx.strict&&fx.hold!=='damp'&&releaseSec<=from+.00001){
+       priorEvs.push({t:releaseSec,s,damp:0})
+      }
      }else{
       priorEvs.push({t:tSec,s,damp:0})
-      const lenTicks=fx.len||c.len||480
-      const endSec=tm.at(bt.tick+tx+lenTicks)
       if(endSec<=from+.00001){
        if(fx.hold==='damp'||fx.strict)priorEvs.push({t:endSec,s,damp:1})
        else if(fx.hold==='lift')priorEvs.push({t:endSec,s,damp:0})
@@ -255,7 +271,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     }
    }
   }
-  priorEvs.sort((a,b)=>a.t-b.t)
+  priorEvs.sort((a,b)=>a.t-b.t||(a.all?1:0)-(b.all?1:0))
   for(const pe of priorEvs){
    if(pe.all)dampedStr.fill(1)
    else dampedStr[pe.s]=pe.damp
@@ -366,10 +382,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
         spot===3?[0.30,0.45,0.75,1.05,1.00,0.85,0.65,0.50]:
         spot===4?[0.15,0.25,0.45,0.70,1.15,1.05,0.85,0.65]:
         [1.00,0.95,0.85,0.70,0.50,0.35,0.25,0.20]
-       const scale=fx.pm?.68:.38
+       const scale=fx.pm?.86:.56
        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale*(spotW[i-B]??.6)
        if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&p.resonate!==false){
-        const strCoup=(spot===1?.085:fx.pm||spot===0?.058:spot===2?.050:spot===3?.028:.020)*strength
+        const strCoup=(spot===1?.115:fx.pm||spot===0?.078:spot===2?.068:spot===3?.038:.028)*strength
         const dMask=fx.deadMask||0
         for(let lane=0;lane<6;lane++){
          if(target[lane]||dampedStr[lane]||guarded?.[lane]||stop[lane]<cursor||(dMask&(1<<lane)))continue
@@ -606,9 +622,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
    v[B+2]+=grain*.049
    let press=palm>0?Math.min(1,palm/160):0;if(palm>0)palm--
    for(let i=0;i<N;i++){
-    let s=useBoard?Math.floor(i/H):i>>2,drag=i>=B?1-press*(i===B?.00033:.0016):cursor>stop[s]?.996:target[s]?.997:1
+    let s=useBoard?Math.floor(i/H):i>>2,drag=i>=B?1-press*(i===B?.00033:.0016):(cursor>stop[s]||(woodModal&&dampedStr[s]))?.996:target[s]?.997:1
     if(i<B&&rebound[s]&&cursor>=rebound[s]&&cursor<=stop[s]){
      target[s]=0
+     if(woodModal&&!guarded?.[s])dampedStr[s]=0
      drag=1-(3.25+.19*(i%H))/sr
     }
     if(useBoard&&i<B){
@@ -645,7 +662,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
     dp=-wPortS*bridge+wPortC*plate
     if(p.resonate===false)dv=dp=str=plate=0
    }
-   for(let i=0;i<B;i++)v[i]+=weights[i]*dv
+   for(let i=0;i<B;i++){
+    if(woodModal&&dampedStr[Math.floor(i/H)])continue
+    v[i]+=weights[i]*dv
+   }
    for(let i=B;i<N;i++)v[i]+=weights[i]*dp
    let zing=0
    for(let s=3;s<6;s++){
@@ -661,7 +681,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
     }
     zing+=mix*Math.min(1,(cursor-part[0].begin)/125,(part[0].end-cursor)/94)
    }
-   out[k]=Math.tanh(direct+(six?.235:woodModal?.195:.20)*plate+(six?.109:woodModal?.096:.092)*str+grain*.64+zing)
+   out[k]=Math.tanh(direct+(six?.235:woodModal?.24:.20)*plate+(six?.109:woodModal?.118:.092)*str+grain*.64+zing)
   }
   if(probe)probe(Array.from({length:6},(_,s)=>{let en=0;for(let j=H*s;j<H*s+H;j++)en+=v[j]**2+q[j]**2;return en}))
   return buf

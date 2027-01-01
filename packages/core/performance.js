@@ -622,7 +622,8 @@ function performanceNotes(p,tm,from=0){
     if(p.pmLevel!==0&&panelByBeat.get(beat)?.some(h=>h.fx.pm)&&!fx.am&&!mute&&!c.roll&&!fx.force){
      fx.palmSpace=true
     }
-    let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
+    const writtenVelocity=clamp(fx.force??(c.v+(fx.accent||0)),1,127)
+    let event={buzz:p.buzz,capo:strCapo,midiOpen:strBaseMidi+strCapo,onsetBaseMidi:strBaseMidi,velocity,writtenVelocity,glide,nominal,at,sweep,notatedEnd,barEnd,end:Math.min(tm.time+.34,at+duration),id,s,f,detune,gain,delay:Math.max(0,delay-3)/1000,mute,fx,beat}
     for(let ak=strAuxStart;ak<events.length;ak++)if(events[ak].s>=6)events[ak].sourceEvent=event
     if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0

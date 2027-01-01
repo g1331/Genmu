@@ -13,7 +13,7 @@
 
 </div>
 
-Genmu pairs a Guitar Pro–class **white-paper WYSIWYG tablature & standard-notation engraver** with **`wood228`** — a real-time acoustic steel-string fingerstyle audio engine built strictly around real steel strings, real harmonics, and 25-position acoustic guitar body percussion (zero synthetic drums, bass, or keyboards).
+Genmu pairs a Guitar Pro–class **white-paper WYSIWYG tablature & standard-notation engraver** with **`wood228`** — a real-time acoustic steel-string fingerstyle audio engine built strictly around real steel strings, real harmonics, and 25-position acoustic guitar body percussion (zero synthetic drums, bass, or keyboards). Built around one long-term mission — **accurately describing and faithfully reproducing any performance achievable on a real acoustic guitar** — Genmu shares one offline-first core across desktop, tablet, and mobile Web/PWA.
 
 ---
 
