@@ -1067,6 +1067,10 @@ function ensureStyles(){
 :where(.gtp-palette){display:flex;flex-direction:column;height:100%;min-height:0;background:var(--ui-panel,var(--paper,#1c2024));color:var(--ui-ink,var(--ink,#eef1f4));border-right:1px solid var(--ui-border,var(--line,#323840));font-size:12px;user-select:none}
 :where(.gtp-pal-head){display:flex;align-items:center;justify-content:space-between;padding:7px 9px;border-bottom:1px solid var(--ui-border,var(--line,#323840));gap:6px;flex:none}
 :where(.gtp-pal-title){font-weight:600;font-size:12px;letter-spacing:.3px;color:var(--ui-ink,var(--ink,#eef1f4));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.gtp-pal-head-actions){display:inline-flex;align-items:center;gap:4px;flex:none}
+:where(.gtp-pal-mode){height:22px;padding:0 6px;border-radius:4px;border:1px solid var(--ui-border,var(--line,#323840));background:var(--ui-elev,#252a30);color:var(--ui-dim,var(--dim,#98a3ad));display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;font-size:10.5px;font-weight:600;line-height:1}
+:where(.gtp-pal-mode:hover){color:var(--ui-accent,var(--gold,#ffbe6d));border-color:var(--ui-accent,var(--gold,#ffbe6d))}
+:where(.gtp-pal-mode[aria-pressed="true"]){background:var(--ui-accent-soft,rgba(245,166,66,.14));border-color:var(--ui-accent-border,rgba(245,166,66,.38));color:var(--ui-accent,var(--gold,#ffbe6d))}
 :where(.gtp-pal-toggle){width:24px;height:24px;padding:0;border-radius:5px;border:1px solid var(--ui-border,var(--line,#323840));background:var(--ui-elev,#252a30);color:var(--ui-dim,var(--dim,#98a3ad));display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;font-size:12px}
 :where(.gtp-pal-toggle:hover){color:var(--ui-accent,var(--gold,#ffbe6d));border-color:var(--ui-accent,var(--gold,#ffbe6d))}
 :where(.gtp-pal-body){flex:1;overflow-y:auto;overflow-x:hidden;padding:6px 7px 14px;scrollbar-width:thin}
@@ -1092,15 +1096,22 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 :where(.gtp-pal-btn:hover){background:var(--ui-hover,rgba(255,255,255,.07));color:var(--ui-accent,var(--gold,#ffbe6d))}
 :where(.gtp-pal-btn.on){background:var(--ui-accent-soft,rgba(245,166,66,.16));border-color:var(--ui-accent-border,rgba(245,166,66,.44));color:var(--ui-accent,var(--gold,#ffbe6d));box-shadow:0 1px 2px rgba(0,0,0,.18)}
 :where(.gtp-pal-btn.dimmed){opacity:.40}
+:where(.gtp-pal-btn.has-lbl){flex-direction:column;height:40px;padding:3px 1px 2px;gap:2px}
 :where(.gtp-pal-ico){display:block;width:18px;height:18px;flex:none;pointer-events:none}
+:where(.gtp-pal-btn.has-lbl .gtp-pal-ico){width:16px;height:16px}
+:where(.gtp-pal-btn .lbl){display:block;max-width:100%;font-size:10px;line-height:1.08;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:clip;opacity:.92;pointer-events:none}
+:where(.gtp-palette.lang-en .gtp-pal-btn .lbl){font-size:9.5px;letter-spacing:-.01em}
+:where(.gtp-palette.icon-only .gtp-pal-btn .lbl){display:none}
+:where(.gtp-palette.icon-only .gtp-pal-btn.has-lbl){height:28px;padding:0;gap:0}
+:where(.gtp-palette.icon-only .gtp-pal-btn.has-lbl .gtp-pal-ico){width:18px;height:18px}
 :where(.gtp-pal-btn.dyn .gtp-pal-ico){width:24px;height:14px}
 :where(.gtp-pal-btn.dyn){height:26px}
 :where(.gtp-palette.collapsed){width:44px!important;min-width:44px!important}
-:where(.gtp-palette.collapsed .gtp-pal-title,:where(.gtp-palette.collapsed) .gtp-pal-ghead){display:none}
+:where(.gtp-palette.collapsed .gtp-pal-title,:where(.gtp-palette.collapsed) .gtp-pal-ghead,:where(.gtp-palette.collapsed) .gtp-pal-mode,:where(.gtp-palette.collapsed) .gtp-pal-btn .lbl){display:none}
 :where(.gtp-palette.collapsed .gtp-pal-head){justify-content:center;padding:7px 4px}
 :where(.gtp-palette.collapsed .gtp-pal-body){padding:4px 3px}
 :where(.gtp-palette.collapsed .gtp-pal-grid,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-3,:where(.gtp-palette.collapsed) .gtp-pal-grid.cols-4){grid-template-columns:1fr;padding:2px}
-:where(.gtp-palette.collapsed .gtp-pal-btn){padding:0;height:26px}
+:where(.gtp-palette.collapsed .gtp-pal-btn,:where(.gtp-palette.collapsed) .gtp-pal-btn.has-lbl){padding:0;height:26px;gap:0}
 :where(.gtp-modal){display:flex;flex-direction:column;gap:12px;margin-top:8px;font-size:13px}
 :where(.gtp-modal-sec){display:flex;flex-direction:column;gap:6px}
 :where(.gtp-modal-label){font-size:12px;font-weight:600;color:var(--ui-dim,var(--dim,#a1a6ab))}
@@ -1254,7 +1265,7 @@ function renderPaletteIcon(id){
 
 const PALETTE_GROUPS = [
  {
-  id: 'duration', title: '时值', enTitle: 'Duration', cols: 4, items: [
+  id: 'duration', title: '时值', enTitle: 'Duration', pureSymbol: true, cols: 4, iconCols: 4, items: [
    { id: 'dur:3840', sym: '𝅝', lbl: '全', tip: '全音符 (1) · -/+ 增减时值', enTip: 'Whole Note (1) · -/+ change duration' },
    { id: 'dur:1920', sym: '𝅗𝅥', lbl: '二', tip: '二分音符 (2)', enTip: 'Half Note (2)' },
    { id: 'dur:960',  sym: '♩', lbl: '四', tip: '四分音符 (4)', enTip: 'Quarter Note (4)' },
@@ -1269,83 +1280,83 @@ const PALETTE_GROUPS = [
   ],
  },
  {
-  id: 'dynamics', title: '力度', enTitle: 'Dynamics', cols: 4, isDyn: true, items: DYNAMICS.map(d => ({
+  id: 'dynamics', title: '力度', enTitle: 'Dynamics', pureSymbol: true, cols: 4, iconCols: 4, isDyn: true, items: DYNAMICS.map(d => ({
    id: 'dyn:' + d.v, sym: d.label, lbl: '', tip: `${d.label} · 力度 ${d.v}/127`, enTip: `${d.label} · Velocity ${d.v}/127`,
   })),
  },
  {
-  id: 'lefthand', title: '左手与滑连', enTitle: 'Left Hand & Legato', cols: 4, items: [
-   { id: 'hp',          sym: 'H/P', lbl: '击勾', tip: '击弦/勾弦自动判定 (H)', enTip: 'Hammer-On / Pull-Off (H)' },
-   { id: 'slideLegato', sym: 'S',   lbl: '连滑', tip: '连滑 · 落点不重拨 (S)', enTip: 'Legato Slide · no re-pick (S)' },
-   { id: 'slideShift',  sym: 'S·',  lbl: '滑拨', tip: '滑拨 · 落点重拨 (Shift+S)', enTip: 'Shift Slide · re-pick target (Shift+S)' },
-   { id: 'slideIn',     sym: '↗',   lbl: '滑入', tip: '起音滑入', enTip: 'Slide In (Shift+Click toggles below/above)' },
-   { id: 'slideOut',    sym: '↘',   lbl: '滑出', tip: '滑出收音', enTip: 'Slide Out (Shift+Click toggles down/up)' },
-   { id: 'vibrato',     sym: '∿',   lbl: '揉弦', tip: '左手揉弦 (V) · Shift+点击/Shift+V 切换宽揉/琴颈揉', enTip: 'Vibrato (V) · Shift+Click/Shift+V cycles wide/neck' },
-   { id: 'bend',        sym: '⌒↑',  lbl: '推弦', tip: '交互式推弦编辑弹窗 (Shift+B) · 右键移除', enTip: 'Bend Curve Editor (Shift+B) · Right-click to remove' },
-   { id: 'grace',       sym: '♪̸',   lbl: '倚音', tip: '倚音编辑弹窗 (Shift+G) · 右键移除', enTip: 'Grace Note Editor (Shift+G) · Right-click to remove' },
-   { id: 'lht',         sym: 'L.H.',lbl: '左点', tip: '左手实音点弦 (L.H.)', enTip: 'Left-Hand Tapping (L.H.)' },
-   { id: 'dead',        sym: '×',   lbl: '制音', tip: '单弦制音 × (X)', enTip: 'Dead Note × (X)' },
-   { id: 'palmMute',    sym: 'P.M.',lbl: '闷音', tip: '掌侧有音高闷音 (P)', enTip: 'Palm Mute (P)' },
-   { id: 'buzz',        sym: 'B',   lbl: '打品', tip: '单音打品（点击开关，Shift+点击切换档位）', enTip: 'Per-Note Fret Buzz (Click toggle, Shift+Click cycle)' },
-   { id: 'clearFx',     sym: '✕',   lbl: '清技巧', tip: '清除当前音符与本列的全部技巧记号（保留音高）', enTip: 'Clear all techniques on current beat (keep pitch)' },
+  id: 'lefthand', title: '左手与滑连', enTitle: 'Left Hand & Legato', cols: 3, iconCols: 4, items: [
+   { id: 'hp',          sym: 'H/P', lbl: '击勾', enLbl: 'H/P',    tip: '击弦/勾弦自动判定 (H)', enTip: 'Hammer-On / Pull-Off (H)' },
+   { id: 'slideLegato', sym: 'S',   lbl: '连滑', enLbl: 'Slide',  tip: '连滑 · 落点不重拨 (S)', enTip: 'Legato Slide · no re-pick (S)' },
+   { id: 'slideShift',  sym: 'S·',  lbl: '滑拨', enLbl: 'Shift',  tip: '滑拨 · 落点重拨 (Shift+S)', enTip: 'Shift Slide · re-pick target (Shift+S)' },
+   { id: 'slideIn',     sym: '↗',   lbl: '滑入', enLbl: 'Sl.In',  tip: '起音滑入', enTip: 'Slide In (Shift+Click toggles below/above)' },
+   { id: 'slideOut',    sym: '↘',   lbl: '滑出', enLbl: 'Sl.Out', tip: '滑出收音', enTip: 'Slide Out (Shift+Click toggles down/up)' },
+   { id: 'vibrato',     sym: '∿',   lbl: '揉弦', enLbl: 'Vib',    tip: '左手揉弦 (V) · Shift+点击/Shift+V 切换宽揉/琴颈揉', enTip: 'Vibrato (V) · Shift+Click/Shift+V cycles wide/neck' },
+   { id: 'bend',        sym: '⌒↑',  lbl: '推弦', enLbl: 'Bend',   tip: '交互式推弦编辑弹窗 (Shift+B) · 右键移除', enTip: 'Bend Curve Editor (Shift+B) · Right-click to remove' },
+   { id: 'grace',       sym: '♪̸',   lbl: '倚音', enLbl: 'Grace',  tip: '倚音编辑弹窗 (Shift+G) · 右键移除', enTip: 'Grace Note Editor (Shift+G) · Right-click to remove' },
+   { id: 'lht',         sym: 'L.H.',lbl: '左点', enLbl: 'L.Tap',  tip: '左手实音点弦 (L.H.)', enTip: 'Left-Hand Tapping (L.H.)' },
+   { id: 'dead',        sym: '×',   lbl: '制音', enLbl: 'Dead',   tip: '单弦制音 × (X)', enTip: 'Dead Note × (X)' },
+   { id: 'palmMute',    sym: 'P.M.',lbl: '闷音', enLbl: 'P.Mute', tip: '掌侧有音高闷音 (P)', enTip: 'Palm Mute (P)' },
+   { id: 'buzz',        sym: 'B',   lbl: '打品', enLbl: 'Buzz',   tip: '单音打品（点击开关，Shift+点击切换档位）', enTip: 'Per-Note Fret Buzz (Click toggle, Shift+Click cycle)' },
+   { id: 'clearFx',     sym: '✕',   lbl: '清技巧', enLbl: 'Clear', tip: '清除当前音符与本列的全部技巧记号（保留音高）', enTip: 'Clear all techniques on current beat (keep pitch)' },
   ],
  },
  {
-  id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 4, items: [
-   { id: 'nh',  sym: 'N.H.', lbl: '自然', tip: '自然泛音 5/7/12/19 品 (N)', enTip: 'Natural Harmonic 5/7/12/19 (N)' },
-   { id: 'ah',  sym: 'A.H.', lbl: '人工', tip: '人工泛音 +12 品（Shift+点击切换 +12/+7/+5/+9/+19 节点）(A)', enTip: 'Artificial Harmonic +12 (Shift+Click cycles +12/+7/+5/+9/+19) (A)' },
-   { id: 'th',  sym: 'T.H.', lbl: '拍泛', tip: '右手拍泛音（支持任意按弦品位，Shift+点击切换 +12/+7/+5/+19）(T)', enTip: 'Tapped Harmonic (open & fretted; Shift+Click cycles +12/+7/+5/+19) (T)' },
-   { id: 'ras', sym: 'Ras.', lbl: '轮扫', tip: '指弹/弗拉门戈轮扫（Shift+点击切换 ×2/×3/×4/×5）', enTip: 'Fingerstyle / Flamenco Rasgueado (Shift+Click cycles ×2/×3/×4/×5)' },
+  id: 'harmonics', title: '泛音家族', enTitle: 'Harmonics', cols: 4, iconCols: 4, items: [
+   { id: 'nh',  sym: 'N.H.', lbl: '自然', enLbl: 'N.H.', tip: '自然泛音 5/7/12/19 品 (N)', enTip: 'Natural Harmonic 5/7/12/19 (N)' },
+   { id: 'ah',  sym: 'A.H.', lbl: '人工', enLbl: 'A.H.', tip: '人工泛音 +12 品（Shift+点击切换 +12/+7/+5/+9/+19 节点）(A)', enTip: 'Artificial Harmonic +12 (Shift+Click cycles +12/+7/+5/+9/+19) (A)' },
+   { id: 'th',  sym: 'T.H.', lbl: '拍泛', enLbl: 'T.H.', tip: '右手拍泛音（支持任意按弦品位，Shift+点击切换 +12/+7/+5/+19）(T)', enTip: 'Tapped Harmonic (open & fretted; Shift+Click cycles +12/+7/+5/+19) (T)' },
+   { id: 'ras', sym: 'Ras.', lbl: '轮扫', enLbl: 'Rasg', tip: '指弹/弗拉门戈轮扫（Shift+点击切换 ×2/×3/×4/×5）', enTip: 'Fingerstyle / Flamenco Rasgueado (Shift+Click cycles ×2/×3/×4/×5)' },
   ],
  },
  {
-  id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 4, items: [
-   { id: 'down',      sym: '↓',    lbl: '下扫', tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
-   { id: 'up',        sym: '↑',    lbl: '上扫', tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
-   { id: 'arpeggio',  sym: '〰',   lbl: '琶音', tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
-   { id: 'am',        sym: 'AM',   lbl: '同击', tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
-   { id: 'amDown',    sym: 'AM↓',  lbl: '扫击', tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
-   { id: 'amUp',      sym: 'AM↑',  lbl: '上击', tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
-   { id: 'amMod',     sym: 'AM⚙',  lbl: '修饰', tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
-   { id: 'tambora',   sym: 'Tamb', lbl: '敲桥', tip: '琴桥击弦共鸣 Tambora（掌侧/拇指击琴桥上方激发和弦与面板）', enTip: 'Tambora Bridge Strike (percussive bridge thump + warm chord resonance)' },
-   { id: 'rht',       sym: 'RHT',  lbl: '右点', tip: '右手实音点弦 (R.H.T.)', enTip: 'Right-Hand Tapping (R.H.T.)' },
-   { id: 'ta',        sym: 'TA',   lbl: '拇指', tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
-   { id: 'boardSlap', sym: '☒',    lbl: '板拍', tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
-   { id: 'pm',        sym: 'PM',   lbl: '底鼓', tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
-   { id: 'hitDialog', sym: '5×5',  lbl: '敲箱', tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
-   { id: 'lightMute', sym: '轻×',  lbl: '轻闷', tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
-   { id: 'golpe',     sym: 'Π',    lbl: '护板', tip: 'Golpe 护板敲击（Shift+点击切换手指/拇指上挑）', enTip: 'Golpe Pickguard Tap (Shift+Click toggles finger/thumb)' },
-   { id: 'bodyBrush', sym: '≈',    lbl: '擦箱', tip: '琴箱持续擦刷音效 (Body Brush / Swish)', enTip: 'Sustained Body Brush / Wood Swish' },
-   { id: 'scrape',    sym: '⇅',    lbl: '刮弦', tip: '缠弦纵向刮奏（Shift+点击切换 ↓下刮 / ↑上刮）', enTip: 'Wound-String Scrape (Shift+Click toggles ↓/↑)' },
-   { id: 'choke',     sym: '✕',    lbl: '切音', tip: '右手有声切音止弦（切断全部延音并带掌腹闷响）', enTip: 'Audible Right-Hand Choke (cuts all ringing strings)' },
+  id: 'fingerstyle', title: '右手与击弦', enTitle: 'Right Hand & Perc', cols: 3, iconCols: 4, items: [
+   { id: 'down',      sym: '↓',    lbl: '下扫', enLbl: 'Down',   tip: '下扫弦 (D)', enTip: 'Down Strum (D)' },
+   { id: 'up',        sym: '↑',    lbl: '上扫', enLbl: 'Up',     tip: '上扫弦 (U)', enTip: 'Up Strum (U)' },
+   { id: 'arpeggio',  sym: '〰',   lbl: '琶音', enLbl: 'Arp',    tip: '波浪琶音 ↓（Shift+点击切换 ↑）', enTip: 'Arpeggio Wave ↓ (Shift+Click toggles ↑)' },
+   { id: 'am',        sym: 'AM',   lbl: '同击', enLbl: 'AM',     tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
+   { id: 'amDown',    sym: 'AM↓',  lbl: '扫击', enLbl: 'AM↓',    tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
+   { id: 'amUp',      sym: 'AM↑',  lbl: '上击', enLbl: 'AM↑',    tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
+   { id: 'amMod',     sym: 'AM⚙',  lbl: '修饰', enLbl: 'Mod',    tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
+   { id: 'tambora',   sym: 'Tamb', lbl: '敲桥', enLbl: 'Tamb',   tip: '琴桥击弦共鸣 Tambora（掌侧/拇指击琴桥上方激发和弦与面板）', enTip: 'Tambora Bridge Strike (percussive bridge thump + warm chord resonance)' },
+   { id: 'rht',       sym: 'RHT',  lbl: '右点', enLbl: 'R.Tap',  tip: '右手实音点弦 (R.H.T.)', enTip: 'Right-Hand Tapping (R.H.T.)' },
+   { id: 'ta',        sym: 'TA',   lbl: '拇指', enLbl: 'Thumb',  tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
+   { id: 'boardSlap', sym: '☒',    lbl: '板拍', enLbl: 'Slap',   tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
+   { id: 'pm',        sym: 'PM',   lbl: '底鼓', enLbl: 'Kick',   tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
+   { id: 'hitDialog', sym: '5×5',  lbl: '敲箱', enLbl: '5×5',    tip: '打开 5 位置 × 5 部位琴箱敲击设置', enTip: 'Open 5×5 Acoustic Body Hit Setup' },
+   { id: 'lightMute', sym: '轻×',  lbl: '轻闷', enLbl: 'Mute',   tip: '轻闷回程扫弦', enTip: 'Light Muted Return Brush' },
+   { id: 'golpe',     sym: 'Π',    lbl: '护板', enLbl: 'Golpe',  tip: 'Golpe 护板敲击（Shift+点击切换手指/拇指上挑）', enTip: 'Golpe Pickguard Tap (Shift+Click toggles finger/thumb)' },
+   { id: 'bodyBrush', sym: '≈',    lbl: '擦箱', enLbl: 'Swish',  tip: '琴箱持续擦刷音效 (Body Brush / Swish)', enTip: 'Sustained Body Brush / Wood Swish' },
+   { id: 'scrape',    sym: '⇅',    lbl: '刮弦', enLbl: 'Scrape', tip: '缠弦纵向刮奏（Shift+点击切换 ↓下刮 / ↑上刮）', enTip: 'Wound-String Scrape (Shift+Click toggles ↓/↑)' },
+   { id: 'choke',     sym: '✕',    lbl: '切音', enLbl: 'Choke',  tip: '右手有声切音止弦（切断全部延音并带掌腹闷响）', enTip: 'Audible Right-Hand Choke (cuts all ringing strings)' },
   ],
  },
  {
-  id: 'articulation', title: '表情与奏法', enTitle: 'Articulation', cols: 4, items: [
-   { id: 'staccato',   sym: '•',   lbl: '跳音', tip: '跳音短促收音 Staccato', enTip: 'Staccato (Short Release)' },
-   { id: 'accent',     sym: '>',   lbl: '重音', tip: '重音 >（Shift+点击切换强重音 ^）', enTip: 'Accent > (Shift+Click toggles Heavy ^)' },
-   { id: 'ghost',      sym: '()',  lbl: '幽灵', tip: '幽灵音 Ghost Note', enTip: 'Ghost Note (Parenthesized)' },
-   { id: 'tremolo',    sym: '///', lbl: '轮指', tip: '轮指快速拨弦 Tremolo（点击切换 32 分，Shift+点击切换 16/32/8 分）', enTip: 'Tremolo Picking /// (Click 32nd, Shift+Click cycles 16th/32nd/8th)' },
-   { id: 'wideVib',    sym: '≈',   lbl: '宽揉', tip: '宽幅揉弦 Wide Vibrato', enTip: 'Wide Vibrato ≈' },
-   { id: 'neckVib',    sym: '⤿',   lbl: '琴颈', tip: '琴颈揉弦（空弦与泛音可用）', enTip: 'Neck Vibrato (works on open strings & harmonics)' },
-   { id: 'catchBrush', sym: '扫收', lbl: '轻收', tip: '轻扫收弦 Catch Brush', enTip: 'Catch Brush' },
-   { id: 'clearTop',   sym: '留低', lbl: '短扫', tip: '短扫留低音 Clear Top', enTip: 'Clear Top (Bass Ring)' },
-   { id: 'snap',       sym: '⊕',   lbl: '巴托克', tip: '巴托克提弦回打品丝 (Bartók Snap Pizzicato)', enTip: 'Bartók Snap Pizzicato (⊕)' },
-   { id: 'nailClick',  sym: '‹',   lbl: '甲触', tip: '拨弦前指甲预触弦咔哒声 (Pre-Pluck Nail Click)', enTip: 'Pre-Pluck Fingernail Plant Click (‹)' },
-   { id: 'zone',       sym: '⌖',   lbl: '弦区', tip: '特殊拨弦区与短弦钟音（Shift+点击循环 桥边 Pont. / 夹后 / 枕后）', enTip: 'Special Pluck Zone (Shift+Click cycles Pont. / Behind Capo / Behind Nut)' },
+  id: 'articulation', title: '表情与奏法', enTitle: 'Articulation', cols: 3, iconCols: 4, items: [
+   { id: 'staccato',   sym: '•',   lbl: '跳音',   enLbl: 'Stacc',  tip: '跳音短促收音 Staccato', enTip: 'Staccato (Short Release)' },
+   { id: 'accent',     sym: '>',   lbl: '重音',   enLbl: 'Accent', tip: '重音 >（Shift+点击切换强重音 ^）', enTip: 'Accent > (Shift+Click toggles Heavy ^)' },
+   { id: 'ghost',      sym: '()',  lbl: '幽灵',   enLbl: 'Ghost',  tip: '幽灵音 Ghost Note', enTip: 'Ghost Note (Parenthesized)' },
+   { id: 'tremolo',    sym: '///', lbl: '轮指',   enLbl: 'Trem',   tip: '轮指快速拨弦 Tremolo（点击切换 32 分，Shift+点击切换 16/32/8 分）', enTip: 'Tremolo Picking /// (Click 32nd, Shift+Click cycles 16th/32nd/8th)' },
+   { id: 'wideVib',    sym: '≈',   lbl: '宽揉',   enLbl: 'W.Vib',  tip: '宽幅揉弦 Wide Vibrato', enTip: 'Wide Vibrato ≈' },
+   { id: 'neckVib',    sym: '⤿',   lbl: '琴颈',   enLbl: 'N.Vib',  tip: '琴颈揉弦（空弦与泛音可用）', enTip: 'Neck Vibrato (works on open strings & harmonics)' },
+   { id: 'catchBrush', sym: '扫收', lbl: '轻收',  enLbl: 'Catch',  tip: '轻扫收弦 Catch Brush', enTip: 'Catch Brush' },
+   { id: 'clearTop',   sym: '留低', lbl: '短扫',  enLbl: 'ClrTop', tip: '短扫留低音 Clear Top', enTip: 'Clear Top (Bass Ring)' },
+   { id: 'snap',       sym: '⊕',   lbl: '巴托克', enLbl: 'Snap',   tip: '巴托克提弦回打品丝 (Bartók Snap Pizzicato)', enTip: 'Bartók Snap Pizzicato (⊕)' },
+   { id: 'nailClick',  sym: '‹',   lbl: '甲触',   enLbl: 'Nail',   tip: '拨弦前指甲预触弦咔哒声 (Pre-Pluck Nail Click)', enTip: 'Pre-Pluck Fingernail Plant Click (‹)' },
+   { id: 'zone',       sym: '⌖',   lbl: '弦区',   enLbl: 'Zone',   tip: '特殊拨弦区与短弦钟音（Shift+点击循环 桥边 Pont. / 夹后 / 枕后）', enTip: 'Special Pluck Zone (Shift+Click cycles Pont. / Behind Capo / Behind Nut)' },
   ],
  },
  {
-  id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 3, items: [
-   { id: 'bar:add',     sym: '+',    lbl: '小节', tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
-   { id: 'bar:copy',    sym: '⧉',    lbl: '复制', tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
-   { id: 'bar:delete',  sym: '−',    lbl: '删节', tip: '删除当前小节', enTip: 'Delete current bar' },
-   { id: 'bar:timeSig', sym: '4/4',  lbl: '拍号', tip: '修改当前或后续小节拍号', enTip: 'Edit time signature' },
-   { id: 'bar:section', sym: '|:|',  lbl: '反复', tip: '编辑段落标记、反复记号、反复跳房子与速度', enTip: 'Edit rehearsal sections, repeats, endings & tempo' },
-   { id: 'bar:tuning',  sym: '♯',    lbl: '调弦', tip: '切换特殊调弦、单弦微调、变调夹与轨色', enTip: 'Configure tuning, capo & track color' },
-   { id: 'bar:capo',    sym: 'C⇅',   lbl: '换夹', tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
-   { id: 'bar:detune',  sym: 'Peg⇅', lbl: '拧弦', tip: '曲中动态调音弦钮（Keith Banjo Tuners 滑音变调 / 中途改调弦）', enTip: 'Mid-Song Peg Detuning / Keith Tuners (continuous glide or instant retune)' },
-   { id: 'bar:chord',   sym: '⊞',    lbl: '和弦', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
+  id: 'bar', title: '小节与结构', enTitle: 'Bar & Structure', cols: 3, iconCols: 3, items: [
+   { id: 'bar:add',     sym: '+',    lbl: '小节', enLbl: '+Bar',  tip: '在当前小节后新增小节', enTip: 'Insert new bar after current' },
+   { id: 'bar:copy',    sym: '⧉',    lbl: '复制', enLbl: 'Dup',   tip: '复制当前小节并插入后方', enTip: 'Duplicate current bar' },
+   { id: 'bar:delete',  sym: '−',    lbl: '删节', enLbl: 'Del',   tip: '删除当前小节', enTip: 'Delete current bar' },
+   { id: 'bar:timeSig', sym: '4/4',  lbl: '拍号', enLbl: 'Meter', tip: '修改当前或后续小节拍号', enTip: 'Edit time signature' },
+   { id: 'bar:section', sym: '|:|',  lbl: '反复', enLbl: 'Sect',  tip: '编辑段落标记、反复记号、反复跳房子与速度', enTip: 'Edit rehearsal sections, repeats, endings & tempo' },
+   { id: 'bar:tuning',  sym: '♯',    lbl: '调弦', enLbl: 'Tune',  tip: '切换特殊调弦、单弦微调、变调夹与轨色', enTip: 'Configure tuning, capo & track color' },
+   { id: 'bar:capo',    sym: 'C⇅',   lbl: '换夹', enLbl: 'Capo',  tip: '在当前小节中途换变调夹 / 蜘蛛变调夹', enTip: 'Mid-song capo / Spider Capo settings' },
+   { id: 'bar:detune',  sym: 'Peg⇅', lbl: '拧弦', enLbl: 'Peg',   tip: '曲中动态调音弦钮（Keith Banjo Tuners 滑音变调 / 中途改调弦）', enTip: 'Mid-Song Peg Detuning / Keith Tuners (continuous glide or instant retune)' },
+   { id: 'bar:chord',   sym: '⊞',    lbl: '和弦', enLbl: 'Chord', tip: '打开和弦指法库（28 种常用指法）', enTip: 'Open Chord Diagram Library (28 shapes)' },
   ],
  },
 ];
@@ -1353,6 +1364,11 @@ const PALETTE_GROUPS = [
 const AUTO_SHIFT_KEY = 'genmu_auto_shift';
 let autoShift = true;
 try{ autoShift = localStorage.getItem(AUTO_SHIFT_KEY) !== 'off'; }catch{}
+
+const PAL_LABEL_KEY = 'genmu_pal_labels_v1';
+let _paletteLabeled = true;
+let _lastPaletteLang = null;
+try{ _paletteLabeled = localStorage.getItem(PAL_LABEL_KEY) !== 'icons'; }catch{}
 
 const PAL_FOLDED_KEY = 'genmu_pal_folded_v1';
 const DEFAULT_FOLDED_GROUPS = ['bar', 'articulation'];
@@ -1422,17 +1438,56 @@ function getFoldedGroups(){
  return [...getFoldedGroupSet()];
 }
 
+function syncPaletteLabelModeDOM(){
+ if(!_paletteEl) return;
+ const en = isEn();
+ _paletteEl.classList.toggle('icon-only', !_paletteLabeled);
+ _paletteEl.classList.toggle('lang-en', en);
+ const modeBtn = _paletteEl.querySelector('[data-gtp-label-mode]');
+ if(modeBtn){
+  modeBtn.textContent = en ? (_paletteLabeled ? 'Text' : 'Icon') : (_paletteLabeled ? '图文' : '图标');
+  modeBtn.setAttribute('aria-pressed', String(_paletteLabeled));
+  const tip = en
+   ? (_paletteLabeled ? 'Showing icon + label (click for compact icons only)' : 'Showing icons only (click to show technique labels)')
+   : (_paletteLabeled ? '当前：图标+文字（点击切换纯图标紧凑模式）' : '当前：纯图标（点击显示技巧短签）');
+  modeBtn.title = tip;
+  modeBtn.setAttribute('aria-label', tip);
+ }
+ _paletteEl.querySelectorAll('.gtp-pal-grid').forEach(grid => {
+  const cols = Number(_paletteLabeled ? grid.dataset.labeledCols : grid.dataset.iconCols) || 4;
+  grid.classList.toggle('cols-3', cols === 3);
+  grid.classList.toggle('cols-4', cols !== 3);
+ });
+}
+
+function setPaletteLabeled(labeled, persist = true){
+ _paletteLabeled = !!labeled;
+ if(persist && typeof localStorage !== 'undefined'){
+  try{ localStorage.setItem(PAL_LABEL_KEY, _paletteLabeled ? 'labeled' : 'icons'); }catch{}
+ }
+ syncPaletteLabelModeDOM();
+ return _paletteLabeled;
+}
+
+function isPaletteLabeled(){
+ return _paletteLabeled;
+}
+
 function mountPalette(el, rawHost){
  if(!el) return null;
  ensureStyles();
  _defaultHost = rawHost || _defaultHost;
  _paletteEl = el;
  _paletteButtons.clear();
+ _lastPaletteLang = null;
  _foldedGroups = loadFoldedGroups();
+ try{ _paletteLabeled = localStorage.getItem(PAL_LABEL_KEY) !== 'icons'; }catch{}
  const en = isEn();
 
  el.classList.add('gtp-palette');
  el.classList.toggle('collapsed', _paletteCollapsed);
+ el.classList.toggle('icon-only', !_paletteLabeled);
+ el.classList.toggle('lang-en', en);
 
  const frag = document.createDocumentFragment();
  const head = document.createElement('div');
@@ -1440,7 +1495,11 @@ function mountPalette(el, rawHost){
  const collapseTip = _paletteCollapsed
   ? (en ? 'Expand palette' : '展开技巧面板')
   : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
- head.innerHTML = `<span class="gtp-pal-title">记号面板</span><button type="button" class="gtp-pal-toggle" data-gtp-collapse aria-expanded="${!_paletteCollapsed}" title="${uEsc(collapseTip)}">${_paletteCollapsed ? '»' : '«'}</button>`;
+ const modeTip = en
+  ? (_paletteLabeled ? 'Showing icon + label (click for compact icons only)' : 'Showing icons only (click to show technique labels)')
+  : (_paletteLabeled ? '当前：图标+文字（点击切换纯图标紧凑模式）' : '当前：纯图标（点击显示技巧短签）');
+ const modeTxt = en ? (_paletteLabeled ? 'Text' : 'Icon') : (_paletteLabeled ? '图文' : '图标');
+ head.innerHTML = `<span class="gtp-pal-title">${en ? 'Notation' : '记号面板'}</span><span class="gtp-pal-head-actions"><button type="button" class="gtp-pal-mode" data-gtp-label-mode aria-pressed="${_paletteLabeled}" title="${uEsc(modeTip)}" aria-label="${uEsc(modeTip)}">${modeTxt}</button><button type="button" class="gtp-pal-toggle" data-gtp-collapse aria-expanded="${!_paletteCollapsed}" title="${uEsc(collapseTip)}">${_paletteCollapsed ? '»' : '«'}</button></span>`;
  frag.append(head);
 
  const body = document.createElement('div');
@@ -1459,24 +1518,36 @@ function mountPalette(el, rawHost){
   gh.setAttribute('aria-expanded', String(!folded));
   gh.setAttribute('aria-controls', `gtp-pal-grid-${grp.id}`);
   gh.title = folded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
-  gh.innerHTML = `<span class="gtp-pal-gtitle">${uEsc(grp.title)}</span><span class="gtp-pal-chev" aria-hidden="true">${folded ? '▸' : '▾'}</span>`;
+  gh.innerHTML = `<span class="gtp-pal-gtitle">${uEsc(en ? (grp.enTitle || grp.title) : grp.title)}</span><span class="gtp-pal-chev" aria-hidden="true">${folded ? '▸' : '▾'}</span>`;
   sec.append(gh);
 
   const grid = document.createElement('div');
   grid.id = `gtp-pal-grid-${grp.id}`;
-  grid.className = 'gtp-pal-grid' + (grp.cols === 3 ? ' cols-3' : ' cols-4');
+  const labeledCols = grp.cols || 4;
+  const iconCols = grp.iconCols || labeledCols;
+  const effCols = _paletteLabeled ? labeledCols : iconCols;
+  grid.dataset.labeledCols = String(labeledCols);
+  grid.dataset.iconCols = String(iconCols);
+  grid.className = 'gtp-pal-grid' + (effCols === 3 ? ' cols-3' : ' cols-4');
 
   for(const item of grp.items){
    const btn = document.createElement('button');
    btn.type = 'button';
-   btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '');
+   const showLbl = !grp.pureSymbol && !!item.lbl;
+   btn.className = 'gtp-pal-btn' + (grp.isDyn ? ' dyn' : '') + (showLbl ? ' has-lbl' : '');
    btn.dataset.gtpAct = item.id;
    btn.dataset.gtpTip = item.tip;
    btn.dataset.gtpTipEn = item.enTip || item.tip;
    const initTip = en ? (item.enTip || item.tip) : item.tip;
    btn.title = initTip;
    btn.setAttribute('aria-label', initTip);
-   btn.innerHTML = renderPaletteIcon(item.id);
+   if(showLbl){
+    btn.dataset.gtpLbl = item.lbl;
+    btn.dataset.gtpLblEn = item.enLbl || item.lbl;
+    btn.innerHTML = `${renderPaletteIcon(item.id)}<span class="lbl">${uEsc(en ? (item.enLbl || item.lbl) : item.lbl)}</span>`;
+   }else{
+    btn.innerHTML = renderPaletteIcon(item.id);
+   }
    _paletteButtons.set(item.id, btn);
    grid.append(btn);
   }
@@ -1489,9 +1560,15 @@ function mountPalette(el, rawHost){
  // Single delegated click handler (replace previous if remounted)
  if(el._gtpClickHandler) el.removeEventListener('click', el._gtpClickHandler);
  el._gtpClickHandler = ev => {
+  const modeBtn = ev.target.closest('[data-gtp-label-mode]');
+  if(modeBtn){
+   if(ev.detail > 0) modeBtn.blur();
+   setPaletteLabeled(!_paletteLabeled, true);
+   return;
+  }
   const collapseBtn = ev.target.closest('[data-gtp-collapse]');
   if(collapseBtn){
-   collapseBtn.blur();
+   if(ev.detail > 0) collapseBtn.blur();
    setPaletteCollapsed(!_paletteCollapsed);
    return;
   }
@@ -1692,25 +1769,38 @@ function syncPalette(rawHost){
  ].some(k => activeMap[k]);
  const needsNote = new Set(['hp', 'slideLegato', 'slideShift', 'slideIn', 'slideOut', 'vibrato', 'bend', 'grace', 'lht', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'staccato', 'accent', 'ghost', 'tremolo', 'wideVib', 'snap', 'nailClick', 'zone']);
  const en = isEn();
- const foldedSet = getFoldedGroupSet();
- _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
-  const gid = gh.dataset.gtpGroupToggle;
-  const isFolded = foldedSet.has(gid);
-  const grp = PALETTE_GROUPS.find(g => g.id === gid);
-  const gtitle = gh.querySelector('.gtp-pal-gtitle');
-  if(grp && gtitle) gtitle.textContent = en ? (grp.enTitle || grp.title) : grp.title;
-  gh.title = isFolded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
- });
- const collapseBtn = _paletteEl.querySelector('[data-gtp-collapse]');
- if(collapseBtn){
-  collapseBtn.title = _paletteCollapsed
-   ? (en ? 'Expand palette' : '展开技巧面板')
-   : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
+ const langChanged = _lastPaletteLang !== en;
+ if(langChanged){
+  _lastPaletteLang = en;
+  const palTitle = _paletteEl.querySelector('.gtp-pal-title');
+  if(palTitle) palTitle.textContent = en ? 'Notation' : '记号面板';
+  syncPaletteLabelModeDOM();
+  const foldedSet = getFoldedGroupSet();
+  _paletteEl.querySelectorAll('.gtp-pal-ghead[data-gtp-group-toggle]').forEach(gh => {
+   const gid = gh.dataset.gtpGroupToggle;
+   const isFolded = foldedSet.has(gid);
+   const grp = PALETTE_GROUPS.find(g => g.id === gid);
+   const gtitle = gh.querySelector('.gtp-pal-gtitle');
+   if(grp && gtitle) gtitle.textContent = en ? (grp.enTitle || grp.title) : grp.title;
+   gh.title = isFolded ? (en ? 'Expand category' : '展开此分类') : (en ? 'Collapse category' : '折叠此分类');
+  });
+  const collapseBtn = _paletteEl.querySelector('[data-gtp-collapse]');
+  if(collapseBtn){
+   collapseBtn.title = _paletteCollapsed
+    ? (en ? 'Expand palette' : '展开技巧面板')
+    : (en ? 'Collapse palette to icon rail' : '收起技巧面板，给乐谱留白');
+  }
  }
  for(const [id, btn] of _paletteButtons){
   const on = !!activeMap[id];
   btn.classList.toggle('on', on);
   btn.setAttribute('aria-pressed', String(on));
+  if(langChanged){
+   const lblEl = btn.querySelector('.lbl');
+   if(lblEl && btn.dataset.gtpLbl){
+    lblEl.textContent = en ? (btn.dataset.gtpLblEn || btn.dataset.gtpLbl) : btn.dataset.gtpLbl;
+   }
+  }
   if(id === 'clearFx'){
    btn.classList.toggle('dimmed', !hasAnyFx);
   }else{
@@ -6944,6 +7034,8 @@ const GTPEditor = {
  mountPalette,
  syncPalette,
  setPaletteCollapsed,
+ setPaletteLabeled,
+ isPaletteLabeled,
  mountTouchPad,
  setTouchPadOpen,
  isTouchPadOpen,

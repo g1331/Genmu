@@ -88,7 +88,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     console.log('  PASS  [1/5] Home screen 2-bar SVG previews (distinct renders, malformed score guard, cross-bar arc)');
 
     // -----------------------------------------------------------------------
-    // 2. Left Palette: Pure-Symbol 3-4 Col Compact Grid Inside Segmented Dark Wells
+    // 2. Left Palette: Hybrid Icon + Short-Label Default + Compact Icon-Only Toggle
     // -----------------------------------------------------------------------
     await page.click('#editView');
     await page.waitForSelector('#scoreViewport .scSvg');
@@ -98,27 +98,106 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
 
     const palCheck = await page.evaluate(() => {
       document.querySelectorAll('.gtp-pal-group.folded .gtp-pal-ghead').forEach(b => b.click());
-      const btns = [...document.querySelectorAll('#gtpPalette .gtp-pal-btn')];
+      const pal = document.getElementById('gtpPalette');
+      const btns = [...pal.querySelectorAll('.gtp-pal-btn')];
       const allHaveSvg = btns.every(b => !!b.querySelector('svg.gtp-pal-ico'));
-      const noVisibleLbl = btns.every(b => !b.querySelector('.lbl'));
-      const allHaveAriaTitle = btns.every(b => (b.title || '').length > 0 && (b.getAttribute('aria-label') || '').length > 0);
-      const palW = Math.round(document.getElementById('gtpPalette').getBoundingClientRect().width);
-      const grids = [...document.querySelectorAll('#gtpPalette .gtp-pal-grid')].map(g => {
-        const cols = getComputedStyle(g).gridTemplateColumns.trim().split(/\s+/).length;
-        return { id: g.id, cols };
+      const pureGroups = ['duration', 'dynamics'];
+      const pureBtns = [...pal.querySelectorAll('#gtp-pal-grid-duration .gtp-pal-btn, #gtp-pal-grid-dynamics .gtp-pal-btn')];
+      const pureHaveNoLbl = pureBtns.every(b => !b.querySelector('.lbl'));
+      const techBtns = btns.filter(b => !pureGroups.includes(b.closest('.gtp-pal-group')?.dataset.group));
+      const techAllLabeled = techBtns.length >= 50 && techBtns.every(b => {
+        const l = b.querySelector('.lbl');
+        return l && getComputedStyle(l).display !== 'none' && l.textContent.trim().length > 0;
       });
+      const truncLbls = techBtns
+        .map(b => b.querySelector('.lbl'))
+        .filter(l => l && l.scrollWidth > l.clientWidth + 1.5)
+        .map(l => l.textContent.trim());
+      const allHaveAriaTitle = btns.every(b => (b.title || '').length > 0 && (b.getAttribute('aria-label') || '').length > 0);
+      const palW = Math.round(pal.getBoundingClientRect().width);
+      const grids = [...pal.querySelectorAll('.gtp-pal-grid')].map(g => ({
+        id: g.id,
+        cols: getComputedStyle(g).gridTemplateColumns.trim().split(/\s+/).length,
+      }));
       const dynBtns = [...document.querySelectorAll('#gtp-pal-grid-dynamics .gtp-pal-btn')];
       const allDynBravura = dynBtns.length === 8 && dynBtns.every(b => b.querySelector('svg path') && !b.querySelector('svg circle'));
-      return { count: btns.length, allHaveSvg, noVisibleLbl, allHaveAriaTitle, palW, grids, allDynBravura };
+
+      const palTitle = pal.querySelector('.gtp-pal-title');
+      const titleNoEllipsis = !!(palTitle && palTitle.scrollWidth <= palTitle.clientWidth + 1);
+      const colBtn = pal.querySelector('[data-gtp-collapse]');
+      // Collapse from labeled mode -> hides labels & mode button at 44px rail
+      colBtn.click();
+      const labeledRailW = Math.round(pal.getBoundingClientRect().width);
+      const labeledRailNoLbl = techBtns.every(b => {
+        const l = b.querySelector('.lbl');
+        return !l || getComputedStyle(l).display === 'none';
+      });
+      const labeledRailModeHidden = getComputedStyle(pal.querySelector('[data-gtp-label-mode]')).display === 'none';
+      colBtn.click();
+
+      // Toggle to compact icon-only mode & verify persistence + width + hidden labels + 4-col tech grids
+      const modeBtn = pal.querySelector('[data-gtp-label-mode]');
+      modeBtn.click();
+      const iconOnlyClass = pal.classList.contains('icon-only');
+      const iconOnlyStored = localStorage.getItem('genmu_pal_labels_v1');
+      const iconOnlyPalW = Math.round(pal.getBoundingClientRect().width);
+      const iconOnlyTitleFit = !!(palTitle && palTitle.scrollWidth <= palTitle.clientWidth + 1);
+      const iconOnlyNoVisLbl = techBtns.every(b => {
+        const l = b.querySelector('.lbl');
+        return !l || getComputedStyle(l).display === 'none';
+      });
+      const iconOnlyFsCols = getComputedStyle(document.getElementById('gtp-pal-grid-fingerstyle')).gridTemplateColumns.trim().split(/\s+/).length;
+
+      // Collapse from icon-only mode -> 44px rail
+      colBtn.click();
+      const railW = Math.round(pal.getBoundingClientRect().width);
+      const railModeHidden = getComputedStyle(modeBtn).display === 'none';
+      colBtn.click();
+
+      // Restore default hybrid labeled mode
+      modeBtn.click();
+      const restoredLabeled = !pal.classList.contains('icon-only') && localStorage.getItem('genmu_pal_labels_v1') === 'labeled';
+
+      return {
+        count: btns.length, allHaveSvg, pureHaveNoLbl, techAllLabeled, truncLbls,
+        allHaveAriaTitle, palW, grids, allDynBravura, titleNoEllipsis,
+        labeledRailW, labeledRailNoLbl, labeledRailModeHidden,
+        iconOnlyClass, iconOnlyStored, iconOnlyPalW, iconOnlyTitleFit, iconOnlyNoVisLbl, iconOnlyFsCols,
+        railW, railModeHidden, restoredLabeled,
+      };
     });
     assert(palCheck.count >= 70, `Expected >=70 palette symbol buttons, got ${palCheck.count}`);
     assert.equal(palCheck.allHaveSvg, true, 'Every palette button must render an inline Bravura/fingerstyle SVG icon');
     assert.equal(palCheck.allDynBravura, true, 'All 8 dynamic buttons (ppp..fff) must render real Bravura SMuFL <path> glyphs');
-    assert.equal(palCheck.noVisibleLbl, true, 'Pure-symbol compact palette must not render bulky .lbl text spans');
+    assert.equal(palCheck.pureHaveNoLbl, true, 'Duration and dynamics groups must stay pure-symbol without .lbl spans');
+    assert.equal(palCheck.techAllLabeled, true, 'Fingerstyle, technique, and bar groups must display visible .lbl short labels by default');
+    assert.deepEqual(palCheck.truncLbls, [], `Palette .lbl texts must not truncate: ${palCheck.truncLbls.join(', ')}`);
     assert.equal(palCheck.allHaveAriaTitle, true, 'Every palette button must keep descriptive title & aria-label');
-    assert(palCheck.palW <= 172, `Compact palette should stay <=172px wide, got ${palCheck.palW}px`);
-    assert(palCheck.grids.every(g => g.cols === 3 || g.cols === 4), `Every palette well must be 3 or 4 columns: ${JSON.stringify(palCheck.grids)}`);
-    console.log(`  PASS  [2/4] Left palette (${palCheck.count} pure-symbol SVG keys in 3-4 col segmented wells, ${palCheck.palW}px wide)`);
+    assert.equal(palCheck.titleNoEllipsis, true, 'Palette header title must fit without ellipsis in hybrid labeled mode');
+    assert(palCheck.palW <= 184, `Hybrid labeled palette should stay <=184px wide, got ${palCheck.palW}px`);
+    const gridMap = Object.fromEntries(palCheck.grids.map(g => [g.id, g.cols]));
+    assert.deepEqual(gridMap, {
+      'gtp-pal-grid-duration': 4,
+      'gtp-pal-grid-dynamics': 4,
+      'gtp-pal-grid-lefthand': 3,
+      'gtp-pal-grid-harmonics': 4,
+      'gtp-pal-grid-fingerstyle': 3,
+      'gtp-pal-grid-articulation': 3,
+      'gtp-pal-grid-bar': 3,
+    }, `Unexpected per-group grid columns: ${JSON.stringify(gridMap)}`);
+    assert.equal(palCheck.labeledRailW, 44, `Collapsed rail from labeled mode must be 44px, got ${palCheck.labeledRailW}px`);
+    assert.equal(palCheck.labeledRailNoLbl, true, 'Collapsed rail from labeled mode must hide .lbl spans');
+    assert.equal(palCheck.labeledRailModeHidden, true, 'Collapsed rail from labeled mode must hide mode button');
+    assert.equal(palCheck.iconOnlyClass, true, 'Clicking mode toggle must activate icon-only mode');
+    assert.equal(palCheck.iconOnlyStored, 'icons', 'Icon-only mode must persist to localStorage');
+    assert(palCheck.iconOnlyPalW <= 172, `Icon-only compact palette must shrink to <=172px, got ${palCheck.iconOnlyPalW}px`);
+    assert.equal(palCheck.iconOnlyTitleFit, true, 'Palette header title must fit without ellipsis in icon-only mode');
+    assert.equal(palCheck.iconOnlyNoVisLbl, true, 'Icon-only mode must hide all .lbl text spans');
+    assert.equal(palCheck.iconOnlyFsCols, 4, 'Icon-only mode must restore 4-column fingerstyle grid');
+    assert.equal(palCheck.railW, 44, `Collapsed palette rail must be 44px wide, got ${palCheck.railW}px`);
+    assert.equal(palCheck.railModeHidden, true, 'Collapsed 44px rail must hide mode toggle button');
+    assert.equal(palCheck.restoredLabeled, true, 'Clicking mode toggle again must restore hybrid labeled mode');
+    console.log(`  PASS  [2/4] Left palette hybrid labels (${palCheck.palW}px default -> ${palCheck.iconOnlyPalW}px icon-only -> ${palCheck.railW}px rail, ${palCheck.count} keys, 0 truncations)`);
 
     // -----------------------------------------------------------------------
     // 3. Three Slider Morphologies, Live Per-Track Meters & Duplicate Status-Bar Removed
