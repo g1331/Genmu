@@ -132,6 +132,10 @@ jobs:
           GENMU_BANKS_URL: ${{ vars.GENMU_BANKS_URL }}
         run: npm run fetch-banks
 
+      - name: Clean cached bundle directory before desktop packaging
+        shell: bash
+        run: rm -rf desktop/src-tauri/target/release/bundle dist/release-desktop
+
       - name: Build Tauri v2 desktop bundle
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

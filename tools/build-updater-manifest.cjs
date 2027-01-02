@@ -42,17 +42,115 @@ function readMatchingSignature(dir, assetFile) {
   return validateMinisignSignature(raw, sigFile);
 }
 
-function detectUpdaterPlatforms(dir, baseUrl) {
+function isUpdaterCandidate(fileName) {
+  if (/-setup\.exe$/i.test(fileName)) return true;
+  if (/\.msi$/i.test(fileName)) return true;
+  if (/\.app\.tar\.gz$/i.test(fileName)) return true;
+  if (/\.AppImage$/i.test(fileName) && !/^linuxdeploy/i.test(fileName)) return true;
+  return false;
+}
+
+function extractEmbeddedSemver(fileName) {
+  const base = String(fileName || '')
+    .trim()
+    .replace(/\.sig$/i, '')
+    .replace(/(?:-setup\.exe|\.msi|\.AppImage|\.app\.tar\.gz)$/i, '');
+  const m = base.match(/(?:^|[^0-9A-Za-z.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=$|[^0-9A-Za-z.-])/);
+  return m ? m[1] : null;
+}
+
+function detectUpdaterPlatforms(dir, baseUrl, opts = {}) {
   if (!fs.existsSync(dir)) {
     throw new Error(`Staging directory does not exist: ${dir}`);
   }
+  const cleanVersion =
+    opts && opts.cleanVersion ? String(opts.cleanVersion).trim().replace(/^v/i, '') : '';
+  const strict = Boolean(opts && opts.strict);
+
   const files = fs
     .readdirSync(dir)
     .filter((f) => fs.statSync(path.join(dir, f)).isFile())
     .sort();
 
+  const eligibleFiles = [];
+  const versionMismatches = [];
+
+  for (const f of files) {
+    if (!isUpdaterCandidate(f)) continue;
+    const embeddedVer = extractEmbeddedSemver(f);
+    if (cleanVersion && embeddedVer && embeddedVer !== cleanVersion) {
+      versionMismatches.push(`${f} (embedded ${embeddedVer}, expected ${cleanVersion})`);
+      continue;
+    }
+    eligibleFiles.push(f);
+  }
+
+  if (strict && versionMismatches.length > 0) {
+    throw new Error(
+      `Stale or conflicting updater artifacts in ${dir} do not match version ${cleanVersion}:\n  - ${versionMismatches.join('\n  - ')}`
+    );
+  }
+
+  const candidatesByKey = new Map();
+  const registerCandidate = (key, fileName) => {
+    if (!candidatesByKey.has(key)) candidatesByKey.set(key, []);
+    candidatesByKey.get(key).push(fileName);
+  };
+
+  // 1. Windows NSIS (*-setup.exe) & MSI (*.msi)
+  for (const nsisExe of eligibleFiles.filter((f) => /-setup\.exe$/i.test(f))) {
+    registerCandidate('windows-x86_64-nsis', nsisExe);
+  }
+  for (const msiFile of eligibleFiles.filter((f) => /\.msi$/i.test(f))) {
+    registerCandidate('windows-x86_64-msi', msiFile);
+  }
+
+  // 2. macOS updater bundles (*.app.tar.gz)
+  for (const macFile of eligibleFiles.filter((f) => /\.app\.tar\.gz$/i.test(f))) {
+    if (/(?:x86_64|x64)/i.test(macFile)) {
+      registerCandidate('darwin-x86_64', macFile);
+    } else if (/universal/i.test(macFile)) {
+      registerCandidate('darwin-aarch64', macFile);
+      registerCandidate('darwin-x86_64', macFile);
+    } else {
+      // Default Tauri macOS runner in release.yml is macos-latest (aarch64)
+      registerCandidate('darwin-aarch64', macFile);
+    }
+  }
+
+  // 3. Linux AppImage (*.AppImage, excluding linuxdeploy build helpers)
+  for (const img of eligibleFiles.filter((f) => /\.AppImage$/i.test(f) && !/^linuxdeploy/i.test(f))) {
+    if (/(?:aarch64|arm64)/i.test(img)) {
+      registerCandidate('linux-aarch64', img);
+    } else {
+      registerCandidate('linux-x86_64', img);
+    }
+  }
+
+  const conflicts = [];
+  for (const [key, list] of candidatesByKey.entries()) {
+    if (list.length > 1) {
+      conflicts.push(`${key}: ${list.join(', ')}`);
+    }
+  }
+  if (strict && conflicts.length > 0) {
+    throw new Error(
+      `Multiple conflicting updater artifacts map to the same platform key in ${dir}:\n  - ${conflicts.join('\n  - ')}`
+    );
+  }
+
   const platforms = {};
   const missingSigs = [];
+
+  const pickCandidate = (key) => {
+    const list = candidatesByKey.get(key);
+    if (!list || list.length === 0) return null;
+    if (cleanVersion && list.length > 1) {
+      const exact = list.find((f) => extractEmbeddedSemver(f) === cleanVersion);
+      if (exact) return exact;
+    }
+    return list[0];
+  };
 
   const attach = (key, fileName) => {
     const sig = readMatchingSignature(dir, fileName);
@@ -67,46 +165,27 @@ function detectUpdaterPlatforms(dir, baseUrl) {
     return true;
   };
 
-  // 1. Windows NSIS (*-setup.exe) & MSI (*.msi)
-  const nsisExe = files.find((f) => /-setup\.exe$/i.test(f));
-  const msiFile = files.find((f) => /\.msi$/i.test(f));
+  const nsisExe = pickCandidate('windows-x86_64-nsis');
   if (nsisExe) {
     if (attach('windows-x86_64-nsis', nsisExe)) {
       platforms['windows-x86_64'] = { ...platforms['windows-x86_64-nsis'] };
     }
   }
+  const msiFile = pickCandidate('windows-x86_64-msi');
   if (msiFile) {
     const ok = attach('windows-x86_64-msi', msiFile);
     if (ok && !platforms['windows-x86_64']) {
       platforms['windows-x86_64'] = { ...platforms['windows-x86_64-msi'] };
     }
   }
-
-  // 2. macOS updater bundles (*.app.tar.gz)
-  const macArchives = files.filter((f) => /\.app\.tar\.gz$/i.test(f));
-  for (const macFile of macArchives) {
-    if (/(?:x86_64|x64)/i.test(macFile)) {
-      attach('darwin-x86_64', macFile);
-    } else if (/universal/i.test(macFile)) {
-      attach('darwin-aarch64', macFile);
-      attach('darwin-x86_64', macFile);
-    } else {
-      // Default Tauri macOS runner in release.yml is macos-latest (aarch64)
-      attach('darwin-aarch64', macFile);
+  for (const key of ['darwin-aarch64', 'darwin-x86_64', 'linux-aarch64', 'linux-x86_64']) {
+    const fileName = pickCandidate(key);
+    if (fileName) {
+      attach(key, fileName);
     }
   }
 
-  // 3. Linux AppImage (*.AppImage, excluding linuxdeploy build helpers)
-  const appImages = files.filter((f) => /\.AppImage$/i.test(f) && !/^linuxdeploy/i.test(f));
-  for (const img of appImages) {
-    if (/(?:aarch64|arm64)/i.test(img)) {
-      attach('linux-aarch64', img);
-    } else {
-      attach('linux-x86_64', img);
-    }
-  }
-
-  return { platforms, missingSigs };
+  return { platforms, missingSigs, skippedVersionMismatches: versionMismatches };
 }
 
 function buildUpdaterManifest(opts) {
@@ -128,12 +207,20 @@ function buildUpdaterManifest(opts) {
     notes = `Genmu ${tag} — see https://github.com/${repo}/releases/tag/${tag} for full release notes.`;
   }
 
-  const { platforms, missingSigs } = detectUpdaterPlatforms(opts.dir, baseUrl);
+  const { platforms, missingSigs, skippedVersionMismatches } = detectUpdaterPlatforms(
+    opts.dir,
+    baseUrl,
+    { cleanVersion, strict: Boolean(opts.strict) }
+  );
   if (opts.strict && missingSigs.length > 0) {
     throw new Error(`Missing .sig files for updater artifacts:\n  - ${missingSigs.join('\n  - ')}`);
   }
   if (Object.keys(platforms).length === 0) {
-    throw new Error(`No signed updater artifacts found in ${opts.dir}`);
+    const detail =
+      skippedVersionMismatches.length > 0
+        ? ` (skipped version-mismatched artifacts for v${cleanVersion}: ${skippedVersionMismatches.join(', ')})`
+        : '';
+    throw new Error(`No signed updater artifacts found in ${opts.dir}${detail}`);
   }
 
   return {
@@ -194,5 +281,6 @@ if (require.main === module) {
 module.exports = {
   buildUpdaterManifest,
   detectUpdaterPlatforms,
+  extractEmbeddedSemver,
   validateMinisignSignature,
 };
