@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   buildUpdaterManifest,
+  extractEmbeddedSemver,
   validateMinisignSignature,
 } = require('../tools/build-updater-manifest.cjs');
 const {
@@ -62,6 +63,8 @@ function copyTreeForLint(srcDir, dstDir) {
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'genmu_updater_manifest_'));
 const tmpNightlyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'genmu_nightly_manifest_'));
+const tmpContaminatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'genmu_contaminated_manifest_'));
+const tmpConflictDir = fs.mkdtempSync(path.join(os.tmpdir(), 'genmu_conflict_manifest_'));
 const tmpRepoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'genmu_nightly_stamp_'));
 try {
   // 1. Valid multi-platform staging dir (Windows NSIS + MSI, macOS arm64, Linux AppImage + linuxdeploy ignored)
@@ -627,9 +630,158 @@ try {
     /HTTP 502 Bad Gateway/
   );
 
+  // 8. Cache-contaminated multi-version staging directory & embedded SemVer guards
+  assert.equal(extractEmbeddedSemver('Genmu_0.2.5-nightly.20270102.1_x64-setup.exe'), '0.2.5-nightly.20270102.1');
+  assert.equal(extractEmbeddedSemver('Genmu_0.2.5-nightly.20270102.2_amd64.AppImage'), '0.2.5-nightly.20270102.2');
+  assert.equal(extractEmbeddedSemver('Genmu_0.2.1_x64_en-US.msi'), '0.2.1');
+  assert.equal(extractEmbeddedSemver('Genmu.app.tar.gz'), null);
+
+  const staleVer = '0.2.5-nightly.20270102.1';
+  const freshVer = '0.2.5-nightly.20270102.2';
+  const freshTag = `v${freshVer}`;
+  const contaminatedFixtures = [
+    `Genmu_${staleVer}_x64-setup.exe`,
+    `Genmu_${staleVer}_amd64.AppImage`,
+    `Genmu_${freshVer}_x64-setup.exe`,
+    `Genmu_${freshVer}_amd64.AppImage`,
+    'Genmu.app.tar.gz',
+  ];
+  for (const name of contaminatedFixtures) {
+    fs.writeFileSync(path.join(tmpContaminatedDir, name), Buffer.from('bin:' + name));
+    fs.writeFileSync(path.join(tmpContaminatedDir, name + '.sig'), fakeMinisignSig(name));
+  }
+
+  // 8a. Strict mode MUST reject contaminated staging dir with stale .1 alongside .2
+  assert.throws(
+    () =>
+      buildUpdaterManifest({
+        version: freshVer,
+        tag: freshTag,
+        repo: 'g1331/Genmu',
+        dir: tmpContaminatedDir,
+        strict: true,
+      }),
+    /Stale or conflicting updater artifacts/
+  );
+
+  // 8b. Non-strict mode filters out stale .1 and selects .2 (even though .1 sorts earlier) + keeps unversioned macOS archive
+  const { manifest: filteredManifest } = buildUpdaterManifest({
+    version: freshVer,
+    tag: freshTag,
+    repo: 'g1331/Genmu',
+    dir: tmpContaminatedDir,
+    strict: false,
+  });
+  assert.equal(filteredManifest.version, freshVer);
+  assert.equal(
+    filteredManifest.platforms['windows-x86_64'].url,
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(freshTag)}/${encodeURIComponent(`Genmu_${freshVer}_x64-setup.exe`)}`
+  );
+  assert.equal(
+    filteredManifest.platforms['windows-x86_64-nsis'].url,
+    filteredManifest.platforms['windows-x86_64'].url
+  );
+  assert.equal(
+    filteredManifest.platforms['linux-x86_64'].url,
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(freshTag)}/${encodeURIComponent(`Genmu_${freshVer}_amd64.AppImage`)}`
+  );
+  assert.equal(
+    filteredManifest.platforms['darwin-aarch64'].url,
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(freshTag)}/Genmu.app.tar.gz`
+  );
+  validateNightlyManifest(filteredManifest, {
+    expectedVersion: freshVer,
+    expectedTag: freshTag,
+    repo: 'g1331/Genmu',
+  });
+
+  // 8c. Non-strict mode fails if no artifact matches the requested version
+  assert.throws(
+    () =>
+      buildUpdaterManifest({
+        version: '0.2.5-nightly.20270102.99',
+        tag: 'v0.2.5-nightly.20270102.99',
+        repo: 'g1331/Genmu',
+        dir: tmpNightlyDir,
+        strict: false,
+      }),
+    /No signed updater artifacts found/
+  );
+
+  // 8d. Strict mode rejects multiple distinct candidates mapping to the same platform key (same version)
+  const sameVerConflictFixtures = [
+    `Genmu_${freshVer}_amd64.AppImage`,
+    `Genmu_${freshVer}_x86_64.AppImage`,
+  ];
+  for (const name of sameVerConflictFixtures) {
+    fs.writeFileSync(path.join(tmpConflictDir, name), Buffer.from('bin:' + name));
+    fs.writeFileSync(path.join(tmpConflictDir, name + '.sig'), fakeMinisignSig(name));
+  }
+  assert.throws(
+    () =>
+      buildUpdaterManifest({
+        version: freshVer,
+        tag: freshTag,
+        repo: 'g1331/Genmu',
+        dir: tmpConflictDir,
+        strict: true,
+      }),
+    /Multiple conflicting updater artifacts map to the same platform key/
+  );
+
+  // 8e. Unversioned Genmu.app.tar.gz continues to pass in --strict mode alongside versioned nightly installers
+  fs.unlinkSync(path.join(tmpContaminatedDir, `Genmu_${staleVer}_x64-setup.exe`));
+  fs.unlinkSync(path.join(tmpContaminatedDir, `Genmu_${staleVer}_x64-setup.exe.sig`));
+  fs.unlinkSync(path.join(tmpContaminatedDir, `Genmu_${staleVer}_amd64.AppImage`));
+  fs.unlinkSync(path.join(tmpContaminatedDir, `Genmu_${staleVer}_amd64.AppImage.sig`));
+  const { manifest: strictWithMacManifest } = buildUpdaterManifest({
+    version: freshVer,
+    tag: freshTag,
+    repo: 'g1331/Genmu',
+    dir: tmpContaminatedDir,
+    strict: true,
+  });
+  assert.equal(
+    strictWithMacManifest.platforms['darwin-aarch64'].url,
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(freshTag)}/Genmu.app.tar.gz`
+  );
+  validateNightlyManifest(strictWithMacManifest, {
+    expectedVersion: freshVer,
+    expectedTag: freshTag,
+    repo: 'g1331/Genmu',
+  });
+
+  // 8f. validateNightlyManifest MUST reject a manifest whose platform asset filename embeds .1 while version is .2
+  const mismatchedAssetManifest = makeNightlyManifestObj(freshTag);
+  mismatchedAssetManifest.platforms['windows-x86_64'].url =
+    `https://github.com/g1331/Genmu/releases/download/${freshTag}/Genmu_${staleVer}_x64-setup.exe`;
+  assert.throws(
+    () =>
+      validateNightlyManifest(mismatchedAssetManifest, {
+        expectedVersion: freshVer,
+        expectedTag: freshTag,
+        repo: 'g1331/Genmu',
+      }),
+    /embeds version 0\.2\.5-nightly\.20270102\.1, expected 0\.2\.5-nightly\.20270102\.2/
+  );
+  const mismatchedNsisManifest = makeNightlyManifestObj(freshTag);
+  mismatchedNsisManifest.platforms['windows-x86_64-nsis'].url =
+    `https://github.com/g1331/Genmu/releases/download/${freshTag}/Genmu_${staleVer}_x64-setup.exe`;
+  assert.throws(
+    () =>
+      validateNightlyManifest(mismatchedNsisManifest, {
+        expectedVersion: freshVer,
+        expectedTag: freshTag,
+        repo: 'g1331/Genmu',
+      }),
+    /embeds version 0\.2\.5-nightly\.20270102\.1, expected 0\.2\.5-nightly\.20270102\.2/
+  );
+
   console.log('tests/updater-manifest.cjs PASSED!');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.rmSync(tmpNightlyDir, { recursive: true, force: true });
+  fs.rmSync(tmpContaminatedDir, { recursive: true, force: true });
+  fs.rmSync(tmpConflictDir, { recursive: true, force: true });
   fs.rmSync(tmpRepoDir, { recursive: true, force: true });
 }

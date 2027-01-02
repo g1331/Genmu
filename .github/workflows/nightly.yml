@@ -238,6 +238,10 @@ jobs:
       - name: Lint stamped workspace
         run: npm run lint
 
+      - name: Clean cached bundle directory before desktop packaging
+        shell: bash
+        run: rm -rf desktop/src-tauri/target/release/bundle dist/release-desktop
+
       - name: Build Tauri v2 desktop bundle (Windows NSIS only)
         if: matrix.os == 'windows-latest'
         env:

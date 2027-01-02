@@ -17,7 +17,7 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { validateMinisignSignature } = require('./build-updater-manifest.cjs');
+const { extractEmbeddedSemver, validateMinisignSignature } = require('./build-updater-manifest.cjs');
 const { computeNightlyVersion, formatUtcDate } = require('./stamp-nightly-version.cjs');
 
 const NIGHTLY_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)-nightly\.(\d{8})\.(\d+)$/;
@@ -190,6 +190,28 @@ function validateNightlyManifest(manifest, opts = {}) {
     if (expectedPrefix && !entry.url.includes(expectedPrefix)) {
       throw new Error(
         `Platform ${key} URL does not target expected immutable tag ${opts.expectedTag}: ${entry.url}`
+      );
+    }
+  }
+
+  for (const [key, entry] of Object.entries(platforms)) {
+    if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') continue;
+    let assetName = '';
+    try {
+      const parsedUrl = new URL(entry.url);
+      const rawName = parsedUrl.pathname.split('/').pop() || '';
+      try {
+        assetName = decodeURIComponent(rawName);
+      } catch (_) {
+        assetName = rawName;
+      }
+    } catch (_) {
+      continue;
+    }
+    const embeddedVer = extractEmbeddedSemver(assetName);
+    if (embeddedVer && embeddedVer !== version) {
+      throw new Error(
+        `Platform ${key} URL asset filename embeds version ${embeddedVer}, expected ${version}: ${assetName}`
       );
     }
   }
