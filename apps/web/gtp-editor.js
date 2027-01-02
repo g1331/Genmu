@@ -1123,19 +1123,23 @@ button.gtp-pal-ghead:hover .gtp-pal-chev{opacity:1;color:var(--ui-accent,var(--g
 :where(.gtp-pal-btn.has-variants)::after{content:'';position:absolute;right:2px;bottom:2px;width:0;height:0;border-left:5px solid transparent;border-bottom:5px solid currentColor;opacity:.58;pointer-events:none;transition:opacity .12s}
 :where(.gtp-pal-btn.has-variants:hover,:where(.gtp-pal-btn.has-variants).on)::after{opacity:.95}
 :where(.gtp-var-badge){position:absolute;top:1px;right:2px;padding:0 3px;border-radius:3px;background:var(--ui-accent,var(--gold,#f5a642));color:#1a1308;font:800 8px/1.25 var(--mono,Consolas,monospace);pointer-events:none;max-width:26px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.3)}
-:where(.gtp-var-menu){position:fixed;z-index:9600;min-width:178px;max-width:min(280px,calc(100vw - 16px));max-height:min(340px,calc(100vh - 20px));overflow-y:auto;padding:6px;border-radius:10px;border:1px solid var(--ui-border-strong,var(--ui-border,#3a414b));background:var(--ui-elev,#22272e);color:var(--ui-text,var(--ui-ink,#eef1f4));box-shadow:0 12px 32px rgba(0,0,0,.44);display:flex;flex-direction:column;gap:4px;user-select:none}
+:where(.gtp-var-menu){position:fixed;z-index:9600;min-width:178px;max-width:min(324px,calc(100vw - 16px));max-height:min(340px,calc(100vh - 20px));overflow-y:auto;padding:6px;border-radius:10px;border:1px solid var(--ui-border-strong,var(--ui-border,#3a414b));background:var(--ui-elev,#22272e);color:var(--ui-text,var(--ui-ink,#eef1f4));box-shadow:0 12px 32px rgba(0,0,0,.44);display:flex;flex-direction:column;gap:4px;user-select:none}
 :where(.gtp-var-head){display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 4px;border-bottom:1px solid var(--ui-border,#323840);font-size:11px;font-weight:700;color:var(--ui-text-secondary,#9ba5b0)}
 :where(.gtp-var-head small){font-weight:500;opacity:.75;font-size:10px}
 :where(.gtp-var-list){display:flex;flex-direction:column;gap:3px}
 :where(.gtp-var-opt){display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:4px 9px;border-radius:7px;border:1px solid transparent;background:transparent;color:inherit;font:500 12.5px/1.2 inherit;text-align:left;cursor:pointer;transition:background .1s,border-color .1s,color .1s}
+.gtp-var-menu .gtp-var-opt{justify-content:flex-start}
 :where(.gtp-var-opt:disabled){opacity:.38;cursor:not-allowed}
 :where(.gtp-var-opt:hover){background:var(--ui-hover,rgba(255,255,255,.08));color:var(--ui-accent,var(--gold,#ffbe6d))}
 :where(.gtp-var-opt.on){background:var(--ui-accent-soft,rgba(245,166,66,.16));border-color:var(--ui-accent-border,rgba(245,166,66,.46));color:var(--ui-accent,var(--gold,#ffbe6d));font-weight:700}
-:where(.gtp-var-opt .sym){display:inline-flex;align-items:center;justify-content:center;min-width:26px;font:700 12px var(--mono,Consolas,monospace);opacity:.92}
+:where(.gtp-var-opt .sym){display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:28px;font:700 12px var(--mono,Consolas,monospace);opacity:.92}
+:where(.gtp-var-opt > span:not(.sym):not(.gtp-var-sub)){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.gtp-var-opt .gtp-var-sub){margin-left:auto;flex:none;padding:1px 5px;border-radius:4px;font:700 10px/1.3 var(--mono,Consolas,monospace);background:var(--ui-accent-soft,rgba(245,166,66,.2));color:var(--ui-accent,var(--gold,#ffbe6d))}
 :where(.gtp-var-opt.off-opt){margin-top:2px;border-top:1px solid var(--ui-border,#323840);border-radius:0 0 6px 6px;color:var(--ui-text-secondary,#9ba5b0)}
 :where(.gtp-var-opt.off-opt:hover){color:var(--ui-danger,#f87171);background:rgba(248,113,113,.1)}
 [data-ui-theme="light"] :where(.gtp-var-menu){background:#fff;color:#1b2026;border-color:#cbd3df;box-shadow:0 12px 30px rgba(15,23,42,.18)}
 [data-ui-theme="light"] :where(.gtp-var-opt:hover){background:rgba(15,23,42,.06);color:#9e4c00}
+[data-ui-theme="light"] :where(.gtp-var-opt .gtp-var-sub){background:rgba(158,76,0,.14);color:#9e4c00}
 [data-ui-theme="light"] :where(.gtp-var-badge){background:#b85a00;color:#fff}
 :where(.gtpTouchPad .tpKey.has-variants){position:relative}
 :where(.gtpTouchPad .tpKey.has-variants)::after{content:'';position:absolute;right:2px;bottom:2px;width:0;height:0;border-left:4px solid transparent;border-bottom:4px solid currentColor;opacity:.45;pointer-events:none}
@@ -1416,10 +1420,7 @@ const PALETTE_GROUPS = [
    {
     id: 'rh-body', title: '打板与琴箱', enTitle: 'Body & Perc',
     items: [
-     { id: 'am',        sym: 'AM',   lbl: '同击', enLbl: 'AM',     tip: '指甲 AM 同击', enTip: 'Nail Attack (AM)' },
-     { id: 'amDown',    sym: 'AM↓',  lbl: '扫击', enLbl: 'AM↓',    tip: '指甲 AM 下扫击弦', enTip: 'Downward Nail Brush Attack (AM↓)' },
-     { id: 'amUp',      sym: 'AM↑',  lbl: '上击', enLbl: 'AM↑',    tip: '指甲 AM 上扫击弦', enTip: 'Upward Nail Brush Attack (AM↑)' },
-     { id: 'amMod',     sym: 'AM⚙',  lbl: '修饰', enLbl: 'Mod',    tip: 'AM 声学修饰（轻触 / 靠琴桥 / 闷高音）', enTip: 'AM Acoustic Modifiers (Glance / Near Bridge / Mute High)' },
+     { id: 'am',        sym: 'AM↓',  lbl: '击弦', enLbl: 'AM',     tip: 'AM 指甲击弦（默认下扫 AM↓；Shift+点击切换 ↓/同击/↑；长按、右键或 Alt+点击选方向与声学修饰）', enTip: 'Attack Mute (AM↓ default; Shift+Click cycles ↓/Pick/↑; Hold, Right-Click or Alt+Click for variants & modifiers)' },
      { id: 'ta',        sym: 'TA',   lbl: '拇指', enLbl: 'Thumb',  tip: '拇指侧面击六弦', enTip: 'Thumb Attack (6th-string slap)' },
      { id: 'boardSlap', sym: '☒',    lbl: '板拍', enLbl: 'Slap',   tip: '指板末端与面板同拍', enTip: 'Fretboard & Top Slap' },
      { id: 'pm',        sym: 'PM',   lbl: '底鼓', enLbl: 'Kick',   tip: '掌根敲击音孔上方底鼓', enTip: 'Palm-Heel Kick above soundhole (PM)' },
@@ -1576,6 +1577,15 @@ const VARIANT_SPECS = {
    { v: 'nut',    sym: '枕后',  zh: '琴枕后短弦钟音', en: 'Behind-Nut Chime', badge: '枕', enBadge: 'Nt' },
   ],
  },
+ am: {
+  zh: 'AM 指甲击弦与修饰', en: 'Attack Mute (AM)',
+  options: [
+   { v: 'down', sym: 'AM↓', zh: 'AM 下扫击弦（经典指弹）',         en: 'Downward Nail Brush (AM↓)',   badge: '↓', enBadge: '↓' },
+   { v: 'pick', sym: 'AM',  zh: 'AM 同击点弦（垂直不扫）',         en: 'Simultaneous Nail Pick (AM)', badge: '·', enBadge: 'Pk' },
+   { v: 'up',   sym: 'AM↑', zh: 'AM 上挑击弦',                     en: 'Upward Nail Brush (AM↑)',     badge: '↑', enBadge: '↑' },
+   { v: 'mod',  sym: 'AM⚙', zh: 'AM 声学修饰（轻触/桥边/闷高音）…', en: 'AM Acoustic Modifiers…',      badge: '',  enBadge: '' },
+  ],
+ },
 };
 
 let _variantMenuEl = null;
@@ -1671,6 +1681,10 @@ function getActiveVariantValue(host, act){
  }
  if(act === 'tremolo') return fx.tremolo || null;
  if(act === 'zone') return fx.zone || null;
+ if(act === 'am'){
+  if(!c?.am) return null;
+  return c.mode === 'up' ? 'up' : c.mode === 'pick' ? 'pick' : 'down';
+ }
  return null;
 }
 
@@ -1701,13 +1715,26 @@ function openVariantMenu(anchorEl, rawHost, act){
 
  const list = document.createElement('div');
  list.className = 'gtp-var-list';
+ const amModTags = [];
+ if(act === 'am' && curCol?.am){
+  if(curCol.glance) amModTags.push(en ? 'Gl' : '轻');
+  if(curCol.nearBridge) amModTags.push(en ? 'Br' : '桥');
+  if(curCol.muteHigh) amModTags.push(en ? 'MH' : '闷高');
+ }
  const optBtns = [];
  for(const opt of spec.options){
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'gtp-var-opt' + (curVal === opt.v ? ' on' : '');
-  btn.setAttribute('role', 'menuitemradio');
-  btn.setAttribute('aria-checked', String(curVal === opt.v));
+  const isAmModOpt = act === 'am' && opt.v === 'mod';
+  const isOptOn = isAmModOpt ? amModTags.length > 0 : (curVal === opt.v);
+  btn.className = 'gtp-var-opt' + (isOptOn ? ' on' : '');
+  if(isAmModOpt){
+   btn.setAttribute('role', 'menuitem');
+   if(amModTags.length) btn.dataset.amModActive = 'true';
+  }else{
+   btn.setAttribute('role', 'menuitemradio');
+   btn.setAttribute('aria-checked', String(curVal === opt.v));
+  }
   btn.dataset.varIdx = String(spec.options.indexOf(opt));
   let isDisabled = false;
   if(act === 'slideOut' && curFret != null){
@@ -1718,7 +1745,8 @@ function openVariantMenu(anchorEl, rawHost, act){
    if(opt.v === 'neck' && !(curCol && colHasPitch(curCol))) isDisabled = true;
   }
   btn.disabled = isDisabled;
-  btn.innerHTML = `<span class="sym">${uEsc(opt.sym)}</span><span>${uEsc(en ? opt.en : opt.zh)}</span>`;
+  const subTagHtml = isAmModOpt && amModTags.length ? `<span class="gtp-var-sub">${uEsc(amModTags.join('/'))}</span>` : '';
+  btn.innerHTML = `<span class="sym">${uEsc(opt.sym)}</span><span>${uEsc(en ? opt.en : opt.zh)}</span>${subTagHtml}`;
   btn.addEventListener('click', ev => {
    ev.stopPropagation();
    if(btn.disabled) return;
@@ -1757,15 +1785,16 @@ function openVariantMenu(anchorEl, rawHost, act){
  const mh = menu.offsetHeight || 160;
  const vw = window.innerWidth || 1024;
  const vh = window.innerHeight || 768;
- const inBottomPad = !!(anchorEl.closest?.('#gtpTouchPad') || rect.bottom > vh * 0.72);
+ const inBottomPad = !!(anchorEl.closest?.('#gtpTouchPad') || (!anchorEl.closest?.('#gtpPalette') && rect.bottom > vh * 0.72));
  let left, top;
  if(inBottomPad){
   left = uClamp(rect.left + rect.width / 2 - mw / 2, 8, Math.max(8, vw - mw - 8));
   top = rect.top - mh - 8;
   if(top < 8) top = Math.min(vh - mh - 8, rect.bottom + 8);
  }else{
-  left = rect.right + 6;
-  if(left + mw > vw - 8) left = rect.left - mw - 6;
+  const palRect = anchorEl.closest?.('#gtpPalette')?.getBoundingClientRect();
+  left = (palRect ? palRect.right : rect.right) + 6;
+  if(left + mw > vw - 8) left = (palRect ? palRect.left : rect.left) - mw - 6;
   if(left < 8) left = uClamp(rect.left, 8, Math.max(8, vw - mw - 8));
   top = rect.top - 4;
   if(top + mh > vh - 10) top = Math.max(8, vh - mh - 10);
@@ -1817,7 +1846,7 @@ function openVariantMenu(anchorEl, rawHost, act){
  window.addEventListener('resize', () => closeVariantMenu(), sig);
  window.addEventListener('blur', () => closeVariantMenu(), sig);
 
- const initFocus = optBtns.find(b => b.classList.contains('on')) || optBtns[0];
+ const initFocus = optBtns.find(b => b.getAttribute('aria-checked') === 'true') || optBtns.find(b => b.classList.contains('on')) || optBtns[0];
  if(initFocus && typeof initFocus.focus === 'function') initFocus.focus({ preventScroll: true });
  return true;
 }
@@ -2110,13 +2139,19 @@ function mountPalette(el, rawHost){
  };
  el.addEventListener('click', el._gtpClickHandler);
 
- // Right-click on any active technique button immediately removes it
+ // Right-click opens variant menu for multi-variant buttons, or removes non-variant techniques
  if(el._gtpContextHandler) el.removeEventListener('contextmenu', el._gtpContextHandler);
  el._gtpContextHandler = ev => {
   if(_lpConsumedBtn && _lpConsumedBtn.contains(ev.target)){ ev.preventDefault(); return; }
   const btn = ev.target.closest('[data-gtp-act]');
   if(!btn) return;
   const act = btn.dataset.gtpAct;
+  if(VARIANT_SPECS[act]){
+   ev.preventDefault();
+   btn.blur();
+   openVariantMenu(btn, rawHost, act);
+   return;
+  }
   if(act === 'bar:text'){
    ev.preventDefault();
    btn.blur();
@@ -2275,7 +2310,7 @@ function syncPalette(rawHost){
   down: !!(c && !c.am && !c.arpeggio && c.mode === 'down'),
   up: !!(c && !c.am && !c.arpeggio && c.mode === 'up'),
   arpeggio: !!(c && chordCount >= 2 && (c.arpeggio === 'down' || c.arpeggio === 'up')),
-  am: !!(c?.am && c.mode === 'pick'),
+  am: !!c?.am,
   amDown: !!(c?.am && c.mode === 'down'),
   amUp: !!(c?.am && c.mode === 'up'),
   amMod: !!(c?.am && (c.glance || c.nearBridge || c.muteHigh)),
@@ -2372,15 +2407,18 @@ function syncPalette(rawHost){
    if(badgeEl){
     const curV = on ? getActiveVariantValue(host, id) : null;
     const matchOpt = curV != null ? vSpec.options.find(o => o.v === curV) : null;
-    const badgeTxt = matchOpt ? (en ? (matchOpt.enBadge ?? matchOpt.badge ?? '') : (matchOpt.badge || '')) : '';
+    let badgeTxt = matchOpt ? (en ? (matchOpt.enBadge ?? matchOpt.badge ?? '') : (matchOpt.badge || '')) : '';
+    if(id === 'am' && on && c && (c.glance || c.nearBridge || c.muteHigh)){
+     badgeTxt = (badgeTxt || '↓') + '+';
+    }
     badgeEl.textContent = badgeTxt;
     badgeEl.hidden = !badgeTxt;
    }
   }
   const baseTip = en ? (btn.dataset.gtpTipEn || btn.dataset.gtpTip || '') : (btn.dataset.gtpTip || '');
   let finalTip = baseTip;
-  if(vSpec && !/长按|Alt\+|Hold/i.test(finalTip)){
-   finalTip += en ? ' · Hold or Alt+Click for variants' : ' · 长按或 Alt+点击选择变体';
+  if(vSpec && !/长按|Alt\+|Hold|右键|Right-Click/i.test(finalTip)){
+   finalTip += en ? ' · Hold, Right-Click or Alt+Click for variants' : ' · 长按、右键或 Alt+点击选择变体';
   }
   if(toggleClearable.has(id) && on){
    finalTip += (en ? ' · Click again to remove' : ' · 再次点击取消');
@@ -4565,32 +4603,63 @@ function applyTechniqueInternal(host, id, opts = {}){
   return true;
  }
 
- // AM / AM↓ / AM↑
+ // AM / AM↓ / AM↑ (unified 'am' defaults to classic fingerstyle AM↓; Shift+Click cycles down->pick->up->off; 'amDown'/'amUp' kept as programmatic aliases)
  if(id === 'am' || id === 'amDown' || id === 'amUp'){
+  const en = isEn();
   const c = b.cols?.[x];
-  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify('AM 技巧请先在当前列写入音符');
-  const mode = id === 'amDown' ? 'down' : id === 'amUp' ? 'up' : 'pick';
-  const wasOn = !!(c.am && c.mode === mode);
-  if(forceOff && !wasOn) return true;
-  const on = !forceOff && !wasOn;
-  host.change(() => {
-   if(on && c.mode === 'mute'){
-    c.fx ??= {};
-    for(let j = 0; j < 6; j++){
-     if(c.f[j] != null && !c.fx[j]?.dead){ c.fx[j] ??= {}; c.fx[j].mute = true; }
+  const applyAmState = (on, mode) => {
+   host.change(() => {
+    if(on && c.mode === 'mute'){
+     c.fx ??= {};
+     for(let j = 0; j < 6; j++){
+      if(c.f[j] != null && !c.fx[j]?.dead){ c.fx[j] ??= {}; c.fx[j].mute = true; }
+     }
     }
-   }
-   c.am = on;
-   c.mode = on ? mode : 'pick';
-   if(on){
-    c.slap = false; c.thumb = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
-    doClearRoll(b, x, c);
-   }else{
-    delete c.glance; delete c.nearBridge; delete c.muteHigh;
-   }
-  }, false);
+    c.am = on;
+    c.mode = on ? mode : 'pick';
+    if(on){
+     c.slap = false; c.thumb = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
+     doClearRoll(b, x, c);
+    }else{
+     delete c.glance; delete c.nearBridge; delete c.muteHigh;
+    }
+   }, false);
+  };
+  if(id === 'am' && variant === 'mod'){
+   if(!c || !colHasPitch(c)) return host.notify(en ? 'Write notes first for AM modifiers' : '请先在当前列写入音符再设置 AM 修饰');
+   if(!c.am) applyAmState(true, 'down');
+   openAmModDialog(host);
+   return true;
+  }
+  if(!c || !colHasPitch(c)) return forceOff ? true : host.notify(en ? 'Write notes first for Attack Mute (AM)' : 'AM 技巧请先在当前列写入音符');
+  let on = false, targetMode = 'down';
+  if(id === 'amDown' || id === 'amUp'){
+   targetMode = id === 'amDown' ? 'down' : 'up';
+   const wasOn = !!(c.am && c.mode === targetMode);
+   if(forceOff && !wasOn) return true;
+   on = !forceOff && !wasOn;
+  }else if(forceOff){
+   if(!c.am) return true;
+   on = false;
+  }else if(variant === 'down' || variant === 'pick' || variant === 'up'){
+   on = true;
+   targetMode = variant;
+  }else if(shiftKey){
+   const curMode = !c.am ? 'off' : (c.mode === 'up' ? 'up' : c.mode === 'pick' ? 'pick' : 'down');
+   const nextMode = curMode === 'off' ? 'down' : curMode === 'down' ? 'pick' : curMode === 'pick' ? 'up' : 'off';
+   on = nextMode !== 'off';
+   targetMode = on ? nextMode : 'pick';
+  }else{
+   on = !c.am;
+   targetMode = 'down';
+  }
+  applyAmState(on, targetMode);
   host.audition(c, true);
-  host.notify(on ? (mode === 'down' ? 'AM 下扫 ↓' : mode === 'up' ? 'AM 上扫 ↑' : 'AM 同击') : '已取消 AM');
+  host.notify(on
+   ? (targetMode === 'down' ? (en ? 'Attack Mute Down (AM↓)' : 'AM 下扫 ↓')
+    : targetMode === 'up' ? (en ? 'Attack Mute Up (AM↑)' : 'AM 上扫 ↑')
+    : (en ? 'Attack Mute Pick (AM)' : 'AM 同击'))
+   : (en ? 'Attack Mute (AM) removed' : '已取消 AM'));
   return true;
  }
 
@@ -7981,7 +8050,7 @@ function openAmModDialog(rawHost){
    }
    c.am = true;
    c.mode = d.mode;
-   c.slap = false; c.thumb = false; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
+   c.slap = false; c.thumb = false; delete c.tambora; delete c.boardSlap; delete c.returnStyle; delete c.arpeggio; delete c.spread; delete c.brushTicks;
    doClearRoll(b, cur.x, c);
    if(d.glance) c.glance = true; else delete c.glance;
    if(d.nearBridge) c.nearBridge = true; else delete c.nearBridge;
