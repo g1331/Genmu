@@ -1,12 +1,18 @@
 // The hand rests on the string. A pitched palm mute has its own recording,
 // separate from a stopped X, a slap or a palm strike on the soundboard.
-function palmTake(e,prev){
+function palmTake(e,prev,resolver=null){
  const f=e.fx,s=e.s,base=clamp(e.f+(e.f?e.capo:0),0,20)
  const k='mu_'+s+'_'+base+'_'
  const r=random((Math.round(e.beat*5519)+s*3593+e.f*719+39)>>>0)
  let i=1+Math.floor(3*r())
  if(k+i===prev?.id)i=i%3+1
- const id=k+i,m=bank[id],shift=e.midiOpen+e.f-std[s]-base
+ let id=k+i
+ if(resolver&&!resolver.isSelectable(bank,id)){
+  const alt=[1,2,3].find(al=>resolver.isSelectable(bank,k+al))
+  if(!alt)return
+  id=k+alt
+ }
+ const m=bank[id],shift=e.midiOpen+e.f-std[s]-base
  if(!m||Math.abs(shift)>8)return
  const cents=clamp(e.detune-Math.round(e.detune/100)*100+clamp(bank[e.id][3],-30,30)*.79,-3.2,3.2)
  f.palmSample=true
@@ -34,13 +40,14 @@ function softPalm(ctx,src,env,e,start,dur,onset){
  env.gain.setValueAtTime(e.gain,start+hold)
  env.gain.exponentialRampToValueAtTime(e.gain*Math.exp(-Math.max(-3.8,14*(p-.59))*(dur-hold)),start+dur)
 }
-function micTake(e,prev,prevShort,seed,otherOrigin){
+function micTake(e,prev,prevShort,seed,otherOrigin,resolver=null){
  const s=e.s,f=e.fx,note=e.midiOpen+e.f
  if(note<51||note>76||f.link||f.leftVoice)return
+ const isOk=cid=>resolver?resolver.isSelectable(bank,cid):Boolean(bank[cid])
  const base=clamp(note-std[s],-5,20)
  const key='air_'+s+'_'+base+'_'
  const maxShift=6
- const ids=[1,2,3].filter(i=>bank[key+i]&&Math.abs(bank[key+i][6][0]-note)<=maxShift)
+ const ids=[1,2,3].filter(i=>isOk(key+i)&&Math.abs(bank[key+i][6][0]-note)<=maxShift)
  if(!ids.length)return
  const r=random(seed)
  const options=ids.map(i=>{
@@ -61,7 +68,7 @@ function micTake(e,prev,prevShort,seed,otherOrigin){
  if(otherOrigin!=null&&options.every(o=>o.origin===otherOrigin||o.short)){
   for(const offset of [-1,1,-2,2]){
    for(let i=1;i<=3;i++){
-    const id='air_'+s+'_'+(base+offset)+'_'+i,m=bank[id]
+    const id='air_'+s+'_'+(base+offset)+'_'+i,m=isOk(id)?bank[id]:null
     if(!m)continue
     const [p,origin]=m[6],delta=note-p
     if(origin===otherOrigin||Math.abs(delta)>Math.min(2,maxShift))continue

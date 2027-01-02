@@ -868,15 +868,45 @@ function tuningLabel(t){
  for(const [name,arr] of Object.entries(TUNINGS))if(arr.join(',')===key)return name
  return t.map(pitch).reverse().join(' ')
 }
+const ALLOWED_TRACK_INSTRUMENT_KEYS=new Set([
+ 'id','hash','name','version','engine','quarantined','userQuarantined',
+ 'roomIr','bodyEq','strings','overrides','selectionPolicy'
+])
 function normalizeTrackInstrument(raw){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null
  const out={}
- if(typeof raw.id==='string'&&raw.id.length)out.id=raw.id
- if(typeof raw.hash==='string'&&raw.hash.length)out.hash=raw.hash
- if(typeof raw.name==='string'&&raw.name.length)out.name=raw.name
- for(const k of Object.keys(raw)){
-  if(k==='id'||k==='hash'||k==='name'||k==='__proto__'||k==='constructor'||k==='prototype')continue
-  if(raw[k]!==undefined)out[k]=clone(raw[k])
+ if(typeof raw.id==='string'&&raw.id.trim())out.id=raw.id.trim().slice(0,128)
+ if(typeof raw.hash==='string'&&raw.hash.trim())out.hash=raw.hash.trim().slice(0,128)
+ if(typeof raw.name==='string'&&raw.name.trim())out.name=raw.name.trim().slice(0,200)
+ if(typeof raw.version==='string'&&raw.version.trim())out.version=raw.version.trim().slice(0,64)
+ if(typeof raw.engine==='string'&&raw.engine.trim())out.engine=raw.engine.trim().slice(0,64)
+ for(const qKey of ['quarantined','userQuarantined']){
+  if(Array.isArray(raw[qKey])){
+   const cleaned=[]
+   const seen=new Set()
+   for(const item of raw[qKey]){
+    if(typeof item==='string'&&item.length>0&&item.length<=64&&!seen.has(item)){
+     seen.add(item)
+     cleaned.push(item)
+     if(cleaned.length>=4096)break
+    }
+   }
+   if(cleaned.length)out[qKey]=cleaned
+  }
+ }
+ // Bundled room IR PCM metadata (sampleRate/channels/frames/durationSec) is strictly read-only;
+ // only safe bounded scalar sendScale and trusted asset id may be stored on a score profile.
+ if(raw.roomIr&&typeof raw.roomIr==='object'&&!Array.isArray(raw.roomIr)){
+  const irOut={}
+  if(raw.roomIr.id==='room_wood228')irOut.id='room_wood228'
+  if(raw.roomIr.sendScale!==undefined&&raw.roomIr.sendScale!==null){
+   const sc=Number(raw.roomIr.sendScale)
+   if(Number.isFinite(sc))irOut.sendScale=clamp(sc,0,2)
+  }
+  if(Object.keys(irOut).length)out.roomIr=irOut
+ }
+ for(const k of ['bodyEq','strings','overrides','selectionPolicy']){
+  if(raw[k]!==undefined&&raw[k]!==null&&typeof raw[k]==='object')out[k]=clone(raw[k])
  }
  return Object.keys(out).length?out:null
 }

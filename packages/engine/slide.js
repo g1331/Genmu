@@ -148,6 +148,7 @@ async function slideRecording(e){
  const direct=!!e.fx.directTake
  const bassTake=/^b[of]_/.test(e.id)
  const woodSlide=!!e.fx.wood228Slide
+ const resolver=typeof getEventResolver==='function'?getEventResolver(e):null
  const parts=e.id.split('_')
  const base=bassTake?(Number(parts[1])-std[s]):Number(parts[direct?2:1])
  const rawLayer=Number(parts[direct?3:2])
@@ -165,14 +166,19 @@ async function slideRecording(e){
    let target,targetMidi=null
    if(woodSlide&&!direct&&typeof wood228PickCleanString==='function'){
     const midi=Math.round(toMidi(fret))
-    const take=wood228PickCleanString(s,midi,fret===0,(Math.round(e.beat*37)+s*11+fret*5+ix)>>>0,layer>=3,e.velocity??80)
+    const take=wood228PickCleanString(s,midi,fret===0,(Math.round(e.beat*37)+s*11+fret*5+ix)>>>0,layer>=3,e.velocity??80,null,null,resolver)
     if(take&&bank[take.id]){target=take.id;targetMidi=take.base}
    }
    if(!target){
-    let rawBase=clamp(s<3&&fret>0?Math.max(1,Math.round(fret+tuning)):fret,0,20)
-    if(rawBase===7&&s===5)rawBase=6
-    if(direct)rawBase=clamp(fret+(fret>0?e.capo:0),0,20)
-    target=direct?['mp',s,rawBase,3].join('_'):[s,rawBase,Math.min(layer,2)].join('_')
+    if(woodSlide&&!direct){
+     target=e.id
+     targetMidi=bassTake?Number(parts[1]):(std[Number(parts[0])]+Number(parts[1]))
+    }else{
+     let rawBase=clamp(s<3&&fret>0?Math.max(1,Math.round(fret+tuning)):fret,0,20)
+     if(rawBase===7&&s===5)rawBase=6
+     if(direct)rawBase=clamp(fret+(fret>0?e.capo:0),0,20)
+     target=direct?['mp',s,rawBase,3].join('_'):[s,rawBase,Math.min(layer,2)].join('_')
+    }
    }
    const last=ix===Math.abs(p.step)-1
    const softness=Math.max(.04,1/Math.max(1,Math.abs(p.step)))

@@ -30,7 +30,7 @@ STEEL_ALIAS_IIFE_HEAD = (
     "for(var l=1;l<=3;l++){"
     "var k=s+'_'+f+'_'+l;"
     "if(own.call(b,k))continue;"
-    "var src=null,cf=f;"
+    "var src=null,srcKey=null,cf=f;"
     "for(var d=0;d<=20&&!src;d++){"
     "var offs=d?[d,-d]:[0];"
     "for(var oi=0;oi<offs.length&&!src;oi++){"
@@ -39,13 +39,14 @@ STEEL_ALIAS_IIFE_HEAD = (
     "var ls=[l,2,3,1];"
     "for(var li=0;li<ls.length;li++){"
     "var nk=s+'_'+nf+'_'+ls[li];"
-    "if(enm.call(b,nk)&&b[nk]){src=b[nk];cf=nf;break}"
+    "if(enm.call(b,nk)&&b[nk]){src=b[nk];srcKey=nk;cf=nf;break}"
     "}"
     "}"
     "}"
     "if(src){"
     "var e=src.slice();"
     "e[3]=+(Number(src[3]||0)+(cf-f)*100).toFixed(2);"
+    "Object.defineProperty(e,'_aliasTarget',{value:srcKey,enumerable:false,configurable:true});"
     "Object.defineProperty(b,k,{value:e,enumerable:false,configurable:true});"
     "}"
     "}"
@@ -139,11 +140,27 @@ def string_worker() -> str:
 
 
 def load_quarantined_ids() -> set[str]:
-    text = source("packages/engine/wood228.js")
-    m = re.search(r"WOOD228_QUARANTINED\s*=\s*new\s+Set\s*\(\s*\[(.*?)\]\s*\)", text, re.S)
-    if not m:
-        return set()
-    return set(re.findall(r"'([^']+)'", m.group(1)))
+    data = json.loads(source("packages/instrument/official-wood228.json"))
+    raw_ids = data.get("quarantined")
+    if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
+        raise ValueError("Invalid quarantined[] list in packages/instrument/official-wood228.json")
+    return set(raw_ids)
+
+
+def resonance_worker_b64() -> str:
+    assembled = (
+        "'use strict';\n"
+        + source("packages/engine/resonance-core.js").rstrip()
+        + "\n"
+        + source("packages/workers/resonance.worker.js").lstrip()
+    )
+    return base64.b64encode(assembled.encode("utf-8")).decode("ascii")
+
+
+def playback_clock_worker_b64() -> str:
+    return base64.b64encode(
+        source("packages/workers/playback-clock.worker.js").encode("utf-8")
+    ).decode("ascii")
 
 
 RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
@@ -263,6 +280,12 @@ def build(dev: bool = False) -> None:
     if code.count("/*STRING_WORKER*/") != 1:
         raise ValueError("Invalid worker marker")
     code = code.replace("/*STRING_WORKER*/", string_worker())
+    if code.count("/*RESONANCE_WORKER_B64*/''") != 1:
+        raise ValueError("Invalid resonance worker marker")
+    code = code.replace("/*RESONANCE_WORKER_B64*/''", json.dumps(resonance_worker_b64()))
+    if code.count("/*PLAYBACK_CLOCK_WORKER_B64*/''") != 1:
+        raise ValueError("Invalid playback clock worker marker")
+    code = code.replace("/*PLAYBACK_CLOCK_WORKER_B64*/''", json.dumps(playback_clock_worker_b64()))
     code += f"\nconst GENMU_BUILD_VERSION = {json.dumps(v)};"
 
     banks_dict = load_pruned_banks(spec)

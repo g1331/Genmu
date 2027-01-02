@@ -20,7 +20,9 @@ function hitInfo(h){
 }
 function hitEvent(h,j,beat,human,from){
  let {spot,hand,v,tone}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
- let id=slap?'slap'+(j*3%7):['hit',spot,hand,variant,v<55?0:v<93?1:2].join('_')
+ const hitPol=typeof OFFICIAL_WOOD228_PROFILE!=='undefined'?OFFICIAL_WOOD228_PROFILE.selectionPolicy?.hit:null
+ const softMax=hitPol?.softMax??55,firmMin=hitPol?.firmMin??93
+ let id=slap?'slap'+(j*3%7):['hit',spot,hand,variant,v<softMax?0:v<firmMin?1:2].join('_')
  let at=Math.max(from,beat+human*.003*Math.sin(j*2.27))
  let fx={body:true,hitSpot:spot,hitHand:hand}
  if(tone)fx.hitTone=tone
@@ -29,11 +31,15 @@ function hitEvent(h,j,beat,human,from){
  return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+gainBreath),delay:0,detune:detuneBreath,s:6,fx}
 }
 const impacts=new Map()
-async function impactBuffer(id){
- if(impacts.has(id))return impacts.get(id)
+async function impactBuffer(id,profileOrProject){
+ let ctx=context(),sr=ctx.sampleRate
+ const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
+ const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
+ const cacheKey=digest+'@'+sr+':'+id
+ if(impacts.has(cacheKey))return impacts.get(cacheKey)
  let [,loc,contact,j,layer]=id.split('_').map(Number),spot=spots[loc],hand=hands[contact]
- let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(decode))
- let ctx=context(),sr=ctx.sampleRate,buf=ctx.createBuffer(1,Math.floor(sr*.36),sr),data=buf.getChannelData(0)
+ let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(k=>decode(k,profileOrProject)))
+ let buf=ctx.createBuffer(1,Math.floor(sr*.36),sr),data=buf.getChannelData(0)
  let l=low.getChannelData(0),t=tap.getChannelData(0),s=snap.getChannelData(0)
  let filtered=0,slow=0,r=random(47+j*883),offset=Math.floor(sr*.0014*r()),damping=spot.decay*hand.damp*(1+(r()-.5)*.10)
  let cutoff=hand.cut*spot.top*(.85+.15*layer)*(1+(r()-.5)*.18),coeff=1-Math.exp(-2*Math.PI*cutoff/sr)
@@ -100,7 +106,7 @@ async function impactBuffer(id){
  let gain=Math.min(.92/Math.max(peak,.01),(id.startsWith('kick_')?.191:loc===2&&contact===0?.125:contact===4&&loc===0?.086:.042)/Math.sqrt(energy/data.length))
  for(let i=0;i<data.length;i++)data[i]*=gain
  if(impacts.size>=140)impacts.delete(impacts.keys().next().value)
- impacts.set(id,buf)
+ impacts.set(cacheKey,buf)
  return buf
 }
 

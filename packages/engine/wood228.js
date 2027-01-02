@@ -5,28 +5,9 @@
 // dynamics, full native AM/body-hit percussion, and a first-party CC0 1.0 48 kHz
 // 3D wood studio room IR dynamically controlled by each score's `room` parameter.
 
-const WOOD228_QUARANTINED=new Set([
- '0_0_3','0_10_1','0_10_2','0_11_1','0_11_2','0_11_3','0_12_1','0_12_3','0_13_1','0_13_3',
- '0_14_1','0_14_2','0_14_3','0_15_1','0_16_1','0_16_2','0_16_3','0_17_1','0_18_3','0_19_1',
- '0_1_1','0_20_1','0_2_1','1_10_1','1_10_2','1_10_3','1_11_2','1_12_1','1_12_2','1_12_3',
- '1_13_1','1_13_2','1_13_3','1_14_2','1_14_3','1_15_1','1_15_2','1_15_3','1_16_1','1_16_3',
- '1_17_1','1_17_2','1_18_1','1_18_3','1_19_1','1_19_3','1_1_1','1_20_1','1_20_2','1_20_3',
- '1_2_1','1_4_1','1_5_1','1_6_1','1_7_1','1_7_3','1_8_1','1_9_1','1_9_2','1_9_3',
- '2_0_1','2_0_2','2_0_3','2_10_1','2_11_1','2_12_1','2_12_3','2_13_1','2_13_2','2_14_1',
- '2_15_1','2_15_2','2_15_3','2_16_1','2_16_3','2_17_1','2_17_3','2_18_1','2_18_2','2_19_1',
- '2_19_2','2_19_3','2_1_1','2_20_1','2_20_3','2_2_1','2_3_1','2_4_1','2_5_1','2_6_1',
- '2_7_1','2_8_1','2_9_1','3_0_1','3_10_1','3_11_1','3_12_1','3_13_1','3_14_1','3_14_2',
- '3_15_1','3_15_2','3_15_3','3_16_1','3_16_2','3_16_3','3_17_3','3_18_1','3_19_1','3_19_2',
- '3_1_1','3_20_1','3_2_1','3_3_1','3_4_1','3_4_2','3_4_3','3_5_1','3_6_1','3_7_1',
- '3_8_1','3_9_1','4_0_1','4_0_2','4_0_3','4_10_1','4_10_2','4_10_3','4_11_1','4_11_2',
- '4_12_1','4_13_1','4_14_1','4_15_1','4_15_2','4_15_3','4_16_1','4_17_1','4_18_1','4_19_1',
- '4_1_1','4_1_3','4_20_1','4_2_1','4_3_1','4_3_2','4_4_1','4_5_1','4_6_1','4_6_3',
- '4_7_1','4_8_1','4_9_1','5_0_1','5_10_1','5_11_1','5_11_3','5_12_1','5_12_2','5_12_3',
- '5_13_1','5_14_1','5_14_2','5_14_3','5_15_1','5_15_2','5_15_3','5_16_1','5_17_1','5_18_1',
- '5_19_1','5_19_2','5_1_1','5_1_3','5_20_1','5_20_2','5_2_1','5_2_2','5_2_3','5_3_1',
- '5_3_2','5_3_3','5_4_1','5_4_2','5_5_1','5_5_2','5_5_3','5_6_1','5_6_3','5_8_1',
- '5_8_2','5_9_1'
-])
+// Official wood228 quarantine set, calibration tables, body EQ, string defaults, and
+// selection policy live declaratively in packages/instrument/official-wood228.json
+// (compiled by packages/instrument/instrument-profile.js & resolved via sample-resolver.js).
 
 const RETIRED_PLAYBACK_ENGINES=new Set(['e16','six','hybrid','live227'])
 function normalizePlaybackEngine(engine){
@@ -46,21 +27,86 @@ function isWood228(p){
 }
 
 const wood228IrCache=new WeakMap()
-function wood228RoomBuffer(ctx){
- if(wood228IrCache.has(ctx))return wood228IrCache.get(ctx)
- const rec=bank.room_wood228
+const WOOD228_IR_CACHE_MAX_PER_CTX=8
+const WOOD228_IR_MIN_RATE=8000
+const WOOD228_IR_MAX_RATE=192000
+const WOOD228_IR_MAX_SEC=5
+const WOOD228_TRUSTED_IR_ASSETS=Object.freeze({
+ room_wood228:Object.freeze({sampleRate:48000,channels:2,frames:45600})
+})
+function wood228RoomBuffer(ctx,profileOrProject){
+ if(!ctx)return null
+ const prof=typeof getActiveInstrumentProfile==='function'?getActiveInstrumentProfile(profileOrProject):null
+ const reqIrId=prof?.roomIr?.id
+ const irId=(typeof reqIrId==='string'&&Object.prototype.hasOwnProperty.call(WOOD228_TRUSTED_IR_ASSETS,reqIrId))
+  ?reqIrId:'room_wood228'
+ const trustedMeta=WOOD228_TRUSTED_IR_ASSETS[irId]||WOOD228_TRUSTED_IR_ASSETS.room_wood228
+ const rawSrcRate=Number(trustedMeta.sampleRate)
+ const srcRate=(Number.isFinite(rawSrcRate)&&rawSrcRate>=WOOD228_IR_MIN_RATE&&rawSrcRate<=WOOD228_IR_MAX_RATE)?rawSrcRate:48000
+ const rawTargetRate=Number(ctx.sampleRate)
+ const targetRate=(Number.isFinite(rawTargetRate)&&rawTargetRate>=WOOD228_IR_MIN_RATE&&rawTargetRate<=WOOD228_IR_MAX_RATE)?rawTargetRate:srcRate
+ const cacheDigest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(prof||profileOrProject):'wood228@1'
+ const cacheKey=cacheDigest+'@'+targetRate+':'+irId
+ let ctxMap=wood228IrCache.get(ctx)
+ if(ctxMap&&ctxMap.has(cacheKey))return ctxMap.get(cacheKey)
+ const rec=bank[irId]
  if(!rec)return null
- const peak=rec[1],frames=rec[2],raw=atob(rec[4])
+ const peak=rec[1],raw=atob(rec[4])
  const bytes=new Uint8Array(raw.length)
  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+ const maxAvailableFrames=Math.floor(bytes.byteLength/4)
+ const maxSrcFrames=Math.min(maxAvailableFrames,Math.ceil(srcRate*WOOD228_IR_MAX_SEC))
+ const declaredFrames=Math.min(Number(rec[2])||0,trustedMeta.frames||maxSrcFrames)
+ const frames=Math.min(declaredFrames,maxSrcFrames)
+ if(!(frames>0))return null
  const view=new DataView(bytes.buffer)
- const ir=ctx.createBuffer(2,frames,ctx.sampleRate)
- const L=ir.getChannelData(0),R=ir.getChannelData(1),scale=peak/32767
- for(let i=0;i<frames;i++){
-  L[i]=view.getInt16(i*4,true)*scale
-  R[i]=view.getInt16(i*4+2,true)*scale
+ const scale=peak/32767
+ let ir
+ if(targetRate===srcRate){
+  // Exact 48 kHz fast path: zero extra operations, 0.000000 bit-drift.
+  ir=ctx.createBuffer(2,frames,ctx.sampleRate||srcRate)
+  const L=ir.getChannelData(0),R=ir.getChannelData(1)
+  for(let i=0;i<frames;i++){
+   L[i]=view.getInt16(i*4,true)*scale
+   R[i]=view.getInt16(i*4+2,true)*scale
+  }
+ }else{
+  // Deterministically resample 48 kHz room IR to ctx.sampleRate so ConvolverNode
+  // matches context rate, physical duration (0.950 s) stays exact, and discrete
+  // convolution L2 wet energy stays invariant across sample rates.
+  const srcL=new Float32Array(frames),srcR=new Float32Array(frames)
+  for(let i=0;i<frames;i++){
+   srcL[i]=view.getInt16(i*4,true)*scale
+   srcR[i]=view.getInt16(i*4+2,true)*scale
+  }
+  const maxOutFrames=Math.ceil(targetRate*WOOD228_IR_MAX_SEC)
+  const outFrames=Math.min(maxOutFrames,Math.max(1,Math.round(frames*targetRate/srcRate)))
+  ir=ctx.createBuffer(2,outFrames,targetRate)
+  const dstL=ir.getChannelData(0),dstR=ir.getChannelData(1)
+  const ratio=srcRate/targetRate,last=frames-1
+  const energyScale=Math.sqrt(srcRate/targetRate)
+  for(let i=0;i<outFrames;i++){
+   const pos=i*ratio,idx=pos|0,t=pos-idx
+   const i0=idx>0?idx-1:0
+   const i1=idx<last?idx:last
+   const i2=idx+1<last?idx+1:last
+   const i3=idx+2<last?idx+2:last
+   const l0=srcL[i0],l1=srcL[i1],l2=srcL[i2],l3=srcL[i3]
+   const lc0=l1,lc1=.5*(l2-l0),lc2=l0-2.5*l1+2*l2-.5*l3,lc3=.5*(l3-l0)+1.5*(l1-l2)
+   dstL[i]=(((lc3*t+lc2)*t+lc1)*t+lc0)*energyScale
+   const r0=srcR[i0],r1=srcR[i1],r2=srcR[i2],r3=srcR[i3]
+   const rc0=r1,rc1=.5*(r2-r0),rc2=r0-2.5*r1+2*r2-.5*r3,rc3=.5*(r3-r0)+1.5*(r1-r2)
+   dstR[i]=(((rc3*t+rc2)*t+rc1)*t+rc0)*energyScale
+  }
  }
- wood228IrCache.set(ctx,ir)
+ if(!ctxMap){ctxMap=new Map();wood228IrCache.set(ctx,ctxMap)}
+ if(!ctxMap.has(cacheKey)){
+  while(ctxMap.size>=WOOD228_IR_CACHE_MAX_PER_CTX){
+   const oldest=ctxMap.keys().next().value
+   ctxMap.delete(oldest)
+  }
+ }
+ ctxMap.set(cacheKey,ir)
  return ir
 }
 
@@ -95,17 +141,24 @@ function resolveProjectBusAcoustics(p){
 
 function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
  const diagLayer=p?._wood228Diag?.layer||null
+ const profile=typeof getActiveInstrumentProfile==='function'?getActiveInstrumentProfile(p):null
+ const eq=profile?.bodyEq
+ const cavEq=eq?.[0]||{type:'peaking',frequency:105,Q:1.2,gain:1.6}
+ const boxEq=eq?.[1]||{type:'peaking',frequency:225,Q:1.4,gain:-1.5}
+ const spruceEq=eq?.[2]||{type:'peaking',frequency:540,Q:1.3,gain:1.5}
+ const denasalEq=eq?.[3]||{type:'peaking',frequency:1150,Q:1.2,gain:-2.5}
+ const glareEq=eq?.[4]||{type:'peaking',frequency:2950,Q:1.15,gain:-.25}
  const effAc=resolveProjectBusAcoustics(p)
  const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
  // directly so AM attack snap and 40-85 Hz body-hit chest thump remain 100% intact.
  const cav=ctx.createBiquadFilter(),box=ctx.createBiquadFilter(),spruce=ctx.createBiquadFilter(),denasal=ctx.createBiquadFilter(),glare=ctx.createBiquadFilter()
- cav.type='peaking';cav.frequency.value=105;cav.Q.value=1.2;cav.gain.value=effAc?1.6+effAc.cavDb:1.6
- box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=effAc?-1.5+effAc.boxDb:-1.5
- spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=effAc?1.5+effAc.spruceDb:1.5
- denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=effAc?-2.5+effAc.denasalDb:-2.5
- glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=effAc?-.25+effAc.glareDb:-.25
+ cav.type=cavEq.type;cav.frequency.value=cavEq.frequency;cav.Q.value=cavEq.Q;cav.gain.value=effAc?cavEq.gain+effAc.cavDb:cavEq.gain
+ box.type=boxEq.type;box.frequency.value=boxEq.frequency;box.Q.value=boxEq.Q;box.gain.value=effAc?boxEq.gain+effAc.boxDb:boxEq.gain
+ spruce.type=spruceEq.type;spruce.frequency.value=spruceEq.frequency;spruce.Q.value=spruceEq.Q;spruce.gain.value=effAc?spruceEq.gain+effAc.spruceDb:spruceEq.gain
+ denasal.type=denasalEq.type;denasal.frequency.value=denasalEq.frequency;denasal.Q.value=denasalEq.Q;denasal.gain.value=effAc?denasalEq.gain+effAc.denasalDb:denasalEq.gain
+ glare.type=glareEq.type;glare.frequency.value=glareEq.frequency;glare.Q.value=glareEq.Q;glare.gain.value=effAc?glareEq.gain+effAc.glareDb:glareEq.gain
  stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(glare);glare.connect(sum)
  input.connect(sum)
 
@@ -118,10 +171,11 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  // `conv.normalize=false` keeps unit-L2 IR calibration exact across live & offline rendering.
  const conv=ctx.createConvolver(),wet=ctx.createGain()
  conv.normalize=false
- const ir=wood228RoomBuffer(ctx)
+ const ir=wood228RoomBuffer(ctx,profile||p)
  if(ir)conv.buffer=ir
+ const irSendScale=Number.isFinite(profile?.roomIr?.sendScale)?clamp(profile.roomIr.sendScale,0,2):1
  const dryDiag=!!(diagLayer&&diagLayer!=='full_mix'&&diagLayer!=='room_ir')
- wet.gain.value=dryDiag?0:wood228WetGain(p.room)
+ wet.gain.value=dryDiag?0:(irSendScale===1?wood228WetGain(p.room):wood228WetGain(p.room)*irSendScale)
 
  // Transparent safety peak guard ONLY (zero compression/pumping on normal acoustic playing).
  const lim=ctx.createDynamicsCompressor()
@@ -203,19 +257,21 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
     for(const node of trackHits.values())node.gain.setTargetAtTime(g,t,.015)
    }
    const nextAc=resolveProjectBusAcoustics(proj)
-   cav.gain.setTargetAtTime(nextAc?1.6+nextAc.cavDb:1.6,t,.015)
-   box.gain.setTargetAtTime(nextAc?-1.5+nextAc.boxDb:-1.5,t,.015)
-   spruce.gain.setTargetAtTime(nextAc?1.5+nextAc.spruceDb:1.5,t,.015)
-   denasal.gain.setTargetAtTime(nextAc?-2.5+nextAc.denasalDb:-2.5,t,.015)
-   glare.gain.setTargetAtTime(nextAc?-.25+nextAc.glareDb:-.25,t,.015)
+   cav.gain.setTargetAtTime(nextAc?cavEq.gain+nextAc.cavDb:cavEq.gain,t,.015)
+   box.gain.setTargetAtTime(nextAc?boxEq.gain+nextAc.boxDb:boxEq.gain,t,.015)
+   spruce.gain.setTargetAtTime(nextAc?spruceEq.gain+nextAc.spruceDb:spruceEq.gain,t,.015)
+   denasal.gain.setTargetAtTime(nextAc?denasalEq.gain+nextAc.denasalDb:denasalEq.gain,t,.015)
+   glare.gain.setTargetAtTime(nextAc?glareEq.gain+nextAc.glareDb:glareEq.gain,t,.015)
    tone.gain.setTargetAtTime(nextAc?clamp(wood228ToneDb(proj.tone)+nextAc.toneDb,-6.5,6.5):wood228ToneDb(proj.tone),t,.015)
-   wet.gain.setTargetAtTime(wood228WetGain(proj.room),t,.015)
+   wet.gain.setTargetAtTime(irSendScale===1?wood228WetGain(proj.room):wood228WetGain(proj.room)*irSendScale,t,.015)
   }
  }
 }
 
 function wood228NeutralEdge(e){
  const s=e.s
+ const spec=typeof OFFICIAL_WOOD228_PROFILE!=='undefined'?OFFICIAL_WOOD228_PROFILE.strings?.[s]:null
+ if(spec)return e.sweep?spec.neutralEdgeSweep:spec.neutralEdgePlain
  if(e.sweep)return s>=4?.25:s===3?.35:.39
  return s>=4?.27:s===3?.34:.43
 }
@@ -378,67 +434,15 @@ function wood228VoiceChain(ctx,e,output,start){
  return head
 }
 
-// Pre-audited acoustic timbre calibration [trueColour, hfRatioDb] for all 183 non-quarantined
-// Meta Steel takes (2nd-order Butterworth 3 kHz / 1.8 kHz HPF-to-broadband ratio over 0-140 ms).
-// Exposes dark L1-duplicated-into-L2 slots (e.g. 0_2_2 at -18.0 dB vs peer 0_3_2 at -12.5 dB)
-// so wood228 sample rotation preserves timbre continuity instead of jumping across muffled cliffs.
-const WOOD228_STEEL_CAL={
- "0_0_1":[0.19,-22],"0_0_2":[0.86,-10.4],"0_1_2":[0.73,-13.5],"0_1_3":[0.92,-11.4],"0_2_2":[0.52,-18],"0_2_3":[0.92,-11.1],"0_3_1":[0.16,-24.4],"0_3_2":[0.76,-12.5],
- "0_3_3":[0.96,-10.1],"0_4_1":[0.16,-26.4],"0_4_2":[0.72,-13.4],"0_4_3":[0.97,-9.2],"0_5_1":[0.22,-23.6],"0_5_2":[0.66,-14.6],"0_5_3":[0.96,-9.4],"0_6_1":[0.28,-22],
- "0_6_2":[0.63,-15.2],"0_6_3":[0.85,-12.1],"0_7_1":[0.16,-25.4],"0_7_2":[0.51,-16.2],"0_7_3":[0.77,-11],"0_8_1":[0.23,-20.8],"0_8_2":[0.63,-12],"0_8_3":[0.83,-8.8],
- "0_9_1":[0.36,-16.3],"0_9_2":[0.51,-14.6],"0_9_3":[0.84,-8.3],"0_10_3":[0.96,-5.2],"0_12_2":[0.73,-7.8],"0_13_2":[0.49,-12.4],"0_15_2":[0.28,-16.4],"0_15_3":[0.73,-11.2],
- "0_17_2":[0.59,-12.5],"0_17_3":[0.96,-9],"0_18_1":[0.16,-16.8],"0_18_2":[0.3,-16.1],"0_19_2":[0.86,-9],"0_19_3":[0.89,-9.8],"0_20_2":[0.51,-13.3],"0_20_3":[0.85,-10.3],
- "1_0_1":[0.19,-24.7],"1_0_2":[0.68,-13.9],"1_0_3":[0.97,-7.5],"1_1_2":[0.61,-15.4],"1_1_3":[0.97,-5.1],"1_2_2":[0.4,-15.7],"1_2_3":[0.91,-9.2],"1_3_1":[0.16,-25.3],
- "1_3_2":[0.39,-16],"1_3_3":[0.89,-9.5],"1_4_2":[0.29,-17.7],"1_4_3":[0.97,-8.4],"1_5_2":[0.47,-15.1],"1_5_3":[0.93,-10],"1_6_2":[0.28,-17.8],"1_6_3":[0.72,-13.1],
- "1_7_2":[0.37,-16.4],"1_8_2":[0.48,-14.3],"1_8_3":[0.79,-10.5],"1_11_1":[0.19,-24.1],"1_11_3":[0.96,-7.7],"1_14_1":[0.19,-19.2],"1_16_2":[0.72,-8.7],"1_17_3":[0.96,-5.1],
- "1_18_2":[0.62,-7.9],"1_19_2":[0.28,-11.8],"2_1_2":[0.32,-25.7],"2_1_3":[0.96,-16.4],"2_2_2":[0.32,-25.1],"2_2_3":[0.82,-18.6],"2_3_2":[0.36,-24.4],"2_3_3":[0.88,-17.3],
- "2_4_2":[0.25,-26.5],"2_4_3":[0.97,-13.5],"2_5_2":[0.44,-21.9],"2_5_3":[0.84,-16.1],"2_6_2":[0.31,-23.7],"2_6_3":[0.85,-15.6],"2_7_2":[0.35,-22.5],"2_7_3":[0.93,-13.6],
- "2_8_2":[0.31,-22],"2_8_3":[0.93,-13],"2_9_2":[0.43,-19.8],"2_9_3":[0.96,-12.5],"2_10_2":[0.43,-18.1],"2_10_3":[0.74,-12.5],"2_11_2":[0.59,-13],"2_11_3":[0.83,-9.7],
- "2_12_2":[0.34,-16.9],"2_13_3":[0.96,-6.9],"2_14_2":[0.26,-17.3],"2_14_3":[0.8,-9.6],"2_16_2":[0.55,-11.7],"2_17_2":[0.28,-15.9],"2_18_3":[0.96,-8.5],"2_20_2":[0.75,-9.9],
- "3_0_2":[0.86,-16],"3_0_3":[0.97,-12.5],"3_1_2":[0.65,-19.7],"3_1_3":[0.97,-13.4],"3_2_2":[0.55,-21.6],"3_2_3":[0.94,-16.3],"3_3_2":[0.44,-23.5],"3_3_3":[0.84,-18.2],
- "3_5_2":[0.28,-26.4],"3_5_3":[0.73,-21.2],"3_6_2":[0.25,-28.2],"3_6_3":[0.78,-20.5],"3_7_2":[0.42,-23.9],"3_7_3":[0.87,-17.9],"3_8_2":[0.55,-20.9],"3_8_3":[0.96,-14.7],
- "3_9_2":[0.28,-26.2],"3_9_3":[0.97,-13.6],"3_10_2":[0.28,-24.3],"3_10_3":[0.82,-16.4],"3_11_2":[0.59,-18.1],"3_11_3":[0.9,-13.9],"3_12_2":[0.54,-19.1],"3_12_3":[0.9,-14],
- "3_13_2":[0.28,-22.6],"3_13_3":[0.92,-13.4],"3_14_3":[0.88,-12.8],"3_17_1":[0.16,-21.3],"3_17_2":[0.7,-11.4],"3_18_2":[0.64,-12],"3_18_3":[0.97,-5.4],"3_19_3":[0.96,-11.3],
- "3_20_2":[0.28,-15.8],"3_20_3":[0.7,-12.5],"4_1_2":[0.36,-21.3],"4_2_2":[0.48,-19.4],"4_2_3":[0.9,-15.4],"4_3_3":[0.96,-14.6],"4_4_2":[0.46,-22.3],"4_4_3":[0.97,-13.3],
- "4_5_2":[0.48,-21.9],"4_5_3":[0.91,-15.6],"4_6_2":[0.29,-25.8],"4_7_2":[0.56,-21.6],"4_7_3":[0.96,-17.1],"4_8_2":[0.28,-26],"4_8_3":[0.96,-18.3],"4_9_2":[0.25,-28.8],
- "4_9_3":[0.95,-20.6],"4_11_3":[0.81,-21.1],"4_12_2":[0.28,-27.7],"4_12_3":[0.85,-20.5],"4_13_2":[0.28,-27.3],"4_13_3":[0.83,-18.8],"4_14_2":[0.65,-20.3],"4_14_3":[0.97,-14],
- "4_16_2":[0.33,-24],"4_16_3":[0.84,-16.3],"4_17_2":[0.33,-23],"4_17_3":[0.89,-13.8],"4_18_2":[0.25,-25.1],"4_18_3":[0.83,-14.9],"4_19_2":[0.61,-17.7],"4_19_3":[0.92,-13.3],
- "4_20_2":[0.86,-12.3],"4_20_3":[0.97,-9.7],"5_0_2":[0.88,-14.4],"5_0_3":[0.96,-15.3],"5_1_2":[0.28,-26.8],"5_4_3":[0.93,-21],"5_6_2":[0.28,-24.8],"5_8_3":[0.96,-13.7],
- "5_9_2":[0.43,-21.9],"5_9_3":[0.78,-17.2],"5_10_2":[0.49,-24.3],"5_10_3":[0.84,-17.1],"5_11_2":[0.49,-24.3],"5_13_2":[0.29,-30.1],"5_13_3":[0.89,-24.8],"5_16_2":[0.28,-30.3],
- "5_16_3":[0.61,-24.1],"5_17_2":[0.45,-25.7],"5_17_3":[0.82,-18.5],"5_18_2":[0.63,-21],"5_18_3":[0.93,-15.7],"5_19_3":[0.96,-14.8],"5_20_3":[0.79,-17.9]
-}
-
-// Pre-audited per-take calibration [onsetMs, bellRms(30-320ms), hfClickDb(0-18ms vs bell)] for all 54
-// studio-denoised 6-string Taylor 114 CE harmonics (`assets/banks/wood228-harmonics.json`, 48 kHz OGG/Opus).
-// Normalizing single NH/AH gain by true singing `bellRms` (instead of whole-file `rec[2]`) and driving
-// attack click taming from `hfClickDb` eliminates +2..5 dB layer pops and harsh nail clicks on harp cascades.
-const WOOD228_HARM_CAL={
- rh_0_2_1:[1.4,.2870,-10.1],rh_0_2_2:[2.5,.1392,-2.5],rh_0_2_3:[3.4,.0957,0],
- rh_0_3_1:[.5,.2650,-12.7],rh_0_3_2:[5.0,.1624,-6.2],rh_0_3_3:[4.3,.0879,-4.2],
- rh_0_4_1:[2.2,.0947,3.5],rh_0_4_2:[5.1,.0592,6.3],rh_0_4_3:[4.9,.0344,9.4],
- rh_1_2_1:[.7,.3047,-22.9],rh_1_2_2:[1.8,.1857,-6.9],rh_1_2_3:[4.5,.1257,-2.0],
- rh_1_3_1:[1.1,.1237,-4.8],rh_1_3_2:[2.2,.0551,2.8],rh_1_3_3:[3.8,.0557,5.1],
- rh_1_4_1:[4.3,.1423,-28.3],rh_1_4_2:[3.2,.0884,-.4],rh_1_4_3:[4.2,.0575,4.2],
- rh_2_2_1:[1.4,.1970,-8.9],rh_2_2_2:[3.2,.0936,-.6],rh_2_2_3:[4.0,.0658,2.6],
- rh_2_3_1:[1.1,.2609,-17.3],rh_2_3_2:[1.7,.1040,-5.0],rh_2_3_3:[5.5,.0617,-3.2],
- rh_2_4_1:[1.7,.0841,-6.2],rh_2_4_2:[4.3,.0373,.2],rh_2_4_3:[5.2,.0389,4.4],
- rh_3_2_1:[1.0,.2425,-21.0],rh_3_2_2:[2.0,.1575,-4.2],rh_3_2_3:[2.3,.1391,-2.3],
- rh_3_3_1:[1.7,.3003,-14.4],rh_3_3_2:[2.3,.1762,-4.4],rh_3_3_3:[4.2,.1222,-3.1],
- rh_3_4_1:[1.1,.1528,-8.5],rh_3_4_2:[1.5,.1151,-3.3],rh_3_4_3:[1.6,.0642,3.2],
- rh_4_2_1:[1.4,.2189,-15.8],rh_4_2_2:[2.2,.1400,-8.3],rh_4_2_3:[2.1,.1049,-1.2],
- rh_4_3_1:[1.3,.2535,-46.7],rh_4_3_2:[2.5,.0938,-4.7],rh_4_3_3:[1.2,.0936,-1.0],
- rh_4_4_1:[1.5,.2610,-24.1],rh_4_4_2:[4.0,.1145,-5.5],rh_4_4_3:[4.0,.0987,-3.1],
- rh_5_2_1:[2.6,.1942,-18.9],rh_5_2_2:[1.7,.1670,-9.2],rh_5_2_3:[.5,.1224,-2.8],
- rh_5_3_1:[1.3,.0747,-7.2],rh_5_3_2:[1.5,.1111,-21.2],rh_5_3_3:[3.0,.0893,.3],
- rh_5_4_1:[1.0,.1372,-26.7],rh_5_4_2:[2.1,.1004,-3.7],rh_5_4_3:[2.4,.0577,3.0]
-}
-
 // Unified 6-string real recorded harmonics (GiaFer Taylor 114 CE, AG-PT-set, CC BY 4.0)
 // for ALL three harmonic techniques in wood228: Natural (NH & rolled), Artificial (AH),
 // and Tapped Harmonics (tapH). Eliminates synthetic comb-filter `node:*`, muffled `nh_*`/`ah_*`,
 // and harsh `stoppedNode` high-passed noise paste.
 function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,handNote){
  if(!bank.rh_0_2_2||mute)return null
+ const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
+ const isHarmOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid]&&!(typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(cid)))
+ const pol=res?.profile?.selectionPolicy
  const openMidi=p.tuning[s]+p.capo+(fx.capoShift||0)
  const isOctave=typeof stoppedHarmonic==='function'?stoppedHarmonic(fx,openMidi,f):octaveHarmonic(fx,openMidi,f)
  // Keep 6-string rasgueado rolled natural harmonics (`c.roll`, rapid chordal harmonic fans) on the same Meta Steel
@@ -464,7 +468,7 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
    let bestScore=Infinity
    for(let cs=0;cs<6;cs++){
     for(const k of [2,3,4]){
-     if(!bank['rh_'+cs+'_'+k+'_2'])continue
+     if(!isHarmOk('rh_'+cs+'_'+k+'_2')&&!isHarmOk('rh_'+cs+'_'+k+'_1')&&!isHarmOk('rh_'+cs+'_'+k+'_3'))continue
      const err=Math.abs(fx.pitch-(std[cs]+12*Math.log2(k)))
      const score=err+Math.abs(cs-s)*.15
      if(score<bestScore){bestScore=score;srcS=cs;srcPartial=k}
@@ -478,27 +482,58 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
  const kind=isOctave?(fx.tapH?'tapAH':'ah'):natural?'nh':fx.tapH?'tapH':(c.roll?'roll':'nh')
  const isSingleBell=(kind==='nh'||kind==='ah')
  const prefix='rh_'+srcS+'_'+srcPartial+'_'
+ const singleSoft=pol?.singleHarmonic?.softMax??78
+ const singleFirm=pol?.singleHarmonic?.firmMin??98
+ const singleAltMax=pol?.singleHarmonic?.repeatAltMax??96
+ const otherSoft=pol?.otherHarmonic?.softMax??56
+ const otherFirm=pol?.otherHarmonic?.firmMin??88
  let l
  if(isSingleBell){
   // Velvety bell-first layer selection for NH/AH: keep soft & lyrical harp harmonics on pure,
   // low-click L1 (v < 78) and balanced L2 (78 <= v < 98), alternating L1 <-> L2 on same-string
   // repeats < 96 instead of jumping into harsh-nail L3 (reserved for forceful accents v >= 98).
-  l=velocity<78?1:velocity<98?2:3
+  l=velocity<singleSoft?1:velocity<singleFirm?2:3
   if(last[s]?.id===prefix+l&&human>0){
-   l=velocity<96?(l===1?2:1):(l===3?2:3)
+   l=velocity<singleAltMax?(l===1?2:1):(l===3?2:3)
   }
  }else{
-  l=velocity<56?1:velocity<88?2:3
+  l=velocity<otherSoft?1:velocity<otherFirm?2:3
   if(last[s]?.id===prefix+l&&human>0){
    l=l===2?(velocity>72?3:1):2
   }
  }
- const id=prefix+l,rec=bank[id]
+ let id=prefix+l
+ if(!isHarmOk(id)){
+  let found=null
+  const altLayers=l===1?[2,3]:l===2?[1,3]:[2,1]
+  for(const al of altLayers){
+   if(isHarmOk(prefix+al)){found={id:prefix+al,cs:srcS,k:srcPartial,l:al};break}
+  }
+  if(!found){
+   let bestScore=Infinity
+   const tryLayers=[l,...altLayers]
+   for(let cs=0;cs<6;cs++){
+    for(const k of [2,3,4]){
+     const err=Math.abs(fx.pitch-(std[cs]+12*Math.log2(k)))
+     const baseScore=err+Math.abs(cs-s)*.15
+     for(let li=0;li<tryLayers.length;li++){
+      const cl=tryLayers[li],cid='rh_'+cs+'_'+k+'_'+cl
+      if(!isHarmOk(cid))continue
+      const sc=baseScore+li*.05
+      if(sc<bestScore){bestScore=sc;found={id:cid,cs,k,l:cl}}
+     }
+    }
+   }
+  }
+  if(!found)return null
+  id=found.id;srcS=found.cs;srcPartial=found.k;l=found.l
+ }
+ const rec=bank[id]
  if(!rec)return null
 
  const srcMidi=std[srcS]+12*Math.log2(srcPartial)
  const detune=100*(fx.pitch-srcMidi)-rec[3]+human*1.45*Math.sin(13*t+s)
- const cal=WOOD228_HARM_CAL[id]
+ const cal=res?res.getHarmCal(id):WOOD228_HARM_CAL[id]
  const rms=isSingleBell&&cal?Math.max(.028,cal[1]):Math.max(.030,rec[2])
  let target=.044
 
@@ -597,15 +632,6 @@ function wood228HarmonicChain(ctx,v,env,e,start){
   }
  }
  v.connect(head)
-}
-
-// Calibrated transient alignment [offsetSec, gainScale] for `contact.json` brush/back takes.
-// Aligns playback 5 ms before each take's true high-frequency bronze-wire rake peak (`hfPk`),
-// and normalizes +-15 dB brightness variance across takes so rapid 16th-note xx runs stay cohesive.
-const WOOD228_CONTACT_CAL={
- back0:[.013,1.75],back1:[.051,.59],back2:[.041,1.02],back3:[.029,.92],back4:[.053,1.01],back5:[.037,.83],
- brush0:[.021,1.55],brush1:[.015,.73],brush2:[.011,1.28],brush3:[.021,1.45],
- brush4:[.000,1.30],brush5:[.011,.80],brush6:[.001,1.07],brush7:[.031,.80]
 }
 
 // Punchy woody-bronze damped steel-string voice for `xx` dead-note strokes & vertical slap-mutes in wood228.
@@ -763,16 +789,25 @@ function wood228TamboraVoice(ctx,v,env,e,start,dur){
 // Clean audited native string take selector (same-guitar `bass.json` on S6, non-quarantined
 // `steel.json` on S1-S5). Used across all wood228 non-plain string techniques (L.H. tap, H/P,
 // slides, bends, AM, rasgueado, rightTap, tapH companions) so ZERO quarantined takes are used.
-function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null,prev2Id=null){
+function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null,prev2Id=null,resolver=null){
+ const res=resolver||(typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER:null)
+ const isOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid]&&!WOOD228_QUARANTINED.has(cid))
+ const pol=res?.profile?.selectionPolicy
+ const plainSoft=pol?.plain?.softMax??60
+ const plainFirm=pol?.plain?.firmMin??89
+ const bassOrder=pol?.bassOrder
  if(s===5&&note>=(open?36:37)&&note<=(open?40:51)){
   let order
   if(velocity!=null){
-   order=(preferFirm||velocity>=89)?[4,5,3,6]:velocity<60?[0,2,1,3]:[2,3,1,5]
+   order=(preferFirm||velocity>=plainFirm)?(bassOrder?.firm||[4,5,3,6]):velocity<plainSoft?(bassOrder?.soft||[0,2,1,3]):(bassOrder?.mid||[2,3,1,5])
   }else{
-   order=preferFirm?[4,5,3,6]:[2,3,4,5]
+   order=preferFirm?(bassOrder?.defaultFirm||[4,5,3,6]):(bassOrder?.default||[2,3,4,5])
   }
   const prefix=(open?'bo_':'bf_')+note+'_'
-  const layers=order.filter(v=>bank[prefix+v])
+  let layers=order.filter(v=>isOk(prefix+v))
+  if(!layers.length){
+   layers=[0,1,2,3,4,5,6].filter(v=>isOk(prefix+v))
+  }
   if(layers.length){
    const nonRepeat=(prevId||prev2Id)?layers.filter(v=>prefix+v!==prevId&&prefix+v!==prev2Id):layers
    const nonPrev=prevId?layers.filter(v=>prefix+v!==prevId):layers
@@ -784,9 +819,9 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
  const rel=note-std[s],base=open?0:clamp(Math.round(rel),rel<=.5?0:1,20)
  const offsets=open?[0,1,2,3]:[base,base+1,base-1,base+2,base-2,base+3,base-3]
  if(!open&&rel<=.5&&!offsets.includes(0))offsets.push(0)
- const velLayer=velocity!=null?(preferFirm||velocity>=89?3:velocity<60?1:2):(preferFirm?3:2)
+ const velLayer=velocity!=null?(preferFirm||velocity>=plainFirm?3:velocity<plainSoft?1:2):(preferFirm?3:2)
  const layerOrder=velLayer===3?[3,2,1]:velLayer===1?[1,2,3]:[2,3,1]
- const prevCal=prevId&&WOOD228_STEEL_CAL[prevId]?WOOD228_STEEL_CAL[prevId]:null
+ const prevCal=prevId?(res?res.getSteelCal(prevId):WOOD228_STEEL_CAL[prevId]):null
  const cands=[],seenK=new Set()
  for(const k of offsets){
   if(k<0||k>20||seenK.has(k))continue
@@ -797,22 +832,62 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
   const pCost=absShift*1.6+Math.max(0,absShift-2)*.8+(shiftSemis>1.5?(shiftSemis-1.5)*.4:0)+(open!==(k===0)?.65:0)
   for(const l of layerOrder){
    const id=[s,k,l].join('_')
-   if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
+   if(!isOk(id))continue
    const lCost=l===velLayer?0:Math.abs(l-velLayer)===1?.3:1.1
    const rCost=(prevId&&id===prevId?1.45:0)+(prev2Id&&id===prev2Id?.90:0)
-   const cal=WOOD228_STEEL_CAL[id]
+   const cal=res?res.getSteelCal(id):WOOD228_STEEL_CAL[id]
    const hfCost=(prevCal&&cal)?Math.max(0,Math.abs(cal[1]-prevCal[1])-3.4)*.95:0
    cands.push({id,base:std[s]+k,cost:pCost+lCost+rCost+hfCost})
   }
  }
  if(!cands.length){
-  for(let d=0;d<=20&&!cands.length;d++){
+  for(let d=0;d<=24&&!cands.length;d++){
    const ks=d?[base+d,base-d]:[base]
    for(const k of ks){
-    if(k<0||k>20)continue
+    if(k<0||k>24)continue
     for(const l of layerOrder){
      const id=[s,k,l].join('_')
-     if(bank[id]&&!WOOD228_QUARANTINED.has(id))cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2})
+     if(isOk(id))cands.push({id,base:std[s]+k,cost:Math.abs(k-base)*2})
+    }
+   }
+  }
+ }
+ if(!cands.length&&s===5){
+  const prefixes=open?['bo_','bf_']:['bf_','bo_']
+  for(let d=1;d<=15&&!cands.length;d++){
+   for(const nn of [note+d,note-d]){
+    if(nn<36||nn>51)continue
+    for(const pref of prefixes){
+     for(const v of [2,3,4,5,1,0,6]){
+      const id=pref+nn+'_'+v
+      if(isOk(id))cands.push({id,base:nn,cost:d*1.8+(pref!==prefixes[0]?.4:0)})
+     }
+    }
+   }
+  }
+ }
+ if(!cands.length){
+  for(let ds=1;ds<=5&&!cands.length;ds++){
+   for(const cs of [s-ds,s+ds]){
+    if(cs<0||cs>5)continue
+    for(let k=0;k<=24;k++){
+     const absShift=Math.abs((std[cs]+k)-note)
+     for(const l of layerOrder){
+      const id=[cs,k,l].join('_')
+      if(!isOk(id))continue
+      const lCost=l===velLayer?0:Math.abs(l-velLayer)===1?.3:1.1
+      cands.push({id,base:std[cs]+k,cost:absShift*1.6+ds*2.5+lCost})
+     }
+    }
+    if(cs===5&&!cands.length){
+     for(let nn=36;nn<=51;nn++){
+      for(const pref of ['bf_','bo_']){
+       for(const v of [2,3,4,5,1,0,6]){
+        const id=pref+nn+'_'+v
+        if(isOk(id))cands.push({id,base:nn,cost:Math.abs(nn-note)*1.6+ds*2.5})
+       }
+      }
+     }
     }
    }
   }
@@ -833,36 +908,48 @@ function wood228CleanEvent(e,prevId=null,opts=null){
  if(!e||!(e.s<6)||wood228Cleaned.has(e))return false
  const f=e.fx
  if(f.model||f.dead||f.pitch!=null||f.wood228Harm||f.palmSample||f.directTake||f.airTake||f.voiced)return false
- if(typeof e.id!=='string'||!/^[0-5]_\d+_[123]$/.test(e.id))return false
+ const isBassId=typeof e.id==='string'&&/^b[of]_\d+_\d+$/.test(e.id)
+ if(typeof e.id!=='string'||(!/^[0-5]_\d+_[123]$/.test(e.id)&&!isBassId))return false
  const old=bank[e.id]
  if(!old)return false
+ const res=opts?.resolver||(typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER:null)
  const s=e.s,note=e.midiOpen+e.f,open=e.f===0
  const inBassRange=s===5&&note>=(open?36:37)&&note<=(open?40:51)
- const isQuarantined=WOOD228_QUARANTINED.has(e.id)
+ const isSelectableNow=res?res.isSelectable(bank,e.id):Boolean(bank[e.id]&&!WOOD228_QUARANTINED.has(e.id))
+ const isQuarantined=!isSelectableNow
  const compScale=opts?.prevCompScale??.79
  const rawCents=e.detune+steelPitchComp(old[3],compScale)
  let playCents=rawCents-Math.round(rawCents/100)*100
  if(Math.abs(playCents)>10)playCents=0
  if(opts?.clampErr!=null)playCents=clamp(playCents,-opts.clampErr,opts.clampErr)
- const wantBass=inBassRange&&!opts?.noBass
+ const wantBass=inBassRange&&!opts?.noBass&&!isBassId
  if(!wantBass&&!isQuarantined&&!opts?.forceReselect){
-  const baseMidi=std[s]+Number(e.id.split('_')[1])
+  const baseMidi=isBassId?Number(e.id.split('_')[1]):(std[s]+Number(e.id.split('_')[1]))
   e.detune=100*(note-baseMidi)-old[3]+playCents
   if(opts?.setWood228)f.wood228=true
-  if(e.path)f.wood228Slide=true
+  if(e.path){
+   f.wood228Slide=true
+   if(typeof setEventResolver==='function'&&res)setEventResolver(e,res)
+  }
   wood228Cleaned.add(e)
   return true
  }
  const seed=(Math.floor(e.beat*17341)^Math.imul(s+3,8353)^Math.imul(e.f+7,2657))>>>0
- const take=wood228PickCleanString(s,note,open,seed,!!opts?.preferFirm,e.velocity??80,prevId)
- if(!take||!bank[take.id])return false
+ const take=wood228PickCleanString(s,note,open,seed,!!opts?.preferFirm,e.velocity??80,prevId,null,res)
+ if(!take||!bank[take.id]){
+  if(isQuarantined){e._quarantineSuppressed=true;e.gain=0}
+  return false
+ }
  const rec=bank[take.id]
  e.gain*=steelNominalRms(old[2])/steelNominalRms(rec[2])
  e.id=take.id
  e.delay=Math.max(0,rec[0]*.001-.003)
  e.detune=100*(note-take.base)-rec[3]+playCents
  if(opts?.setWood228||(e.path&&!f.wood228RightTap&&!f.am&&!f.rake&&!e.mute&&!f.fan&&!f.fullStop&&s===5&&/^b[of]_/.test(take.id)))f.wood228=true
- if(e.path)f.wood228Slide=true
+ if(e.path){
+  f.wood228Slide=true
+  if(typeof setEventResolver==='function'&&res)setEventResolver(e,res)
+ }
  wood228Cleaned.add(e)
  return true
 }
@@ -932,6 +1019,7 @@ function wood228TapStringVoice(ctx,v,env,e,start,dur){
 //        replace synthetic `node:*` (`fx.caught`), and de-ring `fx.blocked`.
 function wood228PolishStrokes(events,p){
  if(!isWood228(p))return events
+ const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const BRIGHT_SLAPS=['slap5','slap1','slap2','slap6']
  const byBeat=new Map()
  for(const e of events){
@@ -1004,7 +1092,7 @@ function wood228PolishStrokes(events,p){
     const origS=e.s,isOct=e.fx.wood228Harm==='tapAH'
     const isOpen=!isOct||e.f===0
     const baseMidi=e.midiOpen+(isOct?e.f:0)
-    const take=wood228PickCleanString(origS,baseMidi,isOpen,beatKey*13+origS*7,!isOct)
+    const take=wood228PickCleanString(origS,baseMidi,isOpen,beatKey*13+origS*7,!isOct,null,null,null,res)
     if(!take)continue
     const rec=bank[take.id]
     const rawDur=Math.max(.08,e.end-e.at)
@@ -1040,7 +1128,7 @@ function wood228PolishStrokes(events,p){
    // Co-occurring left-hand fretted companion strings under legacy column `c.tapH` (never independent `fx.rightTap`)
    for(const e of g.tapHCompStr){
     const baseMidi=e.midiOpen+e.f
-    const take=wood228PickCleanString(e.s,baseMidi,e.f===0,beatKey*17+e.s*5,!isTapAH)
+    const take=wood228PickCleanString(e.s,baseMidi,e.f===0,beatKey*17+e.s*5,!isTapAH,null,null,null,res)
     if(take&&bank[take.id]){
      const old=bank[e.id],rec=bank[take.id]
      e.id=take.id;e.delay=0
@@ -1083,7 +1171,7 @@ function wood228PolishStrokes(events,p){
     const refStrike=clamp(Number(ref.fx.strike??((p.tapForce??76)/76)),0,2)
     if(refStrike>0){
      const velScale=Math.pow(clamp(ref.velocity||76,32,127)/84,1.12)*refStrike
-     const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=WOOD228_CONTACT_CAL[bId]
+     const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=res?res.getContactCal(bId):WOOD228_CONTACT_CAL[bId]
      if(bank[bId]&&cal){
       extra.push({
        id:bId,beat:ref.beat,at:ref.at,end:ref.at+.048,s:6,delay:0,detune:85+Math.sin(beatKey*.19)*40,
@@ -1118,7 +1206,7 @@ function wood228PolishStrokes(events,p){
     const baseMidi=e.midiOpen+e.f
     const isOpen=e.f===0
     if(!e.path){
-     const take=wood228PickCleanString(e.s,baseMidi,isOpen,beatKey*19+e.s*11,vel>=88,vel,lastRht[e.s])
+     const take=wood228PickCleanString(e.s,baseMidi,isOpen,beatKey*19+e.s*11,vel>=88,vel,lastRht[e.s],null,res)
      if(take&&bank[take.id]){
       const rec=bank[take.id]
       lastRht[e.s]=take.id
@@ -1134,7 +1222,7 @@ function wood228PolishStrokes(events,p){
     // Whisper-subtle accidental 12th/19th fret harmonic shimmer naturally excited by vertical fretboard slap!
     if(isOpen&&bank.rh_0_2_2){
      const rhId='rh_'+e.s+'_2_'+(vel>86?3:2),rhRec=bank[rhId]
-     if(rhRec){
+     if(rhRec&&(!res||res.isSelectable(bank,rhId))){
       const srcMidi=std[e.s]+12,hPitch=e.midiOpen+12
       extra.push({
        id:rhId,beat:e.beat,at:e.at+.006,end:Math.min(e.end,e.at+.18),s:6,f:12,capo:e.capo,midiOpen:e.midiOpen,
@@ -1180,7 +1268,12 @@ function wood228PolishStrokes(events,p){
    let l=1+((Math.floor(e.beat*19)+s*3+base)%3)
    const prefix='mu_'+s+'_'+base+'_'
    if(lastDead[s]===prefix+l)l=l%3+1
-   const id=prefix+l,rec=bank[id]
+   let id=prefix+l
+   if(res&&!res.isSelectable(bank,id)){
+    const alt=[1,2,3].find(al=>res.isSelectable(bank,prefix+al))
+    id=alt?(prefix+alt):''
+   }
+   const rec=id?bank[id]:null
    if(rec){
     lastDead[s]=id
     e.id=id;e.delay=0
@@ -1238,8 +1331,8 @@ function wood228PolishStrokes(events,p){
      tx.gain*=woodSeen===0?.65:.25
      tx.fx.low=140;tx.fx.high=4800
      woodSeen++
-    }else if(WOOD228_CONTACT_CAL[tx.id]){
-     const cal=WOOD228_CONTACT_CAL[tx.id]
+    }else if(res?res.getContactCal(tx.id):WOOD228_CONTACT_CAL[tx.id]){
+     const cal=res?res.getContactCal(tx.id):WOOD228_CONTACT_CAL[tx.id]
      tx.fx.wood228Offset=cal[0];tx.gain*=cal[1]*(slapBrushSeen===0?.62:.18)
      tx.fx.low=950;tx.fx.high=9800;tx.fx.wood228Snap=.016
      tx.end=Math.min(tx.end,tx.at+.048)
@@ -1268,7 +1361,7 @@ function wood228PolishStrokes(events,p){
   if(!hasFullStopDead&&!hasAtBoard&&!isRightTap){
    let brushSeen=0
    for(const e of g.tex){
-    const cal=WOOD228_CONTACT_CAL[e.id]
+    const cal=res?res.getContactCal(e.id):WOOD228_CONTACT_CAL[e.id]
     const isSlap=/^slap/.test(e.id)
     const isWoodTap=/^(tap|wood)/.test(e.id)
     if(cal){
@@ -1334,9 +1427,9 @@ function wood228PolishStrokes(events,p){
   if(e.s<6&&!e.fx.model){
    const prev=lastClean[e.s]
    if(!e.fx.dead&&e.fx.pitch==null&&!e.fx.wood228ChimeZone){
-    wood228CleanEvent(e,prev?.id,{setWood228:false})
+    wood228CleanEvent(e,prev?.id,{setWood228:false,resolver:res})
     if(e.fx.rake&&e.fx.nailSweep&&!e.path&&bank[e.id])e.wood228Nail=true
-    if(e.fx.leftVoice&&prev&&WOOD228_QUARANTINED.has(e.fx.leftVoice.old)&&!WOOD228_QUARANTINED.has(prev.id)){
+    if(e.fx.leftVoice&&prev&&(res?res.isQuarantined(e.fx.leftVoice.old):WOOD228_QUARANTINED.has(e.fx.leftVoice.old))&&!(res?res.isQuarantined(prev.id):WOOD228_QUARANTINED.has(prev.id))){
      e.fx.leftVoice.old=prev.id
      e.fx.leftVoice.rate=2**(prev.detune/1200)
     }
@@ -1346,7 +1439,12 @@ function wood228PolishStrokes(events,p){
   if(e.fx.caught&&typeof e.id==='string'&&e.id.startsWith('node:')&&bank.rh_0_3_2){
    const parts=e.id.split(':').map(Number)
    const s=clamp(parts[1]||0,0,5),l=clamp(parts[3]||2,1,3)
-   const rid='rh_'+s+'_3_'+l,rec=bank[rid]
+   let rid='rh_'+s+'_3_'+l
+   if(res&&!res.isSelectable(bank,rid)){
+    const alt=[1,2,3].find(al=>res.isSelectable(bank,'rh_'+s+'_3_'+al))
+    rid=alt?('rh_'+s+'_3_'+alt):''
+   }
+   const rec=rid?bank[rid]:null
    if(rec){
     e.id=rid;e.delay=0
     e.detune=(p.tuning[s]+baseCapos[s]-std[s])*100-rec[3]
@@ -1355,15 +1453,38 @@ function wood228PolishStrokes(events,p){
    }
   }else if(e.fx.blocked){
    e.gain*=.68
-   const cal=WOOD228_CONTACT_CAL[e.id]
+   const cal=res?res.getContactCal(e.id):WOOD228_CONTACT_CAL[e.id]
    if(cal){e.fx.wood228Offset=cal[0];e.gain*=cal[1]}
    e.end=Math.min(e.end,e.at+.062)
   }
  }
  if(extra.length)events.push(...extra)
- for(const e of events){
+ for(let i=events.length-1;i>=0;i--){
+  const e=events[i]
   if(e.chokeSuppressed){e.gain=0;if(e.fx){delete e.fx.palmTarget;delete e.fx.palmSample;delete e.fx.voiced}}
   else if(e.chokedAt!=null)e.end=Math.min(e.end,e.chokedAt)
+  if(res&&e.fx&&!e.fx.model){
+   if(e.fx.leftVoice&&(res.isQuarantined(e.fx.leftVoice.old)||(bank[e.fx.leftVoice.old]&&!res.isSelectable(bank,e.fx.leftVoice.old)))){
+    delete e.fx.leftVoice
+   }
+   if(e.fx.repluck&&(res.isQuarantined(e.fx.repluck.id)||(bank[e.fx.repluck.id]&&!res.isSelectable(bank,e.fx.repluck.id)))){
+    delete e.fx.repluck
+   }
+  }
+  const blockedByQuarantine=Boolean(
+   e._quarantineSuppressed||
+   (res&&!e.fx?.model&&typeof e.id==='string'&&(res.isQuarantined(e.id)||(bank[e.id]&&!res.isSelectable(bank,e.id))))
+  )
+  if(blockedByQuarantine){
+   if(!e._quarantineSuppressed&&e.s<6&&!e.fx?.dead&&e.fx?.pitch==null&&typeof e.id==='string'){
+    wood228Cleaned.delete(e)
+    if(e.fx)delete e.fx.voiced
+    if(wood228CleanEvent(e,null,{forceReselect:true,resolver:res})&&!e._quarantineSuppressed&&res.isSelectable(bank,e.id)){
+     continue
+    }
+   }
+   events.splice(i,1)
+  }
  }
  return events
 }

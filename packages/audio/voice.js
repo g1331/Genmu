@@ -561,7 +561,8 @@ function voice(ctx,b,e,buf,zero){
   const isTap=fx.wood228Harm==='tapH'||fx.wood228Harm==='tapAH'
   const clickTrim=(!isTap&&fx.wood228Harm!=='roll'&&(fx.wood228HarmClick??-12)>-5)?-.0018:0
   const lead=isTap?-.0055:fx.wood228Harm==='roll'?.0035:(.0006+clickTrim)
-  const baseOnset=(WOOD228_HARM_CAL[e.id]&&!isTap&&fx.wood228Harm!=='roll')?WOOD228_HARM_CAL[e.id][0]:bank[e.id][0]
+  const harmCal=typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER.getHarmCal(e.id):(typeof WOOD228_HARM_CAL!=='undefined'?WOOD228_HARM_CAL[e.id]:null)
+  const baseOnset=(harmCal&&!isTap&&fx.wood228Harm!=='roll')?harmCal[0]:bank[e.id][0]
   offset=Math.max(0,(baseOnset*.001-lead)*2**(e.detune/1200))
  }
  if(b.air&&(fx.directTake||fx.palmSample||fx.touchSource||fx.tapH||fx.adjacentStrings||fx.wire||fx.thumb))route.connect(b.air)

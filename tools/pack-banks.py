@@ -2,7 +2,7 @@
 """Pack & slim Genmu wood228 audio banks into native binaries + release tarball.
 
 Reads local `assets/banks/*.json`, retains only the 8 active `wood228` banks:
-  - `steel`: drops all 192 `WOOD228_QUARANTINED` entries from `packages/engine/wood228.js`
+  - `steel`: drops all 192 officially quarantined entries from `packages/instrument/official-wood228.json`
   - `bass`: full (140 samples)
   - `body`: full (34 samples)
   - `contact`: full (24 samples)
@@ -84,14 +84,14 @@ def load_first_party_wood228_room(root: Path = ROOT) -> tuple[bytes, dict]:
 
 
 def load_quarantined_ids(root: Path = ROOT) -> set[str]:
-    wood_path = root / "packages" / "engine" / "wood228.js"
-    text = wood_path.read_text(encoding="utf-8-sig")
-    m = re.search(r"WOOD228_QUARANTINED\s*=\s*new\s+Set\s*\(\s*\[(.*?)\]\s*\)", text, re.S)
-    if not m:
-        raise ValueError("Could not locate WOOD228_QUARANTINED in packages/engine/wood228.js")
-    ids = set(re.findall(r"'([^']+)'", m.group(1)))
+    profile_path = root / "packages" / "instrument" / "official-wood228.json"
+    data = json.loads(profile_path.read_text(encoding="utf-8-sig"))
+    raw_ids = data.get("quarantined")
+    if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
+        raise ValueError("Could not locate valid quarantined[] list in packages/instrument/official-wood228.json")
+    ids = set(raw_ids)
     if len(ids) != 192:
-        raise ValueError(f"Expected 192 WOOD228_QUARANTINED entries, found {len(ids)}")
+        raise ValueError(f"Expected 192 quarantined entries in official-wood228.json, found {len(ids)}")
     return ids
 
 

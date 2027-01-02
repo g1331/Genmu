@@ -339,7 +339,10 @@ const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
       const asyncBlocks = resonanceTrack(proj, evs, 0, tmR.time + 0.42, null, tmR);
 
       // Dispatch all Worker chunks in parallel to verify strict FIFO serialization
+      // AND explicitly prove chunks ran on the real Worker thread (not silent sync fallback).
+      const statsBefore = resonanceWorkerHost.stats();
       const asyncBufs = await Promise.all(asyncBlocks.map(b => b.id.createAsync()));
+      const statsAfter = resonanceWorkerHost.stats();
       const syncBufs = syncBlocks.map(b => b.id.create());
 
       let maxAbsDiff = 0;
@@ -380,6 +383,9 @@ const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
       return {
         lenMismatch: false,
         blockCount: syncBufs.length,
+        workerChunksExecuted: statsAfter.workerChunksCompleted - statsBefore.workerChunksCompleted,
+        workerFailed: statsAfter.failed,
+        workerMode: statsAfter.mode,
         totalSamples,
         rms: Math.sqrt(sumSq / Math.max(1, totalSamples)),
         maxAbsDiff,
@@ -393,6 +399,13 @@ const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
     console.log('TEST 2 (Worker Resonance Parity & Offline):', JSON.stringify(workerRes));
     assert.equal(workerRes.lenMismatch, false, 'Worker and sync block lengths must match');
     assert.ok(workerRes.blockCount >= 4, `Expected >= 4 resonance chunks (got ${workerRes.blockCount})`);
+    assert.equal(
+      workerRes.workerChunksExecuted,
+      workerRes.blockCount,
+      `Every async resonance chunk must execute on the Worker thread (executed=${workerRes.workerChunksExecuted}, expected=${workerRes.blockCount}, failed=${workerRes.workerFailed})`
+    );
+    assert.equal(workerRes.workerFailed, false, 'Resonance Worker must not have fallen back to sync recovery');
+    assert.equal(workerRes.workerMode, 'blob', `Standalone Resonance Worker expected mode=blob, got ${workerRes.workerMode}`);
     assert.ok(workerRes.rms > 1e-4, `Expected non-silent resonance signal (rms=${workerRes.rms})`);
     assert.ok(
       workerRes.maxAbsDiff < 1e-6,

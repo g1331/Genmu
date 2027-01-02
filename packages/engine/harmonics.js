@@ -1,14 +1,18 @@
 // Fold the actual open string period. The partials that have a node under
 // the touching finger add in phase. Adjacent modes mostly cancel.
 const nodeBuffers=new Map()
-async function nodeAudio(id){
- if(nodeBuffers.has(id))return nodeBuffers.get(id)
+async function nodeAudio(id,profileOrProject){
+ const ctx=context()
+ const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
+ const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
+ const cacheKey=digest+'@'+ctx.sampleRate+':'+id
+ if(nodeBuffers.has(cacheKey))return nodeBuffers.get(cacheKey)
  const job=(async()=>{
-  let [,s,n,l]=id.split(':').map(Number),key=s+'_0_'+l,raw=await decode(key)
+  let [,s,n,l]=id.split(':').map(Number),key=s+'_0_'+l,raw=await decode(key,profileOrProject)
   let [ms,,,cents]=bank[key],sr=raw.sampleRate,src=raw.getChannelData(0)
   let period=sr/(440*2**((std[s]-69+cents/100)/12)),hop=period/n
   let start=Math.round(sr*(ms*.001+.018)),len=Math.min(src.length-start-Math.ceil(3*period)-2,sr*5)
-  let b=context().createBuffer(1,len,sr),a=b.getChannelData(0)
+  let b=ctx.createBuffer(1,len,sr),a=b.getChannelData(0)
   for(let h=0;h<n*3;h++){
    let shift=h*hop,base=Math.floor(shift)+start,mix=shift-Math.floor(shift)
    let w=(h<n||h>=2*n?.25:.5)/n
@@ -21,7 +25,7 @@ async function nodeAudio(id){
   return b
  })()
  if(nodeBuffers.size>36)nodeBuffers.delete(nodeBuffers.keys().next().value)
- nodeBuffers.set(id,job)
+ nodeBuffers.set(cacheKey,job)
  return job
 }
 // One hand landing, several strings. The order and force of each contact are

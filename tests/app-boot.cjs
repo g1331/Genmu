@@ -10,6 +10,7 @@
 //   - Multi-track Duo + English i18n + MusicXML export work identically to standalone
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -47,6 +48,18 @@ function startServer() {
   assert.ok(fs.existsSync(path.join(APP_DIR, 'index.html')), 'dist/app/index.html missing — run npm run build:app first');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'LICENSE')), 'dist/app/LICENSE missing');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'THIRD_PARTY_NOTICES.md')), 'dist/app/THIRD_PARTY_NOTICES.md missing');
+  assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'resonance-worker.js')), 'dist/app/assets/resonance-worker.js missing');
+  assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'playback-clock-worker.js')), 'dist/app/assets/playback-clock-worker.js missing');
+  const swText = fs.readFileSync(path.join(APP_DIR, 'sw.js'), 'utf8');
+  assert.ok(swText.includes('./assets/resonance-worker.js'), 'dist/app/sw.js must precache resonance-worker.js');
+  assert.ok(swText.includes('./assets/playback-clock-worker.js'), 'dist/app/sw.js must precache playback-clock-worker.js');
+  const banksManifest = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'banks', 'manifest.json'), 'utf8'));
+  assert.ok(
+    Array.isArray(banksManifest.banks) &&
+      banksManifest.banks.length === 8 &&
+      banksManifest.banks.every(b => /^[0-9a-f]{64}$/.test(String(b.sha256 || ''))),
+    'dist/app/banks/manifest.json must provide full 64-hex SHA-256 digests for all 8 banks'
+  );
   const { srv, port } = await startServer();
   const browser = await launchBrowser();
   try {
@@ -94,6 +107,43 @@ function startServer() {
           rLR: +(dot / Math.sqrt(Math.max(1e-18, l2L * l2R))).toFixed(4),
         };
       }
+      // Phase 2: Verify external Workers under dist/app/ CSP, bank SHA-256 integrity, and fail-closed validation
+      const pW = blank();
+      pW.resonate = true;
+      pW.bars[0].cols[0] = { ...column('pick', 84), f: [0, null, null, null, null, 0], fx: { 0: { len: 960 }, 5: { len: 960 } } };
+      const tmW = timing(pW);
+      const evsW = arrangeAll(pW, tmW, 0).filter(e => !e.fx?.model);
+      resonanceWorkerHost._resetForTest();
+      const blocksW = resonanceTrack(pW, evsW, 0, tmW.time + 0.42, null, tmW);
+      const bufsW = await Promise.all(blocksW.map(b => b.id.createAsync()));
+      const resWorkerStats = resonanceWorkerHost.stats();
+      const clockWorkerOk = Boolean(ensurePlaybackClockWorker());
+      stopPlaybackClock();
+
+      // Verify SHA-256 bank integrity helper rejects tampered payloads and accepts valid ones
+      const sampleBytes = new TextEncoder().encode('{"ok":true}');
+      const goodDigestBuf = await crypto.subtle.digest('SHA-256', sampleBytes);
+      const goodHex = Array.from(new Uint8Array(goodDigestBuf), b => b.toString(16).padStart(2, '0')).join('');
+      const goodIntegrityOk = await window.GenmuBanks.verifyBankIntegrity(sampleBytes, goodHex, 'test.json');
+      let badIntegrityRejected = false;
+      try {
+        await window.GenmuBanks.verifyBankIntegrity(sampleBytes, '0'.repeat(64), 'test.json');
+      } catch (err) {
+        badIntegrityRejected = /integrity mismatch/i.test(String(err?.message || err));
+      }
+
+      // Verify desktop file-open validation fails closed if window.validate is unavailable
+      const origValidate = window.validate;
+      let failClosedThrew = false;
+      try {
+        window.validate = undefined;
+        window.GenmuDesktop.validateAndOpenProject({ title: 'untrusted' }, '/fake/path.json');
+      } catch (err) {
+        failClosedThrew = /validator unavailable/i.test(String(err?.message || err));
+      } finally {
+        window.validate = origValidate;
+      }
+
       return {
         bankKeys: Object.keys(window.bank || {}).length,
         hasCoreSamples: Boolean(
@@ -115,6 +165,13 @@ function startServer() {
         xmlLen: exportMusicXML(exampleDuo()).length,
         vpRatio: +(vpH / window.innerHeight).toFixed(3),
         ovX: document.documentElement.scrollWidth - window.innerWidth,
+        resWorkerBlocks: blocksW.length,
+        resWorkerOkCount: bufsW.filter(Boolean).length,
+        resWorkerStats,
+        clockWorkerOk,
+        goodIntegrityOk,
+        badIntegrityRejected,
+        failClosedThrew,
       };
     });
     console.log('PWA SPLIT-ASSET BOOT:', { bootMs, ...info });
@@ -134,7 +191,131 @@ function startServer() {
     assert.ok(info.xmlLen > 1000);
     assert.ok(info.vpRatio >= 0.72, `Canvas height ratio in split-asset app must be >= 72% (got ${(info.vpRatio * 100).toFixed(1)}%)`);
     assert.equal(info.ovX, 0, 'Split-asset desktop horizontal overflow must be 0');
+    assert.equal(info.resWorkerOkCount, info.resWorkerBlocks, 'All external Resonance Worker chunks must succeed');
+    assert.equal(info.resWorkerStats.mode, 'url', `Split-asset Resonance Worker must use external URL (got ${info.resWorkerStats.mode})`);
+    assert.equal(info.resWorkerStats.workerChunksCompleted, info.resWorkerBlocks, 'External Resonance Worker must execute every chunk on Worker thread');
+    assert.equal(info.resWorkerStats.failed, false, 'External Resonance Worker must not fall back to sync recovery');
+    assert.equal(info.clockWorkerOk, true, 'External playback-clock Worker must boot under CSP');
+    assert.equal(info.goodIntegrityOk, true, 'verifyBankIntegrity must accept matching SHA-256');
+    assert.equal(info.badIntegrityRejected, true, 'verifyBankIntegrity must reject mismatched SHA-256');
+    assert.equal(info.failClosedThrew, true, 'Desktop file-open validation must fail closed when window.validate is unavailable');
     assert.deepEqual(errors, [], 'Unexpected errors: ' + errors.join('; '));
+
+    // P1-3 Regression Test: Stale Generation-A Service Worker holding old banks/steel.json
+    // while network serves Generation-B manifest + new banks/steel.json.
+    // Verifies: (1) ?v=<sha16> content-versioned bank URLs miss stale Gen-A SW cache and pass SHA-256,
+    //           (2) Defense-in-depth __nocache=1 recovery recovers from a poisoned versioned cache entry.
+    const realSteelBytes = fs.readFileSync(path.join(APP_DIR, 'banks', 'steel.json'));
+    const realSteelEntry = banksManifest.banks.find(b => b.file === 'banks/steel.json');
+    const genBSha16 = realSteelEntry.sha256.slice(0, 16);
+    const genASteelBytes = Buffer.from(realSteelBytes.toString('utf8') + '\n ', 'utf8'); // different bytes & SHA-256
+    const genASha = crypto.createHash('sha256').update(genASteelBytes).digest('hex');
+    const genAManifest = JSON.parse(JSON.stringify(banksManifest));
+    genAManifest.banksCache = 'genmu-banks-v0-genA';
+    genAManifest.banksHash = 'gena00000000';
+    for (const b of genAManifest.banks) {
+      if (b.file === 'banks/steel.json') {
+        b.sha256 = genASha;
+        b.size = genASteelBytes.length;
+      }
+    }
+    const genASwText = swText
+      .replace(new RegExp(banksManifest.banksCache.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), 'genmu-banks-v0-genA')
+      .replace(new RegExp(genBSha16, 'g'), genASha.slice(0, 16));
+
+    let swGen = 'A';
+    const swReqLog = [];
+    const swSrv = await new Promise(resolve => {
+      const s = http.createServer((req, res) => {
+        swReqLog.push(req.url || '/');
+        const clean = (req.url || '/').split('?')[0];
+        const rel = clean === '/' ? 'index.html' : clean.replace(/^\/+/, '');
+        if (rel === 'sw.js') {
+          res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(genASwText); // Keep Gen-A SW frozen to simulate an older active SW!
+          return;
+        }
+        if (rel === 'banks/manifest.json') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(swGen === 'A' ? genAManifest : banksManifest));
+          return;
+        }
+        if (rel === 'banks/steel.json') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(swGen === 'A' ? genASteelBytes : realSteelBytes);
+          return;
+        }
+        const full = path.join(APP_DIR, rel);
+        if (!full.startsWith(APP_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+          res.writeHead(404); res.end('Not found'); return;
+        }
+        const ext = path.extname(full);
+        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+        fs.createReadStream(full).pipe(res);
+      });
+      s.listen(0, '127.0.0.1', () => resolve({ s, port: s.address().port }));
+    });
+    const swCtx = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 720 } });
+    try {
+      const swPage = await swCtx.newPage();
+      const swErrors = [];
+      swPage.on('pageerror', e => swErrors.push('pageerror: ' + e.message));
+      swPage.on('console', m => { if (m.type() === 'error') swErrors.push('console: ' + m.text()); });
+
+      // Step 1: Boot Generation A so Gen-A SW installs, activates, and caches Gen-A steel.json
+      await swPage.goto(`http://127.0.0.1:${swSrv.port}/`, { waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.(), null, { timeout: 20000 });
+      await swPage.evaluate(async (oldBytesStr) => {
+        const reg = await navigator.serviceWorker.ready;
+        if (!reg) throw new Error('SW did not become ready');
+        // Seed unversioned ./banks/steel.json in Gen-A cache too (simulating legacy pre-versioned cache)
+        const c = await caches.open('genmu-banks-v0-genA');
+        await c.put('./banks/steel.json', new Response(oldBytesStr, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, genASteelBytes.toString('utf8'));
+      // Reload once under Gen A so Gen-A SW is actively controlling the page
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Boolean(navigator.serviceWorker.controller), null, { timeout: 20000 });
+
+      // Step 2: Switch server to Generation B while Gen-A SW STILL controls the page!
+      swGen = 'B';
+      swReqLog.length = 0;
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Object.keys(window.bank || {}).length >= 800, null, { timeout: 20000 });
+      const genBControlled = await swPage.evaluate(() => Boolean(navigator.serviceWorker.controller));
+      assert.equal(genBControlled, true, 'P1-3: Gen-A SW must still be active controller during Gen-B reload');
+      assert.ok(
+        swReqLog.some(u => u.includes(`/banks/steel.json?v=${genBSha16}`)),
+        `P1-3: bank-loader must request versioned /banks/steel.json?v=${genBSha16} (saw: ${JSON.stringify(swReqLog.filter(u => u.includes('steel.json')))})`
+      );
+
+      // Step 3: Defense-in-depth recovery — poison the exact versioned URL in Gen-A SW cache with stale bytes,
+      // remove from Gen-B cache, reload, and verify bank-loader evicts + fetches with &__nocache=1 and boots cleanly!
+      await swPage.evaluate(async ({ verUrl, badBody }) => {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          if (k.startsWith('genmu-banks-') && k !== 'genmu-banks-v0-genA') {
+            const c = await caches.open(k);
+            await c.delete(verUrl);
+          }
+        }
+        const genACache = await caches.open('genmu-banks-v0-genA');
+        await genACache.put(verUrl, new Response(badBody, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, { verUrl: `./banks/steel.json?v=${genBSha16}`, badBody: genASteelBytes.toString('utf8') });
+
+      swReqLog.length = 0;
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Object.keys(window.bank || {}).length >= 800, null, { timeout: 20000 });
+      assert.ok(
+        swReqLog.some(u => u.includes(`/banks/steel.json?v=${genBSha16}&__nocache=1`)),
+        `P1-3: bank-loader must recover from poisoned SW cache via &__nocache=1 (saw: ${JSON.stringify(swReqLog.filter(u => u.includes('steel.json')))})`
+      );
+      assert.deepEqual(swErrors, [], 'P1-3 SW update scenario errors: ' + swErrors.join('; '));
+      console.log(`P1-3 STALE-SW BANK UPDATE & RECOVERY PASSED (v=${genBSha16}, __nocache=1 recovery verified)!`);
+    } finally {
+      await swCtx.close();
+      swSrv.s.close();
+    }
+
     console.log('tests/app-boot.cjs PASSED!');
   } finally {
     await browser.close();

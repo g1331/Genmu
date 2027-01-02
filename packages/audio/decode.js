@@ -235,25 +235,33 @@ async function decodeAudioBytes(bytes){
   throw nativeErr
  }
 }
-function decode(id){
+function decodeCacheKey(id,profileOrProject,sampleRate){
+ const sr=Number(sampleRate)||(audio&&audio.sampleRate)||48000
+ const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
+ const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
+ return digest+'@'+sr+':'+id
+}
+function decode(id,profileOrProject){
  if(typeof id==='object'){
   if(typeof id.createAsync==='function'&&typeof running!=='undefined'&&running){
    return id.createAsync()
   }
   return Promise.resolve(id.create())
  }
- if(id.startsWith('node:'))return nodeAudio(id)
- if(id.startsWith('hit_')||id.startsWith('kick_'))return impactBuffer(id)
- if(cache.has(id)){let entry=cache.get(id);cache.delete(id);cache.set(id,entry)}
- if(!cache.has(id)){
+ if(id.startsWith('node:'))return nodeAudio(id,profileOrProject)
+ if(id.startsWith('hit_')||id.startsWith('kick_'))return impactBuffer(id,profileOrProject)
+ const ctx=audio||context()
+ const key=decodeCacheKey(id,profileOrProject,ctx.sampleRate)
+ if(cache.has(key)){let entry=cache.get(key);cache.delete(key);cache.set(key,entry)}
+ if(!cache.has(key)){
   const limit=decodeCacheLimit()
   while(cache.size>=limit)cache.delete(cache.keys().next().value)
   const bytes=decodeBase64Bytes(bank[id][4])
-  cache.set(id,decodeAudioBytes(bytes).catch(()=>{
-   cache.delete(id)
+  cache.set(key,decodeAudioBytes(bytes).catch(()=>{
+   cache.delete(key)
    const en=typeof window!=='undefined'&&window.GenmuI18n?.getLang?.()==='en'
    throw Error(en?'Unable to decode guitar audio sample. Please refresh or try a modern browser.':'无法解码吉他录音，请刷新重试或更换新版浏览器。')
   }))
  }
- return cache.get(id)
+ return cache.get(key)
 }
