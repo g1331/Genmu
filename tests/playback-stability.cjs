@@ -531,6 +531,415 @@ const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
     assert.ok(cleanupRes.wetGainConnected > 0, 'Shared room reverb bus must remain active');
     assert.equal(cleanupRes.finalPending, 0, 'Pending disconnects must flush cleanly after halt()');
 
+    // =========================================================================
+    // 4. P1-1: Long-release live voices (harmonics & hitTone.decay=100) & model/physicalString endAt
+    // =========================================================================
+    const releaseRes = await page.evaluate(async () => {
+      halt();
+      const p = blank();
+      p.title = 'ReleaseTailProtectionTest';
+      p.bpm = p.base = 120;
+      p.resonate = true;
+      p.withBody = true;
+      p.bars = [bar(4, 4)];
+      // Natural harmonic (fx.pitch != null -> release = 0.30s) with no subsequent damp
+      p.bars[0].cols[0] = {
+        ...column('pick', 86),
+        f: [12, null, null, null, null, null],
+        fx: { 0: { pitch: p.tuning[0] + 12, harmonicType: 1, len: 480 } },
+      };
+      // Stretched decay=100 palm/body hit
+      p.bars[0].hits = [[0, 86, 'pm', 2, 0, { decay: 100 }]];
+      syncActiveTrack(p);
+      replace(p);
+
+      context();
+      const proj = validate(clone(project));
+      const tmR = timing(proj);
+      const evs = arrangeAll(proj, tmR, 0);
+
+      const harmEv = evs.find(e => e.fx && e.fx.pitch != null && !e.damp);
+      const hitEvs = evs.filter(e => e.fx && e.fx.hitTone && e.fx.hitTone.decay === 100);
+      const modelEv = evs.find(e => e.fx && e.fx.model);
+      if (!harmEv || !hitEvs.length || !modelEv) {
+        return {
+          missing: { harm: !harmEv, hit: !hitEvs.length, model: !modelEv },
+        };
+      }
+
+      const baseZero = audio.currentTime + 0.05;
+      const beforeActive = active.length;
+
+      // (a) Natural harmonic via playVoice
+      const harmBuf = await eventAudio(harmEv);
+      playVoice(harmEv, harmBuf, baseZero);
+      const harmEntry = active[active.length - 1];
+      const harmOldDisconnectAt = baseZero + harmEv.end + 0.25;
+      const harmNewDisconnectAt = harmEntry.end + 0.15;
+
+      // (b) Stretched hitTone.decay=100 hits via playVoice (including synthetic 0.85s body hit buffer)
+      const hitChecks = [];
+      for (const he of hitEvs) {
+        const buf = await eventAudio(he);
+        playVoice(he, buf, baseZero);
+        const entry = active[active.length - 1];
+        hitChecks.push({
+          id: he.id,
+          oldEnd: baseZero + he.end + 0.1,
+          endAt: entry.stop?.endAt,
+          entryEnd: entry.end,
+          exceedsOld: entry.end > baseZero + he.end + 0.1 + 1e-6,
+        });
+      }
+      const longHitBuf = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.85), audio.sampleRate);
+      const stretchedBodyEv = {
+        id: 'stretched_body_test',
+        at: 0,
+        end: 0.37,
+        beat: 0,
+        s: 6,
+        gain: 0.5,
+        delay: 0,
+        detune: 0,
+        fx: { body: true, hitTone: { decay: 100 } },
+      };
+      playVoice(stretchedBodyEv, longHitBuf, baseZero);
+      const stretchedEntry = active[active.length - 1];
+
+      // (c) modelVoice endAt
+      const modelBuf = modelEv.id.create();
+      playVoice(modelEv, modelBuf, baseZero);
+      const modelEntry = active[active.length - 1];
+
+      // (d) physicalString path endAt
+      const physBuf = audio.createBuffer(1, Math.floor(audio.sampleRate * 0.72), audio.sampleRate);
+      const physEv = {
+        id: 'phys_test',
+        at: 0,
+        end: 0.25,
+        beat: 0,
+        s: 0,
+        gain: 0.5,
+        delay: 0,
+        detune: 0,
+        fx: { physicalString: true },
+      };
+      playVoice(physEv, physBuf, baseZero);
+      const physEntry = active[active.length - 1];
+
+      const result = {
+        missing: null,
+        addedCount: active.length - beforeActive,
+        harm: {
+          oldEnd: baseZero + harmEv.end + 0.1,
+          endAt: harmEntry.stop?.endAt,
+          entryEnd: harmEntry.end,
+          oldDisconnectAt: harmOldDisconnectAt,
+          newDisconnectAt: harmNewDisconnectAt,
+          expectedMinEndAt: baseZero + harmEv.end + 0.30,
+        },
+        hitChecks,
+        stretchedBody: {
+          oldEnd: baseZero + stretchedBodyEv.end + 0.1,
+          endAt: stretchedEntry.stop?.endAt,
+          entryEnd: stretchedEntry.end,
+          oldDisconnectAt: baseZero + stretchedBodyEv.end + 0.25,
+          newDisconnectAt: stretchedEntry.end + 0.15,
+        },
+        model: {
+          expectedEndAt: baseZero + modelEv.at + modelBuf.duration,
+          endAt: modelEntry.stop?.endAt,
+          entryEnd: modelEntry.end,
+        },
+        phys: {
+          expectedEndAt: baseZero + physEv.at + physBuf.duration,
+          endAt: physEntry.stop?.endAt,
+          entryEnd: physEntry.end,
+        },
+      };
+
+      halt();
+      return result;
+    });
+
+    console.log('TEST 4 (P1-1 Release Tail Protection):', JSON.stringify(releaseRes));
+    assert.equal(releaseRes.missing, null, `Expected test events to exist: ${JSON.stringify(releaseRes.missing)}`);
+    assert.ok(
+      Number.isFinite(releaseRes.harm.endAt) &&
+        releaseRes.harm.endAt >= releaseRes.harm.expectedMinEndAt - 1e-4,
+      `Harmonic stop.endAt must include 0.30s release (${releaseRes.harm.endAt} vs ${releaseRes.harm.expectedMinEndAt})`
+    );
+    assert.ok(
+      releaseRes.harm.entryEnd >= releaseRes.harm.endAt - 1e-6 &&
+        releaseRes.harm.newDisconnectAt >= releaseRes.harm.endAt + 0.15 - 1e-6 &&
+        releaseRes.harm.oldDisconnectAt < releaseRes.harm.endAt,
+      `Harmonic active.end must wait until >= stop.endAt + 0.15 (oldDisconnect=${releaseRes.harm.oldDisconnectAt}, endAt=${releaseRes.harm.endAt}, newDisconnect=${releaseRes.harm.newDisconnectAt})`
+    );
+    assert.ok(
+      releaseRes.hitChecks.every(
+        h => Number.isFinite(h.endAt) && h.entryEnd >= h.endAt - 1e-6 && h.entryEnd >= h.oldEnd - 1e-6
+      ),
+      `Every hitTone.decay=100 voice must preserve max(e.end+0.1, stop.endAt): ${JSON.stringify(releaseRes.hitChecks)}`
+    );
+    assert.ok(
+      Number.isFinite(releaseRes.stretchedBody.endAt) &&
+        releaseRes.stretchedBody.endAt > releaseRes.stretchedBody.oldEnd + 0.2 &&
+        releaseRes.stretchedBody.oldDisconnectAt < releaseRes.stretchedBody.endAt &&
+        releaseRes.stretchedBody.entryEnd >= releaseRes.stretchedBody.endAt - 1e-6 &&
+        releaseRes.stretchedBody.newDisconnectAt >= releaseRes.stretchedBody.endAt + 0.15 - 1e-6,
+      `Stretched decay=100 body hit must not disconnect early: ${JSON.stringify(releaseRes.stretchedBody)}`
+    );
+    assert.ok(
+      Math.abs(releaseRes.model.endAt - releaseRes.model.expectedEndAt) < 1e-5 &&
+        releaseRes.model.entryEnd >= releaseRes.model.endAt - 1e-6,
+      `modelVoice must attach endAt = start + buf.duration: ${JSON.stringify(releaseRes.model)}`
+    );
+    assert.ok(
+      Math.abs(releaseRes.phys.endAt - releaseRes.phys.expectedEndAt) < 1e-5 &&
+        releaseRes.phys.entryEnd >= releaseRes.phys.endAt - 1e-6,
+      `physicalString voice must attach endAt = start + buf.duration: ${JSON.stringify(releaseRes.phys)}`
+    );
+
+    // =========================================================================
+    // 5. P1-2: Preloaded loop cycle cancellation & wrap disposal of Worker sessions
+    // =========================================================================
+    const loopSessRes = await page.evaluate(async () => {
+      halt();
+      resonanceWorkerHost._resetForTest();
+      const p = blank();
+      p.title = 'LoopSessionDisposalTest';
+      p.bpm = p.base = 120; // 1 bar = 2.0s; 3 bars = 6.0s (preloadCycle only prefetches opening chunks, not isLast)
+      p.resonate = true;
+      p.withBody = true;
+      p.bars = [bar(4, 4), bar(4, 4), bar(4, 4)];
+      for (let bi = 0; bi < 3; bi++) {
+        for (let stepIdx = 0; stepIdx < 4; stepIdx++) {
+          const x = stepIdx * 960;
+          const col = column('pick', 84);
+          col.f[5] = stepIdx % 2 === 0 ? 0 : 3;
+          col.f[0] = (bi + stepIdx) % 5;
+          col.fx = { 5: { len: 960 }, 0: { len: 960 } };
+          p.bars[bi].cols[x] = col;
+        }
+      }
+      syncActiveTrack(p);
+      replace(p);
+
+      try {
+        // (a) Cancel preloaded loop cycle by toggling loop = false inside prep window
+        loop = true;
+        // Start just before prep window (t = 4.3s of 6.0s -> prep window begins at 4.85s)
+        start(4.3);
+        const waitStart = performance.now();
+        while (!(running && Number.isFinite(zero)) && performance.now() - waitStart < 8000) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        await new Promise(r => setTimeout(r, 80));
+        const activeBeforePrep = resonanceWorkerHost.activeCount();
+
+        // Wait until t enters prep window (>= 4.85s) and preloadCycle() initializes nextCycle's Worker session
+        const waitPrep = performance.now();
+        while (
+          resonanceWorkerHost.activeCount() <= activeBeforePrep &&
+          performance.now() - waitPrep < 2000
+        ) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        const activeDuringPrep = resonanceWorkerHost.activeCount();
+        const tAtCancel = audio.currentTime - zero;
+
+        // Turn off loop while still before loop wrap -> must dispose nextCycle session cleanly
+        loop = false;
+        const waitCancel = performance.now();
+        while (
+          resonanceWorkerHost.activeCount() > activeBeforePrep &&
+          performance.now() - waitCancel < 1000
+        ) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        const activeAfterLoopOff = resonanceWorkerHost.activeCount();
+        halt();
+        const activeAfterFirstHalt = resonanceWorkerHost.activeCount();
+
+        // (b) Wrap across loop boundary -> promoted cycle keeps 1 active session with zero leaked predecessor
+        loop = true;
+        start(5.0);
+        const waitStart2 = performance.now();
+        while (!(running && Number.isFinite(zero)) && performance.now() - waitStart2 < 8000) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        // Wait until playback wraps past 6.0s back to bar 0 (t < 1.5s)
+        const waitWrap = performance.now();
+        let wrapped = false;
+        while (performance.now() - waitWrap < 4000) {
+          const curT = audio.currentTime - zero;
+          if (curT >= 0 && curT < 1.5) {
+            wrapped = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 25));
+        }
+        await new Promise(r => setTimeout(r, 120));
+        const activeAfterWrap = resonanceWorkerHost.activeCount();
+        halt();
+        const activeAfterFinalHalt = resonanceWorkerHost.activeCount();
+
+        return {
+          activeBeforePrep,
+          activeDuringPrep,
+          tAtCancel,
+          activeAfterLoopOff,
+          activeAfterFirstHalt,
+          wrapped,
+          activeAfterWrap,
+          activeAfterFinalHalt,
+        };
+      } finally {
+        loop = false;
+        halt();
+      }
+    });
+
+    console.log('TEST 5 (P1-2 Loop Cycle Session Disposal):', JSON.stringify(loopSessRes));
+    assert.ok(
+      loopSessRes.activeDuringPrep === loopSessRes.activeBeforePrep + 1,
+      `Preloaded nextCycle should allocate 1 worker session in prep window (before=${loopSessRes.activeBeforePrep}, duringPrep=${loopSessRes.activeDuringPrep}, t=${loopSessRes.tAtCancel})`
+    );
+    assert.equal(
+      loopSessRes.activeAfterLoopOff,
+      loopSessRes.activeBeforePrep,
+      `Disabling loop in prep window must dispose preloaded session (before=${loopSessRes.activeBeforePrep}, duringPrep=${loopSessRes.activeDuringPrep}, afterLoopOff=${loopSessRes.activeAfterLoopOff})`
+    );
+    assert.equal(loopSessRes.activeAfterFirstHalt, 0, 'halt() must leave 0 active worker sessions');
+    assert.equal(loopSessRes.wrapped, true, 'Loop wrap test must cross loop boundary');
+    assert.equal(
+      loopSessRes.activeAfterWrap,
+      1,
+      `Promoted loop cycle must have exactly 1 active session with zero predecessor leak (got ${loopSessRes.activeAfterWrap})`
+    );
+    assert.equal(loopSessRes.activeAfterFinalHalt, 0, 'Final halt() must leave 0 active worker sessions');
+
+    // =========================================================================
+    // 6. P1-3: Mid-session Resonance Worker crash recovery after chunk 0
+    // =========================================================================
+    const crashRes = await page.evaluate(async () => {
+      halt();
+      resonanceWorkerHost._resetForTest();
+      const p = blank();
+      p.title = 'ResonanceMidSessionCrashTest';
+      p.bpm = p.base = 110;
+      p.resonate = true;
+      p.withBody = true;
+      p.bars = [];
+      for (let bi = 0; bi < 4; bi++) {
+        const b = bar(4, 4);
+        b.cols[0] = {
+          ...column('down', 90),
+          f: [3, 3, 4, 5, 5, 3],
+          fx: { 0: { len: 960, slide: 2, slideLegato: true }, 5: { len: 1920 } },
+        };
+        b.cols[1920] = {
+          ...column('pick', 86),
+          f: [null, 5, 4, null, null, 0],
+          fx: { 1: { len: 960, bend: [[0, 0], [0.5, 100], [1, 0]] }, 5: { len: 960 } },
+        };
+        b.hits = [[0, 82, 'pm'], [1920, 76, 'body']];
+        p.bars.push(b);
+      }
+      const proj = validate(clone(p));
+      const tmR = timing(proj);
+      const evs = arrangeAll(proj, tmR, 0).filter(e => !e.fx?.model);
+
+      try {
+        // (a) Block-level deterministic parity across mid-session Worker crash after chunk 0
+        const syncBlocks = resonanceTrack(proj, evs, 0, tmR.time + 0.42, null, tmR);
+        const asyncBlocks = resonanceTrack(proj, evs, 0, tmR.time + 0.42, null, tmR);
+
+        // Resolve chunk 0 normally via Worker
+        const chunk0 = await asyncBlocks[0].id.createAsync();
+        const activeAfterChunk0 = resonanceWorkerHost.activeCount();
+
+        // Dispatch chunks 1 & 2 in parallel, then crash Worker while both are in flight
+        const p1 = asyncBlocks[1].id.createAsync();
+        const p2 = asyncBlocks[2].id.createAsync();
+        resonanceWorkerHost._forceFailForTest();
+
+        // Dispatch remaining chunks AFTER the crash (tests usedSync / unavailable routing)
+        const restPromises = asyncBlocks.slice(3).map(b => b.id.createAsync());
+        const recoveredRest = await Promise.all([p1, p2, ...restPromises]);
+        const asyncBufs = [chunk0, ...recoveredRest];
+        const syncBufs = syncBlocks.map(b => b.id.create());
+
+        let maxAbsDiff = 0;
+        let nullChunks = 0;
+        for (let k = 0; k < syncBufs.length; k++) {
+          if (!asyncBufs[k]) {
+            nullChunks++;
+            continue;
+          }
+          const a = syncBufs[k].getChannelData(0);
+          const b = asyncBufs[k].getChannelData(0);
+          if (a.length !== b.length) {
+            return { lenMismatch: true, block: k, aLen: a.length, bLen: b.length };
+          }
+          for (let i = 0; i < a.length; i++) {
+            const d = Math.abs(a[i] - b[i]);
+            if (d > maxAbsDiff) maxAbsDiff = d;
+          }
+        }
+
+        // (b) Live playback resilience: crash Worker mid-song after chunk 0 and confirm playback continues
+        resonanceWorkerHost._resetForTest();
+        syncActiveTrack(p);
+        replace(p);
+        loop = false;
+        start(0);
+        const waitStart = performance.now();
+        while (!(running && Number.isFinite(zero)) && performance.now() - waitStart < 8000) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        // Let chunk 0 resolve and playback enter bar 1
+        await new Promise(r => setTimeout(r, 350));
+        const liveActiveBeforeCrash = resonanceWorkerHost.activeCount();
+        resonanceWorkerHost._forceFailForTest();
+        // Keep playing across chunks 1 & 2 (~1.4s)
+        await new Promise(r => setTimeout(r, 1400));
+        const stillRunningAfterCrash = running;
+        const playheadAfterCrash = audio.currentTime - zero;
+        halt();
+
+        return {
+          lenMismatch: false,
+          blockCount: syncBufs.length,
+          activeAfterChunk0,
+          nullChunks,
+          maxAbsDiff,
+          liveActiveBeforeCrash,
+          stillRunningAfterCrash,
+          playheadAfterCrash,
+        };
+      } finally {
+        halt();
+        resonanceWorkerHost._resetForTest();
+      }
+    });
+
+    console.log('TEST 6 (P1-3 Mid-Session Worker Crash Recovery):', JSON.stringify(crashRes));
+    assert.equal(crashRes.lenMismatch, false, 'Recovered block lengths must match sync reference');
+    assert.ok(crashRes.blockCount >= 4, `Expected >= 4 resonance chunks (got ${crashRes.blockCount})`);
+    assert.ok(crashRes.activeAfterChunk0 >= 1, 'Chunk 0 must run inside Worker before crash');
+    assert.equal(crashRes.nullChunks, 0, 'Recovered chunks must all return AudioBuffers (no nulls)');
+    assert.ok(
+      crashRes.maxAbsDiff < 1e-6,
+      `Mid-session recovered chunks must match sync PCM bit-for-bit (maxAbsDiff=${crashRes.maxAbsDiff})`
+    );
+    assert.ok(crashRes.liveActiveBeforeCrash >= 1, 'Live playback must have active worker session before crash');
+    assert.equal(crashRes.stillRunningAfterCrash, true, 'Live playback must NOT halt when Worker crashes mid-song');
+    assert.ok(
+      crashRes.playheadAfterCrash >= 1.2,
+      `Live playback must keep advancing past chunk 1 after Worker crash (playhead=${crashRes.playheadAfterCrash})`
+    );
+
     assert.deepEqual(errors, [], `Unexpected pageerrors: ${errors.join('; ')}`);
     console.log('ALL PLAYBACK STABILITY TESTS PASSED');
   } finally {

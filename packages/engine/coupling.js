@@ -509,6 +509,16 @@ const resonanceWorkerHost=(()=>{
  let worker=null,failed=false,reqSeq=0,sessionSeq=0
  const pending=new Map()
  const activeSessions=new Set()
+ function failWorker(){
+  failed=true
+  if(worker){
+   try{worker.terminate()}catch{}
+   worker=null
+  }
+  activeSessions.clear()
+  for(const job of pending.values())job.reject(Error('RESONANCE_WORKER_FAILED'))
+  pending.clear()
+ }
  function ensureWorker(){
   if(failed)return null
   if(worker)return worker
@@ -526,14 +536,7 @@ const resonanceWorkerHost=(()=>{
     else if(data.error)job.reject(Error(data.error))
     else job.resolve(data.pcm)
    }
-   worker.onerror=()=>{
-    failed=true
-    try{worker.terminate()}catch{}
-    worker=null
-    activeSessions.clear()
-    for(const job of pending.values())job.reject(Error('RESONANCE_WORKER_FAILED'))
-    pending.clear()
-   }
+   worker.onerror=failWorker
    return worker
   }catch{
    failed=true
@@ -578,7 +581,18 @@ const resonanceWorkerHost=(()=>{
    try{worker.postMessage({type:'disposeAll'})}catch{}
   }
  }
- return {nextSessionId,initSession,requestChunk,disposeSession,disposeAll,activeCount:()=>activeSessions.size}
+ function _forceFailForTest(){failWorker()}
+ function _resetForTest(){
+  if(worker){
+   try{worker.terminate()}catch{}
+   worker=null
+  }
+  failed=false
+  activeSessions.clear()
+  for(const job of pending.values())job.resolve(null)
+  pending.clear()
+ }
+ return {nextSessionId,initSession,requestChunk,disposeSession,disposeAll,activeCount:()=>activeSessions.size,_forceFailForTest,_resetForTest}
 })()
 function disposeResonanceSessions(sessionId=null){
  if(sessionId!=null)resonanceWorkerHost.disposeSession(sessionId)
@@ -831,18 +845,42 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  const sessionId=resonanceWorkerHost.nextSessionId()
- let syncCore=null,workerReady=false,usedSync=false
+ let syncCore=null,workerReady=false,usedSync=false,scratch=null
+ let recoveryChain=Promise.resolve()
  function ensureSyncCore(){
   if(!syncCore)syncCore=createResonanceCore(makeCoreCfg(false))
   return syncCore
  }
  const step=six?sr/4:sr
+ function recoverSyncBlock(targetCursor,length){
+  usedSync=true
+  const core=ensureSyncCore()
+  if(core.getCursor()>targetCursor)throw Error('琴体振动块调度顺序错误')
+  while(core.getCursor()<targetCursor){
+   const gap=Math.min(step,targetCursor-core.getCursor())
+   if(!scratch||scratch.length<gap)scratch=new Float32Array(Math.max(step,gap))
+   core.step(gap,scratch.subarray(0,gap))
+  }
+  const buf=context().createBuffer(1,length,sr)
+  core.step(length,buf.getChannelData(0))
+  if(probe)probe(core.probeEnergies())
+  return buf
+ }
  let blocks=[],size=Math.round((end-from)*sr)
  for(let i=0;i<size;i+=step){
   let offset=from+i/sr,n=Math.min(step,size-i)
   const isLast=i+n>=size
   // Each block advances the shared oscillator state exactly once.
   let rendered=null,pendingPromise=null
+  function queueSyncRecovery(){
+   usedSync=true
+   const recovered=recoveryChain.then(()=>{
+    if(rendered)return rendered
+    return (rendered=recoverSyncBlock(i,n))
+   })
+   recoveryChain=recovered.catch(()=>{})
+   return recovered
+  }
   let id={
    sessionId,
    create:()=>{
@@ -859,15 +897,15 @@ function resonanceTrack(p,events,from,end,probe,tm){
     if(rendered)return Promise.resolve(rendered)
     if(pendingPromise)return pendingPromise
     if(probe||usedSync){
-     try{return Promise.resolve(id.create())}
-     catch(err){return Promise.reject(err)}
+     pendingPromise=queueSyncRecovery().catch(err=>{pendingPromise=null;throw err})
+     return pendingPromise
     }
     if(!workerReady){
      workerReady=resonanceWorkerHost.initSession(sessionId,makeCoreCfg(true))
     }
     if(!workerReady){
-     try{return Promise.resolve(id.create())}
-     catch(err){return Promise.reject(err)}
+     pendingPromise=queueSyncRecovery().catch(err=>{pendingPromise=null;throw err})
+     return pendingPromise
     }
     pendingPromise=resonanceWorkerHost.requestChunk(sessionId,i,n,isLast).then(pcm=>{
      if(!pcm){pendingPromise=null;return null}
@@ -876,11 +914,11 @@ function resonanceTrack(p,events,from,end,probe,tm){
      rendered=buf
      return buf
     },err=>{
-     pendingPromise=null
-     if(err&&err.message==='RESONANCE_WORKER_FAILED'&&!usedSync&&i===0){
+     if(err&&(err.message==='RESONANCE_WORKER_FAILED'||err.message==='RESONANCE_WORKER_UNAVAILABLE')){
       workerReady=false
-      return id.create()
+      return queueSyncRecovery().catch(recErr=>{pendingPromise=null;throw recErr})
      }
+     pendingPromise=null
      throw err
     })
     return pendingPromise
@@ -916,6 +954,7 @@ function modelVoice(ctx,b,e,buf,zero){
  }
  src.start(start+late,late)
  const stopFn=()=>{try{gain.gain.setTargetAtTime(0,ctx.currentTime,.006);src.stop(ctx.currentTime+.04)}catch{}}
+ stopFn.endAt=start+buf.duration
  if(isLive)stopFn.cleanup=cleanup
  return stopFn
 }

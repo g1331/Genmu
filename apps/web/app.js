@@ -900,7 +900,18 @@ function halt(skipRefresh=false){
 function playVoice(e,buf,start,cycle=null){
  if(e.trackIndex==null)e.trackIndex=Number.isInteger(project?.activeTrack)?project.activeTrack:0
  watchLevels()
- active.push({cycle,stop:voice(audio,preview,e,buf,start),end:e.end+start+.1,s:e.s})
+ const stop=voice(audio,preview,e,buf,start)
+ const end=Math.max(e.end+start+.1,Number.isFinite(stop?.endAt)?stop.endAt:0)
+ active.push({cycle,stop,end,s:e.s})
+}
+function collectSessionIds(notes){
+ const ids=new Set()
+ if(!Array.isArray(notes))return ids
+ for(const e of notes){
+  const sid=e?.id?.sessionId
+  if(Number.isInteger(sid))ids.add(sid)
+ }
+ return ids
 }
 async function audition(c,includeHit=false){
  let h=includeHit&&project.withBody&&current().hits?.find(h=>h[0]===pos.x)
@@ -1081,6 +1092,7 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
   if(limit)$('playPart').textContent=window.GenmuI18n?.t?GenmuI18n.t('继续全曲'):'继续全曲'
   const arrange=t=>typeof arrangeAll==='function'?arrangeAll(selection,clock,t):firstStringEngine.arrange(selection,performanceNotes(selection,clock,t),t)
   let all=arrange(from),index=0,prefetch=0,loaded=new Map()
+  let currentSessionIds=collectSessionIds(all)
   if(all.some(e=>e.fx.physicalString))$('status').textContent=window.GenmuI18n?.t?GenmuI18n.t('准备一弦模型…'):'准备一弦模型…'
   if(!all.length&&!(typeof performanceNotesAll==='function'?performanceNotesAll(selection,clock):performanceNotes(selection,clock)).length)throw Error(window.GenmuI18n?.getLang?.()==='en'?'Add some notes on the score first.':'先在六线谱上写几个音符。')
   let queue=t=>{
@@ -1114,7 +1126,17 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
     const key=eventKey(e)
     if(!ready.has(key))ready.set(key,eventAudio(e))
    }
-   return {notes,ready,cursor:0,guard:{cancelled:false}}
+   return {notes,ready,cursor:0,guard:{cancelled:false},sessionIds:collectSessionIds(notes)}
+  }
+  function cancelPreloadedCycle(cycle,nowAudio){
+   if(!cycle)return
+   cycle.guard.cancelled=true
+   active=active.filter(n=>{if(n.cycle!==cycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
+   if(typeof disposeResonanceSessions==='function'&&cycle.sessionIds){
+    for(const sid of cycle.sessionIds){
+     if(!currentSessionIds.has(sid))disposeResonanceSessions(sid)
+    }
+   }
   }
   function schedule(e,buf,offset,cycle=null){
    buf.then(data=>{if(data&&serial===token&&!cycle?.cancelled)playVoice(e,data,offset,cycle)})
@@ -1141,16 +1163,14 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
     StudioTools.audioSync.syncTick(t,(project.bpm||86)/(project.base||project.bpm||86))
    }
    if(!loop&&nextCycle){
-    nextCycle.guard.cancelled=true
-    active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
+    cancelPreloadedCycle(nextCycle,nowAudio)
     nextCycle=null
    }
    if(loop&&t>=clock.time-loopPrepMargin){
     const rampWillChange=!!window.PracticeKit?.speedTrainer?.peekNextWrap?.(project)?.bpmChanged
     if(rampWillChange){
      if(nextCycle){
-      nextCycle.guard.cancelled=true
-      active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
+      cancelPreloadedCycle(nextCycle,nowAudio)
       nextCycle=null
      }
     }else{
@@ -1178,6 +1198,12 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
       active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
      }
      zero+=wraps*period;playOrigin=loopStart;t-=wraps*period;metroScheduled.clear()
+     if(typeof disposeResonanceSessions==='function'){
+      for(const oldSid of currentSessionIds){
+       if(!nextCycle.sessionIds?.has(oldSid))disposeResonanceSessions(oldSid)
+      }
+     }
+     currentSessionIds=nextCycle.sessionIds
      all=upcoming;index=wraps===1?nextCycle.cursor:0;prefetch=index;loaded=nextCycle.ready
      previous=-1;nextCycle=null;phraseGain(selection,clock,preview,zero,loopStart)
      if(window.StudioTools?.audioSync?.hasAudio())StudioTools.audioSync.syncSeek(loopStart,(project.bpm||86)/(project.base||project.bpm||86))

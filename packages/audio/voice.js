@@ -38,6 +38,7 @@ function voice(ctx,b,e,buf,zero){
   }
   source.start(start+late,late)
   const stopFn=()=>{try{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}catch{}}
+  stopFn.endAt=start+buf.duration
   if(isLive)stopFn.cleanup=cleanup
   return stopFn
  }
@@ -612,6 +613,7 @@ function voice(ctx,b,e,buf,zero){
  if(pegNode)pegNode.stop(start+dur+release)
  const isLive=typeof OfflineAudioContext==='undefined'||!(ctx instanceof OfflineAudioContext)
  const stopFn=()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);try{v.stop(now+.04)}catch{}if(vibNode)try{vibNode.stop(now+.04)}catch{}if(harmSlideNode)try{harmSlideNode.stop(now+.04)}catch{}if(pegNode)try{pegNode.stop(now+.04)}catch{}}
+ stopFn.endAt=start+dur+release
  if(isLive){
   stopFn.cleanup=()=>{
    try{v.disconnect()}catch{}
