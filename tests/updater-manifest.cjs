@@ -777,6 +777,45 @@ try {
     /embeds version 0\.2\.5-nightly\.20270102\.1, expected 0\.2\.5-nightly\.20270102\.2/
   );
 
+  // 9. GitHub Pages workflow contract: CI-gated main deployments, no direct push/release triggers,
+  //    strict fork-PR/manual-branch/staleness guards, bank cache, lint gate, and least-privilege permissions.
+  const pagesYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'pages.yml'), 'utf8');
+  const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYml, /^name:\s*CI\s*$/m, 'ci.yml workflow name must remain "CI" for pages.yml workflow_run');
+
+  const pagesOnMatch = pagesYml.match(/^on:\r?\n([\s\S]*?)^\S/m);
+  assert.ok(pagesOnMatch, 'pages.yml must define an on: trigger block');
+  const pagesOnBlock = pagesOnMatch[1];
+  assert.match(pagesOnBlock, /^\s{2}workflow_run:\s*$/m, 'pages.yml must trigger on workflow_run');
+  assert.match(pagesOnBlock, /^\s{4}workflows:\s*\["CI"\]\s*$/m, 'pages.yml workflow_run must target ["CI"]');
+  assert.match(pagesOnBlock, /^\s{4}types:\s*\[completed\]\s*$/m, 'pages.yml workflow_run must use types: [completed]');
+  assert.match(pagesOnBlock, /^\s{4}branches:\s*\[main\]\s*$/m, 'pages.yml workflow_run must target branches: [main]');
+  assert.match(pagesOnBlock, /^\s{2}workflow_dispatch:\s*$/m, 'pages.yml must keep workflow_dispatch');
+  assert.doesNotMatch(pagesOnBlock, /^\s{2}push:/m, 'pages.yml must not trigger directly on push');
+  assert.doesNotMatch(pagesOnBlock, /^\s{2}release:/m, 'pages.yml must not trigger on release');
+
+  const topPermMatch = pagesYml.match(/^permissions:\r?\n([\s\S]*?)^\S/m);
+  assert.ok(topPermMatch, 'pages.yml must define top-level permissions');
+  assert.match(topPermMatch[1], /^\s{2}contents:\s*read\s*$/m, 'top-level permissions must grant contents: read');
+  assert.doesNotMatch(topPermMatch[1], /pages:\s*write/, 'top-level permissions must not grant pages: write');
+  assert.doesNotMatch(topPermMatch[1], /id-token:\s*write/, 'top-level permissions must not grant id-token: write');
+
+  for (const requiredSnippet of [
+    "github.event.workflow_run.event == 'push'",
+    "github.event.workflow_run.conclusion == 'success'",
+    "github.event.workflow_run.head_branch == 'main'",
+    'github.event.workflow_run.head_repository.full_name == github.repository',
+    "github.ref == 'refs/heads/main'",
+    'github.event.workflow_run.head_sha',
+    'git ls-remote origin refs/heads/main',
+    'should_deploy: ${{ steps.current.outputs.deploy }}',
+    "needs.build.outputs.should_deploy == 'true'",
+    "genmu-banks-${{ hashFiles('assets/banks-manifest.json') }}",
+    'npm run lint',
+  ]) {
+    assert.ok(pagesYml.includes(requiredSnippet), `pages.yml missing required guard/step: ${requiredSnippet}`);
+  }
+
   console.log('tests/updater-manifest.cjs PASSED!');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
