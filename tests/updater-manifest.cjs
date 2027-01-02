@@ -14,6 +14,20 @@ const {
   computeNightlyVersion,
   stampNightlyVersion,
 } = require('../tools/stamp-nightly-version.cjs');
+const {
+  FEED_ASSET_NAME,
+  FEED_TAG,
+  FEED_TITLE,
+  compareNightlyTuples,
+  computeNightlyPlan,
+  detectNewerNightlyFeedTarget,
+  extractManifestReferencedTags,
+  formatNightlyFeedBody,
+  parseNightlyTag,
+  selectNightliesToPrune,
+  selectPreviousTag,
+  validateNightlyManifest,
+} = require('../tools/nightly-channel.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -115,8 +129,9 @@ try {
     /Missing \.sig files/
   );
 
-  // 4. Nightly manifest generation (--tag nightly, SemVer prerelease, NSIS + AppImage)
+  // 4. Immutable Nightly manifest generation (--tag v<nightlyVer>, latest.json, NSIS + AppImage)
   const nightlyVer = '0.2.5-nightly.20270102.42';
+  const nightlyTag = `v${nightlyVer}`;
   const nightlyFixtures = [
     `Genmu_${nightlyVer}_x64-setup.exe`,
     `Genmu_${nightlyVer}_amd64.AppImage`,
@@ -125,13 +140,13 @@ try {
     fs.writeFileSync(path.join(tmpNightlyDir, name), Buffer.from('bin:' + name));
     fs.writeFileSync(path.join(tmpNightlyDir, name + '.sig'), fakeMinisignSig(name));
   }
-  const nightlyOutPath = path.join(tmpNightlyDir, 'nightly.json');
+  const nightlyOutPath = path.join(tmpNightlyDir, 'latest.json');
   execFileSync(
     process.execPath,
     [
       path.join(REPO_ROOT, 'tools', 'build-updater-manifest.cjs'),
       '--version', nightlyVer,
-      '--tag', 'nightly',
+      '--tag', nightlyTag,
       '--repo', 'g1331/Genmu',
       '--dir', tmpNightlyDir,
       '--out', nightlyOutPath,
@@ -143,7 +158,7 @@ try {
   assert.equal(nightlyManifest.version, nightlyVer);
   assert.equal(
     nightlyManifest.platforms['windows-x86_64'].url,
-    `https://github.com/g1331/Genmu/releases/download/nightly/${encodeURIComponent(`Genmu_${nightlyVer}_x64-setup.exe`)}`
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(nightlyTag)}/${encodeURIComponent(`Genmu_${nightlyVer}_x64-setup.exe`)}`
   );
   assert.equal(
     nightlyManifest.platforms['windows-x86_64-nsis'].url,
@@ -151,10 +166,16 @@ try {
   );
   assert.equal(
     nightlyManifest.platforms['linux-x86_64'].url,
-    `https://github.com/g1331/Genmu/releases/download/nightly/${encodeURIComponent(`Genmu_${nightlyVer}_amd64.AppImage`)}`
+    `https://github.com/g1331/Genmu/releases/download/${encodeURIComponent(nightlyTag)}/${encodeURIComponent(`Genmu_${nightlyVer}_amd64.AppImage`)}`
   );
   assert.ok(validateMinisignSignature(nightlyManifest.platforms['windows-x86_64'].signature, 'nightly-win'));
   assert.ok(validateMinisignSignature(nightlyManifest.platforms['linux-x86_64'].signature, 'nightly-linux'));
+  validateNightlyManifest(nightlyManifest, {
+    expectedVersion: nightlyVer,
+    expectedTag: nightlyTag,
+    repo: 'g1331/Genmu',
+  });
+  assert.deepEqual(extractManifestReferencedTags(nightlyManifest), [nightlyTag]);
 
   // 5. Nightly version computation & validation
   assert.equal(
@@ -246,6 +267,265 @@ try {
     origRepoPkgVer,
     'Real repo package.json must never be mutated by isolated stamping test'
   );
+
+  // 7. tools/nightly-channel.cjs unit tests (plan, previousTag, monotonic feed guard, feed-heal, retention)
+  const makeNightlyManifestObj = (tag) => {
+    const ver = tag.replace(/^v/, '');
+    return {
+      version: ver,
+      notes: `Notes for ${tag}`,
+      pub_date: '2027-01-02T18:00:00Z',
+      platforms: {
+        'windows-x86_64': {
+          signature: fakeMinisignSig(`win-${tag}`),
+          url: `https://github.com/g1331/Genmu/releases/download/${tag}/Genmu_${ver}_x64-setup.exe`,
+        },
+        'windows-x86_64-nsis': {
+          signature: fakeMinisignSig(`win-${tag}`),
+          url: `https://github.com/g1331/Genmu/releases/download/${tag}/Genmu_${ver}_x64-setup.exe`,
+        },
+        'linux-x86_64': {
+          signature: fakeMinisignSig(`linux-${tag}`),
+          url: `https://github.com/g1331/Genmu/releases/download/${tag}/Genmu_${ver}_amd64.AppImage`,
+        },
+      },
+    };
+  };
+
+  // 7a. Tuple parsing & numeric ordering (.10 > .2)
+  const tRun2 = parseNightlyTag('v0.2.5-nightly.20270102.2');
+  const tRun10 = parseNightlyTag('v0.2.5-nightly.20270102.10');
+  const tNextDay = parseNightlyTag('v0.2.5-nightly.20270103.1');
+  assert.ok(tRun2 && tRun10 && tNextDay);
+  assert.ok(compareNightlyTuples(tRun10, tRun2) > 0, 'numeric run 10 must be newer than run 2');
+  assert.ok(compareNightlyTuples(tNextDay, tRun10) > 0, 'next date must be newer');
+  assert.equal(parseNightlyTag('nightly'), null);
+  assert.equal(parseNightlyTag('v0.2.4'), null);
+
+  // 7b. selectPreviousTag: prefers newest published immutable nightly, skips drafts & `nightly`, falls back to stable
+  const mixedReleases = [
+    { id: 100, tag_name: FEED_TAG, draft: false, prerelease: true, published_at: '2027-01-03T00:00:00Z' },
+    { id: 101, tag_name: 'v0.2.5-nightly.20270103.5', draft: true, prerelease: true, published_at: '2027-01-03T01:00:00Z' },
+    { id: 102, tag_name: 'v0.2.5-nightly.20270102.2', draft: false, prerelease: true, published_at: '2027-01-02T02:00:00Z' },
+    { id: 103, tag_name: 'v0.2.5-nightly.20270102.10', draft: false, prerelease: true, published_at: '2027-01-02T10:00:00Z' },
+    { id: 104, tag_name: 'v0.2.4', draft: false, prerelease: false, published_at: '2027-01-01T00:00:00Z' },
+    { id: 105, tag_name: 'v0.2.3', draft: false, prerelease: false, published_at: '2026-12-20T00:00:00Z' },
+  ];
+  assert.equal(selectPreviousTag(mixedReleases), 'v0.2.5-nightly.20270102.10');
+  assert.equal(selectPreviousTag(mixedReleases, 'v0.2.5-nightly.20270102.10'), 'v0.2.5-nightly.20270102.2');
+  assert.equal(
+    selectPreviousTag([
+      { id: 1, tag_name: FEED_TAG, draft: false, prerelease: true },
+      { id: 2, tag_name: 'v0.2.3', draft: false, prerelease: false, published_at: '2026-12-20T00:00:00Z' },
+      { id: 3, tag_name: 'v0.2.4', draft: false, prerelease: false, published_at: '2027-01-01T00:00:00Z' },
+    ]),
+    'v0.2.4',
+    'must fall back to newest stable tag and never return nightly'
+  );
+  assert.equal(selectPreviousTag([{ id: 1, tag_name: FEED_TAG, draft: false, prerelease: true }]), '');
+
+  // 7c. extractManifestReferencedTags & validateNightlyManifest strict checks
+  const validM = makeNightlyManifestObj('v0.2.5-nightly.20270102.10');
+  assert.deepEqual(extractManifestReferencedTags(validM), ['v0.2.5-nightly.20270102.10']);
+  assert.throws(
+    () =>
+      validateNightlyManifest(validM, {
+        expectedVersion: '0.2.5-nightly.20270102.10',
+        expectedTag: 'v0.2.5-nightly.20270102.99',
+        repo: 'g1331/Genmu',
+      }),
+    /does not target expected immutable tag/
+  );
+  const missingLinux = JSON.parse(JSON.stringify(validM));
+  delete missingLinux.platforms['linux-x86_64'];
+  assert.throws(
+    () =>
+      validateNightlyManifest(missingLinux, {
+        expectedVersion: '0.2.5-nightly.20270102.10',
+        expectedTag: 'v0.2.5-nightly.20270102.10',
+        repo: 'g1331/Genmu',
+      }),
+    /Missing updater entry for required platform: linux-x86_64/
+  );
+
+  // 7d. detectNewerNightlyFeedTarget monotonic guard
+  const newerFeed = makeNightlyManifestObj('v0.2.5-nightly.20270103.1');
+  const olderFeed = makeNightlyManifestObj('v0.2.5-nightly.20270102.2');
+  assert.equal(detectNewerNightlyFeedTarget(newerFeed, 'v0.2.5-nightly.20270102.10').isNewer, true);
+  assert.equal(detectNewerNightlyFeedTarget(olderFeed, 'v0.2.5-nightly.20270102.10').isNewer, false);
+  assert.equal(detectNewerNightlyFeedTarget(validM, 'v0.2.5-nightly.20270102.10').isNewer, false);
+  assert.equal(detectNewerNightlyFeedTarget(null, 'v0.2.5-nightly.20270102.10').isNewer, false);
+
+  // 7e. computeNightlyPlan: non-main rejection, pause, new commit build, skip, force, and feed-heal
+  const shaA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const shaB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const latestRel = {
+    id: 500,
+    tag_name: 'v0.2.5-nightly.20270102.10',
+    draft: false,
+    prerelease: true,
+    assets: [{ id: 9001, name: FEED_ASSET_NAME }],
+  };
+  const latestManifestRaw = JSON.stringify(validM, null, 2);
+  const syncedFeedRel = {
+    id: 501,
+    tag_name: FEED_TAG,
+    name: FEED_TITLE,
+    body: formatNightlyFeedBody('g1331/Genmu', latestRel.tag_name, '0.2.5-nightly.20270102.10'),
+    draft: false,
+    prerelease: true,
+    assets: [{ id: 9002, name: FEED_ASSET_NAME }],
+  };
+
+  // Non-main workflow_dispatch MUST fail hard (P1-5)
+  assert.throws(
+    () =>
+      computeNightlyPlan({
+        eventName: 'workflow_dispatch',
+        githubRef: 'refs/heads/feat/issue-58-nightly-channel-switcher',
+        pauseNightly: false,
+        forceInput: true,
+        targetSha: shaA,
+        runNumber: '11',
+        baseVersion: '0.2.4',
+        date: '20270102',
+        repo: 'g1331/Genmu',
+        releases: [latestRel],
+      }),
+    /Nightly builds may only be dispatched from main/
+  );
+
+  // Paused schedule skips build and heal
+  const pausedPlan = computeNightlyPlan({
+    eventName: 'schedule',
+    githubRef: 'refs/heads/main',
+    pauseNightly: true,
+    forceInput: false,
+    targetSha: shaB,
+    runNumber: '11',
+    baseVersion: '0.2.4',
+    date: '20270102',
+    repo: 'g1331/Genmu',
+    releases: [latestRel],
+  });
+  assert.equal(pausedPlan.shouldBuild, false);
+  assert.equal(pausedPlan.healFeed, false);
+
+  // Unchanged SHA + feed in sync -> skip with healFeed=false
+  const skipPlan = computeNightlyPlan({
+    eventName: 'schedule',
+    githubRef: 'refs/heads/main',
+    pauseNightly: false,
+    forceInput: false,
+    targetSha: shaA,
+    runNumber: '11',
+    baseVersion: '0.2.4',
+    date: '20270102',
+    repo: 'g1331/Genmu',
+    releases: [latestRel, syncedFeedRel],
+    latestNightlySha: shaA,
+    latestNightlyManifestRaw: latestManifestRaw,
+    feedRelease: syncedFeedRel,
+    feedManifestRaw: latestManifestRaw,
+  });
+  assert.equal(skipPlan.shouldBuild, false);
+  assert.equal(skipPlan.healFeed, false);
+
+  // Unchanged SHA + force=true on workflow_dispatch (main) -> build!
+  const forcedPlan = computeNightlyPlan({
+    eventName: 'workflow_dispatch',
+    githubRef: 'refs/heads/main',
+    pauseNightly: false,
+    forceInput: true,
+    targetSha: shaA,
+    runNumber: '11',
+    baseVersion: '0.2.4',
+    date: '20270102',
+    repo: 'g1331/Genmu',
+    releases: [latestRel, syncedFeedRel],
+    latestNightlySha: shaA,
+    latestNightlyManifestRaw: latestManifestRaw,
+    feedRelease: syncedFeedRel,
+    feedManifestRaw: latestManifestRaw,
+  });
+  assert.equal(forcedPlan.shouldBuild, true);
+  assert.equal(forcedPlan.healFeed, false);
+  assert.equal(forcedPlan.nightlyVersion, '0.2.5-nightly.20270102.11');
+  assert.equal(forcedPlan.nightlyTag, 'v0.2.5-nightly.20270102.11');
+  assert.equal(forcedPlan.previousTag, 'v0.2.5-nightly.20270102.10');
+
+  // Unchanged SHA + missing feed / stale feed manifest / stray extra feed asset -> healFeed=true!
+  for (const staleFeedCase of [
+    { label: 'missing feed', feedRelease: null, feedManifestRaw: null },
+    {
+      label: 'extra asset on feed',
+      feedRelease: { ...syncedFeedRel, assets: [{ name: FEED_ASSET_NAME }, { name: 'old.exe' }] },
+      feedManifestRaw: latestManifestRaw,
+    },
+    {
+      label: 'stale feed JSON',
+      feedRelease: syncedFeedRel,
+      feedManifestRaw: JSON.stringify(olderFeed),
+    },
+    {
+      label: 'stale feed body',
+      feedRelease: { ...syncedFeedRel, body: 'outdated body' },
+      feedManifestRaw: latestManifestRaw,
+    },
+  ]) {
+    const healPlan = computeNightlyPlan({
+      eventName: 'schedule',
+      githubRef: 'refs/heads/main',
+      pauseNightly: false,
+      forceInput: false,
+      targetSha: shaA,
+      runNumber: '12',
+      baseVersion: '0.2.4',
+      date: '20270102',
+      repo: 'g1331/Genmu',
+      releases: [latestRel, ...(staleFeedCase.feedRelease ? [staleFeedCase.feedRelease] : [])],
+      latestNightlySha: shaA,
+      latestNightlyManifestRaw: latestManifestRaw,
+      feedRelease: staleFeedCase.feedRelease,
+      feedManifestRaw: staleFeedCase.feedManifestRaw,
+    });
+    assert.equal(healPlan.shouldBuild, false, `Expected no full build for ${staleFeedCase.label}`);
+    assert.equal(healPlan.healFeed, true, `Expected healFeed=true for ${staleFeedCase.label}`);
+    assert.equal(healPlan.healReleaseId, '500');
+    assert.equal(healPlan.healTag, 'v0.2.5-nightly.20270102.10');
+    assert.equal(healPlan.healCommitSha, shaA);
+  }
+
+  // 7f. selectNightliesToPrune: keep-15 + protectTag + feedReferencedTags, never touch stable or `nightly`
+  const twentyNightlies = [];
+  for (let i = 1; i <= 20; i++) {
+    twentyNightlies.push({
+      id: 1000 + i,
+      tag_name: `v0.2.5-nightly.20270102.${i}`,
+      draft: false,
+      prerelease: true,
+    });
+  }
+  const allRelsForPrune = [
+    ...twentyNightlies,
+    { id: 2000, tag_name: FEED_TAG, draft: false, prerelease: true },
+    { id: 2001, tag_name: 'v0.2.4', draft: false, prerelease: false },
+    { id: 2002, tag_name: 'v0.2.5-nightly.20270102.99', draft: true, prerelease: true },
+  ];
+  const pruneRes = selectNightliesToPrune(allRelsForPrune, {
+    keep: 15,
+    protectTag: 'v0.2.5-nightly.20270102.2', // older than top 15, explicitly protected!
+    feedReferencedTags: ['v0.2.5-nightly.20270102.1'], // older than top 15, live feed target!
+  });
+  const prunedTags = pruneRes.toPrune.map((r) => r.tag_name).sort();
+  // Top 15 are runs 6..20; runs 1 & 2 are protected -> only runs 3, 4, 5 should be pruned!
+  assert.deepEqual(prunedTags, [
+    'v0.2.5-nightly.20270102.3',
+    'v0.2.5-nightly.20270102.4',
+    'v0.2.5-nightly.20270102.5',
+  ]);
+  assert.ok(!prunedTags.includes(FEED_TAG), 'must never prune nightly feed release');
+  assert.ok(!prunedTags.includes('v0.2.4'), 'must never prune stable release');
 
   console.log('tests/updater-manifest.cjs PASSED!');
 } finally {

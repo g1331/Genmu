@@ -20,7 +20,7 @@ const MAX_FILENAME_STEM_CHARS: usize = 120;
 const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/g1331/Genmu/releases/latest/download/latest.json";
 const NIGHTLY_UPDATER_ENDPOINT: &str =
-    "https://github.com/g1331/Genmu/releases/download/nightly/nightly.json";
+    "https://github.com/g1331/Genmu/releases/download/nightly/latest.json";
 const RELEASE_PAGE_BASE: &str = "https://github.com/g1331/Genmu/releases";
 const UPDATER_CHECK_TIMEOUT_SECS: u64 = 15;
 const MAX_CUSTOM_ENDPOINT_LEN: usize = 512;
@@ -1515,11 +1515,6 @@ pub(crate) fn format_channel_mismatch_error(
 }
 
 fn release_url_for_version(version: &str) -> String {
-    if detect_build_channel(version) == "nightly" {
-        let nightly_url = format!("{}/tag/nightly", RELEASE_PAGE_BASE);
-        return validate_release_page_url(&nightly_url)
-            .unwrap_or_else(|_| RELEASE_PAGE_BASE.to_string());
-    }
     let clean = version.trim().trim_start_matches('v');
     let candidate = format!("{}/tag/v{}", RELEASE_PAGE_BASE, clean);
     validate_release_page_url(&candidate).unwrap_or_else(|_| RELEASE_PAGE_BASE.to_string())
@@ -1634,7 +1629,11 @@ async fn check_for_update(
             return Err(mismatch_err);
         }
         let release_url = if target_channel == "nightly" {
-            format!("{}/tag/nightly", RELEASE_PAGE_BASE)
+            if current_channel == "nightly" {
+                release_url_for_version(&current_version)
+            } else {
+                format!("{}/tag/nightly", RELEASE_PAGE_BASE)
+            }
         } else {
             RELEASE_PAGE_BASE.to_string()
         };
@@ -2412,12 +2411,13 @@ mod tests {
         );
         assert_eq!(
             release_url_for_version("0.2.5-nightly.20270102.1"),
-            "https://github.com/g1331/Genmu/releases/tag/nightly"
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1"
         );
         assert_eq!(
             release_url_for_version("v0.2.5-nightly.20270102.42"),
-            "https://github.com/g1331/Genmu/releases/tag/nightly"
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.42"
         );
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1").is_ok());
         assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/tag/nightly").is_ok());
 
         for bad in [
@@ -2518,9 +2518,13 @@ mod tests {
 
         let (nightly_url, is_custom) = resolve_updater_endpoint("nightly", Some("  ")).unwrap();
         assert_eq!(nightly_url.as_str(), NIGHTLY_UPDATER_ENDPOINT);
+        assert_eq!(
+            nightly_url.as_str(),
+            "https://github.com/g1331/Genmu/releases/download/nightly/latest.json"
+        );
         assert!(!is_custom);
 
-        let mirror = "https://mirror.example.org/genmu/nightly.json";
+        let mirror = "https://mirror.example.org/genmu/nightly/latest.json";
         let (custom_url, is_custom) = resolve_updater_endpoint("nightly", Some(mirror)).unwrap();
         assert_eq!(custom_url.as_str(), mirror);
         assert!(is_custom);

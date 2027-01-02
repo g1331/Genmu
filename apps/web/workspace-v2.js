@@ -2631,7 +2631,7 @@
   const UPD_APP_VERSION = '0.2.4';
   const UPD_RELEASES_URL = 'https://github.com/g1331/Genmu/releases';
   const UPD_STABLE_ENDPOINT = 'https://github.com/g1331/Genmu/releases/latest/download/latest.json';
-  const UPD_NIGHTLY_ENDPOINT = 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json';
+  const UPD_NIGHTLY_ENDPOINT = 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json';
 
   const updaterState = {
     info: null,
@@ -2942,7 +2942,9 @@
       const canAuto = isDesktop && !!(chk ? chk.canAutoUpdate : info?.canAutoUpdate);
       const installKind = chk?.installKind || info?.installKind || (isDesktop ? 'desktop' : 'web');
       const releaseUrl = chk?.releaseUrl
-        || (activeChannel === 'nightly' ? `${UPD_RELEASES_URL}/tag/nightly` : (info?.releasePageUrl || UPD_RELEASES_URL));
+        || (activeChannel === 'nightly'
+          ? (isRunningNightly ? `${UPD_RELEASES_URL}/tag/v${curVer.replace(/^v/i, '')}` : `${UPD_RELEASES_URL}/tag/nightly`)
+          : (info?.releasePageUrl || UPD_RELEASES_URL));
 
       let statusHtml = '';
       if (updaterState.error) {

@@ -20,14 +20,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    name: Check for New Commits
+  prepare:
+    name: Plan Nightly Build, Create Draft, or Heal Feed
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      should_build: ${{ steps.decide.outputs.should_build }}
-      nightly_version: ${{ steps.decide.outputs.nightly_version }}
-      prev_sha: ${{ steps.decide.outputs.prev_sha }}
-      target_sha: ${{ steps.decide.outputs.target_sha }}
+      should_build: ${{ steps.plan.outputs.should_build }}
+      nightly_version: ${{ steps.plan.outputs.nightly_version }}
+      nightly_tag: ${{ steps.plan.outputs.nightly_tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      target_sha: ${{ steps.plan.outputs.target_sha }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+      heal_feed: ${{ steps.plan.outputs.heal_feed }}
+      heal_tag: ${{ steps.plan.outputs.heal_tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,8 +41,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Decide whether to build Nightly
-        id: decide
+      - name: Plan Nightly build or feed heal
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -49,59 +55,65 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Nightly builds may only be dispatched from main (ref was '${GITHUB_REF}')."
-            exit 1
-          fi
+          node tools/nightly-channel.cjs plan \
+            --repo "$GH_REPO" \
+            --target-sha "$TARGET_SHA" \
+            --run-number "$RUN_NUMBER" \
+            --event-name "$EVENT_NAME" \
+            --github-ref "$GITHUB_REF" \
+            --force "${FORCE_INPUT:-false}" \
+            --pause-nightly "${PAUSE_NIGHTLY:-false}"
 
-          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Create immutable Draft Nightly pre-release
+        id: draft
+        if: steps.plan.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_TAG: ${{ steps.plan.outputs.nightly_tag }}
+          NIGHTLY_VERSION: ${{ steps.plan.outputs.nightly_version }}
+          TARGET_SHA: ${{ steps.plan.outputs.target_sha }}
+          PREVIOUS_TAG: ${{ steps.plan.outputs.previous_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs create-draft \
+            --repo "$GH_REPO" \
+            --tag "$NIGHTLY_TAG" \
+            --version "$NIGHTLY_VERSION" \
+            --target-sha "$TARGET_SHA" \
+            --previous-tag "$PREVIOUS_TAG"
 
-          if [ "$EVENT_NAME" = "schedule" ] && [ "$PAUSE_NIGHTLY" = "true" ]; then
-            echo "Nightly schedule is paused via repository variable PAUSE_NIGHTLY=true; skipping."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            echo "prev_sha=" >> "$GITHUB_OUTPUT"
-            echo "nightly_version=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          BODY="$(gh release view nightly --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
-          PREV_SHA="$(printf '%s' "$BODY" | node -e '
-            const fs = require("node:fs");
-            const s = fs.readFileSync(0, "utf8");
-            const m = s.match(/<!--\s*genmu-nightly-sha:\s*([0-9a-f]{40})\s*-->/i);
-            process.stdout.write(m ? m[1].toLowerCase() : "");
-          ')"
-
-          echo "prev_sha=${PREV_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Previous Nightly SHA: ${PREV_SHA:-<none>}"
-          echo "Current main SHA:     ${TARGET_SHA}"
-
-          IS_FORCED="false"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE_INPUT" = "true" ]; then
-            IS_FORCED="true"
-          fi
-
-          if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" = "${TARGET_SHA,,}" ] && [ "$IS_FORCED" != "true" ]; then
-            echo "No new commits on main since last Nightly (${PREV_SHA}); skipping build."
-            echo "should_build=false" >> "$GITHUB_OUTPUT"
-            echo "nightly_version=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          NIGHTLY_VERSION="$(node tools/stamp-nightly-version.cjs --run "$RUN_NUMBER" --print-only)"
-          echo "Computed Nightly version: ${NIGHTLY_VERSION}"
-          echo "should_build=true" >> "$GITHUB_OUTPUT"
-          echo "nightly_version=${NIGHTLY_VERSION}" >> "$GITHUB_OUTPUT"
+      - name: Heal out-of-sync Nightly OTA feed & enforce retention
+        if: steps.plan.outputs.should_build != 'true' && steps.plan.outputs.heal_feed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAL_TAG: ${{ steps.plan.outputs.heal_tag }}
+          HEAL_RELEASE_ID: ${{ steps.plan.outputs.heal_release_id }}
+          HEAL_COMMIT_SHA: ${{ steps.plan.outputs.heal_commit_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs sync-nightly-feed \
+            --repo "$GH_REPO" \
+            --source-tag "$HEAL_TAG" \
+            --source-release-id "$HEAL_RELEASE_ID" \
+            --commit-sha "$HEAL_COMMIT_SHA"
+          node tools/nightly-channel.cjs prune-nightlies \
+            --repo "$GH_REPO" \
+            --keep 15 \
+            --protect-tag "$HEAL_TAG"
 
   build-web:
     name: Build Nightly Standalone HTML & PWA
-    needs: [check]
-    if: needs.check.outputs.should_build == 'true'
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.check.outputs.target_sha }}
+          ref: ${{ needs.prepare.outputs.target_sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -122,7 +134,7 @@ jobs:
 
       - name: Stamp Nightly version in CI workspace
         env:
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
         shell: bash
         run: node tools/stamp-nightly-version.cjs --version "$NIGHTLY_VERSION"
 
@@ -136,9 +148,10 @@ jobs:
 
       - name: Stage web Nightly artifacts
         env:
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist/release-web
           cp dist/genmu-standalone.html "dist/release-web/genmu-standalone-${NIGHTLY_VERSION}.html"
           tar -czf "dist/release-web/genmu-pwa-${NIGHTLY_VERSION}.tar.gz" -C dist app
@@ -152,8 +165,8 @@ jobs:
 
   build-desktop:
     name: Build Nightly Desktop (${{ matrix.label }})
-    needs: [check]
-    if: needs.check.outputs.should_build == 'true'
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -166,7 +179,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.check.outputs.target_sha }}
+          ref: ${{ needs.prepare.outputs.target_sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -218,7 +231,7 @@ jobs:
 
       - name: Stamp Nightly version in CI workspace
         env:
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
         shell: bash
         run: node tools/stamp-nightly-version.cjs --version "$NIGHTLY_VERSION"
 
@@ -242,9 +255,10 @@ jobs:
 
       - name: Collect desktop installers & signed OTA artifacts
         env:
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist/release-desktop
           find desktop/src-tauri/target/release/bundle \
             -maxdepth 3 -type f \
@@ -263,18 +277,17 @@ jobs:
           path: dist/release-desktop/*
           if-no-files-found: error
 
-  publish-nightly:
-    name: Publish Rolling Nightly Prerelease & nightly.json
-    needs: [check, build-web, build-desktop]
-    if: needs.check.outputs.should_build == 'true'
+  publish:
+    name: Publish Immutable Nightly, Sync Feed & Prune
+    needs: [prepare, build-web, build-desktop]
+    if: needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.check.outputs.target_sha }}
-          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.target_sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -286,70 +299,28 @@ jobs:
           path: release-staging
           merge-multiple: true
 
-      - name: Prepare Nightly release notes
+      - name: Fetch draft release notes for OTA manifest
         env:
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
-          PREV_SHA: ${{ needs.check.outputs.prev_sha }}
-          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         shell: bash
         run: |
           set -euo pipefail
-          SHORT_SHA="${TARGET_SHA:0:7}"
-          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          COMMIT_LIST=""
-          COMPARE_LINE=""
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq .body > "${RUNNER_TEMP}/nightly-updater-notes.md"
 
-          if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" != "$TARGET_SHA" ] && git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null; then
-            COMMIT_COUNT="$(git rev-list --count "${PREV_SHA}..${TARGET_SHA}")"
-            if [ "$COMMIT_COUNT" -gt 0 ]; then
-              COMMIT_LIST="$(git log --no-merges --pretty=format:'- %s (%h)' "${PREV_SHA}..${TARGET_SHA}")"
-              COMPARE_LINE="Full diff: https://github.com/${GH_REPO}/compare/${PREV_SHA:0:7}...${SHORT_SHA}"
-            fi
-          fi
-
-          if [ -z "$COMMIT_LIST" ]; then
-            COMMIT_LIST="$(git log -n 15 --no-merges --pretty=format:'- %s (%h)' "$TARGET_SHA")"
-          fi
-
-          cat > "${RUNNER_TEMP}/nightly-updater-notes.md" <<EOF
-          Genmu Nightly ${NIGHTLY_VERSION} (${SHORT_SHA}) — ${BUILD_DATE}
-
-          Changes:
-          ${COMMIT_LIST}
-          EOF
-
-          {
-            echo "## Genmu Nightly \`${NIGHTLY_VERSION}\`"
-            echo ""
-            echo "Automated prerelease built from \`main\` commit [\`${SHORT_SHA}\`](https://github.com/${GH_REPO}/commit/${TARGET_SHA}) on ${BUILD_DATE}."
-            echo ""
-            echo "> This is a rolling Nightly prerelease for testing upcoming improvements. Stable users on \`/releases/latest\` are unaffected. You can switch between **Stable** and **Nightly** anytime inside **Software Updates**."
-            echo ""
-            echo "### Changes"
-            echo ""
-            echo "${COMMIT_LIST}"
-            if [ -n "$COMPARE_LINE" ]; then
-              echo ""
-              echo "${COMPARE_LINE}"
-            fi
-            echo ""
-            echo "<!-- genmu-nightly-sha: ${TARGET_SHA} -->"
-          } > "${RUNNER_TEMP}/nightly-release-body.md"
-
-          cat "${RUNNER_TEMP}/nightly-release-body.md"
-
-      - name: Build & verify Tauri v2 Nightly OTA updater manifest (nightly.json)
+      - name: Build & verify Tauri v2 Nightly OTA updater manifest (latest.json)
         env:
           GH_REPO: ${{ github.repository }}
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+          NIGHTLY_TAG: ${{ needs.prepare.outputs.nightly_tag }}
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
           sig_files=(release-staging/*.sig)
           if [ "${#sig_files[@]}" -eq 0 ]; then
-            echo "::error::No .sig files found in release-staging (TAURI_SIGNING_PRIVATE_KEY missing or signing failed); aborting publish before mutating release or tag."
+            echo "::error::No .sig files found in release-staging (TAURI_SIGNING_PRIVATE_KEY missing or signing failed); aborting publish."
             exit 1
           fi
 
@@ -361,36 +332,29 @@ jobs:
 
           node tools/build-updater-manifest.cjs \
             --version "$NIGHTLY_VERSION" \
-            --tag nightly \
+            --tag "$NIGHTLY_TAG" \
             --repo "$GH_REPO" \
             --dir release-staging \
             --notes-file "${RUNNER_TEMP}/nightly-updater-notes.md" \
-            --out release-staging/nightly.json \
+            --out release-staging/latest.json \
             --strict
 
           node -e '
             const fs = require("node:fs");
-            const manifestPath = "release-staging/nightly.json";
+            const { validateNightlyManifest } = require("./tools/nightly-channel.cjs");
+            const manifestPath = "release-staging/latest.json";
             if (!fs.existsSync(manifestPath)) {
-              throw new Error("release-staging/nightly.json was not generated");
+              throw new Error("release-staging/latest.json was not generated");
             }
             const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-            if (manifest.version !== process.env.NIGHTLY_VERSION) {
-              throw new Error(`Manifest version mismatch: expected ${process.env.NIGHTLY_VERSION}, got ${manifest.version}`);
-            }
-            const required = ["windows-x86_64", "linux-x86_64"];
-            for (const platform of required) {
-              const entry = manifest.platforms && manifest.platforms[platform];
-              if (!entry || typeof entry.signature !== "string" || !entry.signature.trim()) {
-                throw new Error(`Missing signed updater entry for required platform: ${platform}`);
-              }
-              if (typeof entry.url !== "string" || !entry.url.startsWith("https://")) {
-                throw new Error(`Invalid updater URL for required platform ${platform}: ${entry.url}`);
-              }
-            }
-            console.log(`Verified nightly.json (v${manifest.version}) signed entries for: ${required.join(", ")}`);
+            validateNightlyManifest(manifest, {
+              expectedVersion: process.env.NIGHTLY_VERSION,
+              expectedTag: process.env.NIGHTLY_TAG,
+              repo: process.env.GH_REPO,
+            });
+            console.log(`Verified latest.json (v${manifest.version} -> ${process.env.NIGHTLY_TAG}) for windows-x86_64 and linux-x86_64`);
           '
-          cat release-staging/nightly.json
+          cat release-staging/latest.json
 
       - name: Generate SHA-256 checksums
         shell: bash
@@ -400,47 +364,35 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Ensure release exists, upload Nightly assets, prune stale assets, update tag & finalize release
+      - name: Upload assets, publish immutable Nightly release, sync feed & prune old builds
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NIGHTLY_VERSION: ${{ needs.check.outputs.nightly_version }}
-          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          NIGHTLY_TAG: ${{ needs.prepare.outputs.nightly_tag }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          # 1. Ensure the rolling nightly release exists without recording genmu-nightly-sha yet.
-          if ! gh release view nightly --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release create nightly \
-              --repo "$GH_REPO" \
-              --target "$TARGET_SHA" \
-              --title "Genmu Nightly (${NIGHTLY_VERSION})" \
-              --notes "Genmu Nightly ${NIGHTLY_VERSION} upload in progress..." \
-              --prerelease \
-              --latest=false
-          fi
-
-          # 2. Upload all validated new assets first so users never hit an empty-asset window.
-          gh release upload nightly release-staging/* --repo "$GH_REPO" --clobber
-
-          # 3. Only after upload succeeds: prune obsolete assets from previous Nightly runs.
-          EXISTING_ASSETS="$(gh release view nightly --repo "$GH_REPO" --json assets --jq '.assets[].name')"
-          while IFS= read -r asset; do
-            [ -z "$asset" ] && continue
-            if [ ! -f "release-staging/${asset}" ]; then
-              echo "Pruning obsolete Nightly asset: ${asset}"
-              gh release delete-asset nightly "$asset" --repo "$GH_REPO" --yes
-            fi
-          done <<< "$EXISTING_ASSETS"
-
-          # 4. Update the rolling nightly git tag to the verified immutable commit.
-          git tag -f nightly "$TARGET_SHA"
-          git push -f origin refs/tags/nightly
-
-          # 5. Finalize the release body (writing the genmu-nightly-sha marker only after everything succeeded).
-          gh release edit nightly \
+          node tools/nightly-channel.cjs upload-draft \
             --repo "$GH_REPO" \
-            --title "Genmu Nightly (${NIGHTLY_VERSION})" \
-            --notes-file "${RUNNER_TEMP}/nightly-release-body.md" \
-            --prerelease \
-            --latest=false
+            --release-id "$RELEASE_ID" \
+            --dir release-staging
+
+          node tools/nightly-channel.cjs publish-draft \
+            --repo "$GH_REPO" \
+            --release-id "$RELEASE_ID" \
+            --tag "$NIGHTLY_TAG" \
+            --version "$NIGHTLY_VERSION"
+
+          node tools/nightly-channel.cjs sync-nightly-feed \
+            --repo "$GH_REPO" \
+            --source-tag "$NIGHTLY_TAG" \
+            --source-release-id "$RELEASE_ID" \
+            --commit-sha "$TARGET_SHA"
+
+          node tools/nightly-channel.cjs prune-nightlies \
+            --repo "$GH_REPO" \
+            --keep 15 \
+            --protect-tag "$NIGHTLY_TAG"

@@ -1033,7 +1033,7 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
                     installKind: 'nsis',
                     canAutoUpdate: true,
                     defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
-                    nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                    nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json',
                     releasePageUrl: 'https://github.com/g1331/Genmu/releases',
                   };
                 }
@@ -1045,7 +1045,7 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
                   installKind: 'nsis',
                   canAutoUpdate: true,
                   defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
-                  nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                  nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json',
                   releasePageUrl: 'https://github.com/g1331/Genmu/releases',
                 };
               }
@@ -1078,8 +1078,8 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
                     notes: 'Nightly build notes',
                     installKind: 'nsis',
                     canAutoUpdate: true,
-                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/nightly',
-                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1',
+                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json',
                   };
                 }
                 if (mockMode === 'nightly_build' && ch === 'nightly') {
@@ -1093,8 +1093,8 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
                     notes: null,
                     installKind: 'nsis',
                     canAutoUpdate: true,
-                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/nightly',
-                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1',
+                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json',
                   };
                 }
                 return {
