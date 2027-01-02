@@ -86,17 +86,17 @@ function clippedStroke(events,group,c,hand,t,beat,p,quiet){
 // impact followed by a slower coupled air/top decay. Keep this voicing
 // independent of AM, nail knocks and tapped harmonics.
 function kick30(data,sr,raw,tap,edge,layer,rand){
- const force=[.76,1,1.16][layer],jitter=rand()-.5
- let f=97.8+1.72*jitter,dur=(.0038+.00073*jitter)/force
+ const force=[.76,1,1.16][layer],jitter=rand()-.5,skin=rand()-.5,disp=rand()-.5
+ let f=97.8+2.8*jitter,dur=(.0038+.0012*jitter)/force
  let low=0,hp=0,sl=0
  for(let i=0;i<data.length;i++){
   let t=i/sr,r=raw[i]||0,k=tap[i]||0,n=edge[i]||0
   low+=.021*(r-low);hp+=.24*(k-hp);sl+=.34*(n-sl)
-  const onset=Math.min(1,t/.0006)
-  data[i]=onset*((r-low)*.74*Math.exp(-t*20)+(.58*hp+.23*k+.36*sl)*force*Math.exp(-t*42))
+  const onset=Math.min(1,t/(.0006+.00018*skin))
+  data[i]=onset*((r-low)*(.74-.09*skin)*Math.exp(-t*20)+((.58+.10*skin)*hp+(.23+.05*disp)*k+(.36-.06*skin)*sl)*force*Math.exp(-t*(42+6*disp)))
  }
- const modes=[[f,.91,6.12],[f+2.2,1.42,48],[195+4*jitter,.50,12.9],[210+4*jitter,.29,26],
-   [356,.295,33],[528,.22,48],[876,.181,81],[1402,.114,124]]
+ const modes=[[f,.91,6.12*(1+.06*disp)],[f+2.2+.6*disp,1.42,48],[195+6.5*jitter,.50,12.9*(1+.07*skin)],[210+7*disp,.29,26],
+   [356+11*disp,.295,33],[528+16*skin,.22,48],[876+26*disp,.181,81],[1402+42*skin,.114,124]]
  for(let [k,[hz,g,decay]] of modes.entries()){
   let y=0,x=0
   const w=2*Math.PI*hz/sr,r=Math.exp(-decay/sr),c=Math.cos(w)*r,z=Math.sin(w)*r

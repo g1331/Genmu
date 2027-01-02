@@ -478,20 +478,24 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         const tilt = bandEnergy(rRh.M, 0.02, 0.22, 1800, 7500) / Math.max(1e-14, bandEnergy(rRh.M, 0.02, 0.22, 250, 1200));
         rhHfTilts.push(+(10 * Math.log10(Math.max(1e-14, tilt))).toFixed(2));
       }
-      // Explicit fx.nail overrides edge while keeping rhFinger pluckPoint geometry prior
-      const bRhNailP = bar(4, 4), bRhNailA = bar(4, 4);
+      // Explicit fx.nail combines with bounded rhFinger anatomical differential while keeping pluckPoint prior
+      const bRhNailP = bar(4, 4), bRhNailA = bar(4, 4), bRhNailPHi = bar(4, 4);
       bRhNailP.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: 0, nail: 75 }]]);
       bRhNailA.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: 3, nail: 75 }]]);
+      bRhNailPHi.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: 0, nail: 85 }]]);
       const rRhNailP = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRhNailP]), 0.2);
       const rRhNailA = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRhNailA]), 0.2);
+      const rRhNailPHi = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRhNailPHi]), 0.2);
       const evNailP = rRhNailP.evs.find(e => e.s === 1 && e.f === 3);
       const evNailA = rRhNailA.evs.find(e => e.s === 1 && e.f === 3);
+      const evNailPHi = rRhNailPHi.evs.find(e => e.s === 1 && e.f === 3);
       const rhNailOverride = {
-        pEdge: evNailP?.fx?.edge,
-        aEdge: evNailA?.fx?.edge,
+        pEdge: +(evNailP?.fx?.edge ?? 0).toFixed(4),
+        aEdge: +(evNailA?.fx?.edge ?? 0).toFixed(4),
         pPluck: evNailP?.fx?.pluckPoint,
         aPluck: evNailA?.fx?.pluckPoint,
         pThumbFilter: Boolean(evNailP?.fx?.thumbFilter),
+        pThumbFilterHighNail: Boolean(evNailPHi?.fx?.thumbFilter),
       };
 
       // 12. Issue #65: Zero bit-drift neutral acoustics, body presets spectral contrast,
@@ -744,6 +748,157 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       }
       disposeResonanceSessions();
 
+      // 14. Issue #75 P1: tapForce monotonicity (100 -> 76 -> 24 -> 1 -> 0) on S1 fret 5 tapAH & chordal tapH
+      const tapLevels = [100, 76, 24, 1, 0];
+      const tapAhOnsetRms = [], tapAhBellRms = [], tapAhF0 = [];
+      const tapHOnsetRms = [], tapHBellRms = [], tapHF0 = [];
+      for (const tf of tapLevels) {
+        const bTah = bar(4, 4);
+        bTah.cols[0] = col('pick', 84, [[0, 5, { len: 1920, tapH: true, harmonicType: 2, pitch: 81, touch: 17 }]], { tapH: true });
+        const pTah = mk({ bpm: 100, human: 0, resonate: false }, [bTah]);
+        pTah.tapForce = tf;
+        const rTah = await render(pTah, 0.35);
+        tapAhOnsetRms.push(rms(rTah.M, 0.02, 0.12));
+        tapAhBellRms.push(rms(rTah.M, 0.28, 0.52));
+        tapAhF0.push(goertzel(rTah.M, 0.16, 0.40, 880.0));
+
+        const bTh = bar(4, 4);
+        bTh.cols[0] = col('pick', 86, [
+          [0, 12, { len: 1920, tapH: true, harmonicType: 1, pitch: 76, touch: 12 }],
+          [1, 12, { len: 1920, tapH: true, harmonicType: 1, pitch: 71, touch: 12 }],
+          [2, 12, { len: 1920, tapH: true, harmonicType: 1, pitch: 67, touch: 12 }],
+        ], { tapH: true });
+        const pTh = mk({ bpm: 100, human: 0, resonate: false }, [bTh]);
+        pTh.tapForce = tf;
+        const rTh = await render(pTh, 0.35);
+        tapHOnsetRms.push(rms(rTh.M, 0.02, 0.12));
+        tapHBellRms.push(rms(rTh.M, 0.28, 0.52));
+        tapHF0.push(goertzel(rTh.M, 0.16, 0.40, 659.25));
+      }
+      const tapAhBellSpreadDb = +(20 * Math.log10(Math.max(...tapAhBellRms) / Math.max(1e-9, Math.min(...tapAhBellRms)))).toFixed(2);
+      const tapHBellSpreadDb = +(20 * Math.log10(Math.max(...tapHBellRms) / Math.max(1e-9, Math.min(...tapHBellRms)))).toFixed(2);
+      const tapAhF0SpreadDb = +(20 * Math.log10(Math.max(...tapAhF0) / Math.max(1e-9, Math.min(...tapAhF0)))).toFixed(2);
+      const tapHF0SpreadDb = +(20 * Math.log10(Math.max(...tapHF0) / Math.max(1e-9, Math.min(...tapHF0)))).toFixed(2);
+
+      // 15. Issue #75 P2-1: Rapid tremolo & p/i/m/a + nail continuity & vibrating-string re-pluck crest softening
+      const corrSlice = (arr, tA, tB, durSec) => {
+        const iA = Math.max(0, Math.floor(tA * sr)), iB = Math.max(0, Math.floor(tB * sr));
+        const n = Math.min(Math.floor(durSec * sr), arr.length - Math.max(iA, iB));
+        let num = 0, da = 0, db = 0;
+        for (let i = 0; i < n; i++) {
+          const x = arr[iA + i], y = arr[iB + i];
+          num += x * y; da += x * x; db += y * y;
+        }
+        return num / Math.sqrt(da * db + 1e-16);
+      };
+      const peakWindow = (arr, t0, t1) => {
+        const a = Math.max(0, Math.floor(t0 * sr)), b = Math.min(arr.length, Math.floor(t1 * sr));
+        let pk = 0;
+        for (let i = a; i < b; i++) pk = Math.max(pk, Math.abs(arr[i]));
+        return pk;
+      };
+      const runTremTest = async (nailVal) => {
+        const bt = bar(4, 4);
+        const seq = [0, 3, 2, 1];
+        for (let k = 0; k < 16; k++) {
+          const fxNote = { len: 240, rhFinger: seq[k % 4] };
+          if (nailVal != null) fxNote.nail = nailVal;
+          bt.cols[k * 240] = col('pick', 82, [[0, 5, fxNote]]);
+        }
+        const pt = mk({ bpm: 120, human: 0, resonate: false }, [bt]);
+        const rt = await render(pt, 0.25);
+        const evs = rt.evs.filter(e => e.s === 0 && !e.fx.model);
+        const uniqueIds = [...new Set(evs.map(e => e.id))];
+        const maxTimingErr = Math.max(...evs.map(e => Math.abs(e.at - e.beat)));
+        let maxAdjCorr = -1;
+        for (let k = 1; k < evs.length; k++) {
+          maxAdjCorr = Math.max(maxAdjCorr, corrSlice(rt.M, evs[k - 1].at + 0.02, evs[k].at + 0.02, 0.09));
+        }
+        const vibCarries = evs.slice(1).map(e => e.fx.vibCarry || 0);
+        return { uniqueIds, maxTimingErr, maxAdjCorr: +maxAdjCorr.toFixed(4), minVibCarry: +Math.min(...vibCarries).toFixed(3) };
+      };
+      const tremNoNail = await runTremTest(null);
+      const tremWithNail = await runTremTest(65);
+      // Explicit fx.tremolo = 3 sub-stroke expansion at human=0
+      const bTremMark = bar(4, 4);
+      bTremMark.cols[0] = col('pick', 82, [[0, 5, { len: 1920, tremolo: 3 }]]);
+      const pTremMark = mk({ bpm: 110, human: 0, resonate: false }, [bTremMark]);
+      const rTremMark = await render(pTremMark, 0.25);
+      const tremMarkEvs = rTremMark.evs.filter(e => e.s === 0 && !e.fx.model);
+      const tremMarkUniqueIds = [...new Set(tremMarkEvs.map(e => e.id))];
+      const tremMarkFingers = tremMarkEvs.slice(0, 6).map(e => e.fx.rhFinger);
+      // Distinct spectral centroids across p/i/m/a even with explicit nail=65
+      const rhNail65Centroids = [];
+      for (const rf of [0, 1, 2, 3]) {
+        const bn = bar(4, 4);
+        bn.cols[0] = col('pick', 82, [[1, 3, { len: 1920, rhFinger: rf, nail: 65 }]]);
+        const rn = await render(mk({ bpm: 120, human: 0, resonate: false }, [bn]), 0.25);
+        rhNail65Centroids.push(+spectralCentroid(rn.M, 0.02, 0.24).toFixed(1));
+      }
+      // Vibrating-string re-pluck 0-10 ms crest factor vs isolated cold pluck
+      const bCold = bar(4, 4), bWarm = bar(4, 4);
+      bCold.cols[0] = col('pick', 84, [[0, 5, { len: 240, nail: 65, rhFinger: 2 }]]);
+      bWarm.cols[0] = col('pick', 84, [[0, 5, { len: 240, nail: 65, rhFinger: 2 }]]);
+      bWarm.cols[240] = col('pick', 84, [[0, 5, { len: 240, nail: 65, rhFinger: 2 }]]);
+      bWarm.cols[480] = col('pick', 84, [[0, 5, { len: 240, nail: 65, rhFinger: 2 }]]);
+      const rCold = await render(mk({ bpm: 120, human: 0, resonate: false }, [bCold]), 0.2);
+      const rWarm = await render(mk({ bpm: 120, human: 0, resonate: false }, [bWarm]), 0.2);
+      const coldCrest = +(peakWindow(rCold.M, 0.02, 0.032) / Math.max(1e-9, rms(rCold.M, 0.04, 0.12))).toFixed(3);
+      const warmCrest = +(peakWindow(rWarm.M, 0.27, 0.282) / Math.max(1e-9, rms(rWarm.M, 0.29, 0.37))).toFixed(3);
+
+      // 16. Issue #75 P2-2: Consecutive 16th-note PM kicks & Body hits diversity, exact timing, plateCarry & hitTone monotonicity
+      const testRepeatedHits = async (hitType, spot, hand) => {
+        const bh = bar(4, 4);
+        bh.hits = [];
+        for (let k = 0; k < 8; k++) bh.hits.push([k * 240, 88, hitType, spot, hand]);
+        const ph = mk({ bpm: 120, human: 0, resonate: false, withBody: true }, [bh]);
+        const rh = await render(ph, 0.35);
+        const bodyEvs = rh.evs.filter(e => e.fx && e.fx.body);
+        const maxTimingErr = Math.max(...bodyEvs.map(e => Math.abs(e.at - e.beat)));
+        let minAdjDiffRms = Infinity, maxAdjCorr = -1;
+        const winDiff = (tA, tB) => {
+          const iA = Math.floor(tA * sr), iB = Math.floor(tB * sr), n = Math.floor(0.10 * sr);
+          let sq = 0;
+          for (let i = 0; i < n; i++) { const d = rh.M[iA + i] - rh.M[iB + i]; sq += d * d; }
+          return Math.sqrt(sq / n);
+        };
+        for (let k = 1; k < bodyEvs.length; k++) {
+          minAdjDiffRms = Math.min(minAdjDiffRms, winDiff(bodyEvs[k - 1].at + 0.02, bodyEvs[k].at + 0.02));
+          maxAdjCorr = Math.max(maxAdjCorr, corrSlice(rh.M, bodyEvs[k - 1].at + 0.02, bodyEvs[k].at + 0.02, 0.10));
+        }
+        const period4Diff = winDiff(bodyEvs[0].at + 0.02, bodyEvs[4].at + 0.02);
+        const period4Corr = +corrSlice(rh.M, bodyEvs[0].at + 0.02, bodyEvs[4].at + 0.02, 0.10).toFixed(4);
+        const overlayIds = [...new Set(rh.evs.filter(e => e.fx && e.fx.texture && e.fx.hit).map(e => e.id))];
+        return {
+          count: bodyEvs.length,
+          maxTimingErr,
+          minAdjDiffRms: +minAdjDiffRms.toFixed(6),
+          maxAdjCorr: +maxAdjCorr.toFixed(4),
+          period4Diff: +period4Diff.toFixed(6),
+          period4Corr,
+          firstPlateCarry: bodyEvs[0]?.fx?.plateCarry ?? 0,
+          laterPlateCarry: +(bodyEvs[3]?.fx?.plateCarry ?? 0).toFixed(3),
+          overlayUniqueCount: overlayIds.length,
+        };
+      };
+      const pmRepStats = await testRepeatedHits('pm', 2, 0);
+      const bodyRepStats = await testRepeatedHits('body', 0, 0);
+      // Verify hitTone slider monotonicity preserved (including on consecutive rapid hits with plateCarry > 0)
+      const hitToneMono = { trans: [], low: [], decay: [] };
+      for (const val of [0, 50, 100]) {
+        const bT = bar(4, 4); bT.hits = [[0, 88, 'pm', 2, 0], [240, 88, 'pm', 2, 0, { transient: val }]];
+        const rT = await render(mk({ bpm: 120, human: 0, resonate: false, withBody: true }, [bT]), 0.35);
+        hitToneMono.trans.push(bandEnergy(rT.M, 0.145, 0.195, 2800, 7500));
+
+        const bL = bar(4, 4); bL.hits = [[0, 88, 'body', 0, 0], [240, 88, 'body', 0, 0, { low: val }]];
+        const rL = await render(mk({ bpm: 120, human: 0, resonate: false, withBody: true }, [bL]), 0.35);
+        hitToneMono.low.push(bandEnergy(rL.M, 0.145, 0.28, 60, 140));
+
+        const bD = bar(4, 4); bD.hits = [[0, 88, 'body', 0, 0], [240, 88, 'body', 0, 0, { decay: val }]];
+        const rD = await render(mk({ bpm: 120, human: 0, resonate: false, withBody: true }, [bD]), 0.45);
+        hitToneMono.decay.push(rms(rD.M, 0.28, 0.46));
+      }
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -766,6 +921,9 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         mtBothD4, mtBothD2, mtSoloPercModels, mtResOffModels, mtHvZeroD4, mtHvZeroD2, mtCoupActiveDiff,
         liftEarlyD4, liftLateD4, expOpenEarlyA3, expOpenLateA3, unpluckedEarlyD2, unpluckedLateD2,
         expRefEarlyD4, expRefEarlyD2, liftWorkerMaxDiff,
+        tapAhOnsetRms, tapAhBellRms, tapAhBellSpreadDb, tapAhF0SpreadDb, tapHOnsetRms, tapHBellRms, tapHBellSpreadDb, tapHF0SpreadDb,
+        tremNoNail, tremWithNail, tremMarkUniqueIds, tremMarkFingers, rhNail65Centroids, coldCrest, warmCrest,
+        pmRepStats, bodyRepStats, hitToneMono,
       };
     });
 
@@ -842,10 +1000,11 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       assert(res.rhPluckPoints[k] < res.rhPluckPoints[k - 1], `Expected monotonic pluckPoint p>i>m>a>c, got ${JSON.stringify(res.rhPluckPoints)}`);
     }
     assert(res.rhHfTilts[3] - res.rhHfTilts[0] >= 1.5, `Expected a-vs-p HF brightness contrast >= 1.5 dB, got ${(res.rhHfTilts[3] - res.rhHfTilts[0]).toFixed(2)} dB`);
-    assert.equal(res.rhNailOverride.pEdge, 0.75, 'Explicit fx.nail must override edge for p');
-    assert.equal(res.rhNailOverride.aEdge, 0.75, 'Explicit fx.nail must override edge for a');
+    assert(Math.abs(res.rhNailOverride.pEdge - 0.68) < 1e-3, `Explicit fx.nail=75 with rhFinger=p must apply -0.07 differential (got ${res.rhNailOverride.pEdge})`);
+    assert(Math.abs(res.rhNailOverride.aEdge - 0.785) < 1e-3, `Explicit fx.nail=75 with rhFinger=a must apply +0.035 differential (got ${res.rhNailOverride.aEdge})`);
     assert(res.rhNailOverride.pPluck > res.rhNailOverride.aPluck + 0.05, `Explicit fx.nail must still honor rhFinger pluckPoint prior (p=${res.rhNailOverride.pPluck} vs a=${res.rhNailOverride.aPluck})`);
-    assert.equal(res.rhNailOverride.pThumbFilter, false, 'Explicit fx.nail override on p should not force flesh thumbFilter');
+    assert.equal(res.rhNailOverride.pThumbFilter, true, 'Thumb (rhFinger=0) with nail=75 (<78) must retain gentle thumbFilter warmth');
+    assert.equal(res.rhNailOverride.pThumbFilterHighNail, false, 'Thumb (rhFinger=0) with nail=85 (>=78) must disable thumbFilter');
 
     console.log(`  [12] Issue #65: neutralSingleBitDiff=${res.neutralSingleBitDiff} | neutralAcDiff=${res.neutralAcMaxDiff.toExponential(2)} | mtAcDiff=${res.mtAcMaxDiff.toExponential(2)} | presets=${JSON.stringify(res.presetStats)} | zones=${JSON.stringify(res.zoneTilts)} | pluckPos=${JSON.stringify(res.pluckPosTilts)} | releaseMs(20=${res.rel20TailRms.toExponential(2)} vs 280=${res.rel280TailRms.toExponential(2)})`);
     assert.strictEqual(res.neutralSingleBitDiff, 0, `Neutral acoustics single-source must be bit-identical to omitted acoustics (maxAbsDiff=${res.neutralSingleBitDiff})`);
@@ -877,6 +1036,40 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert(Math.abs(res.liftEarlyD4 - res.expRefEarlyD4) / Math.max(1e-9, res.expRefEarlyD4) < 0.08, `Lift-released string must match idle 0.72 scaling of expired open string (lift=${res.liftEarlyD4} vs ref=${res.expRefEarlyD4})`);
     assert(Math.abs(res.unpluckedEarlyD2 - res.expRefEarlyD2) / Math.max(1e-9, res.expRefEarlyD2) < 0.08, `Initially unplucked open string must match idle 0.72 scaling of expired open string (unplucked=${res.unpluckedEarlyD2} vs ref=${res.expRefEarlyD2})`);
     assert.strictEqual(res.liftWorkerMaxDiff, 0, `Lift/unplucked idle-string coupling sync vs Worker must be bit-identical (maxAbsDiff=${res.liftWorkerMaxDiff})`);
+
+    console.log(`  [14] Issue #75 P1 tapForce(100,76,24,1,0): tapAH onset=${res.tapAhOnsetRms.map(v => v.toFixed(5)).join(' > ')} bellSpread=${res.tapAhBellSpreadDb}dB f0Spread=${res.tapAhF0SpreadDb}dB | tapH onset=${res.tapHOnsetRms.map(v => v.toFixed(5)).join(' > ')} bellSpread=${res.tapHBellSpreadDb}dB f0Spread=${res.tapHF0SpreadDb}dB`);
+    for (const [label, arr] of [['tapAH', res.tapAhOnsetRms], ['tapH', res.tapHOnsetRms]]) {
+      const jump1To0Db = 20 * Math.log10(arr[4] / Math.max(1e-9, arr[3]));
+      assert(arr[0] > arr[1] && arr[1] > arr[2] && arr[2] > arr[3] && jump1To0Db <= 0.15, `${label} onset RMS must decrease monotonically 100>76>24>1->0 without upward jump (got ${arr.map(v => v.toFixed(5)).join(', ')}, 1->0=${jump1To0Db.toFixed(2)} dB)`);
+    }
+    assert(res.tapAhBellSpreadDb <= 1.2, `tapAH late bell sustain must stay within +-1.2 dB across tapForce=100..0 (bell=${res.tapAhBellSpreadDb} dB)`);
+    assert(res.tapHBellSpreadDb <= 1.2, `tapH late bell sustain must stay within +-1.2 dB across tapForce=100..0 (bell=${res.tapHBellSpreadDb} dB)`);
+
+    console.log(`  [15] Issue #75 P2-1 tremolo: noNail(takes=${res.tremNoNail.uniqueIds.length} corr=${res.tremNoNail.maxAdjCorr} dtErr=${res.tremNoNail.maxTimingErr}) nail65(takes=${res.tremWithNail.uniqueIds.length} corr=${res.tremWithNail.maxAdjCorr}) tremMark(takes=${res.tremMarkUniqueIds.length} fingers=${res.tremMarkFingers.join(',')}) | nail65 centroids(p<i<m<a)=${res.rhNail65Centroids.join(' < ')} Hz | crest cold=${res.coldCrest} vs warm=${res.warmCrest}`);
+    assert(res.tremNoNail.uniqueIds.length >= 3, `Rapid 16th repeat (human=0, no nail) must rotate >=3 takes (got ${res.tremNoNail.uniqueIds})`);
+    assert(res.tremWithNail.uniqueIds.length >= 3, `Rapid 16th repeat (human=0, nail=65) must rotate >=3 takes (got ${res.tremWithNail.uniqueIds})`);
+    assert(res.tremMarkUniqueIds.length >= 3, `fx.tremolo=3 must rotate >=3 takes (got ${res.tremMarkUniqueIds})`);
+    assert.deepEqual(res.tremMarkFingers, [3, 2, 1, 3, 2, 1], `fx.tremolo must cycle a-m-i fingers [3,2,1] (got ${res.tremMarkFingers})`);
+    assert(res.tremNoNail.maxTimingErr < 1e-9 && res.tremWithNail.maxTimingErr < 1e-9, 'human=0 must keep exact 0 ms rhythm timing');
+    assert(res.tremNoNail.maxAdjCorr < 0.985 && res.tremWithNail.maxAdjCorr < 0.985, `Consecutive rapid tremolos must not be identical waveforms (corr=${res.tremNoNail.maxAdjCorr}/${res.tremWithNail.maxAdjCorr})`);
+    for (let k = 1; k < res.rhNail65Centroids.length; k++) {
+      assert(res.rhNail65Centroids[k] > res.rhNail65Centroids[k - 1], `Expected distinct monotonic centroids p<i<m<a even with nail=65 (got ${res.rhNail65Centroids.join(', ')})`);
+    }
+    assert(res.warmCrest < res.coldCrest, `Vibrating-string re-pluck (vibCarry) must soften 0-10ms peak-to-body crest vs cold pluck (warm=${res.warmCrest} vs cold=${res.coldCrest})`);
+
+    console.log(`  [16] Issue #75 P2-2 hits(human=0): PM(dtErr=${res.pmRepStats.maxTimingErr} minDiff=${res.pmRepStats.minAdjDiffRms} maxCorr=${res.pmRepStats.maxAdjCorr} p4Diff=${res.pmRepStats.period4Diff} p4Corr=${res.pmRepStats.period4Corr} overlays=${res.pmRepStats.overlayUniqueCount} plate0=${res.pmRepStats.firstPlateCarry}->${res.pmRepStats.laterPlateCarry}) | Body(dtErr=${res.bodyRepStats.maxTimingErr} minDiff=${res.bodyRepStats.minAdjDiffRms} maxCorr=${res.bodyRepStats.maxAdjCorr} p4Diff=${res.bodyRepStats.period4Diff} plate0=${res.bodyRepStats.firstPlateCarry}->${res.bodyRepStats.laterPlateCarry})`);
+    for (const [label, st] of [['PM', res.pmRepStats], ['Body', res.bodyRepStats]]) {
+      assert(st.maxTimingErr < 1e-9, `${label} hits at human=0 must keep exact 0 ms timing (err=${st.maxTimingErr})`);
+      assert(st.minAdjDiffRms > 0.0005, `${label} consecutive hits must have non-zero pairwise waveform difference (minDiff=${st.minAdjDiffRms})`);
+      assert(st.maxAdjCorr < 0.992, `${label} consecutive hits must not sound identical (maxAdjCorr=${st.maxAdjCorr})`);
+      assert(st.period4Diff > 0.0005 && st.period4Corr < 0.992, `${label} must break 4-hit periodicity (p4Diff=${st.period4Diff}, p4Corr=${st.period4Corr})`);
+      assert.strictEqual(st.firstPlateCarry, 0, `${label} isolated/first hit must have plateCarry=0`);
+      assert(st.laterPlateCarry > 0.1, `${label} consecutive rapid hits must build plateCarry (got ${st.laterPlateCarry})`);
+    }
+    assert(res.pmRepStats.overlayUniqueCount >= 6, `8 consecutive PM hits must step across >=6 distinct contact overlays (got ${res.pmRepStats.overlayUniqueCount})`);
+    assert(res.hitToneMono.trans[0] < res.hitToneMono.trans[1] && res.hitToneMono.trans[1] < res.hitToneMono.trans[2], `hitTone.transient monotonicity broken: ${res.hitToneMono.trans}`);
+    assert(res.hitToneMono.low[0] < res.hitToneMono.low[1] && res.hitToneMono.low[1] < res.hitToneMono.low[2], `hitTone.low monotonicity broken: ${res.hitToneMono.low}`);
+    assert(res.hitToneMono.decay[0] < res.hitToneMono.decay[1] && res.hitToneMono.decay[1] < res.hitToneMono.decay[2], `hitTone.decay monotonicity broken: ${res.hitToneMono.decay}`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

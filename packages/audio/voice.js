@@ -48,7 +48,10 @@ function voice(ctx,b,e,buf,zero){
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
  buf=sustainedTake(ctx,e,buf,dur)
  const baseDetune=e.path?0:e.detune
- v.buffer=buf;v.detune.setValueAtTime(baseDetune,start)
+ const plateCarry=(diagLayer!=='raw_sample'&&fx.body&&fx.plateCarry>.02)?clamp(Number(fx.plateCarry)||0,0,.85):0
+ const plateSign=fx.plateSign||1
+ const plateDetune=(!e.path&&plateCarry>0)?(plateSign*(12+12*plateCarry)*Math.min(1,plateCarry/.25)):0
+ v.buffer=buf;v.detune.setValueAtTime(baseDetune+plateDetune,start)
  if(e.path)moving=true
  const activeTailBends=Array.isArray(e.tailBends)?e.tailBends.filter(tb=>tb?.points?.length):[]
  const hasHarmSlides=!!(!e.path&&Array.isArray(e.harmSlides)&&e.harmSlides.length)
@@ -200,12 +203,16 @@ function voice(ctx,b,e,buf,zero){
    onset=Math.min(onset,maxWoodOnset)
   }
  }
+ if(useWood&&fx.vibCarry>.05&&!e.mute&&!fx.dead&&!fx.am&&!fx.handTap){
+  const carryOnset=.0008+.0026*clamp(Number(fx.vibCarry)||0,0,.90)
+  onset=Math.max(onset,carryOnset)
+ }
  if(fx.handTap)onset=(b.isWood228&&fx.wood228RightTap)?.0014:.007
  if(fx.directTake&&!fx.leftVoice)onset=fx.natural?.0013:.0018
  if(fx.palmSample)onset=.016+.016*fx.flex
  if(fx.airTake&&!fx.leftVoice)onset=.003+.004*(1-(fx.edge??.47))
  if(fx.leftVoice)onset=fx.link==="hammer"?.00065:.00125
- if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004
+ if(fx.body||fx.slap||fx.amContact||fx.hand||fx.wire)onset=.0004+(plateCarry>0?.00045*plateCarry:0)
  const hitTone=!rawDiag&&fx.hitTone&&(fx.body||fx.hit||fx.slap)?fx.hitTone:null
  const htTrans=hitTone&&hitTone.transient!=null?(clamp(hitTone.transient,0,100)-50)/50:0
  const htLow=hitTone&&hitTone.low!=null?(clamp(hitTone.low,0,100)-50)/50:0
@@ -584,6 +591,19 @@ function voice(ctx,b,e,buf,zero){
   push.connect(target);target=push
  }
  if(!rawDiag&&fx.memory)releaseMemory(ctx,e,dry,start,dur,e.gain)
+ if(plateCarry>0){
+  let head=target
+  const lm=ctx.createBiquadFilter()
+  lm.type='peaking';lm.frequency.value=180+plateSign*18;lm.Q.value=1.6;lm.gain.value=plateSign*1.15*plateCarry
+  lm.connect(head);head=lm
+  const tc=ctx.createBiquadFilter()
+  tc.type='highshelf';tc.frequency.value=2800
+  const tcInit=(-1.6+.55*plateSign)*plateCarry
+  tc.gain.setValueAtTime(tcInit,start)
+  tc.gain.setTargetAtTime(-.35*plateCarry,start+.004,.016)
+  tc.connect(head);head=tc
+  target=head
+ }
  if(hitTone&&(htLow!==0||htTrans!==0||htRes!==0)){
   let head=target
   if(htRes!==0){

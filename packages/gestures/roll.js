@@ -166,8 +166,9 @@ function strokeSound(events,first,c,order,beat,t,from,amount,rub,pResonates=true
   events.at(-1).fx.rhtContact=true
  }
  if(tapNotes.length){
-  contactLayer(events,beat,at,'back'+j,(a.fx.strike||0)*vel*.149,tilt+290,.068,3700,12500)
-  contactLayer(events,beat,at,'brush'+seed%8,(a.fx.strike||0)*vel*.235,tilt+124,.073,2100,11500)
+  const tapStrike=Number(tapNotes[0]?.fx?.strike??0)
+  contactLayer(events,beat,at,'back'+j,tapStrike*vel*.149,tilt+290,.068,3700,12500)
+  contactLayer(events,beat,at,'brush'+seed%8,tapStrike*vel*.235,tilt+124,.073,2100,11500)
   if(rhtNotes.length)emitRhtContact()
   return
  }

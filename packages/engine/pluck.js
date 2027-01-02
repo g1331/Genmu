@@ -7,6 +7,7 @@
 function planPlucks(events,p,from){
  const wood=typeof isWood228==='function'&&isWood228(p)
  const humanScale=wood?clamp((p.human??50)/50,0,1.3):1
+ const timbreScale=wood?Math.max(.40,humanScale):1
  const lanes=Array.from({length:6},()=>({last:null,sequence:[],n:0}))
  let handPos=0,touchBias=0,lastHandBeat=-1e9,handStep=0
  for(const e of events){
@@ -30,7 +31,7 @@ function planPlucks(events,p,from){
   // Phrase- & chord-correlated right-hand touch state: simultaneous chord notes share
   // one hand posture and consecutive strokes evolve smoothly rather than jumping randomly.
   if(wood&&e.beat>lastHandBeat+.001){
-   if(humanScale>0){
+   if(timbreScale>0){
     const dtHand=lastHandBeat>-1e8?Math.max(0,e.beat-lastHandBeat):1.5
     const corr=Math.exp(-Math.min(2.2,dtHand)/.68)
     const hRng=random((Math.floor(e.beat*9173)^Math.imul(++handStep,14017)^7919)>>>0)
@@ -62,7 +63,7 @@ function planPlucks(events,p,from){
      const absShift=Math.abs(shiftSemis)
      // Penalize true pitch transposition nonlinearly (large downward shifts deform body formants & stretch attacks).
      const pitchCost=absShift*.62+Math.max(0,absShift-2)*.55+(shiftSemis>1.5?(shiftSemis-1.5)*.25:0)
-     const charCost=(open!==(k===0))?1.35:0
+     const charCost=(open!==(k===0))?1.15:0
      for(let j=1;j<=3;j++){
       const id=[e.s,k,j].join('_')
       if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
@@ -98,7 +99,7 @@ function planPlucks(events,p,from){
   const same=a&&a.f===e.f&&a.fx.voiced&&e.at-a.at<1.7
   if(!wood&&!same)prev.length=0
   if(wood&&prev.length&&e.at-prev.at(-1).at>1.8)prev.length=0
-  const adjIdeal=clamp(ideal+(wood?.045*humanScale*touchBias:0),0,1)
+  const adjIdeal=clamp(ideal+(wood?.045*timbreScale*touchBias:0),0,1)
   const intentIdeal=clamp(((e.writtenVelocity??loud)-34)/66,0,1)
   const prevIntentIdeal=a?.fx?.prevIntentIdeal??intentIdeal
   const intentStep=intentIdeal-prevIntentIdeal,absIntentStep=Math.abs(intentStep)
@@ -123,7 +124,7 @@ function planPlucks(events,p,from){
   }
   for(const d of candidates){
    const colourErr=Math.abs(d.colour-adjIdeal)
-   let cost=d.cost+2.25*colourErr+(wood&&colourErr>.36?4.5*(colourErr-.36):0)+(wood?.07*humanScale*dice():.24*dice())
+   let cost=d.cost+2.25*colourErr+(wood&&colourErr>.36?4.5*(colourErr-.36):0)+(wood?.07*timbreScale*dice():.24*dice())
    // A repeat changes the contact point more readily than the attack layer.
    // In wood228, acoustic continuity dominates capped anti-repeat pressure on steady passages
    // without suppressing intentional dynamic/strum/accent contrast.
@@ -150,7 +151,7 @@ function planPlucks(events,p,from){
      const age=Math.max(0,e.at-entry.at)
      if(age>2.2)continue
      const ageDecay=Math.exp(-age/.85)
-     repCost+=(k===1?1.55:k===2?.78:k===3?.38:k===4?.45:k===8?.25:.08)*ageDecay
+     repCost+=(k===1?1.85:k===2?1.10:k===3?.48:k===4?.45:k===8?.25:.08)*ageDecay
      let run=0
      while(run<prev.length-k){
       const p1=prev.at(-1-run),p2=prev.at(-1-k-run)
@@ -167,7 +168,7 @@ function planPlucks(events,p,from){
      if(k>1)cost+=.74*run+(run>=k-1?(k<=4?5.5:1.4):0)
     }
    }
-   if(wood&&repCost>0)cost+=Math.min(2.1,repCost)
+   if(wood&&repCost>0)cost+=Math.min(2.45,repCost)
    d.cost=cost
   }
   let take=candidates.sort((x,y)=>x.cost-y.cost)[0]
@@ -182,28 +183,29 @@ function planPlucks(events,p,from){
   if(wood)f.wood228=true
   f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal;f.prevIntentIdeal=intentIdeal
   if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null,rhFinger:f.rhFinger??null}
-  f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4),-4.4,4.4)
+  const hfComp=(wood&&anchorHfDb!=null&&take.hfDb!=null)?clamp((anchorHfDb-take.hfDb)*.35,-1.8,1.8):0
+  f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4)+hfComp,-4.4,4.4)
   const hasRhFinger=Number.isInteger(f.rhFinger)&&f.rhFinger>=0&&f.rhFinger<=4
   if(f.pluckPos!=null){
    const pos=clamp(Number(f.pluckPos),0,100)
    f.pluckPoint=pos<=50?(.055+(pos/50)*.10):(.155+((pos-50)/50)*.125)
-   f.variation=wood?clamp((.65*touchBias+.35*dice())*humanScale,-1,1):dice()
+   f.variation=wood?clamp((.65*touchBias+.35*dice())*timbreScale,-1,1):dice()
   }else if(f.zone==='tasto'||f.wood228Tasto){
-   f.pluckPoint=clamp(.255+(wood?.008*humanScale*handPos:.008*dice()),.23,.28)
-   f.variation=wood?clamp((.65*touchBias+.35*dice())*humanScale,-1,1):dice()
+   f.pluckPoint=clamp(.255+(wood?.008*timbreScale*handPos:.008*dice()),.23,.28)
+   f.variation=wood?clamp((.65*touchBias+.35*dice())*timbreScale,-1,1):dice()
   }else if(hasRhFinger){
    const rhPluckBase=[.205,.165,.145,.122,.110][f.rhFinger]
    if(wood){
-    f.pluckPoint=clamp(rhPluckBase+.012*humanScale*handPos+.008*(1-ideal)+.004*humanScale*dice(),.095,.225)
-    f.variation=clamp((.65*touchBias+.35*dice())*humanScale,-1,1)
+    f.pluckPoint=clamp(rhPluckBase+.012*timbreScale*handPos+.008*(1-ideal)+.004*timbreScale*dice(),.095,.225)
+    f.variation=clamp((.65*touchBias+.35*dice())*timbreScale,-1,1)
    }else{
     f.pluckPoint=clamp(rhPluckBase+.012*dice()+.008*(1-ideal),.09,.225)
     f.variation=dice()
    }
   }else if(wood){
    const edgePos=(f.edge!=null?(f.edge-.5):0)*-.032
-   f.pluckPoint=clamp(.155+.022*humanScale*handPos+.018*(1-ideal)+edgePos+.006*humanScale*dice(),.095,.215)
-   f.variation=clamp((.65*touchBias+.35*dice())*humanScale,-1,1)
+   f.pluckPoint=clamp(.155+.022*timbreScale*handPos+.018*(1-ideal)+edgePos+.006*timbreScale*dice(),.095,.215)
+   f.variation=clamp((.65*touchBias+.35*dice())*timbreScale,-1,1)
   }else{
    f.pluckPoint=clamp(.15+.023*dice()+.011*(1-ideal),.09,.22)
    f.variation=dice()
@@ -223,6 +225,18 @@ function planPlucks(events,p,from){
    a.end=e.at
    f.repluck={id:a.id,elapsed:dt,rate:2**(a.detune/1200),strength:a.fx.target,
     catchTime:a.fx.catchTime,lead:effectivePluckLead(a,wood),hz:440*2**((note-69)/12)}
+  }
+  if(wood&&a&&!a.mute&&!a.fx.dead&&a.fx.hold!=='damp'&&a.fx.hold!=='lift'&&!a.fx.short&&!a.fx.strict&&a.end>=e.at-.035){
+   const vdt=e.at-a.at
+   if(vdt>.022&&vdt<.24){
+    const vc=clamp(Math.exp(-vdt/.14),0,.90)
+    f.vibCarry=Math.max(f.vibCarry||0,vc)
+    if(a.damp==='replace'){
+     const catchMin=clamp(.005+.003*vc,.005,.008)
+     a.fx.catchTime=Math.max(a.fx.catchTime||0,catchMin)
+     if(a.end>e.at)a.end=Math.max(a.at+.015,e.at)
+    }
+   }
   }
  }
 }
