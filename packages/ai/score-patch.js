@@ -4112,17 +4112,23 @@ function patchBars(project, ops, { trackIndex } = {}) {
         fail(idx, 'setAcoustics requires an "acoustics" object or null.');
         break;
       }
+      const targetIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+      if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= next.tracks.length) {
+        fail(idx, `Invalid trackIndex: ${targetIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
+        break;
+      }
       const acChk = parseAcousticsInput(op.acoustics, core);
       if (!acChk.ok) {
         fail(idx, acChk.error);
         break;
       }
+      const targetTr = next.tracks[targetIdx];
       if (acChk.acoustics) {
-        tr.acoustics = { ...acChk.acoustics };
-        next.acoustics = { ...acChk.acoustics };
+        targetTr.acoustics = { ...acChk.acoustics };
+        if (targetIdx === next.activeTrack) next.acoustics = { ...acChk.acoustics };
       } else {
-        delete tr.acoustics;
-        delete next.acoustics;
+        delete targetTr.acoustics;
+        if (targetIdx === next.activeTrack) delete next.acoustics;
       }
       applied++;
       break;
@@ -4130,23 +4136,30 @@ function patchBars(project, ops, { trackIndex } = {}) {
 
     case 'resetPerformance':
     case 'reset_performance': {
-      const fromB = op.fromBar !== undefined && op.fromBar !== null ? op.fromBar : 1;
-      const toB = op.toBar !== undefined && op.toBar !== null ? op.toBar : bars.length;
-      if (!Number.isInteger(fromB) || fromB < 1 || fromB > bars.length) {
-        fail(idx, `Invalid fromBar: ${fromB}. Expected integer in 1..${bars.length}.`);
+      const targetIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+      if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= next.tracks.length) {
+        fail(idx, `Invalid trackIndex: ${targetIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
         break;
       }
-      if (!Number.isInteger(toB) || toB < fromB || toB > bars.length) {
-        fail(idx, `Invalid toBar: ${toB}. Expected integer in ${fromB}..${bars.length}.`);
+      const targetTr = next.tracks[targetIdx];
+      const targetBars = targetTr.bars || [];
+      const fromB = op.fromBar !== undefined && op.fromBar !== null ? op.fromBar : 1;
+      const toB = op.toBar !== undefined && op.toBar !== null ? op.toBar : targetBars.length;
+      if (!Number.isInteger(fromB) || fromB < 1 || fromB > targetBars.length) {
+        fail(idx, `Invalid fromBar: ${fromB}. Expected integer in 1..${targetBars.length}.`);
+        break;
+      }
+      if (!Number.isInteger(toB) || toB < fromB || toB > targetBars.length) {
+        fail(idx, `Invalid toBar: ${toB}. Expected integer in ${fromB}..${targetBars.length}.`);
         break;
       }
       if (op.includeAcoustics !== undefined && typeof op.includeAcoustics !== 'boolean') {
         fail(idx, `Invalid includeAcoustics: ${JSON.stringify(op.includeAcoustics)}. Expected boolean.`);
         break;
       }
-      const isWholeTrack = fromB === 1 && toB === bars.length;
+      const isWholeTrack = fromB === 1 && toB === targetBars.length;
       for (let bi = fromB - 1; bi < toB; bi++) {
-        const b = bars[bi];
+        const b = targetBars[bi];
         if (!b) continue;
         if (b.cols && typeof b.cols === 'object') {
           for (const c of Object.values(b.cols)) {
@@ -4171,8 +4184,8 @@ function patchBars(project, ops, { trackIndex } = {}) {
         }
       }
       if (op.includeAcoustics === true || (op.includeAcoustics !== false && isWholeTrack)) {
-        delete tr.acoustics;
-        delete next.acoustics;
+        delete targetTr.acoustics;
+        if (targetIdx === next.activeTrack) delete next.acoustics;
       }
       applied++;
       break;

@@ -593,6 +593,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       withBody: !!tr.withBody,
       pmBass: !!tr.pmBass,
       hitVolume: tr.hitVolume ?? 74,
+      human: 0,
       resonate: project.resonate,
     };
     if (!uniformCapo) tv.capos = [...baseCapos];
@@ -604,7 +605,12 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
     }
     const tm = core.timing(tv);
     const perfEvs = core.performanceNotes(tv, tm, 0);
-    const totalTicks = bars.reduce((acc, b) => acc + (b.len || 3840), 0);
+    const barCumTicks = new Array(bars.length + 1);
+    barCumTicks[0] = 0;
+    for (let bi = 0; bi < bars.length; bi++) {
+      barCumTicks[bi + 1] = barCumTicks[bi] + (bars[bi]?.len || 3840);
+    }
+    const totalTicks = barCumTicks[bars.length];
     const secToTick = targetSec => {
       if (targetSec <= 0) return 0;
       if (targetSec >= tm.time) return totalTicks;
@@ -634,10 +640,18 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         const ev = evByStrBeat[s].get(key) || evByStrBeat[s].get(key - 1) || evByStrBeat[s].get(key + 1);
         if (!ev) continue;
         const sustainSec = ev.end - ev.at;
-        if (sustainSec < 6.0) continue;
+        if (sustainSec < 6.0 - 1e-6) continue;
+        const bIdx = n.bar - 1;
+        let threeBarEndTick;
+        if (bIdx + 3 < bars.length) {
+          threeBarEndTick = barCumTicks[bIdx + 3] + Math.min(n.tick, bars[bIdx + 3]?.len || 3840);
+        } else if (bIdx + 3 === bars.length && n.tick === 0) {
+          threeBarEndTick = barCumTicks[bars.length];
+        } else {
+          threeBarEndTick = Infinity;
+        }
         const actualEndTick = secToTick(ev.end);
-        const nominalBarLen = bars[n.bar - 1]?.len || 3840;
-        if (actualEndTick - n.absTick >= 3 * nominalBarLen) {
+        if (actualEndTick >= threeBarEndTick) {
           issues.push({
             severity: 'warning',
             code: 'UNBOUNDED_SUSTAIN',

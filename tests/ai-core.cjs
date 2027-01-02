@@ -1896,6 +1896,80 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
   let pShort = createBlankScore({ title: 'Short 3 Bars', bpm: 60, bars: 3 });
   pShort = patchBars(pShort, [{ op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 }]).project;
   assert.strictEqual(validateFingering(pShort).issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN').length, 0);
+
+  // 7) Multi-track non-active trackIndex isolation for setAcoustics & resetPerformance (both opt & op.trackIndex)
+  let pMt = createBlankScore({ title: 'MultiTrack Acoustics', bpm: 100, bars: 2 });
+  pMt = patchBars(pMt, [
+    { op: 'setAcoustics', acoustics: { bodyPreset: 'parlor', bodyWarmth: 62 } },
+    { op: 'set_note', bar: 1, tick: 0, string: 0, fret: 5, len: 960, fx: { nail: 20, pluckPos: 80 } },
+    { op: 'set_track', action: 'add', kind: 'guitar', name: 'Companion', select: false },
+  ]).project;
+  assert.strictEqual(pMt.activeTrack, 0);
+  // Patch trackIndex: 1 via patchBars option — Track 0 acoustics & top-level mirror must remain untouched
+  const rMtSetOpt = patchBars(
+    pMt,
+    [
+      { op: 'setAcoustics', acoustics: { bodyPreset: 'dreadnought', topBrightness: 42 } },
+      { op: 'set_note', bar: 1, tick: 0, string: 1, fret: 3, len: 960, fx: { nail: 85, pluckPos: 15 } },
+    ],
+    { trackIndex: 1 }
+  );
+  assert.strictEqual(rMtSetOpt.ok, true, JSON.stringify(rMtSetOpt.errors));
+  assert.strictEqual(rMtSetOpt.project.activeTrack, 0);
+  assert.deepStrictEqual(rMtSetOpt.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOpt.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOpt.project.tracks[1].acoustics, { bodyPreset: 'dreadnought', topBrightness: 42 });
+
+  // Reset performance on trackIndex: 1 via patchBars option — Track 0 acoustics & fx untouched
+  const rMtResetOpt = patchBars(rMtSetOpt.project, [{ op: 'resetPerformance' }], { trackIndex: 1 });
+  assert.strictEqual(rMtResetOpt.ok, true, JSON.stringify(rMtResetOpt.errors));
+  assert.strictEqual(rMtResetOpt.project.activeTrack, 0);
+  assert.deepStrictEqual(rMtResetOpt.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtResetOpt.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.strictEqual(rMtResetOpt.project.tracks[0].bars[0].cols[0].fx[0].nail, 20);
+  assert.strictEqual(rMtResetOpt.project.tracks[1].acoustics, undefined);
+  assert.strictEqual(rMtResetOpt.project.tracks[1].bars[0].cols[0].fx[1].nail, undefined);
+
+  // Also test per-op trackIndex on non-active track directly without top-level trackIndex option
+  const rMtSetOp = patchBars(rMtResetOpt.project, [
+    { op: 'setAcoustics', trackIndex: 1, acoustics: { bodyPreset: 'warm-studio' } },
+  ]);
+  assert.strictEqual(rMtSetOp.ok, true, JSON.stringify(rMtSetOp.errors));
+  assert.deepStrictEqual(rMtSetOp.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOp.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOp.project.tracks[1].acoustics, { bodyPreset: 'warm-studio' });
+
+  const rMtResetOp = patchBars(rMtSetOp.project, [{ op: 'resetPerformance', trackIndex: 1 }]);
+  assert.strictEqual(rMtResetOp.ok, true, JSON.stringify(rMtResetOp.errors));
+  assert.deepStrictEqual(rMtResetOp.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtResetOp.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.strictEqual(rMtResetOp.project.tracks[1].acoustics, undefined);
+
+  // 8) Mixed-meter UNBOUNDED_SUSTAIN counterexamples
+  // 8a) False-negative guard: [4/4, 2/4, 2/4, 4/4] @ 80 BPM: Bar 1 tick 0 -> Bar 4 tick 0 = 7680 ticks = 6.0s (3 full bars) -> MUST warn
+  let pMixedFn = createBlankScore({ title: 'MixedMeter FN', bpm: 80, bars: 4 });
+  pMixedFn = patchBars(pMixedFn, [
+    { op: 'set_bar_meta', bar: 2, timeSig: [2, 4] },
+    { op: 'set_bar_meta', bar: 3, timeSig: [2, 4] },
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 },
+    { op: 'set_note', bar: 4, tick: 0, string: 5, fret: 0, len: 960, fx: { hold: 'damp' } },
+  ]).project;
+  const vMixedFn = validateFingering(pMixedFn);
+  const mixedFnUnb = vMixedFn.issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN');
+  assert.strictEqual(mixedFnUnb.length, 1, `Expected UNBOUNDED_SUSTAIN on [4/4,2/4,2/4,4/4] 6.0s 3-bar sustain, got: ${JSON.stringify(mixedFnUnb)}`);
+  assert.strictEqual(mixedFnUnb[0].bar, 1);
+  assert.strictEqual(mixedFnUnb[0].string, 5);
+
+  // 8b) False-positive guard: [2/4, 4/4, 4/4, 4/4] @ 60 BPM: Bar 1 tick 0 -> Bar 3 tick 960 = 6720 ticks = 7.0s (< 3 full bars, ends before Bar 4) -> MUST NOT warn
+  let pMixedFp = createBlankScore({ title: 'MixedMeter FP', bpm: 60, bars: 4 });
+  pMixedFp = patchBars(pMixedFp, [
+    { op: 'set_bar_meta', bar: 1, timeSig: [2, 4] },
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 },
+    { op: 'set_note', bar: 3, tick: 960, string: 5, fret: 0, len: 960, fx: { hold: 'damp' } },
+  ]).project;
+  const vMixedFp = validateFingering(pMixedFp);
+  const mixedFpUnb = vMixedFp.issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN');
+  assert.strictEqual(mixedFpUnb.length, 0, `Must NOT emit UNBOUNDED_SUSTAIN before 3 actual bars on [2/4,4/4,4/4,4/4], got: ${JSON.stringify(mixedFpUnb)}`);
 });
 
 (async () => {
