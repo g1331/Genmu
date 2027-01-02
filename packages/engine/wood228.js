@@ -237,6 +237,7 @@ function wood228VoiceChain(ctx,e,output,start){
  const semiShift=bank[e.id]?clamp((e.detune+(bank[e.id][3]||0))/100,-6,6):0
  const plainAttack=!f.link&&!f.legato&&!f.glideIn
  const accentPush=clamp(((f.accent||0)/14)+(e.sweep&&!e.mute?(f.up?.16:.48)*clamp((vel-72)/30,0,1.15):0),0,1.15)
+ const vibCarry=clamp(Number(f.vibCarry)||0,0,.90),vibCut=vibCarry>.05?vibCarry:0
  const noteDur=Math.max(0,(e.end??start)-(e.at??start))
  const effPluckPoint=f.pluckPoint||(f.pluckPos!=null?wood228PluckPosToPoint(f.pluckPos):((f.wood228Tasto||f.zone==='tasto')?.255:0))
 
@@ -244,9 +245,9 @@ function wood228VoiceChain(ctx,e,output,start){
  if((f.voiced||f.edge!=null)&&!f.wood228Ponticello){
   const shelfHz=s<=2?2250:1550
   const hasNail=f.nail!=null
-  const atkGain=hasNail
+  const atkGain=(hasNail
    ?clamp(8.0*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-7.5,6.5)
-   :clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0)
+   :clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0))-2.2*vibCut
   const thumbRelax=(f.thumbFilter&&(s>=3||f.rhFinger===0))?.55*Math.min(.9,f.thumbFilter.depth||0):0
   const earlyLoss=Math.max(.1,.55+1.05*soft+.65*shortening+(e.f===0?-.35:0)-thumbRelax)
   const earlySusGain=hasNail
@@ -320,12 +321,12 @@ function wood228VoiceChain(ctx,e,output,start){
   add('peaking',235,1.3,-1.5)
   add('peaking',520,1.2,1.0)
   add('peaking',1150,1.2,-1.6)
-  const brOnset=clamp(1.25+1.55*velNorm+1.15*edgeDelta+.55*accentPush,.5,3.1)
+  const brOnset=clamp(1.25+1.55*velNorm+1.15*edgeDelta+.55*accentPush-1.8*vibCut,.1,3.1)
   const br=add('peaking',2450,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
   br.gain.setTargetAtTime(woundSusFloor,start+.008,.055)
   if(plainAttack){
-   const atkGain=clamp(.75+1.75*velNorm+1.0*edgeDelta+.45*accentPush,.25,2.6)
+   const atkGain=clamp(.75+1.75*velNorm+1.0*edgeDelta+.45*accentPush-1.8*vibCut,-1.5,2.6)
    const atk=add('peaking',2200,1.1,atkGain)
    atk.gain.setValueAtTime(atkGain,start)
    atk.gain.setTargetAtTime(0,start+.002,.008)
@@ -344,26 +345,26 @@ function wood228VoiceChain(ctx,e,output,start){
  if(s<=2){
   add('highshelf',6200,.7,-.65)
   if(plainAttack){
-   const spGain=clamp(-.3+2.2*velNorm+1.5*edgeDelta+.35*accentPush,-.8,2.6)
+   const spGain=clamp(-.3+2.2*velNorm+1.5*edgeDelta+.35*accentPush-2.6*vibCut,-3.2,2.6)
    const sp=add('peaking',3650,1.35,spGain)
    sp.gain.setValueAtTime(spGain,start)
    sp.gain.setTargetAtTime(0,start+.002,.008+.003*velNorm)
   }
   if(e.id.endsWith('_3'))add('highshelf',6400,.7,-1.6)
  }else if(s===3){
-  const brOnset=clamp(1.3+1.6*velNorm+1.1*edgeDelta+.5*accentPush,.6,3.0)
+  const brOnset=clamp(1.3+1.6*velNorm+1.1*edgeDelta+.5*accentPush-1.8*vibCut,.1,3.0)
   const br=add('peaking',2750,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
   br.gain.setTargetAtTime(woundSusFloor+.10,start+.008,.052)
  }else if(s===4){
   add('peaking',105,1.1,1.9)
-  const brOnset=clamp(1.15+1.45*velNorm+1.0*edgeDelta+.45*accentPush,.5,2.7)
+  const brOnset=clamp(1.15+1.45*velNorm+1.0*edgeDelta+.45*accentPush-1.8*vibCut,.1,2.7)
   const br=add('peaking',2600,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
   br.gain.setTargetAtTime(woundSusFloor,start+.008,.055)
  }else{
   add('peaking',105,1.1,1.5)
-  const brOnset=clamp(1.05+1.35*velNorm+.9*edgeDelta+.45*accentPush,.4,2.5)
+  const brOnset=clamp(1.05+1.35*velNorm+.9*edgeDelta+.45*accentPush-1.8*vibCut,.1,2.5)
   const br=add('peaking',2600,.95,brOnset)
   br.gain.setValueAtTime(brOnset,start)
   br.gain.setTargetAtTime(woundSusFloor-.10,start+.008,.056)
@@ -507,7 +508,8 @@ function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,h
   target=.0215*Math.pow(velocity/84,1.06)*(s>=4?.94:1)*(partial>=4?.93:1)*(handNote?.inside?1.04:1)
  }else if(fx.tapH){
   const countScale=1/Math.sqrt(Math.max(1,order.length))
-  target=.037*Math.pow(velocity/88,1.15)*(.86+.14*(fx.strike||1))*countScale*(s>=4?.96:1.05)
+  const strike=clamp(Number(fx.strike??1),0,2)
+  target=.037*Math.pow(velocity/88,1.15)*(.96+.04*strike)*countScale*(s>=4?.96:1.05)
  }else{
   // On 6-string rolled harmonics (`c.roll`), let the top strings (S1/S2) soar brightly over the roll
   // just like real flamenco/fingerstyle rasgueado harmonics.
@@ -755,7 +757,7 @@ function wood228TamboraVoice(ctx,v,env,e,start,dur){
 // Clean audited native string take selector (same-guitar `bass.json` on S6, non-quarantined
 // `steel.json` on S1-S5). Used across all wood228 non-plain string techniques (L.H. tap, H/P,
 // slides, bends, AM, rasgueado, rightTap, tapH companions) so ZERO quarantined takes are used.
-function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null){
+function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null,prev2Id=null){
  if(s===5&&note>=(open?36:37)&&note<=(open?40:51)){
   let order
   if(velocity!=null){
@@ -766,8 +768,9 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
   const prefix=(open?'bo_':'bf_')+note+'_'
   const layers=order.filter(v=>bank[prefix+v])
   if(layers.length){
-   const nonRepeat=prevId?layers.filter(v=>prefix+v!==prevId):layers
-   const pool=nonRepeat.length?nonRepeat:layers
+   const nonRepeat=(prevId||prev2Id)?layers.filter(v=>prefix+v!==prevId&&prefix+v!==prev2Id):layers
+   const nonPrev=prevId?layers.filter(v=>prefix+v!==prevId):layers
+   const pool=nonRepeat.length?nonRepeat:(nonPrev.length?nonPrev:layers)
    const v=pool[Math.abs(seed)%pool.length]
    return {id:prefix+v,base:note}
   }
@@ -777,6 +780,7 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
  if(!open&&rel<=.5&&!offsets.includes(0))offsets.push(0)
  const velLayer=velocity!=null?(preferFirm||velocity>=89?3:velocity<60?1:2):(preferFirm?3:2)
  const layerOrder=velLayer===3?[3,2,1]:velLayer===1?[1,2,3]:[2,3,1]
+ const prevCal=prevId&&WOOD228_STEEL_CAL[prevId]?WOOD228_STEEL_CAL[prevId]:null
  const cands=[],seenK=new Set()
  for(const k of offsets){
   if(k<0||k>20||seenK.has(k))continue
@@ -789,8 +793,10 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
    const id=[s,k,l].join('_')
    if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
    const lCost=l===velLayer?0:Math.abs(l-velLayer)===1?.3:1.1
-   const rCost=prevId&&id===prevId?.45:0
-   cands.push({id,base:std[s]+k,cost:pCost+lCost+rCost})
+   const rCost=(prevId&&id===prevId?1.45:0)+(prev2Id&&id===prev2Id?.90:0)
+   const cal=WOOD228_STEEL_CAL[id]
+   const hfCost=(prevCal&&cal)?Math.max(0,Math.abs(cal[1]-prevCal[1])-3.4)*.95:0
+   cands.push({id,base:std[s]+k,cost:pCost+lCost+rCost+hfCost})
   }
  }
  if(!cands.length){
@@ -807,8 +813,12 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
  }
  if(!cands.length)return null
  cands.sort((a,b)=>a.cost-b.cost)
- const top=cands.slice(0,Math.min(2,cands.length))
- if(prevId&&top.length>1&&top[0].id===prevId&&top[1].cost-top[0].cost<1)return top[1]
+ const top=cands.slice(0,Math.min(3,cands.length))
+ if(prevId||prev2Id){
+  const fresh=top.find(c=>c.id!==prevId&&c.id!==prev2Id&&c.cost-top[0].cost<1.2)
+  if(fresh)return fresh
+  if(prevId&&top.length>1&&top[0].id===prevId&&top[1].cost-top[0].cost<1.0)return top[1]
+ }
  return velocity!=null?top[0]:top[Math.abs(seed)%top.length]
 }
 
@@ -994,10 +1004,12 @@ function wood228PolishStrokes(events,p){
     const rawDur=Math.max(.08,e.end-e.at)
     const dur=Math.min(rawDur,isOct?.26:(origS>=4?.40:.32))
     const vel=clamp(e.velocity||84,28,127)
-    const strike=.86+.14*(e.fx.strike||1)
-    const bodyTarget=isOct
+    const rawStrike=clamp(Number(e.fx.strike??((p.tapForce??76)/76)),0,2)
+    if(rawStrike<=0)continue
+    const strikeScale=Math.pow(rawStrike,.85)
+    const bodyTarget=(isOct
      ?(.022*Math.pow(vel/84,1.12)/Math.sqrt(Math.max(1,tapCount))*(origS===2?1.04:origS===1?.95:.86))
-     :(.039*Math.pow(vel/88,1.15)*strike/Math.sqrt(Math.max(1,tapCount))*(origS>=4?1.10:origS===3?.98:.90))
+     :(.039*Math.pow(vel/88,1.15)/Math.sqrt(Math.max(1,tapCount))*(origS>=4?1.10:origS===3?.98:.90)))*strikeScale
     extra.push({
      id:take.id,
      beat:e.beat,
@@ -1062,22 +1074,25 @@ function wood228PolishStrokes(events,p){
    // the tactile fretboard-slap presence of `tapH` without harsh plastic wash.
    if(isTapAH&&g.tex.filter(tx=>!tx.fx.rhtContact).length===0&&g.tapHHarms.length){
     const ref=g.tapHHarms[0]
-    const velScale=Math.pow(clamp(ref.velocity||76,32,127)/84,1.12)
-    const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=WOOD228_CONTACT_CAL[bId]
-    if(bank[bId]&&cal){
-     extra.push({
-      id:bId,beat:ref.beat,at:ref.at,end:ref.at+.048,s:6,delay:0,detune:85+Math.sin(beatKey*.19)*40,
-      gain:.15*cal[1]*velScale,
-      fx:{texture:true,low:1500,high:7800,wood228Snap:.016,wood228Offset:cal[0]}
-     })
-    }
-    const wId='wood'+(1+(Math.abs(beatKey)%5))
-    if(bank[wId]){
-     extra.push({
-      id:wId,beat:ref.beat,at:ref.at,end:ref.at+.115,s:6,delay:0,detune:120+Math.sin(beatKey*.11)*35,
-      gain:.24*velScale,
-      fx:{texture:true,low:110,high:2400}
-     })
+    const refStrike=clamp(Number(ref.fx.strike??((p.tapForce??76)/76)),0,2)
+    if(refStrike>0){
+     const velScale=Math.pow(clamp(ref.velocity||76,32,127)/84,1.12)*refStrike
+     const bId='brush'+((Math.abs(beatKey*5)+2)%8),cal=WOOD228_CONTACT_CAL[bId]
+     if(bank[bId]&&cal){
+      extra.push({
+       id:bId,beat:ref.beat,at:ref.at,end:ref.at+.048,s:6,delay:0,detune:85+Math.sin(beatKey*.19)*40,
+       gain:.15*cal[1]*velScale,
+       fx:{texture:true,low:1500,high:7800,wood228Snap:.016,wood228Offset:cal[0]}
+      })
+     }
+     const wId='wood'+(1+(Math.abs(beatKey)%5))
+     if(bank[wId]){
+      extra.push({
+       id:wId,beat:ref.beat,at:ref.at,end:ref.at+.115,s:6,delay:0,detune:120+Math.sin(beatKey*.11)*35,
+       gain:.24*velScale,
+       fx:{texture:true,low:110,high:2400}
+      })
+     }
     }
    }
   }

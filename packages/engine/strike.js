@@ -24,7 +24,9 @@ function hitEvent(h,j,beat,human,from){
  let at=Math.max(from,beat+human*.003*Math.sin(j*2.27))
  let fx={body:true,hitSpot:spot,hitHand:hand}
  if(tone)fx.hitTone=tone
- return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+human*.076*Math.cos(j*2.41)),delay:0,detune:human*20*Math.sin(j*4.33),s:6,fx}
+ const gainBreath=j===0?(human*.076*Math.cos(0)):(Math.max(.028,human*.076)*Math.cos(j*2.41+spot*.53))
+ const detuneBreath=j===0?0:(Math.max(11,human*20)*Math.sin(j*4.33+spot*.37))
+ return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+gainBreath),delay:0,detune:detuneBreath,s:6,fx}
 }
 const impacts=new Map()
 async function impactBuffer(id){
@@ -33,29 +35,30 @@ async function impactBuffer(id){
  let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(decode))
  let ctx=context(),sr=ctx.sampleRate,buf=ctx.createBuffer(1,Math.floor(sr*.36),sr),data=buf.getChannelData(0)
  let l=low.getChannelData(0),t=tap.getChannelData(0),s=snap.getChannelData(0)
- let cutoff=hand.cut*spot.top*(.85+.15*layer),coeff=1-Math.exp(-2*Math.PI*cutoff/sr)
- let filtered=0,slow=0,r=random(47+j*883),offset=Math.floor(sr*.001*r()),damping=spot.decay*hand.damp
+ let filtered=0,slow=0,r=random(47+j*883),offset=Math.floor(sr*.0014*r()),damping=spot.decay*hand.damp*(1+(r()-.5)*.10)
+ let cutoff=hand.cut*spot.top*(.85+.15*layer)*(1+(r()-.5)*.18),coeff=1-Math.exp(-2*Math.PI*cutoff/sr)
+ let skinTilt=1+(r()-.5)*.30,attackWidth=hand.attack*(1+(r()-.5)*.32)
  let energy=0,peak=0
  for(let i=0;i<data.length;i++){
   let time=i/sr,body=l[i]||0,tick=t[i-offset]||0,edge=s[i]||0
   slow+=.155*(edge-slow)
-  let attack=hand.detail*tick*spot.top*.63+hand.snap*(edge-slow)*spot.top*Math.exp(-time*92)
+  let attack=hand.detail*tick*spot.top*.63*skinTilt+hand.snap*(edge-slow)*spot.top*(2-skinTilt)*Math.exp(-time*92)
   let x=hand.low*body*(.12+spot.bass)*.97+attack
   filtered+=coeff*(x-filtered)
-  data[i]=filtered*Math.min(1,time/hand.attack)*Math.exp(-time*12*Math.max(0,1/damping-1))
+  data[i]=filtered*Math.min(1,time/attackWidth)*Math.exp(-time*12*Math.max(0,1/damping-1))
  }
  let frequencies=[99,181,227,354,531,856,1420]
  for(let k=0;k<7;k++){
-  let f=frequencies[k]*(1+(r()-.5)*.024),phase=r()*2,omega=2*Math.PI*f/sr
-  let a=spot.a[k]*(.09+.063*hand.low)*(1+(r()-.5)*.36)/Math.sqrt(1+(f/cutoff)**2)
+  let f=frequencies[k]*(1+(r()-.5)*.042),phase=r()*2,omega=2*Math.PI*f/sr
+  let a=spot.a[k]*(.09+.063*hand.low)*(1+(r()-.5)*.40)/Math.sqrt(1+(f/cutoff)**2)
   if(contact===4&&k>1)a*=2.25
   if(contact===4&&k<2)a*=.62
   if(contact===3&&k>4)a*=1.65
-  let exp=Math.exp(-(19+k*10)/(sr*damping)),c=2*Math.cos(omega)*exp
+  let exp=Math.exp(-(19+k*10)*(1+(r()-.5)*.14)/(sr*damping)),c=2*Math.cos(omega)*exp
   let y0=a*Math.sin(phase-omega),y1=a*Math.sin(phase)
   for(let i=0;i<data.length;i++){
    let y=c*y1-exp*exp*y0;y0=y1;y1=y
-   data[i]+=y*Math.min(1,i/(sr*hand.attack))
+   data[i]+=y*Math.min(1,i/(sr*attackWidth))
   }
  }
  if(loc===1){
@@ -104,16 +107,16 @@ async function impactBuffer(id){
 // The lower bout gives under the heel. Drive the air and plate during
 // compression, then unload the plate with a smaller opposing impulse.
 function lowerBout(x,sr,raw,layer,rng){
- const strength=[.8,1,1.22][layer],flex=rng()-.5
- const dt=(.005+.0011*flex)/strength
- const modes=[[87+3*flex,.86,12.7],[169+4*flex,.20,26],[214,.14,31],[338,.083,34],[488,.057,53]]
+ const strength=[.8,1,1.22][layer],flex=rng()-.5,skinMix=rng()-.5,disp=rng()-.5
+ const dt=(.005+.0018*flex)/strength,rebound=1.3+.12*disp
+ const modes=[[87+4.5*flex,.86,12.7*(1+.08*disp)],[169+6*flex,.20,26*(1+.08*skinMix)],[214+6*disp,.14,31],[338+9*disp,.083,34],[488+14*skinMix,.057,53]]
  let warm=0,skin=0
  for(let i=0;i<x.length;i++){
   const t=i/sr
   warm+=.057*((raw[i]||0)-warm)
   skin+=.14*(x[i]-skin)
-  const rise=Math.min(1,t/.0016)
-  x[i]=rise*(.56*warm+.53*skin+strength*.16*(x[i]-skin)*Math.exp(-49*t))
+  const rise=Math.min(1,t/(.0016+.0004*flex))
+  x[i]=rise*((.56+.09*skinMix)*warm+(.53-.08*skinMix)*skin+strength*(.16+.05*disp)*(x[i]-skin)*Math.exp(-49*t))
  }
  for(const [hz,gain,loss] of modes){
   const w=2*Math.PI*hz/sr,k=Math.exp(-loss/sr),a=Math.cos(w)*k,b=Math.sin(w)*k
@@ -121,7 +124,7 @@ function lowerBout(x,sr,raw,layer,rng){
   for(let i=0;i<x.length;i++){
    const u=i/(dt*sr)
    if(u<1)v+=gain*(1-Math.cos(u*2*Math.PI))/(dt*sr)
-   if(u>1.3&&u<2.3)v-=gain*.19*(1-Math.cos((u-1.3)*2*Math.PI))/(dt*sr)
+   if(u>rebound&&u<rebound+1)v-=gain*.19*(1-Math.cos((u-rebound)*2*Math.PI))/(dt*sr)
    const y=q*a+v*b;v=v*a-q*b;q=y
    x[i]+=y
   }

@@ -76,7 +76,19 @@ function performanceNotes(p,tm,from=0){
   for(let k=0;k<stopTicks.length;k++){if(stopTicks[k]>t){cut=Math.min(cut,stopTicks[k]);break}}
   return cut
  }
- const voiceGaps=new Map()
+ const voiceGaps=new Map(),plateStateBySpot=new Map()
+ const hitPoolState={tap:-1,slap:-1,wood:-1}
+ const pickHitPool=(pool,idx,salt,prev)=>{
+  const n=pool.length
+  if(n<=1)return pool[0]
+  let k=Math.floor(((idx+1)*.61803398875*n+salt)%n)
+  if(k<0)k+=n
+  if(pool[k]===prev)k=(k+1+(idx%Math.max(1,n-1)))%n
+  return pool[k]
+ }
+ const HIT_TAP_POOL=[2,0,6,4,8,1,5,9,3,7,10]
+ const HIT_SLAP_POOL=[4,3,1,2,5,0,6]
+ const HIT_WOOD_POOL=[1,2,3,4,5,0]
  let events=[],cuts=[],chokeTimes=[],last=[],hitIndex=0,slapIndex=0,rand=random(1638),human=p.human/100
  for(let [i,b] of p.bars.entries()){
   const barCapos=typeof effectiveCapoAt==='function'?effectiveCapoAt(p,i):Array(6).fill(p.capo||0)
@@ -119,13 +131,41 @@ function performanceNotes(p,tm,from=0){
     if(deadMask)body.fx.deadMask=deadMask
     if(deadMask===63)body.fx.chordDamped=true
     if(pm){body.fx.pm=true;body.gain*=1.59*(x===0?1.06:x%1920===0?1:.94)}
-    const hitStart=events.length;events.push(body)
-    if(!pm&&h[4]===4)contactLayer(events,beat,body.at,'tap'+(j%2?4:2),.43*body.gain,580,.116,235,1930,true)
-    if(pm){
-     contactLayer(events,beat,body.at+.001,'tap'+[2,0,6,4][j%4],body.gain*.148,110+42*Math.sin(j),.052,275,3650,true)
-     contactLayer(events,beat,body.at,'slap'+[4,3,1,2][j%4],body.gain*.105,45*Math.sin(j),.037,1170,7500,true)
+    const spotKey=pm?'pm':String(body.fx.hitSpot??0)
+    const prevPlate=plateStateBySpot.get(spotKey)
+    let plateCarry=0,plateCount=0
+    if(prevPlate){
+     const dtHit=body.at-prevPlate.at
+     if(dtHit>.005&&dtHit<.38){
+      plateCarry=clamp(prevPlate.energy*Math.exp(-dtHit/.19),0,.85)
+      plateCount=prevPlate.count+1
+     }
     }
-    if(pm)contactLayer(events,beat,body.at,'wood'+(j%5+1),body.gain*.18,145+29*Math.sin(j),.124,78,1180,true)
+    const hitEnergy=clamp(Math.pow(v/78,.85),.35,1.25)
+    plateStateBySpot.set(spotKey,{at:body.at,energy:clamp(plateCarry*.55+.72*hitEnergy,0,1.25),count:plateCount})
+    if(plateCarry>0){
+     body.fx.plateCarry=plateCarry
+     body.fx.plateSign=plateCount%2===1?1:-1
+    }
+    const hitStart=events.length;events.push(body)
+    const hitSalt=Math.round(beat*13)+j*3
+    if(!pm&&h[4]===4){
+     const tapIdx=pickHitPool(HIT_TAP_POOL,j,hitSalt,hitPoolState.tap)
+     hitPoolState.tap=tapIdx
+     contactLayer(events,beat,body.at,'tap'+tapIdx,.43*body.gain,580+18*Math.sin(j*2.3),.116,235,1930,true)
+    }
+    if(pm){
+     const tapIdx=pickHitPool(HIT_TAP_POOL,j,hitSalt+1,hitPoolState.tap)
+     hitPoolState.tap=tapIdx
+     const slapIdx=pickHitPool(HIT_SLAP_POOL,j,hitSalt+2,hitPoolState.slap)
+     hitPoolState.slap=slapIdx
+     const woodIdx=pickHitPool(HIT_WOOD_POOL,j,hitSalt+3,hitPoolState.wood)
+     hitPoolState.wood=woodIdx
+     const pmDetuneShift=plateCarry>0?(body.fx.plateSign*14*plateCarry):0
+     contactLayer(events,beat,body.at+.001,'tap'+tapIdx,body.gain*.148,110+42*Math.sin(j*1.73)+pmDetuneShift,.052,275,3650,true)
+     contactLayer(events,beat,body.at,'slap'+slapIdx,body.gain*.105,45*Math.sin(j*2.17)-pmDetuneShift,.037,1170,7500,true)
+     contactLayer(events,beat,body.at,'wood'+woodIdx,body.gain*.18,145+29*Math.sin(j*1.39)+pmDetuneShift,.124,78,1180,true)
+    }
     const hitScale=Math.max(0,(p.hitVolume??74)/74)
     for(let k=hitStart;k<events.length;k++){
      events[k].fx.hitGain=hitScale
@@ -330,7 +370,8 @@ function performanceNotes(p,tm,from=0){
     if(!mute&&!c.am&&!fx.tapH&&!fx.legato&&!fx.link&&!fx.glideIn&&!c.slap){
      // Contact duration, release edge and partial mix vary independently of velocity.
      if(fx.nail!=null){
-      fx.edge=fx.nail/100
+      const rhDiff=(rhFinger!=null&&!strRightTap)?[-.07,-.02,.01,.035,.05][rhFinger]:0
+      fx.edge=clamp(fx.nail/100+rhDiff,0,1)
      }else if(rhFinger!=null&&!strRightTap){
       const rhEdges=s>=3?[.22,.36,.44,.52,.56]:[.28,.48,.58,.68,.73]
       fx.edge=rhEdges[rhFinger]
@@ -710,11 +751,21 @@ function performanceNotes(p,tm,from=0){
      event.end=Math.min(tm.time+.34,nextSubAt+.014)
      event.damp='replace'
      event.fx.tremoloStroke=0
+     const rhPluckBase=[.205,.165,.145,.122,.110]
+     const rhNailDiff=[-.07,-.02,.01,.035,.05]
+     const tremRhCycle=[3,2,1]
+     const hasExplicitTremRh=fx.rhFinger!=null
+     if(!hasExplicitTremRh){
+      event.fx.rhFinger=tremRhCycle[0]
+      if(event.fx.pluckPos==null)event.fx.pluckPoint=rhPluckBase[event.fx.rhFinger]
+      if(event.fx.nail!=null)event.fx.edge=clamp(event.fx.nail/100+rhNailDiff[event.fx.rhFinger],0,1)
+     }
      if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
-     let prevSubId=event.id
+     let prevSubId=event.id,prev2SubId=null,prevSubEv=event
      const useWood228=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickCleanString==='function'
+     const anchorTremHf=(useWood228&&typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[event.id])?WOOD228_STEEL_CAL[event.id][1]:null
      const pattern=tremMarks===3?[1,.86,.91]:[1,.89]
-     const edges=tremMarks===3?[.64,.52,.58]:[.62,.53]
+     const edges=tremMarks===3?[.68,.58,.48]:[.64,.54]
      for(let k=1;k<strokeCount;k++){
       const tk=t+k*tremSubTicks
       if(tk>=nextStrCut-1)break
@@ -728,7 +779,14 @@ function performanceNotes(p,tm,from=0){
       const subVel=clamp(Math.round(velocity*patScale+human*(rand()-.5)*4),12,127)
       const subFx={...fx,tremoloStroke:k}
       delete subFx.link;delete subFx.legato;delete subFx.glideIn;delete subFx.grace;delete subFx.entry;delete subFx.slide;delete subFx.bend
-      if(subFx.edge!=null)subFx.edge=edges[k%edges.length]
+      if(!hasExplicitTremRh)subFx.rhFinger=tremRhCycle[k%3]
+      if(subFx.pluckPos==null&&subFx.rhFinger!=null)subFx.pluckPoint=rhPluckBase[subFx.rhFinger]
+      if(subFx.nail!=null){
+       const diff=subFx.rhFinger!=null?rhNailDiff[subFx.rhFinger]:0
+       subFx.edge=clamp(subFx.nail/100+diff,0,1)
+      }else if(subFx.edge!=null){
+       subFx.edge=edges[k%edges.length]
+      }
       let subId=id,subDelay=delay,subDetune=detune,subGain=gain*Math.pow(patScale,1.15)
       if(fx.pitch!=null){
        const deltaSemis=subBaseMidi-strBaseMidi
@@ -736,29 +794,43 @@ function performanceNotes(p,tm,from=0){
        if(subFx.pitch!=null)subFx.pitch=fx.pitch+deltaSemis
       }else if(!damped&&useWood228){
        const targetNote=subOpenMidi+f
-       const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=89,subVel,prevSubId)
+       const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=89,subVel,prevSubId,prev2SubId)
        if(take&&bank[take.id]){
         const rec=bank[take.id]
         subId=take.id;subDelay=rec[0]
         subDetune=100*(targetNote-take.base)-rec[3]+human*(rand()-.5)*3
         subGain=.051*Math.pow(subVel/80,1.37)/steelNominalRms(rec[2])*(s>=4?1.14:1)
+        const subCal=typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[subId]:null
+        if(anchorTremHf!=null&&subCal){
+         subFx.tilt=clamp((anchorTremHf-subCal[1])*.35,-2.0,2.0)
+        }
        }
       }else{
        const subSemis=(subOpenMidi+f)-std[s]-base
        subDetune=subSemis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*3.5
       }
+      const subDt=subAt-prevSubEv.at
+      if(subDt>.022&&subDt<.24){
+       const vc=clamp(Math.exp(-subDt/.14),0,.90)
+       subFx.vibCarry=vc
+       const catchMin=clamp(.005+.003*vc,.005,.008)
+       prevSubEv.fx.catchTime=Math.max(prevSubEv.fx.catchTime||0,catchMin)
+       prevSubEv.end=Math.max(prevSubEv.at+.015,Math.min(prevSubEv.end,subAt))
+      }
+      prev2SubId=prevSubId
       prevSubId=subId
       const isLastSub=(k===strokeCount-1)||(tk+tremSubTicks>=nextStrCut-1)
       const subEnd=isLastSub
        ?Math.min(tm.time+.34,subFx.writtenRing?(subAt+duration):(subNextAt+.025))
        :Math.min(tm.time+.34,subNextAt+.014)
       const subEv={
-       buzz:p.buzz,capo:strCapo,midiOpen:subOpenMidi,onsetBaseMidi:subBaseMidi,velocity:subVel,glide:0,
+       buzz:p.buzz,capo:strCapo,midiOpen:subOpenMidi,onsetBaseMidi:subBaseMidi,velocity:subVel,writtenVelocity:subVel,glide:0,
        nominal:Math.max(.02,subNextAt-subBeat),at:subAt,sweep:false,
        notatedEnd:subNextAt,barEnd,end:Math.max(subAt+.02,subEnd),
        id:subId,s,f,detune:subDetune,gain:subGain,delay:Math.max(0,subDelay-3)/1000,
        mute,fx:subFx,beat:subBeat,damp:isLastSub?undefined:'replace',roleDb:event.roleDb
       }
+      prevSubEv=subEv
       last[s]=subEv
       if(subBeat>=from-.00001)events.push(subEv)
      }
