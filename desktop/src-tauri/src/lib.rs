@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -1465,13 +1465,15 @@ pub(crate) fn resolve_updater_endpoint(
 
 /// Decides whether a remote release version should be offered to the user.
 ///
+/// - Remote release channel (`detect_build_channel(&remote.to_string())`) MUST match
+///   `target_channel`. This prevents a stale custom mirror serving a Stable manifest from
+///   being accepted while Nightly is selected, or injecting a Nightly prerelease on Stable.
 /// - Same channel (`current_channel == target_channel`): strict SemVer upgrade (`remote > current`)
 ///   so users never silently downgrade.
 /// - Explicit cross-channel switch (`current_channel != target_channel`, e.g. `stable <-> nightly`):
-///   accepts any differing version (`remote != current`), enabling immediate return from
-///   `0.2.5-nightly.*` to `0.2.4` Stable as well as opting from `0.2.4` into `0.2.5-nightly.*`.
-/// - When `has_custom_endpoint` is true, standard `remote > current` applies unless `target_channel`
-///   explicitly differs from `current_channel`.
+///   accepts any differing version (`remote != current`) matching `target_channel`, enabling
+///   immediate return from `0.2.5-nightly.*` to `0.2.4` Stable as well as opting from `0.2.4`
+///   into `0.2.5-nightly.*`.
 pub(crate) fn should_accept_update(
     current: &Version,
     remote: &Version,
@@ -1479,12 +1481,36 @@ pub(crate) fn should_accept_update(
     target_channel: &str,
     has_custom_endpoint: bool,
 ) -> bool {
+    let remote_channel = detect_build_channel(&remote.to_string());
+    if remote_channel != target_channel {
+        return false;
+    }
     let is_channel_switch = current_channel != target_channel;
     if is_channel_switch {
         remote != current
     } else {
         let _ = has_custom_endpoint;
         remote > current
+    }
+}
+
+pub(crate) fn format_channel_mismatch_error(
+    remote_channel: &str,
+    remote_version: &str,
+    target_channel: &str,
+    has_custom_endpoint: bool,
+) -> String {
+    let clean_ver = remote_version.trim().trim_start_matches('v');
+    if has_custom_endpoint {
+        format!(
+            "Update channel mismatch: the configured custom endpoint returned a {} release (v{}), while the {} channel is selected. Clear or update the custom mirror URL to match the {} channel.",
+            remote_channel, clean_ver, target_channel, target_channel
+        )
+    } else {
+        format!(
+            "Update channel mismatch: the configured endpoint returned a {} release (v{}), while the {} channel is selected.",
+            remote_channel, clean_ver, target_channel
+        )
     }
 }
 
@@ -1533,19 +1559,37 @@ async fn check_for_update(
     let endpoint_used = endpoint_url.to_string();
     let is_channel_switch = current_channel != target_channel;
 
+    let channel_mismatch: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mismatch_tracker = Arc::clone(&channel_mismatch);
+
     let updater = app
         .updater_builder()
         .timeout(Duration::from_secs(UPDATER_CHECK_TIMEOUT_SECS))
         .endpoints(vec![endpoint_url])
         .map_err(|e| format!("Failed to configure updater endpoint: {}", e))?
         .version_comparator(move |current, remote| {
-            should_accept_update(
+            let accepted = should_accept_update(
                 &current,
                 &remote.version,
                 current_channel,
                 target_channel,
                 has_custom_endpoint,
-            )
+            );
+            if !accepted {
+                let remote_ver = remote.version.to_string();
+                let remote_channel = detect_build_channel(&remote_ver);
+                if remote_channel != target_channel {
+                    if let Ok(mut slot) = mismatch_tracker.lock() {
+                        *slot = Some(format_channel_mismatch_error(
+                            remote_channel,
+                            &remote_ver,
+                            target_channel,
+                            has_custom_endpoint,
+                        ));
+                    }
+                }
+            }
+            accepted
         })
         .build()
         .map_err(|e| format!("Failed to initialize updater: {}", e))?;
@@ -1581,6 +1625,13 @@ async fn check_for_update(
     } else {
         if let Ok(mut guard) = state.pending.lock() {
             *guard = None;
+        }
+        if let Some(mismatch_err) = channel_mismatch
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            return Err(mismatch_err);
         }
         let release_url = if target_channel == "nightly" {
             format!("{}/tag/nightly", RELEASE_PAGE_BASE)
@@ -1786,7 +1837,8 @@ pub fn run() {
 mod tests {
     use super::{
         decode_base64, delete_library_score_in_dir, detect_build_channel,
-        detect_install_kind_for_exe, encode_base64, extract_launch_arg, is_allowed_export_path,
+        detect_install_kind_for_exe, encode_base64, extract_launch_arg,
+        format_channel_mismatch_error, is_allowed_export_path,
         is_allowed_read_score_path, is_allowed_write_score_path, list_library_scores_in_dir,
         normalize_channel, read_local_file_b64_checked, release_url_for_version,
         resolve_updater_endpoint, sanitize_export_filename, sanitize_library_filename,
@@ -2517,5 +2569,34 @@ mod tests {
         assert!(!should_accept_update(&nightly_2, &nightly_1, "nightly", "nightly", true));
         assert!(should_accept_update(&nightly_1, &stable_024, "nightly", "stable", true));
         assert!(should_accept_update(&stable_024, &nightly_1, "stable", "nightly", true));
+
+        // 6. Target-channel match enforcement (prevents stale mirrors from serving opposite-channel builds)
+        // 0.2.4 Stable + target nightly + remote 0.2.3 Stable -> rejected!
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "nightly", false));
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "nightly", true));
+        // 0.2.4 Stable + target stable + remote 0.2.5-nightly.20270102.1 -> rejected!
+        assert!(!should_accept_update(&stable_024, &nightly_1, "stable", "stable", false));
+        assert!(!should_accept_update(&stable_024, &nightly_1, "stable", "stable", true));
+        // 0.2.5-nightly.20270102.1 + target stable + remote 0.2.5-nightly.20270103.1 -> rejected!
+        assert!(!should_accept_update(&nightly_1, &nightly_next_day, "nightly", "stable", false));
+        assert!(!should_accept_update(&nightly_1, &nightly_next_day, "nightly", "stable", true));
+        // 0.2.5-nightly.20270102.1 + target nightly + remote 0.2.5 Stable -> rejected!
+        assert!(!should_accept_update(&nightly_1, &stable_025, "nightly", "nightly", true));
+        // 0.2.5-nightly.20270102.1 + target stable + remote 0.2.4 Stable -> allowed!
+        assert!(should_accept_update(&nightly_1, &stable_024, "nightly", "stable", false));
+        // 0.2.4 Stable + target nightly + remote 0.2.5-nightly.20270102.1 -> allowed!
+        assert!(should_accept_update(&stable_024, &nightly_1, "stable", "nightly", false));
+
+        // Channel mismatch diagnostic message mentions remote channel, remote version, and selected channel
+        let custom_msg = format_channel_mismatch_error("stable", "0.2.3", "nightly", true);
+        assert!(custom_msg.contains("stable"));
+        assert!(custom_msg.contains("v0.2.3"));
+        assert!(custom_msg.contains("nightly"));
+        assert!(custom_msg.contains("custom"));
+
+        let default_msg = format_channel_mismatch_error("nightly", "0.2.5-nightly.20270102.1", "stable", false);
+        assert!(default_msg.contains("nightly"));
+        assert!(default_msg.contains("v0.2.5-nightly.20270102.1"));
+        assert!(default_msg.contains("stable"));
     }
 }
