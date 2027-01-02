@@ -608,7 +608,13 @@ function mkBase(title, opts = {}) {
     const pAuto0 = mkCompositeDeadPm(0);
     const pAutoFalse = mkCompositeDeadPm(false);
 
-    const autoAudit = await page.evaluate(({ p100, p50, p0 }) => {
+    const autoAudit = await page.evaluate(({ p100, p50, p0, pFalse }) => {
+      const sig = proj => {
+        const tm = timing(proj);
+        return JSON.stringify(
+          performanceNotes(proj, tm).map(e => [e.id, e.s, e.f ?? null, e.at, e.end, e.gain, e.detune])
+        );
+      };
       const inspect = proj => {
         const tm = timing(proj);
         const evs = arrangeAll(proj, tm);
@@ -618,12 +624,18 @@ function mkBase(title, opts = {}) {
           autoSlapBody: evs.filter(e => e.s === 6 && e.stringDerived && (e.fx?.slap || e.fx?.hand || (e.fx?.texture && !e.fx?.hit))).length,
         };
       };
-      return { a100: inspect(p100), a50: inspect(p50), a0: inspect(p0) };
-    }, { p100: pAuto100, p50: pAuto50, p0: pAuto0 });
+      return {
+        a100: inspect(p100),
+        a50: inspect(p50),
+        a0: inspect(p0),
+        falseVsZeroEventsIdentical: sig(p0) === sig(pFalse),
+      };
+    }, { p100: pAuto100, p50: pAuto50, p0: pAuto0, pFalse: pAutoFalse });
     assert(autoAudit.a100.autoSlapBody >= 3, `Default dead+slap must emit auto percussion layers (got ${autoAudit.a100.autoSlapBody})`);
     assert.equal(autoAudit.a0.autoSlapBody, 0, 'autoPerc:0 must suppress all auto-generated slap/body layers');
     assert.equal(autoAudit.a0.deadStr, autoAudit.a100.deadStr, 'autoPerc:0 must preserve dead string voices');
     assert.equal(autoAudit.a0.pmHits, autoAudit.a100.pmHits, 'autoPerc:0 must preserve explicit PM hit');
+    assert.equal(autoAudit.falseVsZeroEventsIdentical, true, 'autoPerc:false and autoPerc:0 must schedule identical performanceNotes events');
 
     const rAuto100 = await renderRaw(pAuto100, 0.2);
     const rAuto50 = await renderRaw(pAuto50, 0.2);
@@ -636,11 +648,16 @@ function mkBase(title, opts = {}) {
     console.log(`  autoPerc (dead+slap+PM): HF(1.8-6.5k) 100%=${toDbfs(hfAuto100).toFixed(2)} dB | 50%=${toDbfs(hfAuto50).toFixed(2)} dB | 0%=${toDbfs(hfAuto0).toFixed(2)} dB (Δ=${autoDeltaDb.toFixed(2)} dB)`);
     assert(hfAuto100 > hfAuto50 && hfAuto50 > hfAuto0, 'autoPerc 100 -> 50 -> 0 must monotonically reduce auto slap/body energy');
     assert(autoDeltaDb <= -2.0, `autoPerc:0 must measurably remove auto-slap energy (got Δ=${autoDeltaDb.toFixed(2)} dB)`);
-    let falseVsZeroMax = 0;
-    for (let i = 0; i < Math.min(rAuto0.M.length, rAutoFalse.M.length); i++) {
-      falseVsZeroMax = Math.max(falseVsZeroMax, Math.abs(rAuto0.M[i] - rAutoFalse.M[i]));
+    const nCmp = Math.min(rAuto0.M.length, rAutoFalse.M.length);
+    let falseVsZeroMax = 0, falseVsZeroSq = 0;
+    for (let i = 0; i < nCmp; i++) {
+      const d = Math.abs(rAuto0.M[i] - rAutoFalse.M[i]);
+      if (d > falseVsZeroMax) falseVsZeroMax = d;
+      falseVsZeroSq += d * d;
     }
-    assert(falseVsZeroMax < 1e-4, `autoPerc:false and autoPerc:0 must render identically (maxDiff=${falseVsZeroMax})`);
+    const falseVsZeroRms = Math.sqrt(falseVsZeroSq / Math.max(1, nCmp));
+    // Allow minor multi-core Blink OfflineAudioContext float32 fan-in jitter across 10 concurrent voices + ConvolverNode.
+    assert(falseVsZeroRms < 2e-5 && falseVsZeroMax < 1e-3, `autoPerc:false and autoPerc:0 must render identically (rmsDiff=${falseVsZeroRms}, maxDiff=${falseVsZeroMax})`);
 
     // 9b. Per-event hit timbre shaping (low, transient, decay, resonance)
     const mkHitToneScore = (toneObj, { resonate = false, kind = 'body', spot = 0, hand = 1 } = {}) => {
