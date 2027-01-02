@@ -25,7 +25,8 @@ function clamp(v, lo, hi) {
 
 function round(v, digits = 3) {
   const f = 10 ** digits;
-  return Math.round(v * f) / f;
+  const r = Math.round(v * f) / f;
+  return r === 0 ? 0 : r;
 }
 
 function midiToFreq(midi) {
@@ -237,6 +238,11 @@ function computeFastFeatures(samples, sr = ANALYSIS_SR) {
   const hiPercPow = new Float32Array(nFrames);
   const hiFlatness = new Float32Array(nFrames);
   const hiPeakHz = new Float32Array(nFrames);
+  const lowBodyPow = new Float32Array(nFrames);
+  const woodMidPow = new Float32Array(nFrames);
+  const presencePow = new Float32Array(nFrames);
+  const brilliancePow = new Float32Array(nFrames);
+  const lowMidTiltPow = new Float32Array(nFrames);
 
   // 40 log-spaced frequency bands covering 60 Hz .. 8000 Hz for spectral cosine comparison
   const NUM_BANDS = 40;
@@ -263,6 +269,18 @@ function computeFastFeatures(samples, sr = ANALYSIS_SR) {
   // Broadband short percussive burst (1500-6500 Hz)
   const kHiLo = Math.max(1, Math.floor(1500 / df));
   const kHiHi = Math.min(bins - 1, Math.ceil(6500 / df));
+
+  // 4-band acoustic guitar spectral balance (60-220, 220-1200, 1200-4000, 4000-10000 Hz)
+  // plus 80-1200 Hz low-mid band for brightness tilt (1.2-10 kHz vs 80-1200 Hz)
+  const kLowBodyLo = Math.max(1, Math.ceil(60 / df));
+  const kLowBodyHi = Math.min(bins - 1, Math.floor(220 / df));
+  const kWoodMidLo = Math.min(bins - 1, kLowBodyHi + 1);
+  const kWoodMidHi = Math.min(bins - 1, Math.floor(1200 / df));
+  const kPresenceLo = Math.min(bins - 1, kWoodMidHi + 1);
+  const kPresenceHi = Math.min(bins - 1, Math.floor(4000 / df));
+  const kBrillianceLo = Math.min(bins - 1, kPresenceHi + 1);
+  const kBrillianceHi = Math.min(bins - 1, Math.floor(10000 / df));
+  const kLowMidLo = Math.max(1, Math.floor(80 / df));
 
   const re = new Float64Array(nfft);
   const im = new Float64Array(nfft);
@@ -354,6 +372,22 @@ function computeFastFeatures(samples, sr = ANALYSIS_SR) {
     hiFlatness[f] = arithMean > 1e-9 ? clamp(geoMean / arithMean, 0, 1) : 0;
     hiPeakHz[f] = bestHiK * df;
 
+    let lbSum = 0;
+    for (let k = kLowBodyLo; k <= kLowBodyHi; k++) lbSum += curPow[k];
+    lowBodyPow[f] = lbSum;
+    let wmSum = 0;
+    for (let k = kWoodMidLo; k <= kWoodMidHi; k++) wmSum += curPow[k];
+    woodMidPow[f] = wmSum;
+    let prSum = 0;
+    for (let k = kPresenceLo; k <= kPresenceHi; k++) prSum += curPow[k];
+    presencePow[f] = prSum;
+    let brSum = 0;
+    for (let k = kBrillianceLo; k <= kBrillianceHi; k++) brSum += curPow[k];
+    brilliancePow[f] = brSum;
+    let lmSum = 0;
+    for (let k = kLowMidLo; k <= kWoodMidHi; k++) lmSum += curPow[k];
+    lowMidTiltPow[f] = lmSum;
+
     // 40-band log-magnitude spectrum
     const bands = new Float32Array(NUM_BANDS);
     for (let b = 0; b < NUM_BANDS; b++) {
@@ -377,6 +411,11 @@ function computeFastFeatures(samples, sr = ANALYSIS_SR) {
     hiPercPow,
     hiFlatness,
     hiPeakHz,
+    lowBodyPow,
+    woodMidPow,
+    presencePow,
+    brilliancePow,
+    lowMidTiltPow,
     logBands,
   };
 }
@@ -1312,13 +1351,13 @@ function locateBarBeat(timeSec, barGrid) {
 }
 
 /**
- * Compute onset matching F1 with +-tolSec greedy bipartite matching.
+ * Greedy bipartite onset matching within +-tolSec; returns onsetF1 and matched timestamp pairs.
  */
-function computeOnsetF1(onsetsRef, onsetsSynth, tolSec = 0.045) {
-  if (!onsetsRef.length && !onsetsSynth.length) return 1;
-  if (!onsetsRef.length || !onsetsSynth.length) return 0;
+function matchOnsetPairs(onsetsRef, onsetsSynth, tolSec = 0.045) {
+  if (!onsetsRef.length && !onsetsSynth.length) return { onsetF1: 1, pairs: [] };
+  if (!onsetsRef.length || !onsetsSynth.length) return { onsetF1: 0, pairs: [] };
   const used = new Uint8Array(onsetsSynth.length);
-  let matched = 0;
+  const pairs = [];
   for (let i = 0; i < onsetsRef.length; i++) {
     const tr = onsetsRef[i].timeSec;
     let bestJ = -1;
@@ -1333,12 +1372,359 @@ function computeOnsetF1(onsetsRef, onsetsSynth, tolSec = 0.045) {
     }
     if (bestJ >= 0) {
       used[bestJ] = 1;
-      matched++;
+      pairs.push({ refTimeSec: tr, synthTimeSec: onsetsSynth[bestJ].timeSec });
     }
   }
-  const prec = matched / onsetsSynth.length;
-  const rec = matched / onsetsRef.length;
-  return prec + rec > 0 ? (2 * prec * rec) / (prec + rec) : 0;
+  const prec = pairs.length / onsetsSynth.length;
+  const rec = pairs.length / onsetsRef.length;
+  const onsetF1 = prec + rec > 0 ? (2 * prec * rec) / (prec + rec) : 0;
+  return { onsetF1, pairs };
+}
+
+/**
+ * Compute onset matching F1 with +-tolSec greedy bipartite matching.
+ */
+function computeOnsetF1(onsetsRef, onsetsSynth, tolSec = 0.045) {
+  return matchOnsetPairs(onsetsRef, onsetsSynth, tolSec).onsetF1;
+}
+
+/**
+ * Compute 4-band acoustic guitar spectral balance and brightness tilt (synth - ref in dB)
+ * over gain-aligned active frames in [startF, endF).
+ */
+function computeSpectralBalance(fastRef, fastSynth, gainScale, activeRmsFloor, startF = 0, endF = null) {
+  const n = Math.min(fastRef.nFrames, fastSynth.nFrames);
+  const lo = clamp(startF, 0, n);
+  const hi = endF == null ? n : clamp(endF, lo, n);
+  const zero = {
+    activeCount: 0,
+    spectralBalance: {
+      lowBodyDeltaDb: 0,
+      woodMidDeltaDb: 0,
+      presenceDeltaDb: 0,
+      brillianceDeltaDb: 0,
+    },
+    brightnessDeltaDb: 0,
+  };
+  if (hi <= lo) return zero;
+
+  const gainPowScale = gainScale * gainScale;
+  const floor = Math.max(activeRmsFloor || 0, 1e-5);
+  let activeCount = 0;
+  let refLowBody = 0, synLowBody = 0;
+  let refWoodMid = 0, synWoodMid = 0;
+  let refPresence = 0, synPresence = 0;
+  let refBrilliance = 0, synBrilliance = 0;
+  let refLowMid = 0, synLowMid = 0;
+
+  for (let i = lo; i < hi; i++) {
+    if (fastRef.frameRms[i] < floor || fastSynth.frameRms[i] * gainScale < floor) continue;
+    activeCount++;
+    refLowBody += fastRef.lowBodyPow[i];
+    synLowBody += fastSynth.lowBodyPow[i] * gainPowScale;
+    refWoodMid += fastRef.woodMidPow[i];
+    synWoodMid += fastSynth.woodMidPow[i] * gainPowScale;
+    refPresence += fastRef.presencePow[i];
+    synPresence += fastSynth.presencePow[i] * gainPowScale;
+    refBrilliance += fastRef.brilliancePow[i];
+    synBrilliance += fastSynth.brilliancePow[i] * gainPowScale;
+    refLowMid += fastRef.lowMidTiltPow[i];
+    synLowMid += fastSynth.lowMidTiltPow[i] * gainPowScale;
+  }
+
+  if (activeCount < 3) return { ...zero, activeCount };
+
+  const refHigh = refPresence + refBrilliance;
+  const synHigh = synPresence + synBrilliance;
+  const totalRefPow = refLowBody + refWoodMid + refHigh;
+  const powFloor = Math.max(1e-12, totalRefPow * 1e-6);
+
+  const bandDb = (synP, refP) => {
+    if (synP <= powFloor && refP <= powFloor) return 0;
+    return round(clamp(10 * Math.log10((synP + powFloor) / (refP + powFloor)), -36, 36), 2);
+  };
+
+  const synthTiltDb = 10 * Math.log10((synHigh + powFloor) / (synLowMid + powFloor));
+  const refTiltDb = 10 * Math.log10((refHigh + powFloor) / (refLowMid + powFloor));
+
+  return {
+    activeCount,
+    spectralBalance: {
+      lowBodyDeltaDb: bandDb(synLowBody, refLowBody),
+      woodMidDeltaDb: bandDb(synWoodMid, refWoodMid),
+      presenceDeltaDb: bandDb(synPresence, refPresence),
+      brillianceDeltaDb: bandDb(synBrilliance, refBrilliance),
+    },
+    brightnessDeltaDb: round(clamp(synthTiltDb - refTiltDb, -36, 36), 2),
+  };
+}
+
+/**
+ * Measure gain-invariant onset attack sharpness (crest + 4 ms envelope rise slope relative
+ * to 30..90 ms post-attack body RMS) across matched onset pairs.
+ */
+function measureOnsetSharpnessDb(samples, sr, onsetSec, nextOnsetSec, minBodyRms) {
+  const n = samples.length;
+  if (!n) return null;
+
+  const bodyStart = clamp(Math.round((onsetSec + 0.030) * sr), 0, n);
+  const rawBodyEndSec = nextOnsetSec != null && nextOnsetSec > onsetSec + 0.055
+    ? Math.min(onsetSec + 0.090, nextOnsetSec - 0.010)
+    : onsetSec + 0.090;
+  const bodyEnd = clamp(Math.round(rawBodyEndSec * sr), bodyStart, n);
+  if (bodyEnd - bodyStart < 48) return null;
+
+  let bodySq = 0;
+  for (let i = bodyStart; i < bodyEnd; i++) bodySq += samples[i] * samples[i];
+  const bodyRms = Math.sqrt(bodySq / (bodyEnd - bodyStart));
+  if (bodyRms < minBodyRms) return null;
+
+  const atkStart = clamp(Math.round((onsetSec - 0.005) * sr), 0, n);
+  const atkEnd = clamp(Math.round((onsetSec + 0.020) * sr), atkStart, n);
+  if (atkEnd <= atkStart) return null;
+
+  let attackPeak = 0;
+  for (let i = atkStart; i < atkEnd; i++) {
+    const a = Math.abs(samples[i]);
+    if (a > attackPeak) attackPeak = a;
+  }
+  const crestDb = 20 * Math.log10((attackPeak + 1e-7) / (bodyRms + 1e-7));
+
+  // 4 ms short-window RMS rise slope across [onset - 20 ms, onset + 40 ms]
+  const step = Math.max(16, Math.round(0.004 * sr));
+  const envStart = Math.round((onsetSec - 0.020) * sr);
+  const envEnd = Math.round((onsetSec + 0.040) * sr);
+  const winRms = (s0) => {
+    const lo = clamp(s0, 0, n);
+    const hi = clamp(s0 + step, 0, n);
+    if (hi <= lo) return 0;
+    let sq = 0;
+    for (let i = lo; i < hi; i++) sq += samples[i] * samples[i];
+    return Math.sqrt(sq / (hi - lo));
+  };
+  let prevR = winRms(envStart - step);
+  let maxRise = 0;
+  for (let s0 = envStart; s0 < envEnd; s0 += step) {
+    const curR = winRms(s0);
+    const d = curR - prevR;
+    if (d > maxRise) maxRise = d;
+    prevR = curR;
+  }
+  const riseDb = 20 * Math.log10((Math.max(maxRise, 1e-7)) / (bodyRms + 1e-7));
+  return 0.5 * crestDb + 0.5 * riseDb;
+}
+
+function computeTransientSharpnessDeltas(refSamples, synthSamples, sr, matchedPairs, onsetsRef, onsetsSynth, activeRmsFloor) {
+  const minBodyRms = Math.max((activeRmsFloor || 0) * 0.45, 1e-5);
+  const nextAfter = (list, tSec) => {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].timeSec > tSec + 0.005) return list[i].timeSec;
+    }
+    return null;
+  };
+  const perOnset = [];
+  for (const pair of matchedPairs) {
+    const refVal = measureOnsetSharpnessDb(refSamples, sr, pair.refTimeSec, nextAfter(onsetsRef, pair.refTimeSec), minBodyRms);
+    const synVal = measureOnsetSharpnessDb(synthSamples, sr, pair.synthTimeSec, nextAfter(onsetsSynth, pair.synthTimeSec), minBodyRms);
+    if (refVal == null || synVal == null) continue;
+    perOnset.push({
+      timeSec: pair.refTimeSec,
+      deltaDb: clamp(synVal - refVal, -30, 30),
+    });
+  }
+  const globalDeltaDb = perOnset.length ? round(medianOf(perOnset.map((p) => p.deltaDb)), 2) : 0;
+  return { globalDeltaDb, perOnset };
+}
+
+/**
+ * Detect post-onset sustain ring-over windows (>= 180 ms) where reference decays cleanly
+ * (>= 18 dB below preceding local peak, or near silence) while gain-aligned synth remains
+ * loud (>= +9 dB above reference and above active tail floor).
+ */
+function detectRingoverMismatches({ fastRef, fastSynth, pitchSynth, onsetsRef = [], onsetsSynth = [], gainScale, barGrid }) {
+  const nFast = Math.min(fastRef.nFrames, fastSynth.nFrames);
+  const hopSec = fastRef.hopSec;
+  if (nFast < 20) return { hints: [], sustainTailDeltaDb: 0 };
+
+  let globalRefPeakRms = 0;
+  for (let i = 0; i < nFast; i++) {
+    if (fastRef.frameRms[i] > globalRefPeakRms) globalRefPeakRms = fastRef.frameRms[i];
+  }
+  if (globalRefPeakRms < 1e-5) return { hints: [], sustainTailDeltaDb: 0 };
+
+  const tailFloor = globalRefPeakRms * 0.05;
+  const nearSilenceFloor = globalRefPeakRms * 0.025;
+  const lookbackFrames = Math.round(2.5 / hopSec); // 2.5 s lookback for preceding peak
+  const decayFactor = Math.pow(10, -18 / 20); // -18 dB
+
+  // O(nFast) sliding-window maximum of refRms over [i - lookbackFrames, i - 3]
+  const dequeIdx = new Int32Array(nFast);
+  let head = 0;
+  let tail = 0;
+  const recentPeak = new Float32Array(nFast);
+  for (let i = 0; i < nFast; i++) {
+    const enter = i - 3;
+    if (enter >= 0) {
+      const v = fastRef.frameRms[enter];
+      while (tail > head && fastRef.frameRms[dequeIdx[tail - 1]] <= v) tail--;
+      dequeIdx[tail++] = enter;
+    }
+    const expire = i - lookbackFrames;
+    while (head < tail && dequeIdx[head] < expire) head++;
+    recentPeak[i] = tail > head ? fastRef.frameRms[dequeIdx[head]] : 0;
+  }
+
+  const flagged = new Uint8Array(nFast);
+  const excessDbArr = new Float32Array(nFast);
+  for (let i = 0; i < nFast; i++) {
+    const refR = fastRef.frameRms[i];
+    const synR = fastSynth.frameRms[i] * gainScale;
+    const prevPeak = recentPeak[i];
+    const refDecayed = prevPeak >= globalRefPeakRms * 0.10 && (refR <= prevPeak * decayFactor || refR <= nearSilenceFloor);
+    const exDb = 20 * Math.log10((synR + 1e-7) / (refR + 1e-7));
+    if (refDecayed && synR >= tailFloor && exDb >= 9.0) {
+      flagged[i] = 1;
+      excessDbArr[i] = clamp(exDb, 0, 40);
+    }
+  }
+
+  const minRunFrames = Math.max(1, Math.round(0.18 / hopSec)); // >= 180 ms
+  const hints = [];
+  const allExcess = [];
+  let f = 0;
+  while (f < nFast) {
+    if (!flagged[f]) {
+      f++;
+      continue;
+    }
+    const runStart = f;
+    let runEnd = f;
+    let gap = 0;
+    while (f < nFast) {
+      if (flagged[f]) {
+        runEnd = f;
+        gap = 0;
+        f++;
+      } else {
+        gap++;
+        if (gap > 1) break;
+        f++;
+      }
+    }
+
+    const lenFrames = runEnd - runStart + 1;
+    if (lenFrames < minRunFrames) continue;
+
+    // Distinguish continuous sustain ring-over from a fresh extra note during silence
+    const preLo = Math.max(0, runStart - 15);
+    let maxRefPre = 0;
+    let maxSynPre = 0;
+    for (let j = preLo; j < runStart; j++) {
+      if (fastRef.frameRms[j] > maxRefPre) maxRefPre = fastRef.frameRms[j];
+      const srJ = fastSynth.frameRms[j] * gainScale;
+      if (srJ > maxSynPre) maxSynPre = srJ;
+    }
+    if (maxRefPre < nearSilenceFloor || maxSynPre < tailFloor * 0.65) {
+      continue;
+    }
+
+    // Enforce immediate pre-run synth continuity (allows a 1-frame beating dip, rejects >=2-frame silence gaps)
+    const immLo = Math.max(0, runStart - 3);
+    const immCount = runStart - immLo;
+    if (immCount === 0) continue;
+    const prev1Syn = fastSynth.frameRms[runStart - 1] * gainScale;
+    if (prev1Syn < tailFloor * 0.55) continue;
+    let immActive = 0;
+    let immSum = 0;
+    for (let j = immLo; j < runStart; j++) {
+      const synR = fastSynth.frameRms[j] * gainScale;
+      if (synR >= tailFloor * 0.65) immActive++;
+      immSum += synR;
+    }
+    if (immActive < Math.max(1, immCount - 1)) continue;
+    const meanImmSyn = immSum / immCount;
+
+    // Reject sharp upward attack jumps at run start relative to immediate pre-run synth level
+    const startSyn = fastSynth.frameRms[runStart] * gainScale;
+    const earlyEnd = Math.min(runEnd, runStart + 3);
+    let earlyRunPeakSyn = startSyn;
+    for (let j = runStart + 1; j <= earlyEnd; j++) {
+      const synR = fastSynth.frameRms[j] * gainScale;
+      if (synR > earlyRunPeakSyn) earlyRunPeakSyn = synR;
+    }
+    if (startSyn > meanImmSyn * 1.55 || earlyRunPeakSyn > meanImmSyn * 1.75) {
+      continue;
+    }
+
+    // Reject candidates with a fresh unmatched synth onset right around runStart
+    const runStartSec = runStart * hopSec;
+    const onsetTolSec = Math.max(0.028, 3 * hopSec);
+    const hasUnmatchedSynthOnset = onsetsSynth.some((so) => {
+      if (Math.abs(so.timeSec - runStartSec) > onsetTolSec) return false;
+      return !onsetsRef.some((ro) => Math.abs(ro.timeSec - so.timeSec) <= 0.045);
+    });
+    if (hasUnmatchedSynthOnset) {
+      continue;
+    }
+
+    const runExcess = [];
+    for (let j = runStart; j <= runEnd; j++) {
+      if (flagged[j]) {
+        runExcess.push(excessDbArr[j]);
+        allExcess.push(excessDbArr[j]);
+      }
+    }
+    const medExcessDb = round(medianOf(runExcess), 2);
+    const timeSec = round(runStart * hopSec, 3);
+    const durationSec = round(lenFrames * hopSec, 3);
+    const loc = locateBarBeat(timeSec, barGrid);
+
+    // Dominant ringing pitch from pitchSynth in [runStart*hopSec, (runEnd+1)*hopSec]
+    let domMidi = null;
+    let domNote = null;
+    if (pitchSynth && pitchSynth.nFrames > 0) {
+      const pLo = clamp(Math.floor((runStart * hopSec) / pitchSynth.hopSec), 0, pitchSynth.nFrames - 1);
+      const pHi = clamp(Math.ceil(((runEnd + 1) * hopSec) / pitchSynth.hopSec), pLo, pitchSynth.nFrames);
+      const startIdx = pitchSynth.minMidi - pitchSynth.loMidi;
+      const endIdx = pitchSynth.maxMidi - pitchSynth.loMidi;
+      let bestIdx = -1;
+      let bestSal = 0;
+      for (let idx = startIdx; idx <= endIdx; idx++) {
+        let sumSal = 0;
+        for (let pf = pLo; pf < pHi; pf++) {
+          sumSal += pitchSynth.salience[pf][idx];
+        }
+        if (sumSal > bestSal) {
+          bestSal = sumSal;
+          bestIdx = idx;
+        }
+      }
+      if (bestIdx >= 0 && bestSal > 0) {
+        domMidi = pitchSynth.loMidi + bestIdx;
+        domNote = midiToNoteName(domMidi);
+      }
+    }
+
+    const confidence = round(
+      clamp(0.55 + Math.min(0.25, (medExcessDb - 9) * 0.015) + Math.min(0.16, (durationSec - 0.18) * 0.25), 0.55, 0.96),
+      2
+    );
+    hints.push({
+      timeSec,
+      ...(loc.bar != null ? { bar: loc.bar, beat: loc.beat } : {}),
+      kind: 'ringover_mismatch',
+      confidence,
+      durationSec,
+      excessDb: medExcessDb,
+      ...(domMidi != null ? { midi: domMidi, note: domNote } : {}),
+      detail: `Synth rings +${round(medExcessDb, 1)} dB over decayed reference for ${durationSec}s${domNote ? ` (${domNote}, MIDI ${domMidi})` : ''} — set hold: "damp" or "lift" with explicit len / releaseMs (inspect with genmu-cli read --sustain).`,
+    });
+  }
+
+  return {
+    hints,
+    sustainTailDeltaDb: allExcess.length ? round(medianOf(allExcess), 2) : 0,
+  };
 }
 
 /**
@@ -1960,15 +2346,35 @@ function diffAudio(refInput, synthInput, {
     anchorSec,
   });
 
-  // Step 5: Core similarity metrics
+  // Step 5: Core similarity metrics & acoustic calibration diagnostics
   const { pitchPrecision, pitchRecall, pitchF1 } = computePitchMetrics(pitchRef, pitchSynth);
-  const onsetF1 = computeOnsetF1(onsetsRef, onsetsSynth, 0.045);
+  const { onsetF1, pairs: matchedOnsetPairs } = matchOnsetPairs(onsetsRef, onsetsSynth, 0.045);
   const spectralCosine = computeSpectralCosine(fastRef, fastSynth);
+  const balanceFloor = Math.max(maxBothRms * 0.06, 1e-5);
+  const globalBalance = computeSpectralBalance(fastRef, fastSynth, gainScale, balanceFloor);
+  const transientDiag = computeTransientSharpnessDeltas(
+    refAligned,
+    synthGainAligned,
+    ANALYSIS_SR,
+    matchedOnsetPairs,
+    onsetsRef,
+    onsetsSynth,
+    balanceFloor
+  );
+  const ringoverDiag = detectRingoverMismatches({
+    fastRef,
+    fastSynth,
+    pitchSynth,
+    onsetsRef,
+    onsetsSynth,
+    gainScale,
+    barGrid,
+  });
 
   // Step 6: Missing/extra pitches & fingerstyle technique hints (pitchSynth is already gain-aligned!)
   const missingPitches = extractResidualPitchDiffs(pitchRef, pitchSynth, 1.0, barGrid, 'missing');
   const extraPitches = extractResidualPitchDiffs(pitchSynth, pitchRef, 1.0, barGrid, 'extra');
-  const techniqueHints = detectTechniqueHints({
+  const legacyTechniqueHints = detectTechniqueHints({
     fastRef,
     fastSynth,
     pitchRef,
@@ -1979,10 +2385,10 @@ function diffAudio(refInput, synthInput, {
     barGrid,
   });
 
-  // Overall score (0..100)
+  // Overall score (0..100) — keep weights and legacy techPenalty untouched for baseline stability
   const loudnessScore = clamp(1 - Math.abs(loudnessDiffDb) / 20, 0, 1);
   let techPenalty = 0;
-  for (const h of techniqueHints) {
+  for (const h of legacyTechniqueHints) {
     if (h.kind === 'missing_pm' || h.kind === 'extra_pm' || h.kind === 'harmonic_mismatch') {
       techPenalty += 3.0 * h.confidence;
     } else {
@@ -2000,6 +2406,97 @@ function diffAudio(refInput, synthInput, {
     pitchEventPenalty;
   const overallScore = round(clamp(rawScore, 0, 100), 1);
 
+  // Step 7: Per-bar summary + read-only acoustic calibration hints (timbre / transient / ringover)
+  const calibrationHints = [...ringoverDiag.hints];
+  const barEntries = barGrid.map((b) => {
+    const pStart = Math.floor(b.startSec / pitchRef.hopSec);
+    const pEnd = Math.ceil(b.endSec / pitchRef.hopSec);
+    const fStart = Math.floor(b.startSec / fastRef.hopSec);
+    const fEnd = Math.ceil(b.endSec / fastRef.hopSec);
+    const barPitch = computePitchMetrics(pitchRef, pitchSynth, pStart, pEnd);
+    const barSpec = computeSpectralCosine(fastRef, fastSynth, fStart, fEnd);
+    const barBalance = computeSpectralBalance(fastRef, fastSynth, gainScale, balanceFloor, fStart, fEnd);
+    const barTransDeltas = transientDiag.perOnset
+      .filter((p) => p.timeSec >= b.startSec && p.timeSec < b.endSec)
+      .map((p) => p.deltaDb);
+    const barTransientDeltaDb = barTransDeltas.length ? round(medianOf(barTransDeltas), 2) : 0;
+    const barRingoverCount = ringoverDiag.hints.filter((h) => h.bar === b.bar).length;
+
+    if (barPitch.pitchF1 >= 0.85 && barBalance.activeCount >= 5 && Math.abs(barBalance.brightnessDeltaDb) >= 4.0) {
+      const tooBright = barBalance.brightnessDeltaDb >= 4.0;
+      calibrationHints.push({
+        timeSec: round(b.startSec, 3),
+        bar: b.bar,
+        beat: 1,
+        kind: tooBright ? 'timbre_too_bright' : 'timbre_too_dark',
+        confidence: round(clamp(0.55 + (Math.abs(barBalance.brightnessDeltaDb) - 4.0) * 0.06, 0.55, 0.96), 2),
+        brightnessDeltaDb: barBalance.brightnessDeltaDb,
+        detail: tooBright
+          ? `Bar ${b.bar} timbre is +${barBalance.brightnessDeltaDb} dB brighter than reference (pitchF1=${round(barPitch.pitchF1, 2)}) — lower nail, move pluckPos toward neck / zone: "tasto", pick warmer rhFinger, or reduce acoustics.topBrightness.`
+          : `Bar ${b.bar} timbre is ${barBalance.brightnessDeltaDb} dB darker than reference (pitchF1=${round(barPitch.pitchF1, 2)}) — raise nail, move pluckPos toward bridge / zone: "bridge", pick brighter rhFinger, or raise acoustics.topBrightness.`,
+      });
+    }
+
+    if (barPitch.pitchF1 >= 0.75 && barTransDeltas.length >= 1 && Math.abs(barTransientDeltaDb) >= 4.0) {
+      const sharper = barTransientDeltaDb >= 4.0;
+      calibrationHints.push({
+        timeSec: round(b.startSec, 3),
+        bar: b.bar,
+        beat: 1,
+        kind: 'transient_mismatch',
+        confidence: round(clamp(0.52 + (Math.abs(barTransientDeltaDb) - 4.0) * 0.05, 0.52, 0.92), 2),
+        transientSharpnessDeltaDb: barTransientDeltaDb,
+        detail: sharper
+          ? `Bar ${b.bar} onset attacks are +${barTransientDeltaDb} dB sharper than reference — soften nail, shift pluckPos toward neck / rhFinger: "p", or lower hitTone.transient.`
+          : `Bar ${b.bar} onset attacks are ${barTransientDeltaDb} dB softer than reference — raise nail, move toward zone: "bridge", raise hitTone.transient, or use slap/snap articulation.`,
+      });
+    }
+
+    return {
+      bar: b.bar,
+      startSec: round(b.startSec, 3),
+      endSec: round(b.endSec, 3),
+      pitchF1: round(barPitch.pitchF1, 4),
+      spectralCosine: round(barSpec, 4),
+      brightnessDeltaDb: barBalance.brightnessDeltaDb,
+      transientSharpnessDeltaDb: barTransientDeltaDb,
+      ringoverCount: barRingoverCount,
+      missingCount: missingPitches.filter((m) => m.bar === b.bar).length,
+      extraCount: extraPitches.filter((e) => e.bar === b.bar).length,
+    };
+  });
+
+  // Emit clip-level timbre/transient calibration hints when no barGrid is available
+  if (!barGrid.length) {
+    if (pitchF1 >= 0.85 && globalBalance.activeCount >= 5 && Math.abs(globalBalance.brightnessDeltaDb) >= 4.0) {
+      const tooBright = globalBalance.brightnessDeltaDb >= 4.0;
+      calibrationHints.push({
+        timeSec: 0,
+        kind: tooBright ? 'timbre_too_bright' : 'timbre_too_dark',
+        confidence: round(clamp(0.55 + (Math.abs(globalBalance.brightnessDeltaDb) - 4.0) * 0.06, 0.55, 0.96), 2),
+        brightnessDeltaDb: globalBalance.brightnessDeltaDb,
+        detail: tooBright
+          ? `Clip timbre is +${globalBalance.brightnessDeltaDb} dB brighter than reference (pitchF1=${round(pitchF1, 2)}) — lower nail, move pluckPos toward neck / zone: "tasto", pick warmer rhFinger, or reduce acoustics.topBrightness.`
+          : `Clip timbre is ${globalBalance.brightnessDeltaDb} dB darker than reference (pitchF1=${round(pitchF1, 2)}) — raise nail, move pluckPos toward bridge / zone: "bridge", pick brighter rhFinger, or raise acoustics.topBrightness.`,
+      });
+    }
+    if (pitchF1 >= 0.75 && transientDiag.perOnset.length >= 1 && Math.abs(transientDiag.globalDeltaDb) >= 4.0) {
+      const sharper = transientDiag.globalDeltaDb >= 4.0;
+      calibrationHints.push({
+        timeSec: 0,
+        kind: 'transient_mismatch',
+        confidence: round(clamp(0.52 + (Math.abs(transientDiag.globalDeltaDb) - 4.0) * 0.05, 0.52, 0.92), 2),
+        transientSharpnessDeltaDb: transientDiag.globalDeltaDb,
+        detail: sharper
+          ? `Clip onset attacks are +${transientDiag.globalDeltaDb} dB sharper than reference — soften nail, shift pluckPos toward neck / rhFinger: "p", or lower hitTone.transient.`
+          : `Clip onset attacks are ${transientDiag.globalDeltaDb} dB softer than reference — raise nail, move toward zone: "bridge", raise hitTone.transient, or use slap/snap articulation.`,
+      });
+    }
+  }
+
+  calibrationHints.sort((a, b) => b.confidence - a.confidence || a.timeSec - b.timeSec);
+  const techniqueHints = [...legacyTechniqueHints, ...calibrationHints.slice(0, 15)];
+
   const metrics = {
     pitchF1: round(pitchF1, 4),
     pitchPrecision: round(pitchPrecision, 4),
@@ -2007,28 +2504,18 @@ function diffAudio(refInput, synthInput, {
     onsetF1: round(onsetF1, 4),
     spectralCosine: round(spectralCosine, 4),
     loudnessDiffDb,
+    spectralBalance: globalBalance.spectralBalance,
+    brightnessDeltaDb: globalBalance.brightnessDeltaDb,
+    transientSharpnessDeltaDb: transientDiag.globalDeltaDb,
+    ringoverCount: ringoverDiag.hints.length,
+    sustainTailDeltaDb: ringoverDiag.sustainTailDeltaDb,
     overallScore,
   };
 
-  // Step 7: Per-bar summary when project or bpm is supplied
-  const perBar = barGrid.map((b) => {
-    const pStart = Math.floor(b.startSec / pitchRef.hopSec);
-    const pEnd = Math.ceil(b.endSec / pitchRef.hopSec);
-    const fStart = Math.floor(b.startSec / fastRef.hopSec);
-    const fEnd = Math.ceil(b.endSec / fastRef.hopSec);
-    const barPitch = computePitchMetrics(pitchRef, pitchSynth, pStart, pEnd);
-    const barSpec = computeSpectralCosine(fastRef, fastSynth, fStart, fEnd);
-    return {
-      bar: b.bar,
-      startSec: round(b.startSec, 3),
-      endSec: round(b.endSec, 3),
-      pitchF1: round(barPitch.pitchF1, 4),
-      spectralCosine: round(barSpec, 4),
-      missingCount: missingPitches.filter((m) => m.bar === b.bar).length,
-      extraCount: extraPitches.filter((e) => e.bar === b.bar).length,
-      hintCount: techniqueHints.filter((h) => h.bar === b.bar).length,
-    };
-  });
+  const perBar = barEntries.map((entry) => ({
+    ...entry,
+    hintCount: techniqueHints.filter((h) => h.bar === entry.bar).length,
+  }));
 
   const nextActions = buildNextActions({
     missingPitches,
