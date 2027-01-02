@@ -21,17 +21,13 @@
 // ============================================================================
 
 const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
-const STD_TUNING = [64, 59, 55, 50, 45, 40];
+const STD_TUNING = global.STD_TUNING || [64, 59, 55, 50, 45, 40];
 
 let _defaultHost = null;
 let _stylesInjected = false;
 
-function uClamp(n, lo, hi){ return Math.max(lo, Math.min(hi, n)); }
-function uEsc(s){
- return String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
+const uEsc = global.uEsc || (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 function midiToNoteName(midi){
  const m = Math.round(midi);
  const pc = ((m % 12) + 12) % 12;
@@ -218,36 +214,9 @@ function normalizeHost(raw){
 }
 
 function buildFallbackTiming(p){
- const bars = [];
- let time = 0, tick = 0;
- const bpm = p?.bpm || p?.base || 86;
- const base = p?.base || bpm;
- let rate = 60 / (bpm * 960);
- const pieces = [];
- for(const b of p?.bars || []){
-  bars.push({ time, tick });
-  let last = 0;
-  pieces.push({ time, tick, rate });
-  for(const [x, v] of b.tempo || []){
-   time += (x - last) * rate;
-   last = x;
-   rate = 60 * base / (v * bpm * 960);
-   pieces.push({ time, tick: tick + x, rate });
-  }
-  time += (b.len - last) * rate;
-  tick += b.len;
- }
- function at(t){
-  if(!pieces.length) return 0;
-  let l = 0, h = pieces.length;
-  while(l + 1 < h){
-   const j = (l + h) >> 1;
-   if(pieces[j].tick <= t) l = j; else h = j;
-  }
-  const o = pieces[l];
-  return o.time + (t - o.tick) * o.rate;
- }
- return { time, bars, at };
+ if(typeof createTimeMap === 'function') return createTimeMap(p);
+ if(typeof timing === 'function') return timing(p);
+ return { time: 0, bars: [], at: () => 0, tickToSec: () => 0, secToTick: () => 0, locate: () => ({ barIndex: 0, bar: null, barId: null, tick: 0, tickInBar: 0, beat: 1, quarterBeat: 1, timeSec: 0 }), locateSec: () => ({ barIndex: 0, bar: null, barId: null, tick: 0, tickInBar: 0, beat: 1, quarterBeat: 1, timeSec: 0 }) };
 }
 
 function playFallbackPluck(freq){

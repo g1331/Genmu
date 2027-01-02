@@ -75,7 +75,8 @@ const firstStringEngine=(()=>{
   return y
  }
  function arrange(p,notes,from=0){
-  if(p.firstString!=='e16')return notes
+  const effEngine=typeof normalizePlaybackEngine==='function'?normalizePlaybackEngine(p?.firstString):p?.firstString
+  if(effEngine!=='e16')return notes
   const result=[],options={tone:p.tone,room:p.room,hitVolume:p.hitVolume,firstString:'e16'}
   let group=[]
   // Bound render-ahead cost and working memory. Stop a phrase at an

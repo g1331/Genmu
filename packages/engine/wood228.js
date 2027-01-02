@@ -28,15 +28,21 @@ const WOOD228_QUARANTINED=new Set([
  '5_8_2','5_9_1'
 ])
 
+const RETIRED_PLAYBACK_ENGINES=new Set(['e16','six','hybrid','live227'])
+function normalizePlaybackEngine(engine){
+ if(!engine||RETIRED_PLAYBACK_ENGINES.has(engine))return 'wood228'
+ return engine
+}
+
 function isWood228(p){
  if(!p)return true
  if(Array.isArray(p.tracks)&&p.tracks.length>1){
   const hasSolo=p.tracks.some(tr=>tr.solo)
   const audible=p.tracks.filter(tr=>(hasSolo?!!tr.solo:!tr.mute)&&(tr.volume??85)>0)
   const pool=audible.length?audible:p.tracks
-  return pool.some(tr=>!tr.firstString||tr.firstString==='wood228')
+  return pool.some(tr=>normalizePlaybackEngine(tr.firstString)==='wood228')
  }
- return !p.firstString||p.firstString==='wood228'
+ return normalizePlaybackEngine(p.firstString)==='wood228'
 }
 
 const wood228IrCache=new WeakMap()

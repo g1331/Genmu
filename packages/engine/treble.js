@@ -94,12 +94,8 @@ function vibPoints(e,dur){
  const begin=start+Math.min(avail*.29,(neck?.17:.095)+r()*.065)
  const intensity=clamp((e.velocity||72)/78,.64,1.18)
  const depth=(neck?13.5:(f.wideVib||e.tailWideVib)?17.5:8.7)*(.76+.33*r())*Math.min(1,avail/.51)*intensity
- // A short fretted length is more sensitive to a given excursion.
- // Only shape explicitly written finger vibrato, never plain notes.
- const finger=e.live&&!neck&&(continuous227&1)
- const shortening=finger?clamp(1-2**(-((e.lastFret??e.f)+e.capo)/12),0,.72):0
- const rate=(neck?3.15:4.35)+.69*r()+1.48*shortening
- const compliance=1+((f.wideVib||e.tailWideVib)?.12:.93)*shortening
+ const rate=(neck?3.15:4.35)+.69*r()
+ const compliance=1
  const points=[[begin,0]]
  let t=begin,cycle=0
  while(t<limit){
@@ -181,13 +177,13 @@ function leftRecording(e){
 }
 async function renderLink(e){
  const f=e.fx,a=f.leftVoice,hammer=f.link==='hammer'
- const previous=priorLink.get(e),project=e.live&&(continuous227&2)
- const [rec,old,hit]=await Promise.all([decode(e.id),previous?.live?.head?picked227(previous):previous?.path?slideRecording(previous):previous?leftRecording(previous):decode(a.old),a.hit?decode(a.hit):null])
+ const previous=priorLink.get(e)
+ const [rec,old,hit]=await Promise.all([decode(e.id),previous?.path?slideRecording(previous):previous?leftRecording(previous):decode(a.old),a.hit?decode(a.hit):null])
  const sr=rec.sampleRate,rate=2**(e.detune/1200)
  const hz=440*2**((e.midiOpen+e.f-69)/12),oldHz=440*2**((a.oldPitch-69)/12)
  const data=rec.getChannelData(0),before=old.getChannelData(0)
  const oldRate=previous?.path?1:a.rate
- const prior=(previous?.live?.head?sourceStart(old,.0051,oldRate):previous?0:measuredAttack(old))+Math.max(0,a.hold-(project?.003:.007))*oldRate
+ const prior=(previous?0:measuredAttack(old))+Math.max(0,a.hold-.007)*oldRate
  const offset=Math.round((measuredAttack(rec)+(hammer?.064:.041)*rate)*sr)
  const portion=Math.min(data.length-offset,Math.ceil(sr*rate*(e.end-e.at+.21)))
  const out=context().createBuffer(1,Math.max(1,portion),sr),y=out.getChannelData(0)
@@ -197,7 +193,7 @@ async function renderLink(e){
  const seed=random((Math.floor(e.beat*4291)+e.s*17+e.f*37+3889)>>>0)
  const amp=bank[e.id][2]
  const seedPhase=seed()*Math.PI
- const oldN=Math.max(12,Math.round((project?4:2.25)*old.sampleRate/oldHz))
+ const oldN=Math.max(12,Math.round(2.25*old.sampleRate/oldHz))
  const components=[]
  for(let k=1;k<=5;k++){
   let re=0,im=0
@@ -210,17 +206,6 @@ async function renderLink(e){
   const residual=clamp(Math.hypot(re,im)*2/oldN/Math.max(.003,bank[a.old]?.[2]||.05),0,1.45)
   const excitation=(hammer?.57:.75)*Math.sin(Math.PI*k*clamp(1-2**(-a.gap/12),.056,.48))/k
   components.push([phase,(a.priorSlide?.09:.29)*residual*a.carry/(1+.09*k),excitation,2*Math.PI*k*hz])
- }
- if(project){
-  const q=[],v=[]
-  for(const [phase,carry] of components){
-   q.push(carry*Math.cos(phase));v.push(carry*Math.sin(phase))
-  }
-  changeLength(q,v,oldHz/hz,q.length)
-  components.forEach((c,k)=>{
-   c[0]=Math.atan2(v[k],q[k])+.003*2*Math.PI*(k+1)*oldHz
-   c[1]=Math.hypot(q[k],v[k])
-  })
  }
  const gap=Math.min(1,a.gap/6),w=2*Math.PI*(hammer?1850:3380)/sr
  let r=0,lp=0,last=0
@@ -240,62 +225,16 @@ async function renderLink(e){
      +Math.sin(w*i)*Math.exp(-t*510)*(hammer?.82:.32)
    // A quick change transfers existing motion before the new mode settles.
    const fast=f.fastContact||0
-   const active=e.live&&(continuous227&2)
-   const energy=active?(hammer?.38:.49)*(1-.19*fast):(hammer?.48:.69)*(1-.65*fast)
+   const energy=(hammer?.48:.69)*(1-.65*fast)
    x*=1-(1-energy)*Math.exp(-t*(69-31*fast))
-   x+=amp*(ring*(active?.91:f.directTake?.47:1)+contact*(active?.47+.36*e.live.motion:.88+.32*gap)*(f.directTake?.28:1))*tail
+   x+=amp*(ring*(f.directTake?.47:1)+contact*(.88+.32*gap)*(f.directTake?.28:1))*tail
   }
   last+=clamp((hammer?.46:.72)+t*2.9,.32,1)*(x-last)
   y[i]=last
  }
  if(f.directTake&&hit)matchHammer(e,rec,hit,y,rate,sr)
  if(f.directTake&&!hammer)fingerRelease(e,y,rate,sr)
- if(project&&e.f>0&&a.hold<.21&&e.live.motion>.57)
-  await matchLinkedDecay(e,previous,y,rate,sr,hz,hammer)
  return out
-}
-
-// Keep the left-hand contact. Bring in a free vibration only after the
-// pick transient, correlated with the projected modes at the new pitch.
-async function matchLinkedDecay(e,previous,y,rate,sr,hz,hammer){
- const portion=y.length
- const held=e.end-e.at
- const pitch=e.midiOpen+e.f
- const ids=contactHeads227()
- let best=Infinity,chosen
- for(const id of ids){
-  const shift=pitch-bank[id][6][0]
-  const available=bank[id][5]*2**(-shift/12)-.056
-  if(Math.abs(shift)>3.25||available<.078)continue
-  const cost=.28*Math.abs(shift)+8*Math.max(0,Math.min(.22,held)-available)+(id===previous?.live?.head ? .75 : 0)
-  if(cost<best){best=cost;chosen=id}
- }
- if(!chosen)return
- const take=await decode(chosen),mic=take.getChannelData(0)
- const step=take.sampleRate*2**((pitch-bank[chosen][6][0])/12)/(rate*sr)
- const start=Math.floor(take.sampleRate*.047)
- const period=sr*rate/hz
- const count=Math.min(portion,Math.floor((mic.length-start)/step-period-3))
- if(count<period*4)return
- const size=Math.min(count,Math.round(.045*rate*sr))
- let gain=0,lag=0,corr=-1
- for(let j=0;j<period;j+=2){
-  let xy=0,xx=0,yy=0
-  for(let i=0;i<size;i+=5){
-   const x=readAt(mic,start+(i+j)*step)
-   xy+=x*y[i];xx+=x*x;yy+=y[i]*y[i]
-  }
-  const score=xy/Math.sqrt(xx*yy+1e-12)
-  if(score>corr){corr=score;lag=j;gain=Math.min(4,Math.sqrt(yy/(xx+1e-10)))}
- }
- const energy=rmsWindow(y,0,size)
- for(let i=0;i<count;i++){
-  const w=(hammer?.57:.78)*Math.min(1,i/(.008*sr*rate),(count-i)/(.055*sr*rate))
-  const x=readAt(mic,start+(i+lag)*step)*gain
-  y[i]=((1-w)*y[i]+w*x)/Math.sqrt(1-2*(1-clamp(corr,0,1))*w*(1-w))
- }
- const trim=clamp(energy/Math.max(.0001,rmsWindow(y,0,size)),.72,1.5)
- for(let i=0;i<count;i++)y[i]*=1+(trim-1)*Math.min(1,(count-i)/(.038*sr*rate))
 }
 
 // Estimate the change in early energy introduced by the treble voicing.

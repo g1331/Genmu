@@ -13,29 +13,9 @@ function createResonanceCore(cfg){
    default:return .10+5.40*u*(1-u)
   }
  }
- const movingFingerFn=e=>{
-  const f=e.fx
-  return e.s===0&&!e.mute&&!e.sweep&&!f.am&&!f.dead&&!f.node&&!f.natural&&
-   !f.octaveNode&&!f.tapH&&!f.handTap&&!f.bend&&!f.fan&&!f.rake&&
-   !f.caught&&!f.brush&&!f.blocked&&f.pitch==null&&f.pressure==null
- }
- const changeLengthFn=(qArr,vArr,ratio,n)=>{
-  const x=qArr.slice(0,n),y=vArr.slice(0,n)
-  const common=Math.min(1,ratio)
-  const sinc=z=>Math.abs(z)<1e-7?1:Math.sin(Math.PI*z)/(Math.PI*z)
-  for(let i=0;i<n;i++){
-   let a=0,b=0
-   for(let j=0;j<n;j++){
-    const u=(i+1)*common/ratio,w=(j+1)*common
-    const c=common/Math.sqrt(ratio)*(sinc(u-w)-sinc(u+w))
-    a+=c*x[j];b+=c*y[j]
-   }
-   qArr[i]=a;vArr[i]=b
-  }
- }
  const {
-  wood,six,woodModal,useBoard,H,port,sr,B,N,from,
-  continuous,continuous227Val,rubGain,hitVolume,resonate,guarded,
+  wood,woodModal,useBoard,H,port,sr,B,N,from,
+  rubGain,hitVolume,resonate,guarded,
   airScale=1,couplingScale=1,
   sixProfilesVal,sixBoardVal,timeline
  }=cfg
@@ -49,7 +29,6 @@ function createResonanceCore(cfg){
   return (1+.07*(h-1))*10**(db/20)*Math.exp(-.5*width*width*(h*h-1))*
    (h===1?1:shape*1.28)*10**((edge-.45)*Math.log2(h)*.14)
  }
- const amp=new Float64Array(6),begin=new Float64Array(6)
  const wPortAngle=.0086,wPortC=Math.cos(wPortAngle)-1,wPortS=Math.sin(wPortAngle)
  const decay=new Float64Array(N),cs=new Float64Array(N),sn=new Float64Array(N),q=new Float64Array(N),v=new Float64Array(N)
  const weights=new Float64Array(N),stop=new Float64Array(6),target=new Float64Array(6)
@@ -85,11 +64,8 @@ function createResonanceCore(cfg){
   }
  }
  for(let s=0;s<6;s++)tune(s,openMidi[s])
- if(six)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss);weights[B+i]=w/port.norm})
- else if(woodModal)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss*(i<2?1.45:1.05));weights[B+i]=airScale===1?(w/port.norm):(w/port.norm)*airScale})
+ if(woodModal)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss*(i<2?1.45:1.05));weights[B+i]=airScale===1?(w/port.norm):(w/port.norm)*airScale})
  else for(let i=0;i<5;i++){set(B+i,[96,182,211,352,531][i],[15,18,23,37,48][i]);weights[B+i]=[.62,.54,-.43,.32,-.19][i]/Math.sqrt(.9994)}
- let lastPitch=openMidi[0]
- let micFirst=false
  const rubbing=[]
  const upper=[[],[],[],[],[],[]]
  function thumbLifts(e){
@@ -188,10 +164,6 @@ function createResonanceCore(cfg){
      let tap=(.0035+.010*Math.abs(v[entry.s*H]))*(.5+randomUnit())*rubGain*entry.speed
      v[B+1]+=tap;v[B+3]-=.84*tap
      const nextPitch=openMidi[entry.s]+entry.offset
-     if(continuous&&entry.s===0){
-      if(continuous227Val&2)changeLengthFn(q,v,2**((lastPitch-nextPitch)/12),H)
-      lastPitch=nextPitch
-     }
      activeOffset[entry.s]=entry.offset
      tune(entry.s,nextPitch);continue}
     if(entry.free){
@@ -204,11 +176,7 @@ function createResonanceCore(cfg){
     if(entry.off){let n=entry.off
      if(stop[n.s]===cursor){
       if(n.damp==='lift'){
-       if(continuous&&movingFingerFn(n)&&n.f>0){
-        const residual=Math.min(1,n.velocity/108)**2*Math.exp(-3.4*(n.end-n.at))*rubGain
-        fretNoise+=.00042*residual
-        v[B+1]+=.003*residual
-       }else if(wood&&n.f>0){
+       if(wood&&n.f>0){
         const residual=Math.min(1,(n.velocity||80)/104)**1.6*Math.exp(-2.8*Math.max(0,n.end-n.at))*rubGain
         fretNoise+=.00075*residual
         v[B+1]+=.0026*residual
@@ -291,42 +259,12 @@ function createResonanceCore(cfg){
     dampedStr[s]=e.mute?1:0
     sympOnly[s]=0
     heldActive[s]=1
-    const moving=continuous&&movingFingerFn(e)
-    if(continuous&&s===0){
-     micFirst=moving&&!e.modal
-     if(moving&&held&&(continuous227Val&2))changeLengthFn(q,v,2**((lastPitch-frequencyKey)/12),H)
-     lastPitch=frequencyKey
-    }
     tune(s,openMidi[s]+activeOffset[s])
     stop[s]=Math.round((e.end-from)*sr);target[s]=e.mute?1:0
     rebound[s]=thumbLifts(e)?cursor+Math.round(sr*.0024):0
     if(rebound[s]&&e.damp!=='rest')stop[s]=Math.round(((fx.thumbStop??Infinity)-from)*sr)
     if(e.continuation)continue
-    if(six){
-     begin[s]=cursor
-     amp[s]=e.modal?1:0
-     if(!e.sweep&&!e.mute&&!fx.dead&&!fx.am&&!fx.tapH&&!held&&s<3){
-      const energy=force*(moving?.16*clampFn(2**((64-frequencyKey)/9),.3,1):1)*(fx.octaveNode?.365:fx.natural?.155:.133)/
-       Math.sqrt(Math.max(1,fx.count||1))
-      v[B]+=energy
-      v[B+1]-=energy*1.54
-      v[B+2]+=energy*.19
-     }
-     if((fx.octaveNode||fx.natural)&&!fx.tapH){
-      const touch=force*(fx.octaveNode?.125:.042)
-      v[B+1]+=touch*.76;v[B+2]-=touch*.46;v[B+4]+=touch*.41
-      v[B+6]-=touch*.19;knock+=touch*.56;fretNoise+=touch*(fx.octaveNode?.31:.055)
-     }
-     if(e.modal){
-      const edge=fx.edge??(s>=3?.08:.49)
-      nail+=force*(.002+.012*edge)
-      knock+=force*(.031-.015*edge)
-      v[B+1]+=force*.016
-      v[B+3]-=force*.013
-      v[B+6]+=force*.010
-     }
-     force*=10**((e.roleDb??0)/20)
-    }else if(woodModal){
+    if(woodModal){
      if(!e.sweep&&!e.mute&&!fx.dead&&!fx.am&&!fx.tapH&&!held){
       const woodImpulse=force*.042/Math.sqrt(Math.max(1,fx.count||1))
       v[B+2]+=woodImpulse
@@ -386,27 +324,14 @@ function createResonanceCore(cfg){
      v[B]+=.011*tap;v[B+1]+=.015*tap;v[B+3]+=.008*tap
     }
     if(fx.brush)brush+=(wood?.42:1)*fx.brush*(.055+.043*(fx.edge??.53))*force
-    if(fx.edge!=null&&!(moving&&held)){
-     const scale=wood?.45:moving&&!e.modal?.08:six&&(fx.natural||fx.octaveNode)?.31:1
+    if(fx.edge!=null){
+     const scale=wood?.45:1
      nail+=scale*force*.049*fx.edge**1.8
      knock+=force*.054*(1-fx.edge)**2
     }
-    if(moving&&(continuous227Val&8)){
-     const load=force*(held?.003:.0054)
-     v[B+1]-=load;v[B+3]+=load*.74;v[B+5]+=load*.52
-    }
-    if(held&&!moving)fretNoise+=(fx.link==='pull'?.015:.022)*force
+    if(held)fretNoise+=(fx.link==='pull'?.015:.022)*force
     for(let j=0;j<H;j++){
       let i=s*H+j,prev=held?.69:e.mute?.02:.11
-      if(moving&&held&&(continuous227Val&2)&&weights[i]){
-       const h=j+1,hammer=fx.link==='hammer'
-       const loss=(hammer?.78:.85)*Math.exp(-.034*h)
-       v[i]*=loss;q[i]*=loss
-       const load=.038*force*Math.sin(.22*h)/h
-       if(hammer)v[i]+=load
-       else q[i]+=load
-       continue
-      }
       let incident=v[i];v[i]*=prev;q[i]*=prev
       if(rebound[s]&&weights[i]){
        const h=j+1
@@ -415,15 +340,8 @@ function createResonanceCore(cfg){
       }
       if(useBoard){
        if(!weights[i])continue
-       if(six&&e.modal){
-        const load=sign*.044*force*modalReleaseFn(e,j+1)
-        const angle=(.22+.38*(fx.edge??.37))*(j+1)
-        q[i]+=load*Math.cos(angle)
-        v[i]+=load*Math.sin(angle)
-        continue
-       }
        if(j>=4){
-        if(!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)v[i]+=(six?.022:.018)*force*modalReleaseFn(e,j+1)
+        if(!e.mute&&!fx.dead&&fx.pitch==null&&fx.chimeMidi==null)v[i]+=.018*force*modalReleaseFn(e,j+1)
         continue
        }
       }
@@ -457,7 +375,7 @@ function createResonanceCore(cfg){
     r.phase+=Math.min(6700,hz)*(2*Math.PI/sr)
     let ridges=hz>0&&hz<6900?Math.sin(r.phase)+(hz<3400?.32*Math.sin(2*r.phase):0):0
     r.fine+=.61*(noise-r.fine);r.slow+=.20*(r.fine-r.slow)
-    const texture=(six||woodModal)&&r.s>=2?
+    const texture=woodModal&&r.s>=2?
      (.31*ridges+.56*(r.fine-r.slow))*(.65+.35*Math.cos(19*u+r.s))*(1-u*.42):
      (.11*ridges+.73*(r.fine-r.slow))
     let sample=r.gain*speed*texture
@@ -482,34 +400,22 @@ function createResonanceCore(cfg){
      drag=1-(3.25+.19*(i%H))/sr
     }
     if(useBoard&&i<B){
-     if(six&&amp[s]&&cursor-begin[s]<1120){
-      drag*=1-(i%H)*.000096
-     }
      if(guarded?.[s])drag*=.978
-     if(press)drag*=1-press*(woodModal?(.000065+.000014*(i%H)):(.000035+.000009*(i%H)))
+     if(press)drag*=1-press*(.000065+.000014*(i%H))
     }
     let d=decay[i]*drag,x=q[i],y=v[i]
     q[i]=(cs[i]*x+sn[i]*y)*d;v[i]=(cs[i]*y-sn[i]*x)*d
     if(i<B){
      bridge+=weights[i]*v[i]
-     if(six&&amp[s]&&cursor>=stop[s]+240)amp[s]=0
      if(rebound[s]&&cursor>=rebound[s]){
       const age=cursor-rebound[s],h=i%H+1
       direct+=v[i]*Math.max(0,Math.min(1,age/38,(stop[s]-cursor)/96))*(h===1?.49:h<4?.10:.4)
-     }else if(six&&amp[s]){
-      const envelope=Math.max(0,Math.min(1,(cursor-begin[s])/36,(stop[s]-cursor)/145))
-      direct+=v[i]*envelope
-     }else if(s===0&&micFirst)str+=v[i]*(i===0?.43:.042)
-     else str+=v[i]*(i%H===0?1:.46)
+     }else str+=v[i]*(i%H===0?1:.46)
     }
     else plate+=weights[i]*v[i]
    }
    let dv=-.000032*bridge+.008*plate,dp=-.008*bridge-.000032*plate
-   if(six){
-    dv=port.c*bridge+port.s*plate
-    dp=-port.s*bridge+port.c*plate
-    if(!resonate)dv=dp=str=plate=0
-   }else if(woodModal){
+   if(woodModal){
     dv=couplingScale===1?(wPortC*bridge+wPortS*plate):(wPortC*bridge+wPortS*couplingScale*plate)
     dp=-wPortS*bridge+wPortC*plate
     if(!resonate)dv=dp=str=plate=0
@@ -533,7 +439,7 @@ function createResonanceCore(cfg){
     }
     zing+=mix*Math.min(1,(cursor-part[0].begin)/125,(part[0].end-cursor)/94)
    }
-   out[k]=Math.tanh(direct+(six?.235:woodModal?.24:.20)*plate+(six?.109:woodModal?.118:.092)*str+grain*.64+zing)
+   out[k]=Math.tanh(direct+(woodModal?.24:.20)*plate+(woodModal?.118:.092)*str+grain*.64+zing)
   }
  }
  return {
@@ -665,9 +571,11 @@ function cloneTimelineForWorker(timeline){
 }
 function resonanceTrack(p,events,from,end,probe,tm){
  const wood=typeof isWood228==='function'&&isWood228(p)
- const six=typeof sixEnabled==="function"&&sixEnabled(p)
- const woodModal=wood&&!six&&typeof sixBoard!=='undefined'&&typeof sixProfiles!=='undefined'&&typeof sixPort==='function'
- const useBoard=six||woodModal,H=six?12:woodModal?8:4
+ if(wood&&(typeof sixBoard==='undefined'||typeof sixProfiles==='undefined'||typeof sixPort!=='function')){
+  throw Error('wood228 modal resonance requires sixBoard, sixProfiles, and sixPort from packages/physics/modal-guitar.js')
+ }
+ const woodModal=wood
+ const useBoard=woodModal,H=woodModal?8:4
  const port=useBoard?sixPort():null
  const sr=16000,B=6*H,N=B+(useBoard?sixBoard.length:5)
  const baseCapo=typeof baseCaposOf==='function'?baseCaposOf(p):(Array.isArray(p.capos)&&p.capos.length===6?[...p.capos]:Array(6).fill(p.capo||0))
@@ -735,7 +643,6 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  const openMidi=Array.from({length:6},(_,s)=>curTuning[s]+curCapo[s])
- const continuous=p.firstString==='live227'
  const timeline=[...capoSchedule,...tuningSchedule],rubGain=(p.rub??43)/43
  // Approximate travelling fingertip on the winding. Spacing in mm per wrap.
  function scrape(e,to,until,dt,pressure){
@@ -749,7 +656,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
   if(unloaded)pressure*=Math.sqrt(clamp(distance/100,.35,1))
   const smoothing=unloaded?1-Math.exp(-2*Math.PI*(2450+2200*clamp(pressure,0,1))/sr):1
   timeline.push({at,rub:{s,at,span,smoothing,skin:0,pad:0,phase:0,prev:0,slow:0,fine:0,hz:spacing?speed/spacing:0,style:e.motion?.style||'auto',
-    gain:rubGain*pressure*Math.min(1.45,speed/870)*(spacing?(six&&e.shift?.grip?.044:woodModal&&e.shift?.grip?.034:.017):.0016)*Math.sqrt(e.velocity/84)}})
+    gain:rubGain*pressure*Math.min(1.45,speed/870)*(spacing?(woodModal&&e.shift?.grip?.034:.017):.0016)*Math.sqrt(e.velocity/84)}})
  }
  let nextNid=1
  for(let e of events){
@@ -869,9 +776,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  const couplingScale=effAc&&!effAc.isNeutral?effAc.couplingScale:1
  function makeCoreCfg(forWorker){
   return {
-   wood,six,woodModal,useBoard,H,port,sr,B,N,from,
-   continuous,
-   continuous227Val:typeof continuous227!=='undefined'?continuous227:15,
+   wood,woodModal,useBoard,H,port,sr,B,N,from,
    rubGain,
    hitVolume:p.hitVolume??74,
    resonate:p.resonate!==false,
@@ -894,7 +799,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
   if(!syncCore)syncCore=createResonanceCore(makeCoreCfg(false))
   return syncCore
  }
- const step=six?sr/4:sr
+ const step=sr
  function recoverSyncBlock(targetCursor,length){
   usedSync=true
   const core=ensureSyncCore()

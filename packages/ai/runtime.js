@@ -136,24 +136,6 @@ function loadGenmuCore() {
   ctx.self = ctx;
   ctx.globalThis = ctx;
 
-  // Helpers shared between apps/web/reader.js and packages/score/rhythm.js
-  vm.runInContext(`
-    const noteValues = [1, 2, 4, 8, 16, 32, 64, 128, 256];
-    function inferredValue(len) {
-      let best = { den: 4, dots: 0, err: Infinity };
-      for (const den of noteValues) {
-        for (let dots = 0; dots < 3; dots++) {
-          const err = Math.abs(3840 / den * (2 - Math.pow(2, -dots)) - len);
-          if (err < best.err) best = { den, dots, err };
-        }
-      }
-      return best;
-    }
-    function hasPitch(c) {
-      return !!(c && Array.isArray(c.f) && c.f.some(n => n != null));
-    }
-  `, ctx, { filename: 'genmu-ai-shims.js' });
-
   for (const rel of scriptPaths) {
     if (typeof rel !== 'string' || rel.includes('\0')) {
       throw new Error(`Invalid script path in instrument.json: ${String(rel)}`);
@@ -222,6 +204,8 @@ function loadGenmuCore() {
     syncActiveTrack,
     addTrack,
     removeTrack,
+    ensureBarCount,
+    spliceMasterBars,
     insertMasterBar,
     deleteMasterBar,
     clearTrackBarContent,
@@ -287,11 +271,18 @@ function loadGenmuCore() {
     TUNINGS,
     TRACK_COLORS,
     std,
+    STD_TUNING,
+    uClamp,
+    uClone,
+    uEsc,
     toneDefaults,
     shapes,
     shape,
     clone,
     clamp,
+    nextBarId,
+    ensureBarIds,
+    createTimeMap,
     timing,
     random,
     inspectRhythm,
@@ -306,6 +297,12 @@ function loadGenmuCore() {
     applyTimeMap,
     inferredValue,
     hasPitch,
+    scoreBeats,
+    stringNote,
+    nearby,
+    linkType,
+    dropLink,
+    unlinkCell,
     pitch,
     gpTracks,
     gpAllTracks,
@@ -326,6 +323,7 @@ function loadGenmuCore() {
     arrangeAll,
     performanceNotes,
     performanceNotesAll,
+    normalizePlaybackEngine,
     isWood228,
     isDeadStroke,
     boardStroke,

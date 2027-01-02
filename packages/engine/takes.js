@@ -24,12 +24,6 @@ function melodyTakes(events,p){
   if(wood&&!node)continue
   if(!node&&(!f.topString||!f.voiced&&!f.leftVoice&&!e.path))continue
   let base=node?f.natural:clamp(e.f+(e.f?e.capo:0),0,20)
-  // The mp bank has a persistent even-partial notch at two adjacent
-  // source pitches across all three layers. Use one nearest intact take.
-  if(e.sixBody&&!node&&!e.path&&s===0&&e.midiOpen+e.f>=74){
-   const nearest=clamp(e.midiOpen+e.f-std[s],1,20)
-   base=nearest===14?13:nearest===15?16:nearest
-  }
   const key=(node?'mn_':'mp_')+s+'_'+base+'_'
   const shift=e.midiOpen-std[s]+(node?0:e.f-base)
   if(Math.abs(shift)>8)continue
@@ -50,7 +44,6 @@ function melodyTakes(events,p){
   }
   if(f.leftVoice&&prev?.fx.directTake){
    f.leftVoice.old=prev.id;f.leftVoice.rate=2**(prev.detune/1200)
-   if(e.sixBody&&prev.fx.leftVoice&&!prev.path)priorLink.set(e,prev)
   }
   f.directTake=true
   f.colour=clamp((e.velocity-36)/65,.1,1)
@@ -80,19 +73,7 @@ function melodyTakes(events,p){
     a.hitRate=2**((std[s]+base-64-hit+(rec[3]-bank[a.hit][3])/100)/12)
    }
   }
-  // A second finger arriving on a sounding unison shares its energy.
-  // Keep the leading voice intact when a hammer lands partway through it.
-  let partner
-  if(e.sixBody&&!node&&!e.path&&!f.bend&&f.pitch==null){
-   const pitch=e.midiOpen+e.f,other=ringing.get(pitch)
-   if(other&&other.s!==s&&Math.min(other.end,e.end)-e.at>.045){
-    partner=other
-    if(f.leftVoice&&!f.accent&&f.force==null)e.gain*=Math.SQRT1_2
-    if(Math.abs(other.at-e.at)<.035)f.unison=other.fx.unison=true
-   }
-   ringing.set(pitch,e)
-  }
-  if(!node)micTake(e,prev,prevShort[s],Math.floor(e.beat*3411)+4117*s+2339*base+12601*(count[s]||0),partner?.fx.micOrigin)
+  if(!node)micTake(e,prev,prevShort[s],Math.floor(e.beat*3411)+4117*s+2339*base+12601*(count[s]||0))
   count[s]=(count[s]||0)+1;prevShort[s]=prev?.id
  }
  return events
@@ -143,7 +124,7 @@ function matchHammer(e,rec,hit,signal,rate,sr){
  for(let i=0;i<signal.length;i++){
   const t=i/sr/rate,z=clamp((i-start)/(length-start),0,1)
   const contact=readAt(src,i*u)*scale*force
-  const w=(e.live&&(continuous227&2)?.48:1)*(1-z*z*(3-2*z))*(.9-.15*a.carry)*clamp(1-.085*(a.gap-1),.46,1)
+  const w=(1-z*z*(3-2*z))*(.9-.15*a.carry)*clamp(1-.085*(a.gap-1),.46,1)
   signal[i]=(signal[i+lag]||0)*(1-w)+contact*w
   if(t<.01)signal[i]*=.77+.23*t/.01
  }

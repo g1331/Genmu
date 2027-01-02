@@ -39,7 +39,7 @@ function micTake(e,prev,prevShort,seed,otherOrigin){
  if(note<51||note>76||f.link||f.leftVoice)return
  const base=clamp(note-std[s],-5,20)
  const key='air_'+s+'_'+base+'_'
- const maxShift=e.sixBody&&note>=72&&e.f?1:6
+ const maxShift=6
  const ids=[1,2,3].filter(i=>bank[key+i]&&Math.abs(bank[key+i][6][0]-note)<=maxShift)
  if(!ids.length)return
  const r=random(seed)

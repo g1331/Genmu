@@ -1,4 +1,20 @@
 // Notated time is independent of string release, pedal-like ringing and tempo.
+const noteValues=[1,2,4,8,16,32,64,128,256]
+function inferredValue(len){
+ let best={den:4,dots:0,err:Infinity}
+ for(let den of noteValues)for(let dots=0;dots<3;dots++){
+  let err=Math.abs(3840/den*(2-2**(-dots))-len)
+  if(err<best.err)best={den,dots,err}
+ }
+ return best
+}
+function hasPitch(c){return !!(c&&Array.isArray(c.f)&&c.f.some(n=>n!=null))}
+function scoreBeats(b){
+ const {beats,gaps}=inspectRhythm(b)
+ const byTime=beats.map(r=>({...r,rest:!!r.rest&&!hasPitch(b.cols?.[r.x]),tie:!!r.tie&&!hasPitch(b.cols?.[r.x]),flags:Math.max(0,Math.log2(r.den)-2)}))
+ for(const [x,end] of gaps)byTime.push({x,len:end-x,den:4,dots:0,flags:0,missing:true})
+ return byTime.sort((a,b)=>a.x-b.x)
+}
 const QUINTUPLET_BEAT_LENS=[768,384,192,96]
 const SEXTUPLET_BEAT_LENS=[320,160,80]
 function writtenBeat(x,len,rest=false,tie=false,explicitTuplet=0){
@@ -69,7 +85,7 @@ function replaceHitsAt(b,x,hits,len){
  if(hits.length){
   if(!r){
    const fitted=fitNewBeatLen(b,x,len)
-   const pending=typeof window!=='undefined'?window.GTPEditor?.getPendingGridSpec?.():null
+   const pending=typeof globalThis!=='undefined'?globalThis.GTPEditor?.getPendingGridSpec?.():null
    const tup=(pending&&pending.len===fitted&&pending.tuplet)?pending.tuplet:0
    writeBeat(b,x,fitted,false,false,tup?{tuplet:tup}:null)
   }
@@ -88,7 +104,7 @@ function replaceSfxAt(b,x,sfxList,len){
  if(sfxList.length){
   if(!r&&!coveredByPrimary){
    const fitted=fitNewBeatLen(b,x,len)
-   const pending=typeof window!=='undefined'?window.GTPEditor?.getPendingGridSpec?.():null
+   const pending=typeof globalThis!=='undefined'?globalThis.GTPEditor?.getPendingGridSpec?.():null
    const tup=(pending&&pending.len===fitted&&pending.tuplet)?pending.tuplet:0
    writeBeat(b,x,fitted,false,false,tup?{tuplet:tup}:null)
   }
@@ -172,13 +188,14 @@ function inspectRhythm(b){
  ].filter(Boolean).join(' · ')
  return {beats,gaps,collisions,missing,over,message,isEmptyWholeRest:false}
 }
-function noteTimeChanged(b,x,before){
+function noteTimeChanged(b,x,before,stepArg){
  const c=b.cols?.[x],on=!!hasPitch(c),r=beatAt(b,x)
  if(before&&!on){
   if(!hasHitAt(b,x)&&!hasSfxAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
-  const len=r?.len||fitNewBeatLen(b,x,step)
-  const pending=typeof window!=='undefined'?window.GTPEditor?.getPendingGridSpec?.():null
+  const defStep=stepArg!=null?stepArg:(typeof step!=='undefined'?step:480)
+  const len=r?.len||fitNewBeatLen(b,x,defStep)
+  const pending=typeof globalThis!=='undefined'?globalThis.GTPEditor?.getPendingGridSpec?.():null
   const tup=(!r&&pending&&pending.len===len&&pending.tuplet)?pending.tuplet:(r?.tuplet||0)
   // Record the written slot only. The performance engine may continue
   // sustaining this note until the player touches the string again.

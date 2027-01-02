@@ -17,7 +17,7 @@
 // ============================================================================
 
 const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
-const STD_TUNING = [64, 59, 55, 50, 45, 40];
+const STD_TUNING = global.STD_TUNING || [64, 59, 55, 50, 45, 40];
 
 const FALLBACK_TUNINGS = [
  { name: '标准调弦', tuning: [64, 59, 55, 50, 45, 40] },
@@ -83,15 +83,11 @@ const AH_NODE_SEMITONES = { 12: 12, 7: 19, 19: 19, 5: 24, 24: 24, 4: 28, 9: 28, 
 const DIGIT_TIMEOUT_MS = 700;
 
 // ---- Pure Utility Helpers ----
-function uClamp(n, lo, hi){ return Math.max(lo, Math.min(hi, n)); }
-function uClone(x){ return JSON.parse(JSON.stringify(x)); }
+const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
+const uClone = global.uClone || (x => JSON.parse(JSON.stringify(x)));
 function uPitch(midi){ return NOTE_NAMES[((midi % 12) + 12) % 12]; }
 function uNoteOct(midi){ return uPitch(midi) + (Math.floor(midi / 12) - 1); }
-function uEsc(s){
- return String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+const uEsc = global.uEsc || (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 function isEn(){ return global.GenmuI18n?.getLang?.() === 'en'; }
 
 // ---- Defensive Capo Helpers (defer to packages/score/model.js when present) ----
@@ -583,6 +579,7 @@ function spliceMasterBarsLocal(p, at, deleteCount = 0, insertBars = []){
  const pos = uClamp(Math.round(at), 0, p.bars.length);
  const del = uClamp(Math.round(deleteCount || 0), 0, p.bars.length - pos);
  const ins = Array.isArray(insertBars) ? insertBars : [];
+ for(const b of ins) if(b && typeof b === 'object') delete b.id;
  if(Array.isArray(p.tracks) && p.tracks.length){
   const activeIdx = uClamp(p.activeTrack || 0, 0, p.tracks.length - 1);
   for(let ti = 0; ti < p.tracks.length; ti++){
@@ -5745,6 +5742,7 @@ function handleKeydown(e, rawHost){
   _digitAt = now;
   const fret = Number(_digits);
   host.put(fret);
+  _digitAt = Date.now();
   return true;
  }
 

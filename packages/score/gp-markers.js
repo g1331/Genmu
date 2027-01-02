@@ -664,11 +664,6 @@
     return labels.join(SEP);
   }
 
-  if (typeof window !== 'undefined') {
-    window.parseGpBeatText = parseGpBeatText;
-    window.formatGpBeatText = formatGpBeatText;
-    window.escapeLiteralGpUserText = escapeLiteralGpUserText;
-  }
   if (typeof globalThis !== 'undefined') {
     globalThis.parseGpBeatText = parseGpBeatText;
     globalThis.formatGpBeatText = formatGpBeatText;

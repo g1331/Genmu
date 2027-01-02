@@ -1,0 +1,118 @@
+{
+  "capturedAtCommit": "7ea8a5b",
+  "multi": {
+    "modal": {
+      "wood": true,
+      "six": false,
+      "woodModal": true,
+      "modalPartials": 8,
+      "modalBodyModes": 8,
+      "modalStates": 56
+    },
+    "eventCount": 64,
+    "qCount": 0,
+    "traceSha256": "8aed4a46db1d1ba084012f85e46b92f3a62a02263eb8b8aca1b325670aa6aa64",
+    "modalResonance": [
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.13182716,
+        "rms": 0.01453389,
+        "pcmSha256": "14cd2cf592342c5b59fc4bc5d5cabb60d47a50acb444ec86b687acbedd66e17d"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.07548314,
+        "rms": 0.00604751,
+        "pcmSha256": "b6b355ab1c44ddc7e8022249709d6cb0e16fff902f47cbb88d4c47c199bcf93e"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.08073229,
+        "rms": 0.00586784,
+        "pcmSha256": "3a74ea3a95a136254d65098a881cbfe741c4dc0b1abe1454ea94fd07c24e3b94"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.09953903,
+        "rms": 0.00733075,
+        "pcmSha256": "fb5c928fb1c95c9d305c6ef78667fa64c32281482d86548adce2dab3f2e628f8"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.06864991,
+        "rms": 0.00618054,
+        "pcmSha256": "cc6569873edf776592ed297e5688db29836b5f21e37aa170d540568a0e549c34"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.06888136,
+        "rms": 0.00414056,
+        "pcmSha256": "5aef8572c00877b52f83687b7a3e8f2e29d16500c6182830cadcd983f6d51635"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.11822191,
+        "rms": 0.01407942,
+        "pcmSha256": "9cd136ee338ef6e6e223b60d90c1d5e5a421f50961a7ea3a7adcc81036a90afe"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.07812995,
+        "rms": 0.00509794,
+        "pcmSha256": "95466f1288362d3fd472c02b84b951074793622222203503a9d8ac8c5a9c938d"
+      },
+      {
+        "trackIndex": 0,
+        "length": 16000,
+        "sampleRate": 16000,
+        "peak": 0.00846281,
+        "rms": 0.00140821,
+        "pcmSha256": "248b5cbf94ab674cf5149f7129d5403c95b648b1e04ab7bb70fb1c73188d79a6"
+      },
+      {
+        "trackIndex": 0,
+        "length": 2164,
+        "sampleRate": 16000,
+        "peak": 0.00064062,
+        "rms": 0.00021399,
+        "pcmSha256": "dc70e95ecf680cdd76d8b7b3de9c2d89802859719a19f53f7513d45b0c94974b"
+      }
+    ],
+    "frames": 447134,
+    "sr": 48000,
+    "timeSec": 8.715277777777779,
+    "peak": 0.96515346,
+    "rmsL": 0.10721121,
+    "rmsR": 0.08781745,
+    "segRms": [
+      0.11527688,
+      0.07408122,
+      0.06148563,
+      0.11070389
+    ]
+  },
+  "single": {
+    "eventCount": 1,
+    "frames": 38400,
+    "sr": 48000,
+    "peak": 0.25067198,
+    "rmsM": 0.03347932,
+    "pcmSha256": "907e2cdea86e2c1227547aad33701dfa91e4f89d5d65763d90d7ff5febd0a873"
+  }
+}
