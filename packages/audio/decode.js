@@ -68,6 +68,173 @@ function context(){
  resumeAudioIfNeeded()
  return audio
 }
+const OGG_FALLBACK_CODECS={
+ vorbis:{globalKey:'ogg-vorbis-decoder',ctor:'OggVorbisDecoder',asset:'./assets/ogg-vorbis-decoder.min.js'},
+ opus:{globalKey:'ogg-opus-decoder',ctor:'OggOpusDecoder',asset:'./assets/ogg-opus-decoder.min.js'}
+}
+const oggScriptPromises=Object.create(null)
+const oggDecoderPromises=Object.create(null)
+const oggDecodeQueues=Object.create(null)
+const oggNativeUnsupported=Object.create(null)
+
+function detectOggCodec(bytes){
+ if(!bytes||bytes.length<4)return null
+ if(bytes[0]!==0x4f||bytes[1]!==0x67||bytes[2]!==0x67||bytes[3]!==0x53)return null
+ const scan=bytes.subarray(0,Math.min(bytes.length,96))
+ let head=''
+ for(let i=0;i<scan.length;i++)head+=String.fromCharCode(scan[i])
+ if(head.includes('OpusHead'))return 'opus'
+ if(head.includes('\x01vorbis'))return 'vorbis'
+ return null
+}
+function loadOggDecoderCtor(codec){
+ const meta=OGG_FALLBACK_CODECS[codec]
+ if(!meta)return Promise.reject(Error('Unsupported Ogg fallback codec: '+codec))
+ const existing=globalThis?.[meta.globalKey]?.[meta.ctor]
+ if(typeof existing==='function')return Promise.resolve(existing)
+ if(!oggScriptPromises[codec]){
+  oggScriptPromises[codec]=new Promise((resolve,reject)=>{
+   if(typeof document==='undefined'||typeof document.createElement!=='function'){
+    reject(Error('Ogg fallback decoder script loader requires a browser document'))
+    return
+   }
+   let url=(typeof window!=='undefined'&&window.__GENMU_OGG_DECODER_URLS__?.[codec])||meta.asset
+   let blobUrl=null
+   const inlineB64=typeof window!=='undefined'&&window.__GENMU_INLINE_OGG_DECODERS__?.[codec]
+   if(typeof inlineB64==='string'&&inlineB64.length&&typeof Blob==='function'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
+    const scriptBytes=decodeBase64Bytes(inlineB64)
+    blobUrl=URL.createObjectURL(new Blob([scriptBytes],{type:'text/javascript;charset=utf-8'}))
+    url=blobUrl
+   }
+   const revoke=()=>{if(blobUrl){try{URL.revokeObjectURL(blobUrl)}catch{}blobUrl=null}}
+   const sc=document.createElement('script')
+   sc.src=url
+   sc.charset='UTF-8'
+   sc.async=true
+   sc.onload=()=>{
+    revoke()
+    const ctor=globalThis?.[meta.globalKey]?.[meta.ctor]
+    if(typeof ctor==='function')resolve(ctor)
+    else reject(Error('Ogg fallback decoder global missing after loading '+meta.asset))
+   }
+   sc.onerror=()=>{
+    revoke()
+    if(sc.parentNode)sc.parentNode.removeChild(sc)
+    reject(Error('Failed to load Ogg fallback decoder script: '+meta.asset))
+   }
+   ;(document.head||document.documentElement).appendChild(sc)
+  }).catch(err=>{
+   delete oggScriptPromises[codec]
+   throw err
+  })
+ }
+ return oggScriptPromises[codec]
+}
+function getOggDecoder(codec){
+ if(!oggDecoderPromises[codec]){
+  oggDecoderPromises[codec]=loadOggDecoderCtor(codec).then(async Ctor=>{
+   const dec=new Ctor()
+   await dec.ready
+   return dec
+  }).catch(err=>{
+   delete oggDecoderPromises[codec]
+   throw err
+  })
+ }
+ return oggDecoderPromises[codec]
+}
+function enqueueOggDecode(codec,task){
+ const prev=oggDecodeQueues[codec]||Promise.resolve()
+ const next=prev.then(task,task)
+ oggDecodeQueues[codec]=next.then(()=>{},()=>{})
+ return next
+}
+function copyChannelsToBuffer(buf,channelData,length){
+ for(let c=0;c<channelData.length;c++){
+  const src=channelData[c]
+  const view=src.length===length?src:src.subarray(0,length)
+  if(typeof buf.copyToChannel==='function')buf.copyToChannel(view,c)
+  else buf.getChannelData(c).set(view)
+ }
+ return buf
+}
+function linearResampleBuffer(ctx,channelData,length,srcRate,targetRate){
+ const outLen=Math.max(1,Math.round(length*targetRate/srcRate))
+ const out=ctx.createBuffer(channelData.length,outLen,targetRate)
+ const ratio=srcRate/targetRate,last=length-1
+ for(let c=0;c<channelData.length;c++){
+  const src=channelData[c],dst=out.getChannelData(c)
+  for(let i=0;i<outLen;i++){
+   const pos=i*ratio,idx=pos|0,frac=pos-idx
+   const a=src[idx<last?idx:last],b=src[idx+1<last?idx+1:last]
+   dst[i]=a+(b-a)*frac
+  }
+ }
+ return out
+}
+async function decodedToAudioBuffer(ctx,decoded){
+ const channels=decoded.channelData.length
+ const length=decoded.samplesDecoded
+ const srcRate=Number(decoded.sampleRate)||ctx.sampleRate||48000
+ const targetRate=Number(ctx.sampleRate)||srcRate
+ if(srcRate===targetRate){
+  return copyChannelsToBuffer(ctx.createBuffer(channels,length,srcRate),decoded.channelData,length)
+ }
+ const OfflineCtx=typeof OfflineAudioContext!=='undefined'?OfflineAudioContext:(typeof webkitOfflineAudioContext!=='undefined'?webkitOfflineAudioContext:null)
+ if(OfflineCtx){
+  try{
+   const rawBuf=copyChannelsToBuffer(ctx.createBuffer(channels,length,srcRate),decoded.channelData,length)
+   const outLen=Math.max(1,Math.round(length*targetRate/srcRate))
+   const off=new OfflineCtx(channels,outLen,targetRate)
+   const node=off.createBufferSource()
+   node.buffer=rawBuf
+   node.connect(off.destination)
+   node.start(0)
+   const rendered=off.startRendering()
+   if(rendered&&typeof rendered.then==='function')return await rendered
+  }catch{}
+ }
+ try{
+  return linearResampleBuffer(ctx,decoded.channelData,length,srcRate,targetRate)
+ }catch{
+  return copyChannelsToBuffer(ctx.createBuffer(channels,length,srcRate),decoded.channelData,length)
+ }
+}
+async function decodeOggViaWasm(bytes,codec,ctx){
+ const decoded=await enqueueOggDecode(codec,async ()=>{
+  const dec=await getOggDecoder(codec)
+  try{
+   return await dec.decodeFile(bytes)
+  }catch(err){
+   try{await dec.reset()}catch{}
+   throw err
+  }
+ })
+ if(!decoded||!Array.isArray(decoded.channelData)||!decoded.channelData.length||!(decoded.samplesDecoded>0)){
+  throw Error('WASM Ogg decoder returned empty audio ('+codec+')')
+ }
+ return decodedToAudioBuffer(ctx,decoded)
+}
+async function decodeAudioBytes(bytes){
+ const ctx=context()
+ const oggCodec=detectOggCodec(bytes)
+ const forceFallback=typeof window!=='undefined'&&Boolean(window.__GENMU_FORCE_OGG_FALLBACK__)
+ if(oggCodec&&(forceFallback||oggNativeUnsupported[oggCodec])){
+  return decodeOggViaWasm(bytes,oggCodec,ctx)
+ }
+ try{
+  // Pass a fresh copy so WebKit detaching the buffer on rejection never corrupts `bytes`.
+  const copy=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)
+  return await ctx.decodeAudioData(copy)
+ }catch(nativeErr){
+  if(oggCodec){
+   const buf=await decodeOggViaWasm(bytes,oggCodec,ctx)
+   oggNativeUnsupported[oggCodec]=true
+   return buf
+  }
+  throw nativeErr
+ }
+}
 function decode(id){
  if(typeof id==='object'){
   if(typeof id.createAsync==='function'&&typeof running!=='undefined'&&running){
@@ -82,7 +249,11 @@ function decode(id){
   const limit=decodeCacheLimit()
   while(cache.size>=limit)cache.delete(cache.keys().next().value)
   const bytes=decodeBase64Bytes(bank[id][4])
-  cache.set(id,context().decodeAudioData(bytes.buffer).catch(e=>{cache.delete(id);throw Error('无法解码吉他录音，请用新版 Chrome 或 Edge 打开。')}))
+  cache.set(id,decodeAudioBytes(bytes).catch(()=>{
+   cache.delete(id)
+   const en=typeof window!=='undefined'&&window.GenmuI18n?.getLang?.()==='en'
+   throw Error(en?'Unable to decode guitar audio sample. Please refresh or try a modern browser.':'无法解码吉他录音，请刷新重试或更换新版浏览器。')
+  }))
  }
  return cache.get(id)
 }

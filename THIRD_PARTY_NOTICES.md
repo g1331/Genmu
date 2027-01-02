@@ -22,6 +22,18 @@ Genmu (弦木) uses **layered licensing**:
   2. **SFZero** — License: **MIT** — © Steve Folta — https://github.com/stevefolta/SFZero
   3. **Bravura** (SMuFL music font) — Copyright: © Steinberg Media Technologies GmbH — License: **SIL Open Font License 1.1 (`SIL OFL-1.1`)** — https://scripts.sil.org/OFL / https://github.com/steinbergmedia/bravura
 
+### `@wasm-audio-decoders/ogg-vorbis` v0.1.20
+- **Copyright**: © 2021–2025 Ethan Halsall (`wasm-audio-decoders`) & © Xiph.Org Foundation (`libogg` / `libvorbis`)
+- **License**: **MIT** (`@wasm-audio-decoders/ogg-vorbis`, `@wasm-audio-decoders/common`, `codec-parser`, `simple-yenc`, `@eshaz/web-worker`) + **BSD-3-Clause** (Xiph.Org `libogg` and `libvorbis` compiled to WebAssembly)
+- **Source**: https://github.com/eshaz/wasm-audio-decoders (upstream codecs: https://github.com/xiph/ogg, https://github.com/xiph/vorbis)
+- **Usage**: Lazy-loaded WebAssembly Ogg Vorbis fallback decoder activated only when `AudioContext.decodeAudioData` rejects `OggS` Vorbis sample banks (such as Apple WebKit on iOS, iPadOS, and macOS Safari / WKWebView).
+
+### `ogg-opus-decoder` v1.6.16
+- **Copyright**: © 2021–2025 Ethan Halsall (`wasm-audio-decoders`) & © Xiph.Org Foundation / IETF (`libopus`)
+- **License**: **MIT** (`ogg-opus-decoder`, `opus-decoder`, `@wasm-audio-decoders/common`, `codec-parser`, `simple-yenc`, `@eshaz/web-worker`) + **BSD-3-Clause** (Xiph.Org `libopus` compiled to WebAssembly)
+- **Source**: https://github.com/eshaz/wasm-audio-decoders (upstream codec: https://github.com/xiph/opus)
+- **Usage**: Lazy-loaded WebAssembly Ogg/Opus fallback decoder activated only when `AudioContext.decodeAudioData` rejects `OggS` Opus sample banks (`wood228-harmonics` on Apple WebKit).
+
 ### Development & Test Tooling (Not Bundled in Browser/Desktop UI Artifacts)
 - **`playwright-core` 1.66.0** — License: Apache-2.0 — https://github.com/microsoft/playwright (used for automated E2E tests and optional headless Chromium `wood228` offline rendering via the MCP/CLI kit).
 

@@ -1525,6 +1525,11 @@ def transform_shell_html(shell_html: str, extra_styles_css: str) -> tuple[str, s
             '<script src="./assets/alphatab.min.js" defer></script>',
         ),
         (
+            "OGG_FALLBACK",
+            r"<script\b[^>]*>\s*/\*OGG_FALLBACK\*/\s*</script>",
+            "",
+        ),
+        (
             "BANK",
             r"<script\b[^>]*>\s*(?:const|let|var)\s+bank\s*=\s*/\*BANK\*/\s*;?\s*</script>",
             "",
@@ -1614,12 +1619,30 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
     app_js_path = assets_dir / "app.js"
     write_text_if_changed(app_js_path, code)
 
-    # 3. Copy alphaTab parser bundle
+    # 3. Copy alphaTab parser bundle + lazy WASM Ogg Vorbis & Ogg/Opus fallback decoders
     alphatab_src = ROOT / "node_modules/@coderline/alphatab/dist/alphaTab.min.js"
     if not alphatab_src.exists():
         raise FileNotFoundError(f"Missing alphaTab bundle: {alphatab_src}")
     alphatab_dst = assets_dir / "alphatab.min.js"
     copy_if_changed(alphatab_src, alphatab_dst)
+
+    ogg_vorbis_src = ROOT / "node_modules/@wasm-audio-decoders/ogg-vorbis/dist/ogg-vorbis-decoder.min.js"
+    if not ogg_vorbis_src.exists():
+        raise FileNotFoundError(f"Missing Ogg Vorbis WASM decoder bundle: {ogg_vorbis_src}")
+    ogg_vorbis_dst = assets_dir / "ogg-vorbis-decoder.min.js"
+    write_text_if_changed(
+        ogg_vorbis_dst,
+        re.sub(r"\n?//# sourceMappingURL=[^\n]*\s*$", "\n", ogg_vorbis_src.read_text(encoding="utf-8")),
+    )
+
+    ogg_opus_src = ROOT / "node_modules/ogg-opus-decoder/dist/ogg-opus-decoder.min.js"
+    if not ogg_opus_src.exists():
+        raise FileNotFoundError(f"Missing Ogg/Opus WASM decoder bundle: {ogg_opus_src}")
+    ogg_opus_dst = assets_dir / "ogg-opus-decoder.min.js"
+    write_text_if_changed(
+        ogg_opus_dst,
+        re.sub(r"\n?//# sourceMappingURL=[^\n]*\s*$", "\n", ogg_opus_src.read_text(encoding="utf-8")),
+    )
 
     # 4. Extract app.css + transform index.html without modifying apps/web/shell.html
     extra_css = "\n".join(read_source(rel) for rel in spec.get("styles", []))
@@ -1681,7 +1704,16 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
 
     # 9. Compute content-addressed cache names
     shell_hasher = hashlib.sha256()
-    for p in (index_path, app_css_path, app_js_path, bank_loader_path, alphatab_dst, manifest_web_path):
+    for p in (
+        index_path,
+        app_css_path,
+        app_js_path,
+        bank_loader_path,
+        alphatab_dst,
+        ogg_vorbis_dst,
+        ogg_opus_dst,
+        manifest_web_path,
+    ):
         shell_hasher.update(sha256_file(p).encode("ascii"))
     shell_hash = shell_hasher.hexdigest()[:12]
     banks_hash = banks_hasher.hexdigest()[:12]
@@ -1710,6 +1742,8 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         "./assets/app.css",
         "./assets/app.js",
         "./assets/alphatab.min.js",
+        "./assets/ogg-vorbis-decoder.min.js",
+        "./assets/ogg-opus-decoder.min.js",
         "./assets/bank-loader.js",
         "./banks/manifest.json",
         "./icons/icon.svg",
@@ -1734,6 +1768,8 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         "appJsBytes": app_js_path.stat().st_size,
         "bankLoaderBytes": bank_loader_path.stat().st_size,
         "alphatabBytes": alphatab_dst.stat().st_size,
+        "oggVorbisBytes": ogg_vorbis_dst.stat().st_size,
+        "oggOpusBytes": ogg_opus_dst.stat().st_size,
         "bankCount": len(bank_entries),
         "totalBankBytes": total_bank_bytes,
         "scoreCount": len(score_entries),
@@ -1757,6 +1793,8 @@ def main() -> None:
         f"  assets/app.js   : {summary['appJsBytes']:,} B ({summary['appJsBytes'] / 1024:.1f} KB)\n"
         f"  bank-loader.js  : {summary['bankLoaderBytes']:,} B ({summary['bankLoaderBytes'] / 1024:.1f} KB)\n"
         f"  alphatab.min.js : {summary['alphatabBytes']:,} B ({summary['alphatabBytes'] / 1024:.1f} KB)\n"
+        f"  ogg-vorbis.js   : {summary['oggVorbisBytes']:,} B ({summary['oggVorbisBytes'] / 1024:.1f} KB)\n"
+        f"  ogg-opus.js     : {summary['oggOpusBytes']:,} B ({summary['oggOpusBytes'] / 1024:.1f} KB)\n"
         f"  banks/          : {summary['bankCount']} files ({summary['totalBankBytes'] / (1024 * 1024):.2f} MB)\n"
         f"  scores/         : {summary['scoreCount']} files\n"
         f"  caches          : {summary['shellCache']} | {summary['banksCache']}"

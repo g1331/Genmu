@@ -243,9 +243,33 @@ def build(dev: bool = False) -> None:
             raise ValueError("Invalid stylesheet marker")
         app = app.replace("/*STUDIO*/", "\n".join(source(f) for f in spec["styles"]))
     parser = source("node_modules/@coderline/alphatab/dist/alphaTab.min.js")
+    ogg_vorbis = re.sub(
+        r"\n?//# sourceMappingURL=[^\n]*\s*$",
+        "",
+        source("node_modules/@wasm-audio-decoders/ogg-vorbis/dist/ogg-vorbis-decoder.min.js"),
+    )
+    ogg_opus = re.sub(
+        r"\n?//# sourceMappingURL=[^\n]*\s*$",
+        "",
+        source("node_modules/ogg-opus-decoder/dist/ogg-opus-decoder.min.js"),
+    )
+    # Encode as Base64 so HTML5 inline <script> tokenization cannot replace U+0000 bytes
+    # inside the decoders' embedded yEnc WASM strings with U+FFFD, while keeping parsing lazy.
+    ogg_fallback = (
+        "window.__GENMU_INLINE_OGG_DECODERS__="
+        + json.dumps(
+            {
+                "vorbis": base64.b64encode(ogg_vorbis.encode("utf-8")).decode("ascii"),
+                "opus": base64.b64encode(ogg_opus.encode("utf-8")).decode("ascii"),
+            },
+            separators=(",", ":"),
+        )
+        + ";"
+    )
     for marker, value in [
         ("/*APP*/", code),
         ("/*ALPHATAB*/", parser.replace("</script", "<\\/script")),
+        ("/*OGG_FALLBACK*/", ogg_fallback),
         ("/*BANK*/", bank_expr),
         ("let project=example(),tm=", loader),
     ]:
