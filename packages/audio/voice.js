@@ -15,16 +15,32 @@ function voice(ctx,b,e,buf,zero){
  }
  if(e.fx.physicalString){
   const source=ctx.createBufferSource(),env=ctx.createGain()
+  let pan=null
   source.buffer=buf;source.connect(env)
   if(e.fx.trackPan){
-   const pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
+   pan=ctx.createStereoPanner();pan.pan.value=clamp(e.fx.trackPan,-1,1)
    env.connect(pan);pan.connect(b.input)
   }else env.connect(b.input)
   if(b.tapTrack&&e.trackIndex!=null)b.tapTrack(e.trackIndex,env)
   const start=zero+e.at,late=Math.max(0,ctx.currentTime-start)
-  if(late>=buf.duration)return ()=>{}
+  const isLive=typeof OfflineAudioContext==='undefined'||!(ctx instanceof OfflineAudioContext)
+  const cleanup=()=>{
+   if(!isLive)return
+   try{source.disconnect()}catch{}
+   try{env.disconnect()}catch{}
+   if(pan)try{pan.disconnect()}catch{}
+  }
+  if(late>=buf.duration){
+   cleanup()
+   const noop=()=>{}
+   if(isLive)noop.cleanup=cleanup
+   return noop
+  }
   source.start(start+late,late)
-  return ()=>{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}
+  const stopFn=()=>{try{env.gain.setTargetAtTime(0,ctx.currentTime,.005);source.stop(ctx.currentTime+.03)}catch{}}
+  stopFn.endAt=start+buf.duration
+  if(isLive)stopFn.cleanup=cleanup
+  return stopFn
  }
  if(e.fx.model)return modelVoice(ctx,b,e,buf,zero)
  if(e.chokeSuppressed||(e.nailReturn&&e.gain===0))return ()=>{}
@@ -483,7 +499,7 @@ function voice(ctx,b,e,buf,zero){
   route=ctx.createGain();route.gain.value=10**(e.roleDb/20);pan.connect(route)
  }
  const woodStr=(useWood&&!(e.s===5&&/^b[of]_/.test(e.id))||(b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah'||fx.wood228Harm==='tapAH'||(fx.wood228TapBody&&!(fx.origS===5&&/^b[of]_/.test(e.id)))||(fx.wood228RightTap&&!(e.s===5&&/^b[of]_/.test(e.id))))))&&b.stringInput
- let dest,usedHitInput=false
+ let dest,usedHitInput=false,hg=null,hSend=null,send=null
  if(rawDiag&&b.rawInput){
   dest=b.rawInput
  }else if(fx.body||fx.hit){
@@ -493,7 +509,7 @@ function voice(ctx,b,e,buf,zero){
    dest=b.hitInput(e.trackIndex,fx.hitGain)
    usedHitInput=true
   }else if(fx.hitGain!=null&&fx.hitGain!==1){
-   const hg=ctx.createGain();hg.gain.value=Math.max(0,fx.hitGain);hg.connect(b.hits);dest=hg
+   hg=ctx.createGain();hg.gain.value=Math.max(0,fx.hitGain);hg.connect(b.hits);dest=hg
   }else{
    dest=b.hits
   }
@@ -504,7 +520,7 @@ function voice(ctx,b,e,buf,zero){
  if(b.tapTrack&&e.trackIndex!=null&&!usedHitInput)b.tapTrack(e.trackIndex,(fx.body||fx.hit)?dest:route)
  if(!rawDiag&&b.isWood228&&fx.wood228Harm&&b.roomSend){
   // Subtle shared wood-room halo survives same-string stop without making harmonics sound wetter than chords.
-  const hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
+  hSend=ctx.createGain();hSend.gain.value=fx.wood228Harm==='tapH'?.18:(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')?.58:.48
   route.connect(hSend);hSend.connect(b.roomSend)
  }
  let offset=e.path?0:e.delay+(fx.node?0:fx.rake?(fx.nailSweep?.001:.003):fx.edge!=null?.004*(1-fx.edge)**2:fx.glideIn?.074:fx.handTap?.015:fx.link==='pull'?.022:fx.legato?.042:fx.pitch!=null?.008:0)
@@ -544,7 +560,7 @@ function voice(ctx,b,e,buf,zero){
  if(e.sixBody&&b.roomSend&&e.s<3&&!e.mute&&!e.sweep&&!fx.tapH&&(fx.airTake||fx.natural||fx.octaveNode||(e.live&&(continuous227&8)))){
   // Send the released string into the same room as the rest of the guitar.
   // This return survives a same-string stop, while the direct signal ends.
-  const send=ctx.createGain()
+  send=ctx.createGain()
   send.gain.value=e.live?(fx.leftVoice?.35:.16):fx.octaveNode?1.65:fx.natural?1.24:.95
   route.connect(send);send.connect(b.roomSend)
  }
@@ -595,5 +611,22 @@ function voice(ctx,b,e,buf,zero){
  if(vibNode)vibNode.stop(start+dur+release)
  if(harmSlideNode)harmSlideNode.stop(start+dur+release)
  if(pegNode)pegNode.stop(start+dur+release)
- return ()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);v.stop(now+.04);if(vibNode)try{vibNode.stop(now+.04)}catch{}if(harmSlideNode)try{harmSlideNode.stop(now+.04)}catch{}if(pegNode)try{pegNode.stop(now+.04)}catch{}}
+ const isLive=typeof OfflineAudioContext==='undefined'||!(ctx instanceof OfflineAudioContext)
+ const stopFn=()=>{let now=ctx.currentTime;env.gain.cancelScheduledValues(now);env.gain.setTargetAtTime(0,now,.007);try{v.stop(now+.04)}catch{}if(vibNode)try{vibNode.stop(now+.04)}catch{}if(harmSlideNode)try{harmSlideNode.stop(now+.04)}catch{}if(pegNode)try{pegNode.stop(now+.04)}catch{}}
+ stopFn.endAt=start+dur+release
+ if(isLive){
+  stopFn.cleanup=()=>{
+   try{v.disconnect()}catch{}
+   if(vibNode)try{vibNode.disconnect()}catch{}
+   if(harmSlideNode)try{harmSlideNode.disconnect()}catch{}
+   if(pegNode)try{pegNode.disconnect()}catch{}
+   try{env.disconnect()}catch{}
+   try{pan.disconnect()}catch{}
+   if(route&&route!==pan)try{route.disconnect()}catch{}
+   if(hSend)try{hSend.disconnect()}catch{}
+   if(send)try{send.disconnect()}catch{}
+   if(hg)try{hg.disconnect()}catch{}
+  }
+ }
+ return stopFn
 }

@@ -700,7 +700,7 @@ function change(fn,editBeat=true){
 }
 function selectCell(i,x,s,keepPreview=false){
  if(region&&(i<region.lo||i>=region.hi))setRegion(null)
- if(!keepPreview||running)halt();let old=page();pos={i,x,s};if(typeof window.__v2Redraw==='function'){refresh()}else if(old!==page()||!$('c'+i+'_'+x)){drawPages();drawGrid()}else refresh()
+ if(!keepPreview||running)halt(true);let old=page();pos={i,x,s};if(typeof window.__v2Redraw==='function'){refresh()}else if(old!==page()||!$('c'+i+'_'+x)){drawPages();drawGrid()}else refresh()
 }
 function jump(i,x){
  let was=running,limit=resumeLimit;selectCell(i,x,pos.s);if(was)start(nowAt(),i<limit&&i>=partStart?limit:0,partStart)
@@ -771,7 +771,80 @@ function move(dx,ds){
  const maxS=(typeof activeTrackOf==='function'&&activeTrackOf(project)?.kind==='percussion')?3:5
  selectCell(i,x,clamp(s+ds,0,maxS))
 }
-let running=false,serial=0,zero=0,paused=null,timer,markers=[],previewSerial=0,previous=-1
+let running=false,serial=0,zero=0,paused=null,timer=0,markers=[],previewSerial=0,previous=-1
+let playbackClockWorker=null,playbackClockCb=null,activePlaybackTick=null,activePlaybackResync=null,needsUiResync=false
+let pendingDisconnects=[],pendingDisconnectTimer=0
+let _clockLastElapsed=-1,_clockLastTotal='',_clockLastPermille=-1
+function ensurePlaybackClockWorker(){
+ if(playbackClockWorker)return playbackClockWorker
+ if(typeof Worker!=='function'||typeof Blob!=='function'||typeof URL==='undefined'||typeof URL.createObjectURL!=='function')return null
+ try{
+  const src='let id=0;self.onmessage=e=>{const m=e.data;if(!m)return;if(m.cmd==="start"){clearInterval(id);id=setInterval(()=>self.postMessage("tick"),m.ms||25)}else if(m.cmd==="stop"){clearInterval(id);id=0}};'
+  const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}))
+  let w
+  try{w=new Worker(url)}finally{URL.revokeObjectURL(url)}
+  w.onmessage=()=>{const fn=playbackClockCb;if(fn)fn()}
+  w.onerror=()=>{
+   try{w.terminate()}catch{}
+   if(playbackClockWorker===w)playbackClockWorker=null
+   if(playbackClockCb&&!timer)timer=setInterval(playbackClockCb,25)
+  }
+  playbackClockWorker=w
+  return w
+ }catch{
+  return null
+ }
+}
+function startPlaybackClock(fn,ms=25){
+ stopPlaybackClock()
+ playbackClockCb=fn
+ const w=ensurePlaybackClockWorker()
+ if(w){
+  w.postMessage({cmd:'start',ms})
+  timer=0
+ }else{
+  timer=setInterval(fn,ms)
+ }
+}
+function stopPlaybackClock(){
+ playbackClockCb=null
+ clearInterval(timer);timer=0
+ if(playbackClockWorker){
+  try{playbackClockWorker.postMessage({cmd:'stop'})}catch{}
+ }
+}
+function queueVoiceCleanup(stopFn,atTime){
+ if(typeof stopFn?.cleanup!=='function')return
+ pendingDisconnects.push({cleanup:stopFn.cleanup,at:atTime})
+}
+function drainPendingDisconnects(now,force=false){
+ if(!pendingDisconnects.length)return
+ let keep=0
+ for(let i=0;i<pendingDisconnects.length;i++){
+  const item=pendingDisconnects[i]
+  if(force||item.at<=now){
+   try{item.cleanup()}catch{}
+  }else{
+   pendingDisconnects[keep++]=item
+  }
+ }
+ pendingDisconnects.length=keep
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'&&typeof window!=='undefined'&&!window.__genmuPlaybackVisBound){
+ window.__genmuPlaybackVisBound=true
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+   if(running&&typeof activePlaybackTick==='function')activePlaybackTick()
+  }else{
+   if(typeof resumeAudioIfNeeded==='function')resumeAudioIfNeeded()
+   if(running){
+    if(typeof activePlaybackTick==='function')activePlaybackTick()
+    if(typeof activePlaybackResync==='function')activePlaybackResync()
+    if(typeof watchLevels==='function')watchLevels()
+   }
+  }
+ })
+}
 function updateTone(){
  if(typeof syncPreviewBus==='function')syncPreviewBus(project)
  if(!preview)return
@@ -782,26 +855,63 @@ function updateTone(){
   preview.wet.gain.setTargetAtTime(project.room*.0082,audio.currentTime,.015)
  }
 }
-function clock(t){
- $('playhead').style.left=clamp(t/tm.time*100,0,100)+'%'
- let fmt=x=>pad(Math.floor(x/60))+':'+pad(Math.floor(x%60))
- $('elapsed').textContent=fmt(t);$('total').textContent=fmt(tm.time+.000001);range('seek',clamp(t/tm.time*100000,0,100000))
+function clock(t,force=false){
+ const totalTime=tm?.time||0
+ const ratio=totalTime>0?clamp(t/totalTime,0,1):0
+ const permille=Math.round(ratio*1000)
+ if(force||permille!==_clockLastPermille){
+  _clockLastPermille=permille
+  $('playhead').style.left=(permille/10)+'%'
+  range('seek',Math.round(ratio*100000))
+ }
+ const sec=Math.max(0,Math.floor(t))
+ if(force||sec!==_clockLastElapsed){
+  _clockLastElapsed=sec
+  $('elapsed').textContent=pad(Math.floor(sec/60))+':'+pad(sec%60)
+ }
+ const totalSec=Math.max(0,Math.floor(totalTime+.000001))
+ const totalStr=pad(Math.floor(totalSec/60))+':'+pad(totalSec%60)
+ if(force||totalStr!==_clockLastTotal){
+  _clockLastTotal=totalStr
+  $('total').textContent=totalStr
+ }
 }
-function halt(){
+function halt(skipRefresh=false){
+ const wasRunning=running
  $('playPart').classList.remove('hearing');$('playPart').textContent=window.GenmuI18n?.t?GenmuI18n.t('试听本段'):'试听本段'
  if(preview){let g=preview.phrasing.gain;g.cancelScheduledValues(0);g.setValueAtTime(1,audio.currentTime)}
- serial++;previewSerial++;clearInterval(timer);running=false;document.body.classList.remove('playingNow');paused=null
+ serial++;previewSerial++;stopPlaybackClock();activePlaybackTick=null;activePlaybackResync=null;needsUiResync=false
+ running=false;document.body.classList.remove('playingNow');paused=null
+ if(typeof disposeResonanceSessions==='function')disposeResonanceSessions()
  if(window.PracticeKit?.metronome)PracticeKit.metronome.cancelCountIn()
  if(window.StudioTools?.audioSync)StudioTools.audioSync.syncPause()
  if(window.ScoreCanvas)ScoreCanvas.clearPlayhead()
- for(let n of active)n.stop();active=[]
+ const releaseAt=audio?audio.currentTime+0.18:0
+ for(let n of active){n.stop();queueVoiceCleanup(n.stop,releaseAt)}
+ active=[]
+ if(pendingDisconnects.length){
+  clearTimeout(pendingDisconnectTimer)
+  pendingDisconnectTimer=setTimeout(()=>drainPendingDisconnects(audio?audio.currentTime:Infinity,true),180)
+ }
  $('play').innerHTML=icon('play');$('status').textContent=''
  document.querySelector('.playing')?.classList.remove('playing')
+ if(wasRunning&&!skipRefresh&&typeof refresh==='function')refresh()
 }
 function playVoice(e,buf,start,cycle=null){
  if(e.trackIndex==null)e.trackIndex=Number.isInteger(project?.activeTrack)?project.activeTrack:0
  watchLevels()
- active.push({cycle,stop:voice(audio,preview,e,buf,start),end:e.end+start+.1,s:e.s})
+ const stop=voice(audio,preview,e,buf,start)
+ const end=Math.max(e.end+start+.1,Number.isFinite(stop?.endAt)?stop.endAt:0)
+ active.push({cycle,stop,end,s:e.s})
+}
+function collectSessionIds(notes){
+ const ids=new Set()
+ if(!Array.isArray(notes))return ids
+ for(const e of notes){
+  const sid=e?.id?.sessionId
+  if(Number.isInteger(sid))ids.add(sid)
+ }
+ return ids
 }
 async function audition(c,includeHit=false){
  let h=includeHit&&project.withBody&&current().hits?.find(h=>h[0]===pos.x)
@@ -892,7 +1002,17 @@ async function audition(c,includeHit=false){
  let ev=firstStringEngine.arrange(p,previewNotes)
  try{
   let buffers=await Promise.all(ev.map(eventAudio));if(token!==previewSerial)return
-  active=active.filter(n=>{if(n.end<audio.currentTime)return false;if(n.s>=6||c.f[n.s]!=null){n.stop();return false}return true})
+  const nowAudio=audio.currentTime
+  drainPendingDisconnects(nowAudio)
+  active=active.filter(n=>{
+   if(n.end+0.15<=nowAudio){try{n.stop.cleanup?.()}catch{};return false}
+   if(n.s>=6||c.f[n.s]!=null){n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false}
+   return true
+  })
+  if(pendingDisconnects.length&&!running){
+   clearTimeout(pendingDisconnectTimer)
+   pendingDisconnectTimer=setTimeout(()=>{if(audio)drainPendingDisconnects(audio.currentTime,false)},200)
+  }
   let base=audio.currentTime+.01
   ev.forEach((e,i)=>playVoice(e,buffers[i],base));light(c,true)
   clearTimeout(flashTimer);flashTimer=setTimeout(()=>{if(!running)light(getCol())},850)
@@ -906,27 +1026,61 @@ function makeMarkers(){
  project.bars.forEach((b,i)=>{for(let x of columns(i))markers.push({i,x,t:tm.at(tm.bars[i].tick+x)})})
 }
 function showAt(t,force=false){
+ if(!markers.length)return
  let l=0,h=markers.length;while(l+1<h){let j=(l+h)>>1;if(markers[j].t<=t)l=j;else h=j}
- if(force||l!==previous){
+ const isHidden=typeof document!=='undefined'&&document.hidden
+ if(!force&&isHidden){
+  if(l!==previous){
+   previous=l
+   let {i,x}=markers[l]
+   pos={i,x,s:pos.s}
+  }
+  needsUiResync=true
+  return
+ }
+ const resync=force||needsUiResync
+ if(resync)needsUiResync=false
+ if(resync||l!==previous){
   previous=l;let {i,x}=markers[l],old=page()
   pos={i,x,s:pos.s}
-  if(typeof window.__v2Follow==='function'){
-   if(running)window.__v2Follow(i,x,force)
-   refresh()
-  }else if(page()!==old||!$('c'+i+'_'+x)){
-   drawPages()
-   drawGrid()
-  }else refresh()
+  if(running&&!force){
+   if(typeof window.__v2Follow==='function'){
+    window.__v2Follow(i,x,false)
+   }else if(page()!==old||!$('c'+i+'_'+x)){
+    drawPages()
+    drawGrid()
+   }
+   if(document.body.classList.contains('reading')&&typeof bookFollow==='function')bookFollow()
+   const b=current(),en=window.GenmuI18n?.getLang?.()==='en'
+   const mText=b.n+'/'+b.d
+   if($('meter').textContent!==mText)$('meter').textContent=mText
+   const lText=en?('Bar '+(pos.i+1)+' · String '+(pos.s+1)):('第 '+(pos.i+1)+' 小节 · '+(pos.s+1)+' 弦')
+   if($('location').textContent!==lText)$('location').textContent=lText
+   const counterEl=$('counter')
+   if(counterEl){
+    const unit=3840/b.d
+    const cText=String(pos.i+1).padStart(3,'0')+'.'+pad(1+Math.floor(pos.x/unit))+'.'+String(pos.x%unit).padStart(3,'0')
+    if(counterEl.textContent!==cText)counterEl.textContent=cText
+   }
+  }else{
+   if(typeof window.__v2Follow==='function'){
+    if(running)window.__v2Follow(i,x,force)
+    refresh()
+   }else if(page()!==old||!$('c'+i+'_'+x)){
+    drawPages()
+    drawGrid()
+   }else refresh()
+  }
   document.querySelector('.playing')?.classList.remove('playing')
   if(running)$('c'+i+'_'+x)?.classList.add('playing')
  }
- clock(t)
+ clock(t,force)
 }
 let resumeLimit=0
 async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(tm.bars[resumeLimit]?.time??tm.time)&&from+.00001>=(tm.bars[partStart]?.time??0)?resumeLimit:0,begin=limit?partStart:0,skipCountIn=false){
  if(!limit||!tm.bars[begin]||limit>project.bars.length){begin=0;limit=0}
  partStart=begin;from=playOrigin=Math.max(from,tm.bars[partStart].time)
- halt();context();let token=serial
+ halt(true);context();let token=serial
  running=true;document.body.classList.add('playingNow');$('play').innerHTML=icon('pause');$('status').textContent=window.GenmuI18n?.t?GenmuI18n.t('正在加载录音…'):'正在加载录音…';zero=Infinity
  makeMarkers();previous=-1
  try{
@@ -938,6 +1092,7 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
   if(limit)$('playPart').textContent=window.GenmuI18n?.t?GenmuI18n.t('继续全曲'):'继续全曲'
   const arrange=t=>typeof arrangeAll==='function'?arrangeAll(selection,clock,t):firstStringEngine.arrange(selection,performanceNotes(selection,clock,t),t)
   let all=arrange(from),index=0,prefetch=0,loaded=new Map()
+  let currentSessionIds=collectSessionIds(all)
   if(all.some(e=>e.fx.physicalString))$('status').textContent=window.GenmuI18n?.t?GenmuI18n.t('准备一弦模型…'):'准备一弦模型…'
   if(!all.length&&!(typeof performanceNotesAll==='function'?performanceNotesAll(selection,clock):performanceNotes(selection,clock)).length)throw Error(window.GenmuI18n?.getLang?.()==='en'?'Add some notes on the score first.':'先在六线谱上写几个音符。')
   let queue=t=>{
@@ -961,46 +1116,67 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
   // the loop boundary. Reuse ringing voices, with no extra startup delay.
   const loopStart=clock.bars[begin].time,period=clock.time-loopStart
   let nextCycle=null,wrappedCycle=false
-  function preloadCycle(){
+  let lastTickPerf=performance.now(),stallBoostUntil=0
+  function preloadCycle(horizon=1.2){
    const notes=arrange(loopStart)
    const ready=new Map()
+   const preloadUntil=loopStart+Math.max(1.2,horizon+0.5)
    for(const e of notes){
-    if(e.at>=loopStart+1.2)break
+    if(e.at>=preloadUntil)break
     const key=eventKey(e)
     if(!ready.has(key))ready.set(key,eventAudio(e))
    }
-   return {notes,ready,cursor:0,guard:{cancelled:false}}
+   return {notes,ready,cursor:0,guard:{cancelled:false},sessionIds:collectSessionIds(notes)}
+  }
+  function cancelPreloadedCycle(cycle,nowAudio){
+   if(!cycle)return
+   cycle.guard.cancelled=true
+   active=active.filter(n=>{if(n.cycle!==cycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
+   if(typeof disposeResonanceSessions==='function'&&cycle.sessionIds){
+    for(const sid of cycle.sessionIds){
+     if(!currentSessionIds.has(sid))disposeResonanceSessions(sid)
+    }
+   }
   }
   function schedule(e,buf,offset,cycle=null){
-   buf.then(data=>{if(serial===token&&!cycle?.cancelled)playVoice(e,data,offset,cycle)})
+   buf.then(data=>{if(data&&serial===token&&!cycle?.cancelled)playVoice(e,data,offset,cycle)})
       .catch(err=>{if(serial===token&&!cycle?.cancelled){halt();notify(err.message)}})
   }
   function tick(){
    if(token!==serial)return
-   let t=Math.max(playOrigin,audio.currentTime-zero)
+   const nowPerf=performance.now()
+   const dtMs=nowPerf-lastTickPerf
+   lastTickPerf=nowPerf
+   if(dtMs>120)stallBoostUntil=Math.max(stallBoostUntil,nowPerf+4000)
+   const isHidden=typeof document!=='undefined'&&document.hidden
+   const wideMode=isHidden||nowPerf<stallBoostUntil
+   const scheduleHorizon=wideMode?2.2:0.35
+   const prefetchHorizon=wideMode?4.5:2.4
+   const loopLookahead=period>0?Math.min(scheduleHorizon,Math.max(0.23,period*0.75)):0.23
+   const loopPrepMargin=Math.max(1.15,loopLookahead+0.35)
+   const nowAudio=audio.currentTime
+   let t=Math.max(playOrigin,nowAudio-zero)
    if(window.PracticeKit?.metronome?.enabled){
-    PracticeKit.metronome.scheduleIfEnabled(audio,preview.out,selection,clock,zero,t,Math.min(clock.time,t+.32),metroScheduled)
+    PracticeKit.metronome.scheduleIfEnabled(audio,preview.out,selection,clock,zero,t,Math.min(clock.time,t+Math.max(0.35,scheduleHorizon+0.05)),metroScheduled)
    }
    if(window.StudioTools?.audioSync?.hasAudio()){
     StudioTools.audioSync.syncTick(t,(project.bpm||86)/(project.base||project.bpm||86))
    }
    if(!loop&&nextCycle){
-    nextCycle.guard.cancelled=true
-    active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();return false})
+    cancelPreloadedCycle(nextCycle,nowAudio)
     nextCycle=null
    }
-   if(loop&&t>=clock.time-1.15){
+   if(loop&&t>=clock.time-loopPrepMargin){
     const rampWillChange=!!window.PracticeKit?.speedTrainer?.peekNextWrap?.(project)?.bpmChanged
     if(rampWillChange){
      if(nextCycle){
-      nextCycle.guard.cancelled=true
-      active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();return false})
+      cancelPreloadedCycle(nextCycle,nowAudio)
       nextCycle=null
      }
     }else{
-     nextCycle??=preloadCycle()
+     nextCycle??=preloadCycle(loopLookahead)
      const upcoming=nextCycle.notes
-     while(nextCycle.cursor<upcoming.length&&upcoming[nextCycle.cursor].at<Math.min(clock.time,t+.23-period)){
+     while(nextCycle.cursor<upcoming.length&&upcoming[nextCycle.cursor].at<Math.min(clock.time,t+loopLookahead-period)){
       const e=upcoming[nextCycle.cursor++]
       schedule(e,nextCycle.ready.get(eventKey(e))||eventAudio(e),zero+period,nextCycle.guard)
      }
@@ -1014,26 +1190,50 @@ async function start(from=paused??nowAt(),limit=(paused!=null||running)&&from<(t
       })
       if(restartedForRamp){wrappedCycle=true;return}
      }
-     nextCycle??=preloadCycle()
+     nextCycle??=preloadCycle(loopLookahead)
      const upcoming=nextCycle.notes
      const wraps=period>0?Math.max(1,Math.floor((t-loopStart)/period)):1
+     if(wraps>1){
+      nextCycle.guard.cancelled=true
+      active=active.filter(n=>{if(n.cycle!==nextCycle.guard)return true;n.stop();queueVoiceCleanup(n.stop,nowAudio+0.18);return false})
+     }
      zero+=wraps*period;playOrigin=loopStart;t-=wraps*period;metroScheduled.clear()
-     all=upcoming;index=nextCycle.cursor;prefetch=index;loaded=nextCycle.ready
+     if(typeof disposeResonanceSessions==='function'){
+      for(const oldSid of currentSessionIds){
+       if(!nextCycle.sessionIds?.has(oldSid))disposeResonanceSessions(oldSid)
+      }
+     }
+     currentSessionIds=nextCycle.sessionIds
+     all=upcoming;index=wraps===1?nextCycle.cursor:0;prefetch=index;loaded=nextCycle.ready
      previous=-1;nextCycle=null;phraseGain(selection,clock,preview,zero,loopStart)
      if(window.StudioTools?.audioSync?.hasAudio())StudioTools.audioSync.syncSeek(loopStart,(project.bpm||86)/(project.base||project.bpm||86))
     }
    }
    if(!loop&&t>=clock.time+.44){halt();selectCell(begin,0,pos.s);resumeLimit=0;return}
-   active=active.filter(n=>n.end>audio.currentTime)
-   if(loaded.size>100){let upcoming=new Set(all.slice(index,prefetch).map(eventKey));for(let id of loaded.keys())if(!upcoming.has(id))loaded.delete(id)}
-   queue(t+2)
-   while(index<all.length&&all[index].at<t+.28){
-    let e=all[index++]
-    schedule(e,loaded.get(eventKey(e)),zero)
+   drainPendingDisconnects(nowAudio)
+   if(active.length){
+    let nextActive=[]
+    for(let n of active){
+     if(n.end+0.15<=nowAudio){try{n.stop.cleanup?.()}catch{}}
+     else nextActive.push(n)
+    }
+    active=nextActive
+   }
+   if(loaded.size>160){let upcoming=new Set(all.slice(index,prefetch).map(eventKey));for(let id of loaded.keys())if(!upcoming.has(id))loaded.delete(id)}
+   queue(t+prefetchHorizon)
+   while(index<all.length&&all[index].at<t+scheduleHorizon){
+    let e=all[index++],key=eventKey(e),buf=loaded.get(key)
+    if(!buf){buf=eventAudio(e);loaded.set(key,buf)}
+    schedule(e,buf,zero)
    }
    showAt(Math.min(t,clock.time-.0001))
   }
-  timer=setInterval(tick,25);tick()
+  activePlaybackTick=tick
+  activePlaybackResync=()=>{
+   if(token!==serial||!running||!Number.isFinite(zero))return
+   showAt(Math.min(Math.max(playOrigin,audio.currentTime-zero),clock.time-.0001),true)
+  }
+  startPlaybackClock(tick,25);tick()
  }catch(e){if(token===serial){halt();notify(e.message)}}
 }
 function toggle(){
@@ -1042,7 +1242,7 @@ function toggle(){
   start();return
  }
  let t=Number.isFinite(zero)?clamp(audio.currentTime-zero,playOrigin,(tm.bars[resumeLimit||tm.bars.length]?.time??tm.time)-.00001):nowAt()
- halt();paused=t;showAt(t,true)
+ halt(true);paused=t;showAt(t,true)
 }
 $('play').onclick=toggle
 $('stop').onclick=()=>{resumeLimit=0;selectCell(region?.lo??0,0,pos.s)}
