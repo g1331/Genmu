@@ -61,9 +61,12 @@ try {
 const EXTRA_JS_DIRS = [
   'packages/shared',
   'packages/time',
+  'packages/instrument',
+  'packages/workers',
   'packages/ai',
   'packages/mcp',
   'packages/physics',
+  path.join('apps', 'web', 'boot'),
   'tools',
   'tests',
   path.join('tests', 'lib'),
@@ -90,8 +93,18 @@ for (const dir of EXTRA_JS_DIRS) {
 }
 
 // 3b. Pure Zero-DOM architectural seam check:
-//     packages/shared/, packages/score/, and packages/time/ (recursively) must never reference `document` or `window`.
-const PURE_ZERO_DOM_DIRS = ['packages/shared', 'packages/score', 'packages/time'];
+//     packages/shared/, packages/score/, packages/time/, packages/instrument/,
+//     packages/workers/, and packages/engine/resonance-core.js must never reference `document` or `window`.
+const PURE_ZERO_DOM_DIRS = [
+  'packages/shared',
+  'packages/score',
+  'packages/time',
+  'packages/instrument',
+  'packages/workers',
+];
+const PURE_ZERO_DOM_FILES = [
+  'packages/engine/resonance-core.js',
+];
 const REGEX_PRECEDING_KEYWORDS = new Set([
   'return', 'case', 'throw', 'typeof', 'void', 'delete',
   'in', 'instanceof', 'new', 'of', 'yield', 'await', 'else', 'do',
@@ -323,17 +336,83 @@ function walkJsFiles(rootDir, relPrefix) {
   return results;
 }
 let pureZeroDomChecked = 0;
+const zeroDomTargets = [];
 for (const dir of PURE_ZERO_DOM_DIRS) {
+  zeroDomTargets.push(...walkJsFiles(path.join(ROOT, dir), dir));
+}
+for (const rel of PURE_ZERO_DOM_FILES) {
+  const full = path.join(ROOT, rel);
+  if (fs.existsSync(full)) zeroDomTargets.push({ full, rel });
+}
+for (const { full, rel } of zeroDomTargets) {
+  const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(full));
+  const lines = cleaned.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /\b(document|window)\b/.exec(lines[i]);
+    if (m) {
+      check(false, `Forbidden DOM/browser global "${m[1]}" in pure package ${rel}:${i + 1}`);
+    }
+  }
+  pureZeroDomChecked++;
+}
+
+// 3c. Authoritative OfficialWood228Profile JSON <-> JS mechanical parity assertion
+const officialJsonPath = path.join(ROOT, 'packages', 'instrument', 'official-wood228.json');
+const officialJsPath = path.join(ROOT, 'packages', 'instrument', 'official-wood228-data.js');
+check(fs.existsSync(officialJsonPath), 'Missing packages/instrument/official-wood228.json');
+check(fs.existsSync(officialJsPath), 'Missing packages/instrument/official-wood228-data.js');
+if (fs.existsSync(officialJsonPath) && fs.existsSync(officialJsPath)) {
+  try {
+    const jsonData = JSON.parse(readUtf8NoBom(officialJsonPath));
+    const sandbox = { module: { exports: {} } };
+    vm.runInNewContext(readUtf8NoBom(officialJsPath), sandbox, {
+      filename: 'packages/instrument/official-wood228-data.js',
+    });
+    const jsData = sandbox.module.exports;
+    check(
+      jsData && typeof jsData === 'object' && JSON.stringify(jsData) === JSON.stringify(jsonData),
+      'packages/instrument/official-wood228-data.js drifted from packages/instrument/official-wood228.json'
+    );
+    check(
+      Array.isArray(jsonData.quarantined) && jsonData.quarantined.length === 192,
+      `official-wood228.json quarantined must have 192 entries (got ${jsonData.quarantined?.length})`
+    );
+    check(
+      jsonData.steelCal && Object.keys(jsonData.steelCal).length === 183,
+      `official-wood228.json steelCal must have 183 entries (got ${Object.keys(jsonData.steelCal || {}).length})`
+    );
+    check(
+      jsonData.harmCal && Object.keys(jsonData.harmCal).length === 54,
+      `official-wood228.json harmCal must have 54 entries (got ${Object.keys(jsonData.harmCal || {}).length})`
+    );
+    check(
+      jsonData.contactCal && Object.keys(jsonData.contactCal).length === 14,
+      `official-wood228.json contactCal must have 14 entries (got ${Object.keys(jsonData.contactCal || {}).length})`
+    );
+    check(
+      Array.isArray(jsonData.bodyEq) && jsonData.bodyEq.length === 5,
+      `official-wood228.json bodyEq must have 5 bands (got ${jsonData.bodyEq?.length})`
+    );
+    check(
+      Array.isArray(jsonData.strings) && jsonData.strings.length === 6,
+      `official-wood228.json strings must have 6 entries (got ${jsonData.strings?.length})`
+    );
+  } catch (e) {
+    check(false, `Failed verifying OfficialWood228Profile JSON/JS parity: ${e.message}`);
+  }
+}
+
+// 3d. Forbid Function.prototype.toString() Worker source serialization in packages/engine/ and packages/workers/
+const WORKER_SERIALIZATION_DIRS = ['packages/engine', 'packages/workers'];
+for (const dir of WORKER_SERIALIZATION_DIRS) {
   for (const { full, rel } of walkJsFiles(path.join(ROOT, dir), dir)) {
     const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(full));
     const lines = cleaned.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      const m = /\b(document|window)\b/.exec(lines[i]);
-      if (m) {
-        check(false, `Forbidden DOM/browser global "${m[1]}" in pure package ${rel}:${i + 1}`);
+      if (/\bcreateResonanceCore\s*\.\s*toString\s*\(/.test(lines[i]) || /\bFunction\s*\.\s*prototype\s*\.\s*toString\b/.test(lines[i])) {
+        check(false, `Forbidden function-source Worker serialization in ${rel}:${i + 1}`);
       }
     }
-    pureZeroDomChecked++;
   }
 }
 

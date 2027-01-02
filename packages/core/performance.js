@@ -48,6 +48,11 @@ function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human){
 }
 function performanceNotes(p,tm,from=0){
  const tuningTl=buildTrackTuningTimeline(p,tm)
+ const sampleResolver=typeof getSampleResolver==='function'?getSampleResolver(p):null
+ const selPol=sampleResolver?.profile?.selectionPolicy
+ const plainSoftMax=selPol?.plain?.softMax??60
+ const plainFirmMin=selPol?.plain?.firmMin??89
+ const velGamma=selPol?.gamma??1.37
  const voices=melodyPlan(p,tm)
  const subtle=clamp((p.timeFeel??64)/64,0,1.35)
  const panelByBeat=new Map(),handMap=alternatingHand(p,tm),pluckMap=pluckPlan(p,tm)
@@ -477,12 +482,12 @@ function performanceNotes(p,tm,from=0){
       effGDur=Math.min(gDur,Math.min(.045,gMaxDur))
      }
      const gVel=clamp(Math.round(velocity*(isOnBeatGrace?.88:.84)),20,118)
-     const gLayer=gVel<60?1:gVel<89?2:3
+     const gLayer=gVel<plainSoftMax?1:gVel<plainFirmMin?2:3
      let gBase=clamp(gf,0,20);if(s===5&&gBase===7)gBase=6
      const gId=[s,gBase,gLayer].join('_'),[gDelay,,gRms,gCents]=bank[gId]
      const gSemis=(strBaseMidi+strCapo+gf)-std[s]-gBase
      const gDetune=gSemis*100-steelPitchComp(gCents,.79)+human*(rand()-.5)*3
-     const gGain=.051*Math.pow(gVel/80,1.37)/steelNominalRms(gRms)*(s>=4?1.14:.94)
+     const gGain=.051*Math.pow(gVel/80,velGamma)/steelNominalRms(gRms)*(s>=4?1.14:.94)
      const gFx={graceNote:true,edge:fx.edge??.55}
      const gSlide=(gKind==='slide'&&gf!==f)?(f-gf):0
      if(gSlide){
@@ -501,7 +506,7 @@ function performanceNotes(p,tm,from=0){
      else if(gKind==='hp'&&gf!==f){fx.link=gf<f?'hammer':'pull';fx.legato=true}
      }
     }
-    let layer=velocity<60?1:velocity<89?2:3
+    let layer=velocity<plainSoftMax?1:velocity<plainFirmMin?2:3
     if(sweep&&last[s]?.f===f&&!mute&&fx.pitch==null&&!fx.am&&!fx.force&&beat-last[s].beat<.32&&human>.08){
      let old=last[s].id
      if(old.endsWith('_'+layer))layer=layer===3?2:layer===2&&velocity>70?3:1
@@ -511,7 +516,7 @@ function performanceNotes(p,tm,from=0){
     if(fx.strokeStress)velocity=clamp(velocity+5.4*fx.strokeStress,1,127)
     let base=clamp(fx.pitch!=null?Math.round(fx.pitch-std[s]):f,0,20);if(s===5&&base===7)base=6
     if(handNote&&fx.pitch==null){
-     let take=pluckTake(s,f,strBaseMidi+strCapo+f-std[s],layer,last[s],handNote,typeof isWood228==='function'&&isWood228(p))
+     let take=pluckTake(s,f,strBaseMidi+strCapo+f-std[s],layer,last[s],handNote,typeof isWood228==='function'&&isWood228(p),sampleResolver)
      base=take.base;layer=take.layer
      fx.priorTake=last[s]?.id;fx.olderTake=last[s]?.fx.priorTake
     }
@@ -536,7 +541,7 @@ function performanceNotes(p,tm,from=0){
     }else duration=fx.dead?.064:mute?.118:fx.short?duration*(fx.glance?.68:.43):duration
     let semis=(fx.pitch??(strBaseMidi+strCapo+f))-std[s]-base
     let detune=semis*100-steelPitchComp(cents,.79)+human*(rand()-.5)*4
-    let gain=.051*Math.pow(velocity/80,1.37)/steelNominalRms(rms)
+    let gain=.051*Math.pow(velocity/80,velGamma)/steelNominalRms(rms)
     gain*=(damped||amPalm)?(.655+.16*fx.pressure)*(s===3?.87:s>=4?1.11:1.04):mute?.82:1
     if(fx.tambora)gain*=.82/Math.sqrt(Math.max(1,order.length*.42))
     if(fx.pulseBass)gain*=(handNote.inside?.79:.94)*(layer===3?.88:1)
@@ -756,7 +761,8 @@ function performanceNotes(p,tm,from=0){
      if(beat>=from-.00001){event.at=Math.max(from,event.at);events.push(event)}
      let prevSubId=event.id,prev2SubId=null,prevSubEv=event
      const useWood228=typeof isWood228==='function'&&isWood228(p)&&typeof wood228PickCleanString==='function'
-     const anchorTremHf=(useWood228&&typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[event.id])?WOOD228_STEEL_CAL[event.id][1]:null
+     const anchorTremCal=useWood228?(sampleResolver?sampleResolver.getSteelCal(event.id):(typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[event.id]:null)):null
+     const anchorTremHf=anchorTremCal?anchorTremCal[1]:null
      const pattern=tremMarks===3?[1,.86,.91]:[1,.89]
      const edges=tremMarks===3?[.68,.58,.48]:[.64,.54]
      for(let k=1;k<strokeCount;k++){
@@ -787,13 +793,13 @@ function performanceNotes(p,tm,from=0){
        if(subFx.pitch!=null)subFx.pitch=fx.pitch+deltaSemis
       }else if(!damped&&useWood228){
        const targetNote=subOpenMidi+f
-       const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=89,subVel,prevSubId,prev2SubId)
+       const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=plainFirmMin,subVel,prevSubId,prev2SubId,sampleResolver)
        if(take&&bank[take.id]){
         const rec=bank[take.id]
         subId=take.id;subDelay=rec[0]
         subDetune=100*(targetNote-take.base)-rec[3]+human*(rand()-.5)*3
-        subGain=.051*Math.pow(subVel/80,1.37)/steelNominalRms(rec[2])*(s>=4?1.14:1)
-        const subCal=typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[subId]:null
+        subGain=.051*Math.pow(subVel/80,velGamma)/steelNominalRms(rec[2])*(s>=4?1.14:1)
+        const subCal=sampleResolver?sampleResolver.getSteelCal(subId):(typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[subId]:null)
         if(anchorTremHf!=null&&subCal){
          subFx.tilt=clamp((anchorTremHf-subCal[1])*.35,-2.0,2.0)
         }

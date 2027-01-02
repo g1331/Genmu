@@ -1,9 +1,10 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
+const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
 const { loadGenmuCore, createBlankScore } = require('../packages/ai/runtime.js');
 const { patchBars } = require('../packages/ai/score-patch.js');
 const { createTimeMap } = require('../packages/time/timemap.js');
@@ -211,6 +212,66 @@ function buildSingleVoiceFixture() {
     assert(Math.abs(loc.timeSec - sec) < 1e-9, `locate().timeSec mismatch at tick ${tk}`);
   }
 
+  // Phase 2: Declarative OfficialWood228Profile, read-only quarantine encapsulation, SampleResolver & Python build parser parity
+  const officialJson = JSON.parse(
+    fs.readFileSync(path.join(ROOT, 'packages', 'instrument', 'official-wood228.json'), 'utf8')
+  );
+  assert.equal(core.WOOD228_QUARANTINED.size, 192, 'WOOD228_QUARANTINED must expose all 192 excluded IDs');
+  assert.equal(core.WOOD228_QUARANTINED.has('0_0_3'), true);
+  assert.equal(core.WOOD228_QUARANTINED.has('0_0_1'), false);
+  assert.equal(typeof core.WOOD228_QUARANTINED.delete, 'undefined', 'WOOD228_QUARANTINED must not expose .delete()');
+  assert.equal(typeof core.WOOD228_QUARANTINED.clear, 'undefined', 'WOOD228_QUARANTINED must not expose .clear()');
+  assert.equal(typeof core.WOOD228_QUARANTINED.add, 'undefined', 'WOOD228_QUARANTINED must not expose .add()');
+  assert.equal(Object.isFrozen(core.OFFICIAL_WOOD228_PROFILE), true, 'OFFICIAL_WOOD228_PROFILE must be frozen');
+  assert.equal(core.OFFICIAL_WOOD228_PROFILE.bodyEq.length, 5);
+  assert.equal(core.OFFICIAL_WOOD228_PROFILE.selectionPolicy.name, 'wood228-v1');
+  assert.equal(core.getActiveInstrumentProfile(null), core.OFFICIAL_WOOD228_PROFILE);
+
+  // SampleResolver 3-way separation: official excluded vs user-quarantined vs non-enumerable fallback alias
+  const customProf = core.compileInstrumentProfile(
+    { id: 'custom-test', hash: 'abc123', quarantined: ['0_0_1'] },
+    core.OFFICIAL_WOOD228_PROFILE
+  );
+  assert.equal(customProf.cacheDigest, 'custom-test@abc123');
+  const officialRes = core.createSampleResolver(core.OFFICIAL_WOOD228_PROFILE);
+  const customRes = core.createSampleResolver(customProf);
+  const mockBank = { '0_0_1': [0, 0.2, 0.05, 0, '', 2.0] };
+  Object.defineProperty(mockBank, '0_0_3', { value: [0, 0.2, 0.05, 0, '', 2.0], enumerable: false, configurable: true });
+  Object.defineProperty(mockBank, 'alias_clean', { value: [0, 0.2, 0.05, 0, '', 2.0], enumerable: false, configurable: true });
+  assert.equal(officialRes.classifySample(mockBank, '0_0_3'), 'official-excluded');
+  assert.equal(officialRes.isSelectable(mockBank, '0_0_3'), false, 'Official excluded ID must never be selectable even when aliased');
+  assert.equal(officialRes.isFallbackAlias(mockBank, '0_0_3'), true);
+  assert.equal(officialRes.classifySample(mockBank, '0_0_1'), 'direct');
+  assert.equal(officialRes.isDirectSample(mockBank, '0_0_1'), true);
+  assert.equal(officialRes.classifySample(mockBank, 'alias_clean'), 'fallback-alias');
+  assert.equal(officialRes.isSelectable(mockBank, 'alias_clean', { allowFallbackAlias: false }), false);
+  assert.equal(customRes.classifySample(mockBank, '0_0_1'), 'user-quarantined');
+  assert.equal(customRes.isSelectable(mockBank, '0_0_1'), false, 'User-quarantined sample must not be selectable in custom profile');
+  assert.equal(customRes.isOfficialExcluded('0_0_3'), true, 'Custom profile cannot weaken official exclusions');
+  assert.notEqual(officialRes.cacheKey('0_0_1', 48000), customRes.cacheKey('0_0_1', 48000));
+
+  // Verify build.py, build_app.py, and pack-banks.py all parse identical 192 quarantined IDs from official-wood228.json
+  const pyOut = execFileSync(
+    'python3',
+    [
+      '-c',
+      'import importlib.util, json, pathlib; root = pathlib.Path.cwd(); '
+      + 'mods = {}; '
+      + 'exec("for name, rel in [(\'build\', \'tools/build.py\'), (\'build_app\', \'tools/build_app.py\'), (\'pack\', \'tools/pack-banks.py\')]:\\n'
+      + '  spec = importlib.util.spec_from_file_location(name, root / rel)\\n'
+      + '  mod = importlib.util.module_from_spec(spec)\\n'
+      + '  spec.loader.exec_module(mod)\\n'
+      + '  mods[name] = sorted(mod.load_quarantined_ids())"); '
+      + 'print(json.dumps(mods))',
+    ],
+    { cwd: ROOT, encoding: 'utf8' }
+  );
+  const pyQuarantined = JSON.parse(pyOut);
+  const expectedQ = [...officialJson.quarantined].sort();
+  assert.deepEqual(pyQuarantined.build, expectedQ, 'tools/build.py quarantined IDs must match official-wood228.json');
+  assert.deepEqual(pyQuarantined.build_app, expectedQ, 'tools/build_app.py quarantined IDs must match official-wood228.json');
+  assert.deepEqual(pyQuarantined.pack, expectedQ, 'tools/pack-banks.py quarantined IDs must match official-wood228.json');
+
   // -------------------------------------------------------------------------
   // [2] Browser Chromium Zero-Drift Baseline Verification (Levels 1, 1.5, 2, 3)
   // -------------------------------------------------------------------------
@@ -381,6 +442,56 @@ function buildSingleVoiceFixture() {
         if (origSixPort) globalThis.sixPort = origSixPort;
       }
 
+      // 5. Phase 2: Non-48 kHz room-IR resampling, ConvolverNode compatibility & digest-scoped caches
+      const rateChecks = {};
+      for (const targetSr of [44100, 96000]) {
+        const rCtx = new OfflineAudioContext(2, Math.ceil(targetSr * 1.1), targetSr);
+        const irBuf = wood228RoomBuffer(rCtx);
+        const conv = rCtx.createConvolver();
+        conv.normalize = false;
+        conv.buffer = irBuf; // Must NOT throw NotSupportedError!
+        const chL = irBuf.getChannelData(0), chR = irBuf.getChannelData(1);
+        let l2L = 0, l2R = 0, dot = 0;
+        for (let i = 0; i < irBuf.length; i++) {
+          l2L += chL[i] * chL[i];
+          l2R += chR[i] * chR[i];
+          dot += chL[i] * chR[i];
+        }
+        // Also render an actual wood228 note with room reverb enabled at targetSr
+        const pr = validate(clone(singleProj));
+        pr.room = 55;
+        const rtm = timing(pr);
+        const revs = arrangeAll(pr, rtm, 0);
+        const rb = bus(rCtx, pr);
+        const rbufs = await Promise.all(revs.map(eventAudio));
+        for (let i = 0; i < revs.length; i++) voice(rCtx, rb, revs[i], rbufs[i], 0.02);
+        const renderedAtRate = await rCtx.startRendering();
+        const rL = renderedAtRate.getChannelData(0);
+        let rPeak = 0;
+        for (let i = 0; i < rL.length; i++) rPeak = Math.max(rPeak, Math.abs(rL[i]));
+        rateChecks[targetSr] = {
+          sampleRate: irBuf.sampleRate,
+          channels: irBuf.numberOfChannels,
+          length: irBuf.length,
+          duration: +(irBuf.duration).toFixed(6),
+          meanL2: +(0.5 * (l2L + l2R)).toFixed(4),
+          rLR: +(dot / Math.sqrt(Math.max(1e-18, l2L * l2R))).toFixed(4),
+          renderPeak: +rPeak.toFixed(6),
+        };
+      }
+      // Verify digest-scoped decode cache separation for custom profile
+      const altProf = compileInstrumentProfile({ id: 'alt-guitar', hash: 'v99' }, OFFICIAL_WOOD228_PROFILE);
+      await decode('0_0_1');
+      await decode('0_0_1', altProf);
+      const cacheKeysFor001 = [...cache.keys()].filter(k => k.endsWith(':0_0_1'));
+      const quarantineImmutable = typeof WOOD228_QUARANTINED.delete === 'undefined' && WOOD228_QUARANTINED.size === 192;
+      const bankAliasSeparated =
+        DEFAULT_SAMPLE_RESOLVER.isOfficialExcluded('0_0_3') &&
+        DEFAULT_SAMPLE_RESOLVER.isFallbackAlias(bank, '0_0_3') &&
+        !DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_3') &&
+        DEFAULT_SAMPLE_RESOLVER.isDirectSample(bank, '0_0_1') &&
+        DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_1');
+
       return {
         multi: {
           modal: { wood, woodModal, modalPartials, modalBodyModes, modalStates },
@@ -407,6 +518,10 @@ function buildSingleVoiceFixture() {
         },
         legacyResults,
         failFastThrew,
+        rateChecks,
+        cacheKeysFor001,
+        quarantineImmutable,
+        bankAliasSeparated,
       };
     }, { multiProj: multi, singleProj: single });
 
@@ -461,11 +576,37 @@ function buildSingleVoiceFixture() {
       }
     }
 
+    // Level 4 assertions: Phase 2 non-48 kHz room-IR portability, cache isolation & SampleResolver bank separation
+    const r44 = out.rateChecks[44100];
+    assert.equal(r44.sampleRate, 44100, '44.1 kHz room IR must match ctx.sampleRate');
+    assert.equal(r44.channels, 2, '44.1 kHz room IR must be stereo');
+    assert.equal(r44.length, 41895, `44.1 kHz room IR must be 41895 frames (0.950s), got ${r44.length}`);
+    assert(Math.abs(r44.duration - 0.95) < 0.001, `44.1 kHz room IR duration must be 0.950s (got ${r44.duration}s)`);
+    assert(Math.abs(r44.meanL2 - 1.0) <= 0.05, `44.1 kHz room IR meanL2 must stay near 1.0 (got ${r44.meanL2})`);
+    assert(r44.rLR >= 0.76 && r44.rLR <= 0.86, `44.1 kHz room IR rLR must stay in [0.76, 0.86] (got ${r44.rLR})`);
+    assert(r44.renderPeak > 0.01, `44.1 kHz wood228 render with room reverb must be audible (peak=${r44.renderPeak})`);
+
+    const r96 = out.rateChecks[96000];
+    assert.equal(r96.sampleRate, 96000, '96 kHz room IR must match ctx.sampleRate');
+    assert.equal(r96.length, 91200, `96 kHz room IR must be 91200 frames (0.950s), got ${r96.length}`);
+    assert(Math.abs(r96.duration - 0.95) < 0.001, `96 kHz room IR duration must be 0.950s (got ${r96.duration}s)`);
+    assert(Math.abs(r96.meanL2 - 1.0) <= 0.05, `96 kHz room IR meanL2 must stay near 1.0 (got ${r96.meanL2})`);
+    assert(r96.renderPeak > 0.01, `96 kHz wood228 render with room reverb must be audible (peak=${r96.renderPeak})`);
+
+    assert.equal(out.quarantineImmutable, true, 'Browser WOOD228_QUARANTINED must be read-only encapsulated');
+    assert.equal(out.bankAliasSeparated, true, 'SampleResolver must separate official exclusions, fallback aliases, and direct samples');
+    assert(
+      out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
+      out.cacheKeysFor001.some(k => k.startsWith('alt-guitar@v99@')),
+      `Decode cache must scope keys by (profileDigest@sampleRate:id), got ${JSON.stringify(out.cacheKeysFor001)}`
+    );
+
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('  Level 1 Event Trace SHA-256: EXACT MATCH (' + actualTraceSha.slice(0, 16) + '...)');
     console.log('  Level 1.5 Modal Resonance (56 states, 10 chunks): EXACT BIT-FOR-BIT MATCH (maxAbsDiff === 0)');
     console.log('  Level 2 Single-Voice Raw Float32 PCM: EXACT BIT-FOR-BIT MATCH (' + actualSingleSha.slice(0, 16) + '...)');
     console.log(`  Level 2 Multi-Tech Raw Float32 PCM: peak=${out.multi.peak.toFixed(6)} (ref ${BASELINE.multi.peak.toFixed(6)}), rmsL=${out.multi.rmsL.toFixed(6)}, rmsR=${out.multi.rmsR.toFixed(6)}`);
+    console.log(`  Level 4 Non-48 kHz Room-IR: 44.1 kHz=${r44.length}f (${r44.duration}s, L2=${r44.meanL2}), 96 kHz=${r96.length}f (${r96.duration}s, L2=${r96.meanL2})`);
     console.log('\nALL tests/v03-zero-drift-baseline.cjs CHECKS PASSED!');
   } finally {
     await browser.close();

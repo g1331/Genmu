@@ -65,9 +65,10 @@ function pluckPlan(p,tm){
  }
  return plan
 }
-function pluckTake(s,f,target,level,previous,hand,wood=false){
+function pluckTake(s,f,target,level,previous,hand,wood=false,resolver=null){
  // On dropped strings, use the nearest same-string recording before transposing.
  // On repeated notes choose among actual performances without cycling in a fixed order.
+ const res=resolver||(typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER:null)
  let base=clamp(f,0,20)
  if(target-f<=-1.9||target-f>=1.9)base=clamp(Math.round(target),0,20)
  const collect=skipQ=>{
@@ -78,7 +79,7 @@ function pluckTake(s,f,target,level,previous,hand,wood=false){
    for(let l of [1,2,3]){
     let id=s+'_'+b+'_'+l
     if(!bank[id])continue
-    if(skipQ&&typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(id))continue
+    if(skipQ&&(res?res.isQuarantined(id):(typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(id))))continue
     let score=1.06*Math.abs(l-level)+.75*Math.abs(b-base)
     if(hand?.pattern){
      if(previous?.id===id)score+=3.9*hand.amount

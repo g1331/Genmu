@@ -47,6 +47,18 @@ function startServer() {
   assert.ok(fs.existsSync(path.join(APP_DIR, 'index.html')), 'dist/app/index.html missing — run npm run build:app first');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'LICENSE')), 'dist/app/LICENSE missing');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'THIRD_PARTY_NOTICES.md')), 'dist/app/THIRD_PARTY_NOTICES.md missing');
+  assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'resonance-worker.js')), 'dist/app/assets/resonance-worker.js missing');
+  assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'playback-clock-worker.js')), 'dist/app/assets/playback-clock-worker.js missing');
+  const swText = fs.readFileSync(path.join(APP_DIR, 'sw.js'), 'utf8');
+  assert.ok(swText.includes('./assets/resonance-worker.js'), 'dist/app/sw.js must precache resonance-worker.js');
+  assert.ok(swText.includes('./assets/playback-clock-worker.js'), 'dist/app/sw.js must precache playback-clock-worker.js');
+  const banksManifest = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'banks', 'manifest.json'), 'utf8'));
+  assert.ok(
+    Array.isArray(banksManifest.banks) &&
+      banksManifest.banks.length === 8 &&
+      banksManifest.banks.every(b => /^[0-9a-f]{64}$/.test(String(b.sha256 || ''))),
+    'dist/app/banks/manifest.json must provide full 64-hex SHA-256 digests for all 8 banks'
+  );
   const { srv, port } = await startServer();
   const browser = await launchBrowser();
   try {
@@ -94,6 +106,43 @@ function startServer() {
           rLR: +(dot / Math.sqrt(Math.max(1e-18, l2L * l2R))).toFixed(4),
         };
       }
+      // Phase 2: Verify external Workers under dist/app/ CSP, bank SHA-256 integrity, and fail-closed validation
+      const pW = blank();
+      pW.resonate = true;
+      pW.bars[0].cols[0] = { ...column('pick', 84), f: [0, null, null, null, null, 0], fx: { 0: { len: 960 }, 5: { len: 960 } } };
+      const tmW = timing(pW);
+      const evsW = arrangeAll(pW, tmW, 0).filter(e => !e.fx?.model);
+      resonanceWorkerHost._resetForTest();
+      const blocksW = resonanceTrack(pW, evsW, 0, tmW.time + 0.42, null, tmW);
+      const bufsW = await Promise.all(blocksW.map(b => b.id.createAsync()));
+      const resWorkerStats = resonanceWorkerHost.stats();
+      const clockWorkerOk = Boolean(ensurePlaybackClockWorker());
+      stopPlaybackClock();
+
+      // Verify SHA-256 bank integrity helper rejects tampered payloads and accepts valid ones
+      const sampleBytes = new TextEncoder().encode('{"ok":true}');
+      const goodDigestBuf = await crypto.subtle.digest('SHA-256', sampleBytes);
+      const goodHex = Array.from(new Uint8Array(goodDigestBuf), b => b.toString(16).padStart(2, '0')).join('');
+      const goodIntegrityOk = await window.GenmuBanks.verifyBankIntegrity(sampleBytes, goodHex, 'test.json');
+      let badIntegrityRejected = false;
+      try {
+        await window.GenmuBanks.verifyBankIntegrity(sampleBytes, '0'.repeat(64), 'test.json');
+      } catch (err) {
+        badIntegrityRejected = /integrity mismatch/i.test(String(err?.message || err));
+      }
+
+      // Verify desktop file-open validation fails closed if window.validate is unavailable
+      const origValidate = window.validate;
+      let failClosedThrew = false;
+      try {
+        window.validate = undefined;
+        window.GenmuDesktop.validateAndOpenProject({ title: 'untrusted' }, '/fake/path.json');
+      } catch (err) {
+        failClosedThrew = /validator unavailable/i.test(String(err?.message || err));
+      } finally {
+        window.validate = origValidate;
+      }
+
       return {
         bankKeys: Object.keys(window.bank || {}).length,
         hasCoreSamples: Boolean(
@@ -115,6 +164,13 @@ function startServer() {
         xmlLen: exportMusicXML(exampleDuo()).length,
         vpRatio: +(vpH / window.innerHeight).toFixed(3),
         ovX: document.documentElement.scrollWidth - window.innerWidth,
+        resWorkerBlocks: blocksW.length,
+        resWorkerOkCount: bufsW.filter(Boolean).length,
+        resWorkerStats,
+        clockWorkerOk,
+        goodIntegrityOk,
+        badIntegrityRejected,
+        failClosedThrew,
       };
     });
     console.log('PWA SPLIT-ASSET BOOT:', { bootMs, ...info });
@@ -134,6 +190,14 @@ function startServer() {
     assert.ok(info.xmlLen > 1000);
     assert.ok(info.vpRatio >= 0.72, `Canvas height ratio in split-asset app must be >= 72% (got ${(info.vpRatio * 100).toFixed(1)}%)`);
     assert.equal(info.ovX, 0, 'Split-asset desktop horizontal overflow must be 0');
+    assert.equal(info.resWorkerOkCount, info.resWorkerBlocks, 'All external Resonance Worker chunks must succeed');
+    assert.equal(info.resWorkerStats.mode, 'url', `Split-asset Resonance Worker must use external URL (got ${info.resWorkerStats.mode})`);
+    assert.equal(info.resWorkerStats.workerChunksCompleted, info.resWorkerBlocks, 'External Resonance Worker must execute every chunk on Worker thread');
+    assert.equal(info.resWorkerStats.failed, false, 'External Resonance Worker must not fall back to sync recovery');
+    assert.equal(info.clockWorkerOk, true, 'External playback-clock Worker must boot under CSP');
+    assert.equal(info.goodIntegrityOk, true, 'verifyBankIntegrity must accept matching SHA-256');
+    assert.equal(info.badIntegrityRejected, true, 'verifyBankIntegrity must reject mismatched SHA-256');
+    assert.equal(info.failClosedThrew, true, 'Desktop file-open validation must fail closed when window.validate is unavailable');
     assert.deepEqual(errors, [], 'Unexpected errors: ' + errors.join('; '));
     console.log('tests/app-boot.cjs PASSED!');
   } finally {

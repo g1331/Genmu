@@ -6,6 +6,7 @@
 // gets its own history, including during offline export.
 function planPlucks(events,p,from){
  const wood=typeof isWood228==='function'&&isWood228(p)
+ const resolver=wood&&typeof getSampleResolver==='function'?getSampleResolver(p):null
  const humanScale=wood?clamp((p.human??50)/50,0,1.3):1
  const timbreScale=wood?Math.max(.40,humanScale):1
  const lanes=Array.from({length:6},()=>({last:null,sequence:[],n:0}))
@@ -66,8 +67,8 @@ function planPlucks(events,p,from){
      const charCost=(open!==(k===0))?1.15:0
      for(let j=1;j<=3;j++){
       const id=[e.s,k,j].join('_')
-      if(!bank[id]||WOOD228_QUARANTINED.has(id))continue
-      const cal=typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id]
+      if(!bank[id]||(resolver?resolver.isQuarantined(id):WOOD228_QUARANTINED.has(id)))continue
+      const cal=resolver?resolver.getSteelCal(id):(typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id])
       candidates.push({id,k,base:std[e.s]+k,colour:cal?cal[0]:[0,.22,.57,.96][j],hfDb:cal?cal[1]:null,cost:pitchCost+charCost})
      }
     }

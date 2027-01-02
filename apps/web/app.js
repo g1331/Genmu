@@ -731,17 +731,27 @@ function move(dx,ds){
  selectCell(i,x,clamp(s+ds,0,maxS))
 }
 let running=false,serial=0,zero=0,paused=null,timer=0,markers=[],previewSerial=0,previous=-1
+const PLAYBACK_CLOCK_WORKER_B64=/*PLAYBACK_CLOCK_WORKER_B64*/''
 let playbackClockWorker=null,playbackClockCb=null,activePlaybackTick=null,activePlaybackResync=null,needsUiResync=false
 let pendingDisconnects=[],pendingDisconnectTimer=0
 let _clockLastElapsed=-1,_clockLastTotal='',_clockLastPermille=-1
 function ensurePlaybackClockWorker(){
  if(playbackClockWorker)return playbackClockWorker
- if(typeof Worker!=='function'||typeof Blob!=='function'||typeof URL==='undefined'||typeof URL.createObjectURL!=='function')return null
+ if(typeof Worker!=='function')return null
  try{
-  const src='let id=0;self.onmessage=e=>{const m=e.data;if(!m)return;if(m.cmd==="start"){clearInterval(id);id=setInterval(()=>self.postMessage("tick"),m.ms||25)}else if(m.cmd==="stop"){clearInterval(id);id=0}};'
-  const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}))
-  let w
-  try{w=new Worker(url)}finally{URL.revokeObjectURL(url)}
+  const workerUrl=typeof window!=='undefined'&&window.__GENMU_WORKER_URLS__?.playbackClock
+  let w=null
+  if(workerUrl){
+   w=new Worker(workerUrl)
+  }else if(PLAYBACK_CLOCK_WORKER_B64&&typeof Blob==='function'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
+   const bytes=typeof decodeBase64Bytes==='function'
+    ?decodeBase64Bytes(PLAYBACK_CLOCK_WORKER_B64)
+    :Uint8Array.from(atob(PLAYBACK_CLOCK_WORKER_B64),c=>c.charCodeAt(0))
+   const url=URL.createObjectURL(new Blob([bytes],{type:'text/javascript;charset=utf-8'}))
+   try{w=new Worker(url)}finally{URL.revokeObjectURL(url)}
+  }else{
+   return null
+  }
   w.onmessage=()=>{const fn=playbackClockCb;if(fn)fn()}
   w.onerror=()=>{
    try{w.terminate()}catch{}
