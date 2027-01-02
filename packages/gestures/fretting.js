@@ -1,6 +1,9 @@
 // Follow the left hand in score time. A note length is not proof of a lift.
 // A written rest, explicit release and same-string replacement outrank inference.
-function resolveFingers(p,events,cuts,final,chokes=[]){
+import { clamp } from '../shared/utils.js';
+import { isWood228 } from '../engine/wood228.js';
+
+export function resolveFingers(p,events,cuts,final,chokes=[]){
  const held=Array(6),groups=new Map()
  const hasFinger=v=>Number.isInteger(v)&&v>=0
  
@@ -195,7 +198,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
 
 
 // A velocity residual in MIDI units. Keep explicit per-note choices authoritative.
-function expression(c,s,order,j,beat,previous,next,fx,variation){
+export function expression(c,s,order,j,beat,previous,next,fx,variation){
  const count=order.length,top=Math.min(...order),bass=Math.max(...order)
  const first=previous[s],age=first?Math.max(0,beat-first.beat):10
  const changed=!first||first.f!==c.f[s],continues=next&&next.f[s]!=null&&next.f[s]!==c.f[s]

@@ -1,7 +1,7 @@
 'use strict';
 
 const { readWav, resampleLinear } = require('./render-offline.js');
-const { createTimeMap } = require('../time/timemap.js');
+const { createTimeMap } = require('./runtime.js');
 
 const ANALYSIS_SR = 24000;
 const FAST_WIN = 1024;

@@ -1,4 +1,10 @@
-function bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { isWood228, wood228Bus } from '../engine/wood228.js';
+import { bridgeResponse } from '../engine/harmonics.js';
+import { airPath } from '../engine/acoustic.js';
+
+export function bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
  if(typeof isWood228==='function'&&isWood228(p))return wood228Bus(ctx,p,master,destination,enableMeters)
  let input=ctx.createGain(),tone=ctx.createBiquadFilter(),conv=ctx.createConvolver(),wet=ctx.createGain(),lim=ctx.createDynamicsCompressor(),out=ctx.createGain()
  let body=ctx.createBiquadFilter(),edge=ctx.createBiquadFilter()
@@ -94,7 +100,7 @@ function bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
 }
 // Preserve written changes in phrase dynamics after the shared compressor.
 // Use the typical stroke per bar. A lone accent does not pump the whole mix.
-function phraseGain(p,tm,b,zero,from){
+export function phraseGain(p,tm,b,zero,from){
  const vol=b.phrasing.gain
  vol.cancelScheduledValues(0)
  if(b.isWood228){vol.setValueAtTime(1,zero+from);return}

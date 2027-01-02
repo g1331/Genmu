@@ -267,6 +267,15 @@ function stampNightlyVersion(opts = {}) {
   );
   stamped.push('apps/web/command-kit.js');
 
+  // 14. packages/shared/version.js (Centralized ESM version module)
+  stampTextPattern(
+    path.join(root, 'packages', 'shared', 'version.js'),
+    /(export\s+const\s+GENMU_VERSION\s*=\s*['"])([^'"]+)(['"])/,
+    (_m, prefix, _oldVer, suffix) => `${prefix}${version}${suffix}`,
+    'packages/shared/version.js'
+  );
+  stamped.push('packages/shared/version.js');
+
   return { version, stamped };
 }
 

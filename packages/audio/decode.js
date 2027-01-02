@@ -1,24 +1,37 @@
-let audio,preview,active=[],cache=new Map()
-let previewMuted=false
-function setPreviewMuted(muted){
- previewMuted=muted
- if(preview)preview.monitor.gain.setTargetAtTime(muted?0:1,audio.currentTime,.015)
+import { audioSession } from './session.js';
+import { editorSession } from '../shared/session.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
+import { isWood228 } from '../engine/wood228.js';
+import { bus } from './mix.js';
+import { nodeAudio } from '../engine/harmonics.js';
+import { impactBuffer } from '../engine/strike.js';
+
+export function setPreviewMuted(muted){
+ audioSession.previewMuted=muted
+ if(audioSession.preview&&audioSession.audio){
+  audioSession.preview.monitor.gain.setTargetAtTime(muted?0:1,audioSession.audio.currentTime,.015)
+ }
 }
-function syncPreviewBus(p=project){
+export function syncPreviewBus(p=editorSession.getProject()){
+ const audio=audioSession.audio
  if(!audio)return
- const wantWood=typeof isWood228==='function'&&isWood228(p)
- if(preview&&!!preview.isWood228===wantWood)return
- if(preview){preview.out.disconnect();preview.monitor.disconnect()}
+ const wantWood=isWood228(p)
+ if(audioSession.preview&&!!audioSession.preview.isWood228===wantWood)return
+ if(audioSession.preview){audioSession.preview.out.disconnect();audioSession.preview.monitor.disconnect()}
  // Keep the recorder on the score master. Ref Only mutes just the speakers.
  const monitor=audio.createGain()
- monitor.gain.value=previewMuted?0:1
+ monitor.gain.value=audioSession.previewMuted?0:1
  monitor.connect(audio.destination)
- preview=bus(audio,p,true,monitor,true)
+ const preview=bus(audio,p,true,monitor,true)
  preview.monitor=monitor
- preview.out.gain.value=+$('vol').value/100
- if(typeof reconnectMeters==='function')reconnectMeters()
+ const volEl=editorSession.getEl('vol')
+ preview.out.gain.value=(volEl?+volEl.value:78)/100
+ audioSession.preview=preview
+ editorSession.reconnectMeters()
 }
-function resumeAudioIfNeeded(){
+export function resumeAudioIfNeeded(){
+ const audio=audioSession.audio
  if(audio&&(audio.state==='suspended'||audio.state==='interrupted')){
   audio.resume().catch(()=>{})
  }
@@ -35,7 +48,7 @@ if(typeof window!=='undefined'&&typeof window.addEventListener==='function'&&!wi
   })
  }
 }
-function isMobileAudioEnv(){
+export function isMobileAudioEnv(){
  if(typeof window!=='undefined'&&typeof window.matchMedia==='function'){
   try{if(window.matchMedia('(pointer: coarse)').matches)return true}catch{}
  }
@@ -44,10 +57,10 @@ function isMobileAudioEnv(){
  }
  return false
 }
-function decodeCacheLimit(){
+export function decodeCacheLimit(){
  return typeof navigator!=='undefined'&&navigator.deviceMemory&&navigator.deviceMemory<=2?200:320
 }
-function decodeBase64Bytes(b64){
+export function decodeBase64Bytes(b64){
  if(typeof Uint8Array.fromBase64==='function'){
   try{return Uint8Array.fromBase64(b64)}catch{}
  }
@@ -55,29 +68,29 @@ function decodeBase64Bytes(b64){
  for(let i=0;i<len;i++)bytes[i]=bin.charCodeAt(i)
  return bytes
 }
-function context(){
- if(!audio){
+export function context(){
+ if(!audioSession.audio){
   const hint=isMobileAudioEnv()?'playback':'interactive'
-  try{audio=new AudioContext({sampleRate:48000,latencyHint:hint})}
+  try{audioSession.audio=new AudioContext({sampleRate:48000,latencyHint:hint})}
   catch{
-   try{audio=new AudioContext({sampleRate:48000})}
-   catch{audio=new AudioContext()}
+   try{audioSession.audio=new AudioContext({sampleRate:48000})}
+   catch{audioSession.audio=new AudioContext()}
   }
  }
- syncPreviewBus(project)
+ syncPreviewBus(editorSession.getProject())
  resumeAudioIfNeeded()
- return audio
+ return audioSession.audio
 }
-const OGG_FALLBACK_CODECS={
+export const OGG_FALLBACK_CODECS={
  vorbis:{globalKey:'ogg-vorbis-decoder',ctor:'OggVorbisDecoder',asset:'./assets/ogg-vorbis-decoder.min.js'},
  opus:{globalKey:'ogg-opus-decoder',ctor:'OggOpusDecoder',asset:'./assets/ogg-opus-decoder.min.js'}
 }
-const oggScriptPromises=Object.create(null)
-const oggDecoderPromises=Object.create(null)
-const oggDecodeQueues=Object.create(null)
-const oggNativeUnsupported=Object.create(null)
+export const oggScriptPromises=Object.create(null)
+export const oggDecoderPromises=Object.create(null)
+export const oggDecodeQueues=Object.create(null)
+export const oggNativeUnsupported=Object.create(null)
 
-function detectOggCodec(bytes){
+export function detectOggCodec(bytes){
  if(!bytes||bytes.length<4)return null
  if(bytes[0]!==0x4f||bytes[1]!==0x67||bytes[2]!==0x67||bytes[3]!==0x53)return null
  const scan=bytes.subarray(0,Math.min(bytes.length,96))
@@ -87,7 +100,7 @@ function detectOggCodec(bytes){
  if(head.includes('\x01vorbis'))return 'vorbis'
  return null
 }
-function loadOggDecoderCtor(codec){
+export function loadOggDecoderCtor(codec){
  const meta=OGG_FALLBACK_CODECS[codec]
  if(!meta)return Promise.reject(Error('Unsupported Ogg fallback codec: '+codec))
  const existing=globalThis?.[meta.globalKey]?.[meta.ctor]
@@ -130,7 +143,7 @@ function loadOggDecoderCtor(codec){
  }
  return oggScriptPromises[codec]
 }
-function getOggDecoder(codec){
+export function getOggDecoder(codec){
  if(!oggDecoderPromises[codec]){
   oggDecoderPromises[codec]=loadOggDecoderCtor(codec).then(async Ctor=>{
    const dec=new Ctor()
@@ -143,13 +156,13 @@ function getOggDecoder(codec){
  }
  return oggDecoderPromises[codec]
 }
-function enqueueOggDecode(codec,task){
+export function enqueueOggDecode(codec,task){
  const prev=oggDecodeQueues[codec]||Promise.resolve()
  const next=prev.then(task,task)
  oggDecodeQueues[codec]=next.then(()=>{},()=>{})
  return next
 }
-function copyChannelsToBuffer(buf,channelData,length){
+export function copyChannelsToBuffer(buf,channelData,length){
  for(let c=0;c<channelData.length;c++){
   const src=channelData[c]
   const view=src.length===length?src:src.subarray(0,length)
@@ -158,7 +171,7 @@ function copyChannelsToBuffer(buf,channelData,length){
  }
  return buf
 }
-function linearResampleBuffer(ctx,channelData,length,srcRate,targetRate){
+export function linearResampleBuffer(ctx,channelData,length,srcRate,targetRate){
  const outLen=Math.max(1,Math.round(length*targetRate/srcRate))
  const out=ctx.createBuffer(channelData.length,outLen,targetRate)
  const ratio=srcRate/targetRate,last=length-1
@@ -172,7 +185,7 @@ function linearResampleBuffer(ctx,channelData,length,srcRate,targetRate){
  }
  return out
 }
-async function decodedToAudioBuffer(ctx,decoded){
+export async function decodedToAudioBuffer(ctx,decoded){
  const channels=decoded.channelData.length
  const length=decoded.samplesDecoded
  const srcRate=Number(decoded.sampleRate)||ctx.sampleRate||48000
@@ -200,7 +213,7 @@ async function decodedToAudioBuffer(ctx,decoded){
   return copyChannelsToBuffer(ctx.createBuffer(channels,length,srcRate),decoded.channelData,length)
  }
 }
-async function decodeOggViaWasm(bytes,codec,ctx){
+export async function decodeOggViaWasm(bytes,codec,ctx){
  const decoded=await enqueueOggDecode(codec,async ()=>{
   const dec=await getOggDecoder(codec)
   try{
@@ -215,7 +228,7 @@ async function decodeOggViaWasm(bytes,codec,ctx){
  }
  return decodedToAudioBuffer(ctx,decoded)
 }
-async function decodeAudioBytes(bytes){
+export async function decodeAudioBytes(bytes){
  const ctx=context()
  const oggCodec=detectOggCodec(bytes)
  const forceFallback=typeof window!=='undefined'&&Boolean(window.__GENMU_FORCE_OGG_FALLBACK__)
@@ -235,27 +248,30 @@ async function decodeAudioBytes(bytes){
   throw nativeErr
  }
 }
-function decodeCacheKey(id,profileOrProject,sampleRate){
- const sr=Number(sampleRate)||(audio&&audio.sampleRate)||48000
- const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
- const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
+export function decodeCacheKey(id,profileOrProject,sampleRate){
+ const sr=Number(sampleRate)||(audioSession.audio&&audioSession.audio.sampleRate)||48000
+ const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
+ const digest=getInstrumentCacheDigest(scope)
  return digest+'@'+sr+':'+id
 }
-function decode(id,profileOrProject){
+function decodeImpl(id,profileOrProject){
+ audioSession.notifyDecode(id,profileOrProject)
  if(typeof id==='object'){
-  if(typeof id.createAsync==='function'&&typeof running!=='undefined'&&running){
+  if(typeof id.createAsync==='function'&&editorSession.isRunning()){
    return id.createAsync()
   }
   return Promise.resolve(id.create())
  }
  if(id.startsWith('node:'))return nodeAudio(id,profileOrProject)
  if(id.startsWith('hit_')||id.startsWith('kick_'))return impactBuffer(id,profileOrProject)
- const ctx=audio||context()
+ const ctx=audioSession.audio||context()
+ const cache=audioSession.cache
  const key=decodeCacheKey(id,profileOrProject,ctx.sampleRate)
  if(cache.has(key)){let entry=cache.get(key);cache.delete(key);cache.set(key,entry)}
  if(!cache.has(key)){
   const limit=decodeCacheLimit()
   while(cache.size>=limit)cache.delete(cache.keys().next().value)
+  const bank=getBank()
   const bytes=decodeBase64Bytes(bank[id][4])
   cache.set(key,decodeAudioBytes(bytes).catch(()=>{
    cache.delete(key)
@@ -264,4 +280,9 @@ function decode(id,profileOrProject){
   }))
  }
  return cache.get(key)
+}
+audioSession.setDecodeImpl(decodeImpl)
+
+export function decode(id,profileOrProject){
+ return audioSession.decodeFn(id,profileOrProject)
 }

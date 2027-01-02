@@ -1,9 +1,9 @@
 // Offline partial-envelope transfer. Only the magnitudes of the reference
 // enter the output. Keep the waveguide phase, noise, contact and late decay.
-function shapeNoteBody(input,reference,events,strength=.78){
+export function shapeNoteBody(input,reference,events,strength=.78){
  const sr=48000,output=input.slice(),hop=384,half=hop*2
  if(input.length!==reference.length)throw Error('Reference timeline mismatch')
- const window=Float64Array.from({length:2*half},(_,i)=>.5-.5*Math.cos(Math.PI*i/half))
+ const hannWin=Float64Array.from({length:2*half},(_,i)=>.5-.5*Math.cos(Math.PI*i/half))
  const smooth=x=>x<=0?0:x>=1?1:x*x*(3-2*x)
  for(const [idx,e] of events.entries()){
   const size=Math.min(e.end,events[idx+1]?.at??input.length,input.length)-e.at
@@ -13,7 +13,7 @@ function shapeNoteBody(input,reference,events,strength=.78){
   const rise=Math.min(.048*sr,size*.22),fall=Math.min(.24*sr,size*.31)
   const bins=Array.from({length:12},(_,h)=>{
    const w=2*Math.PI*hz*(h+1)/sr
-   return [Float64Array.from(window,(_,i)=>Math.cos(w*i)),Float64Array.from(window,(_,i)=>Math.sin(w*i))]
+   return [Float64Array.from(hannWin,(_,i)=>Math.cos(w*i)),Float64Array.from(hannWin,(_,i)=>Math.sin(w*i))]
   })
   const previous=new Float64Array(bins.length)
   const delta=new Float64Array(size)
@@ -22,9 +22,9 @@ function shapeNoteBody(input,reference,events,strength=.78){
    let p=0,q=0
    const partials=bins.map(([cos,sin])=>{
     let x=0,y=0,u=0,v=0
-    for(let j=0;j<window.length;j+=2){
+    for(let j=0;j<hannWin.length;j+=2){
      const t=e.at+offset+j
-     const a=input[t]*window[j],b=reference[t]*window[j]
+     const a=input[t]*hannWin[j],b=reference[t]*hannWin[j]
      x+=a*cos[j];y+=a*sin[j];u+=b*cos[j];v+=b*sin[j]
     }
     const power=x*x+y*y,ref=u*u+v*v
@@ -44,7 +44,7 @@ function shapeNoteBody(input,reference,events,strength=.78){
     const [cos,sin]=bins[h]
     // Hann projection at half rate and fourfold overlap-add.
     const factor=(gains[h]*norm-1)*2/half
-    for(let j=0;j<window.length;j++)delta[offset+j]+=factor*(x*cos[j]+y*sin[j])*window[j]
+    for(let j=0;j<hannWin.length;j++)delta[offset+j]+=factor*(x*cos[j]+y*sin[j])*hannWin[j]
    })
   }
   for(let i=Math.ceil(start);i<finish;i++){
@@ -54,4 +54,3 @@ function shapeNoteBody(input,reference,events,strength=.78){
  }
  return output
 }
-module.exports={shapeNoteBody}

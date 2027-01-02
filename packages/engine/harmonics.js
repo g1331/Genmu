@@ -1,10 +1,18 @@
 // Fold the actual open string period. The partials that have a node under
 // the touching finger add in phase. Adjacent modes mostly cancel.
-const nodeBuffers=new Map()
-async function nodeAudio(id,profileOrProject){
+import { editorSession } from '../shared/session.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
+import { std, isStringTapH } from '../score/model.js';
+import { context, decode } from '../audio/decode.js';
+import { hitEvent } from './strike.js';
+
+export const nodeBuffers=new Map()
+export async function nodeAudio(id,profileOrProject){
  const ctx=context()
- const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
- const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
+ const bank=getBank()
+ const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
+ const digest=getInstrumentCacheDigest(scope)
  const cacheKey=digest+'@'+ctx.sampleRate+':'+id
  if(nodeBuffers.has(cacheKey))return nodeBuffers.get(cacheKey)
  const job=(async()=>{
@@ -30,7 +38,7 @@ async function nodeAudio(id,profileOrProject){
 }
 // One hand landing, several strings. The order and force of each contact are
 // separate from the common strike. Rebound unlocks the sustained harmonics.
-function strikeNodes(events,c,order,t,beat,shift,from,human,p){
+export function strikeNodes(events,c,order,t,beat,shift,from,human,p){
  const hit=order.filter(s=>typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH)
  if(!hit.length||beat<from-.00001)return
  let v=hit.reduce((sum,s)=>sum+(c.fx?.[s]?.force??c.v),0)/hit.length
@@ -66,7 +74,7 @@ function strikeNodes(events,c,order,t,beat,shift,from,human,p){
 }
 // Equalisation common to both the realtime and offline paths. Separate
 // air, wood and string response before the room and bus compressor.
-function bridgeResponse(ctx,input,output){
+export function bridgeResponse(ctx,input,output){
  let current=input
  function filter(type,f,q,db){
   let stage=ctx.createBiquadFilter()

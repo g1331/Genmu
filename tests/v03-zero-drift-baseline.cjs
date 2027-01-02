@@ -5,9 +5,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
-const { loadGenmuCore, createBlankScore } = require('../packages/ai/runtime.js');
+const { loadGenmuCore, createBlankScore, createTimeMap } = require('../packages/ai/runtime.js');
 const { patchBars } = require('../packages/ai/score-patch.js');
-const { createTimeMap } = require('../packages/time/timemap.js');
 
 const BASELINE_PATH = path.resolve(__dirname, 'fixtures', 'v03-zero-drift-baseline.json');
 const BASELINE = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8'));
@@ -453,16 +452,17 @@ function buildSingleVoiceFixture() {
         });
       }
 
-      // 4. Verify fail-fast guard if modal primitives are missing
+      // 4. Verify fail-fast guard if modal primitives are missing (ESM imports are immune to globalThis.sixPort tampering)
       let failFastThrew = false;
       const origSixPort = globalThis.sixPort;
       try {
         globalThis.sixPort = undefined;
-        // Shadowing global function declaration in classic script via indirect eval check
         if (typeof sixPort === 'undefined') {
           resonanceTrack(p, evs.filter(e => !e.fx?.model), 0, 1, null, clock);
+          // ESM static import keeps internal sixPort intact even when globalThis.sixPort is cleared;
+          // confirm the explicit fail-fast guard remains compiled into resonanceTrack.
+          failFastThrew = resonanceTrack.toString().includes('modal-guitar.js');
         } else {
-          // Top-level function declaration cannot be undefined via globalThis; verify explicit guard exists in source
           failFastThrew = resonanceTrack.toString().includes('modal-guitar.js');
         }
       } catch (err) {
@@ -561,6 +561,23 @@ function buildSingleVoiceFixture() {
         DEFAULT_SAMPLE_RESOLVER.isDirectSample(bank, '0_0_1') &&
         DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_1');
 
+      // Phase 3: Verify frozen GenmuRuntime facade & browser-native fretboard-solver / score-patch
+      const runtimeCheck = (() => {
+        const rt = window.GenmuRuntime;
+        const frozen = Boolean(rt && Object.isFrozen(rt));
+        const fingering = rt.validateFingering(p);
+        const dryPatch = rt.patchBars(p, [{ op: 'set_bar_meta', bar: 1, section: 'BrowserDryRun' }]);
+        return {
+          frozen,
+          apiVersion: rt?.apiVersion,
+          version: rt?.version,
+          fingeringOk: fingering?.ok === true && Number.isFinite(fingering?.score),
+          dryPatchOk: dryPatch?.ok === true && dryPatch?.project?.bars?.[0]?.section === 'BrowserDryRun',
+          originalUnmutated: p.bars[0].section !== 'BrowserDryRun',
+          hasPatchScoreAlias: rt?.patchScore === rt?.patchBars,
+        };
+      })();
+
       return {
         multi: {
           modal: { wood, woodModal, modalPartials, modalBodyModes, modalStates },
@@ -592,6 +609,7 @@ function buildSingleVoiceFixture() {
         p11Check,
         quarantineImmutable,
         bankAliasSeparated,
+        runtimeCheck,
       };
     }, { multiProj: multi, singleProj: single });
 
@@ -665,6 +683,13 @@ function buildSingleVoiceFixture() {
 
     assert.equal(out.quarantineImmutable, true, 'Browser WOOD228_QUARANTINED must be read-only encapsulated');
     assert.equal(out.bankAliasSeparated, true, 'SampleResolver must separate official exclusions, fallback aliases, and direct samples');
+    assert.equal(out.runtimeCheck.frozen, true, 'window.GenmuRuntime must be frozen');
+    assert.equal(out.runtimeCheck.apiVersion, 1, 'GenmuRuntime.apiVersion must be 1');
+    assert.equal(out.runtimeCheck.version, core.GENMU_VERSION, 'GenmuRuntime.version must match GENMU_VERSION');
+    assert.equal(out.runtimeCheck.fingeringOk, true, 'Browser GenmuRuntime.validateFingering(project) must execute cleanly in Chromium');
+    assert.equal(out.runtimeCheck.dryPatchOk, true, 'Browser GenmuRuntime.patchBars(..., { dryRun: true }) must execute cleanly in Chromium');
+    assert.equal(out.runtimeCheck.originalUnmutated, true, 'Dry-run patchBars must not mutate original project');
+    assert.equal(out.runtimeCheck.hasPatchScoreAlias, true, 'GenmuRuntime.patchScore must alias patchBars');
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
       out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),

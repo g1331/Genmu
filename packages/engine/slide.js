@@ -1,5 +1,18 @@
 // Calculations in finger travel, not pitch. Speed is the derivative of
 // normalized distance. Map that distance to the exponentially spaced frets.
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { harmonicsCanSlide, std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getEventResolver } from '../instrument/sample-resolver.js';
+import { decode, context } from '../audio/decode.js';
+import { steelPitchComp } from '../core/performance.js';
+import { stoppedNode } from './takes.js';
+import { leftRecording } from './treble.js';
+import { loadString } from './string-memory.js';
+import { wood228PickCleanString } from './wood228.js';
+import { sourceStart } from './pluck.js';
+
 function travel(u,style){
  switch(style){
   case 'grace':return u*(1.24-.24*u)
@@ -144,6 +157,7 @@ function rmsWindow(a,at,len){
  return Math.sqrt(sum*3/len+1e-10)
 }
 async function slideRecording(e){
+ const bank=getBank()
  const s=e.s
  const direct=!!e.fx.directTake
  const bassTake=/^b[of]_/.test(e.id)
@@ -299,4 +313,9 @@ async function slideRecording(e){
  }
  return audio
 }
+
+export {
+ travel, speedAt, fretMotion, harmonicSlideDelta, slideJoins, connectSlides,
+ bendActionDur, bendEndCents, collectSlides, eventKey, eventAudio, readAt, rmsWindow, slideRecording,
+};
 

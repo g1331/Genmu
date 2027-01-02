@@ -1,4 +1,8 @@
 // Notated time is independent of string release, pedal-like ringing and tempo.
+import { clone } from '../shared/utils.js';
+import { editorSession } from '../shared/session.js';
+import { std, bar, normalizeBarSfx } from './model.js';
+
 const noteValues=[1,2,4,8,16,32,64,128,256]
 function inferredValue(len){
  let best={den:4,dots:0,err:Infinity}
@@ -193,7 +197,7 @@ function noteTimeChanged(b,x,before,stepArg){
  if(before&&!on){
   if(!hasHitAt(b,x)&&!hasSfxAt(b,x))writeBeat(b,x,0)
  }else if(!before&&on){
-  const defStep=stepArg!=null?stepArg:(typeof step!=='undefined'?step:480)
+  const defStep=stepArg!=null?stepArg:editorSession.getStep()
   const len=r?.len||fitNewBeatLen(b,x,defStep)
   const pending=typeof globalThis!=='undefined'?globalThis.GTPEditor?.getPendingGridSpec?.():null
   const tup=(!r&&pending&&pending.len===len&&pending.tuplet)?pending.tuplet:(r?.tuplet||0)
@@ -316,3 +320,11 @@ function applyTimeMap(b,map){
   if(!b.sfx.length)delete b.sfx
  }
 }
+
+export {
+ noteValues, inferredValue, hasPitch, scoreBeats, QUINTUPLET_BEAT_LENS, SEXTUPLET_BEAT_LENS,
+ writtenBeat, writeBeat, beatAt, hasHitAt, hasSfxAt, editableBeatAt,
+ BINARY_BEAT_LENS, TRIPLET_BEAT_LENS, fitNewBeatLen, replaceHitsAt, replaceSfxAt,
+ rhythmEvents, inspectRhythm, noteTimeChanged, durationShift, pinBeat, shiftDurationTail,
+ barSplice, carryColumn, applyTimeMap,
+};

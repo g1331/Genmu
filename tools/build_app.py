@@ -107,105 +107,12 @@ def write_text_if_changed(dst: Path, text: str) -> bool:
     return write_bytes_if_changed(dst, text.encode("utf-8"))
 
 
-def parse_wasm_hashes(text: str) -> tuple[str | None, str | None]:
-    cpp_sha = None
-    wasm_sha = None
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if len(lines) == 1 and "=" not in lines[0]:
-        return lines[0].lower(), None
-    for ln in lines:
-        if "=" not in ln:
-            continue
-        k, v = ln.split("=", 1)
-        k = k.strip().lower()
-        v = v.strip().lower()
-        if k in ("string.cpp", "cpp", "src"):
-            cpp_sha = v
-        elif k in ("string.wasm", "wasm", "bin"):
-            wasm_sha = v
-    return cpp_sha, wasm_sha
-
-
-def string_worker() -> str:
-    """Build or reuse cached physical-string WASM worker payload (mirrors tools/build.py)."""
-    path = "packages/physics/"
-    cpp = path + "string.cpp"
-    cpp_sha = hashlib.sha256(read_source(cpp).encode("utf-8")).hexdigest()
-    target = ROOT / ".cache" / f"first-string-{cpp_sha}.wasm"
-    prebuilt = ROOT / path / "string.wasm"
-    prebuilt_sha = ROOT / path / "string.wasm.sha256"
-
-    wasm_bytes: bytes | None = None
-    if target.exists():
-        wasm_bytes = target.read_bytes()
-    elif prebuilt.exists() and prebuilt_sha.exists():
-        exp_cpp, exp_wasm = parse_wasm_hashes(prebuilt_sha.read_text(encoding="utf-8"))
-        if exp_cpp == cpp_sha:
-            cand = prebuilt.read_bytes()
-            actual_wasm = sha256_bytes(cand)
-            if exp_wasm is None or exp_wasm == actual_wasm:
-                wasm_bytes = cand
-            else:
-                raise ValueError(
-                    f"Prebuilt {path}string.wasm SHA-256 mismatch "
-                    f"(expected {exp_wasm}, actual {actual_wasm})"
-                )
-
-    if wasm_bytes is None:
-        target.parent.mkdir(exist_ok=True)
-        zig = os.getenv("ZIG") or (".cache/zig/ziglang/zig.exe" if os.name == "nt" else "zig")
-        subprocess.run(
-            [
-                zig,
-                "build-exe",
-                cpp,
-                "-target",
-                "wasm32-freestanding",
-                "-O",
-                "ReleaseFast",
-                "-fno-entry",
-                "-rdynamic",
-                "-fstrip",
-                "-femit-bin=" + str(target),
-                "--global-cache-dir",
-                ".cache/global",
-                "--cache-dir",
-                ".cache/local",
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        wasm_bytes = target.read_bytes()
-
-    script = [
-        "const module={exports:{}};",
-        'const binary="' + base64.b64encode(wasm_bytes).decode("ascii") + '";',
-    ]
-    for name, fname in [("micResponse", "radiation"), ("bodyModes", "body"), ("profile", "profile")]:
-        script.append(f"const {name}={read_source(path + fname + '.json').strip()};")
-    script.extend(read_source(path + fname + ".js") for fname in ["player", "continuous", "note-body", "smooth", "worker"])
-    return json.dumps("\n".join(script), ensure_ascii=False).replace("</script", "<\\/script")
-
-
 def load_quarantined_ids() -> set[str]:
     data = json.loads(read_source("packages/instrument/official-wood228.json"))
     raw_ids = data.get("quarantined")
     if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
         raise ValueError("Invalid quarantined[] list in packages/instrument/official-wood228.json")
     return set(raw_ids)
-
-
-def assemble_resonance_worker_js() -> str:
-    return (
-        "'use strict';\n"
-        + read_source("packages/engine/resonance-core.js").rstrip()
-        + "\n"
-        + read_source("packages/workers/resonance.worker.js").lstrip()
-    )
-
-
-def assemble_playback_clock_worker_js() -> str:
-    return read_source("packages/workers/playback-clock.worker.js")
 
 
 RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
@@ -591,20 +498,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
     assets_dir.mkdir(parents=True, exist_ok=True)
     banks_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Assemble app.js from instrument.json['scripts'] + WASM string worker
-    code = "\n".join(read_source(rel) for rel in spec["scripts"])
-    if code.count("/*STRING_WORKER*/") != 1:
-        raise ValueError("Invalid /*STRING_WORKER*/ marker in scripts")
-    code = code.replace("/*STRING_WORKER*/", string_worker())
-    if code.count("/*RESONANCE_WORKER_B64*/''") != 1:
-        raise ValueError("Invalid /*RESONANCE_WORKER_B64*/ marker in scripts")
-    code = code.replace("/*RESONANCE_WORKER_B64*/''", "''")
-    if code.count("/*PLAYBACK_CLOCK_WORKER_B64*/''") != 1:
-        raise ValueError("Invalid /*PLAYBACK_CLOCK_WORKER_B64*/ marker in scripts")
-    code = code.replace("/*PLAYBACK_CLOCK_WORKER_B64*/''", "''")
-    code += f"\nconst GENMU_BUILD_VERSION = {json.dumps(version)};"
-
-    # 2. Copy optional builtin scores (works seamlessly whether scores[] is populated or empty)
+    # 1. Copy optional builtin scores (works seamlessly whether scores[] is populated or empty)
     score_entries: list[dict] = []
     scores_spec = spec.get("scores") or []
     scores_dir = out_dir / "scores"
@@ -622,28 +516,26 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
                     "size": src.stat().st_size,
                 }
             )
-        if "let project=example(),tm=" in code:
-            builtin_loader = (
-                "function builtinSong(i){"
-                "const raw=window.__GENMU_SCORES__&&window.__GENMU_SCORES__[i];"
-                "if(!raw)return example();"
-                "const song=validate(JSON.parse(JSON.stringify(raw)));"
-                "song.pmLevel=toneDefaults.pmLevel;return song}"
-                " let project=builtinSong(0),tm="
-            )
-            code = code.replace("let project=example(),tm=", builtin_loader, 1)
     else:
         if scores_dir.exists():
             shutil.rmtree(scores_dir)
 
-    app_js_path = assets_dir / "app.js"
-    write_text_if_changed(app_js_path, code)
+    # 2. Compile ESM core + classic apps/web/*.js + 3 standalone Workers via tools/build.mjs
+    build_cmd = [
+        "node",
+        str(ROOT / "tools" / "build.mjs"),
+        "--target=browser-app",
+        "--out-dir",
+        str(assets_dir),
+    ]
+    if scores_spec:
+        build_cmd.append("--has-scores")
+    subprocess.run(build_cmd, cwd=ROOT, check=True, stdout=subprocess.PIPE)
 
-    # 2b. Emit standalone Worker scripts under dist/app/assets/ (CSP worker-src 'self')
+    app_js_path = assets_dir / "app.js"
     resonance_worker_dst = assets_dir / "resonance-worker.js"
-    write_text_if_changed(resonance_worker_dst, assemble_resonance_worker_js())
     playback_clock_worker_dst = assets_dir / "playback-clock-worker.js"
-    write_text_if_changed(playback_clock_worker_dst, assemble_playback_clock_worker_js())
+    first_string_worker_dst = assets_dir / "first-string-worker.js"
 
     # 3. Copy alphaTab parser bundle + lazy WASM Ogg Vorbis & Ogg/Opus fallback decoders
     alphatab_src = ROOT / "node_modules/@coderline/alphatab/dist/alphaTab.min.js"
@@ -732,6 +624,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         "workers": {
             "resonance": "./assets/resonance-worker.js",
             "playbackClock": "./assets/playback-clock-worker.js",
+            "firstString": "./assets/first-string-worker.js",
         },
     }
     write_text_if_changed(bank_loader_path, render_bank_loader_js(boot_config))
@@ -744,6 +637,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         app_js_path,
         resonance_worker_dst,
         playback_clock_worker_dst,
+        first_string_worker_dst,
         bank_loader_path,
         alphatab_dst,
         ogg_vorbis_dst,
@@ -779,6 +673,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         "./assets/app.js",
         "./assets/resonance-worker.js",
         "./assets/playback-clock-worker.js",
+        "./assets/first-string-worker.js",
         "./assets/alphatab.min.js",
         "./assets/ogg-vorbis-decoder.min.js",
         "./assets/ogg-opus-decoder.min.js",
@@ -795,7 +690,14 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
 
     # 11. Optional Node syntax validation for generated JS artifacts
     if check_js:
-        for js_file in (app_js_path, resonance_worker_dst, playback_clock_worker_dst, bank_loader_path, sw_path):
+        for js_file in (
+            app_js_path,
+            resonance_worker_dst,
+            playback_clock_worker_dst,
+            first_string_worker_dst,
+            bank_loader_path,
+            sw_path,
+        ):
             subprocess.run(["node", "--check", str(js_file)], check=True)
 
     return {

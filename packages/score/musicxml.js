@@ -7,7 +7,13 @@
 // vibrato, strums, unfolded-repeat protection, mid-bar non-onset tempo changes,
 // fingerstyle annotations) and acoustic guitar body-percussion tracks.
 
-(function(){
+import {
+ isStringTapH, syncActiveTrack, effectiveCapoAt, isUniformCapo, caposEqual,
+ formatCapoLabel, buildTuningTimeline, effectiveTuningAt, columnRightTapStrings,
+ isWholeColumnRightTap, formatRhFinger,
+} from './model.js';
+import { escapeLiteralGpUserText, formatGpBeatText } from './gp-markers.js';
+
  const STEPS=['C','C','D','D','E','F','F','G','G','A','A','B']
  const ALTERS=[0,1,0,1,0,0,1,0,1,0,1,0]
  const TYPE_NAMES={1:'whole',2:'half',4:'quarter',8:'eighth',16:'16th',32:'32nd',64:'64th',128:'128th',256:'256th'}
@@ -1239,8 +1245,4 @@
   return new Blob([exportMusicXML(project)],{type:'application/vnd.recordare.musicxml+xml;charset=utf-8'})
  }
 
- if(typeof globalThis!=='undefined'){
-  globalThis.exportMusicXML=exportMusicXML
-  globalThis.exportMusicXMLBlob=exportMusicXMLBlob
- }
-})();
+export { exportMusicXML, exportMusicXMLBlob };

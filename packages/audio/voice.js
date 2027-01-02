@@ -1,4 +1,27 @@
-function voice(ctx,b,e,buf,zero){
+import { clamp } from '../shared/utils.js';
+import { audioSession } from './session.js';
+import { measuredAttack } from './attack.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { DEFAULT_SAMPLE_RESOLVER } from '../instrument/sample-resolver.js';
+import { WOOD228_HARM_CAL } from '../instrument/instrument-profile.js';
+import { steelNominalRms } from '../core/performance.js';
+import { modelVoice } from '../engine/coupling.js';
+import { travel } from '../engine/slide.js';
+import { fingerVibrato, topResponse } from '../engine/treble.js';
+import { effectivePluckLead, pluckGain, sourceStart, takeEnergy } from '../engine/pluck.js';
+import {
+ wood228VoiceChain, wood228PonticelloChain, wood228TastoChain,
+ wood228TapStringVoice, wood228RightTapVoice, wood228SnapPizzVoice,
+ wood228TamboraVoice, wood228DeadVoice, wood228HarmonicChain,
+} from '../engine/wood228.js';
+import { pluckColour, releaseMemory } from '../engine/string-memory.js';
+import { thumbResponse, radiateNode, nodeEnvelope } from '../engine/radiation.js';
+import { softPalm } from '../engine/acoustic.js';
+import { palmPluck } from '../engine/muting.js';
+import { attachFretContact } from '../gestures/contact.js';
+
+function voiceImpl(ctx,b,e,buf,zero){
+ const bank=getBank()
  const diagLayer=b?.diagLayer||null
  if(diagLayer&&diagLayer!=='full_mix'&&diagLayer!=='room_ir'){
   const ef=e.fx||{}
@@ -636,5 +659,13 @@ function voice(ctx,b,e,buf,zero){
    if(hg)try{hg.disconnect()}catch{}
   }
  }
+ return stopFn
+}
+
+audioSession.setVoiceImpl(voiceImpl)
+
+export function voice(ctx,b,e,buf,zero){
+ const stopFn=audioSession.voiceFn(ctx,b,e,buf,zero)
+ audioSession.notifyVoice(e,stopFn)
  return stopFn
 }

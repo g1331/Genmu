@@ -2,11 +2,16 @@
 // Reuses @coderline/alphatab's official alphaTab.exporter.Gp7Exporter so output
 // ZIP/GPIF/BinaryStylesheet structure matches Guitar Pro 7/8 natively and
 // round-trips cleanly through alphaTab.importer.ScoreLoader.
+import { STD_TUNING, uClamp } from '../shared/utils.js';
+import { editorSession } from '../shared/session.js';
+import {
+ normalizeCapos, isUniformCapo, caposEqual, baseCaposOf, effectiveCapoAt,
+ formatCapoLabel, syncActiveTrack, normalizeHitTone, hasAnyRightTap, isStringTapH,
+ stoppedHarmonic, columnRightTapStrings, isWholeColumnRightTap, buildTuningTimeline,
+ effectiveTuningAt,
+} from './model.js';
+import { formatGpBeatText } from './gp-markers.js';
 
-;(function () {
-  'use strict';
-
-  const STD_TUNING = [64, 59, 55, 50, 45, 40];
   const TONE_DEFAULTS = {
     melody: 55, tone: 62, human: 60, room: 37, rub: 43,
     amLevel: 52, tapForce: 76, buzz: 36, backMute: 50, flow: 72,
@@ -14,17 +19,8 @@
     thumbLead: 58, timeFeel: 64
   };
 
-  function uClamp(n, lo, hi) {
-    return Math.max(lo, Math.min(hi, n));
-  }
-
   function getAlphaTab() {
-    if (typeof alphaTab !== 'undefined' && alphaTab) return alphaTab;
-    if (typeof globalThis !== 'undefined' && globalThis.alphaTab) return globalThis.alphaTab;
-    if (typeof require === 'function') {
-      try { return require('@coderline/alphatab'); } catch (_) {}
-    }
-    return null;
+    return editorSession.getAlphaTab();
   }
 
   function collectTracks(p) {
@@ -2092,14 +2088,4 @@
     };
   }
 
-  if (typeof globalThis !== 'undefined') {
-    globalThis.fitGpBend = fitGpBend;
-    globalThis.inspectGpExportWarnings = inspectGpExportWarnings;
-    globalThis.exportGP = exportGP;
-    globalThis.exportGPBytes = exportGPBytes;
-    globalThis.exportGPBlob = exportGPBlob;
-  }
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { fitGpBend, inspectGpExportWarnings, exportGP, exportGPBytes, exportGPBlob };
-  }
-})();
+export { fitGpBend, inspectGpExportWarnings, exportGP, exportGPBytes, exportGPBlob };

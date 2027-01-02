@@ -1,7 +1,16 @@
 // Modal body resonance Worker host & track scheduler.
 // Pure DSP core lives in packages/engine/resonance-core.js; standalone Worker entry in packages/workers/resonance.worker.js.
-const RESONANCE_WORKER_B64=/*RESONANCE_WORKER_B64*/''
-const resonanceWorkerHost=(()=>{
+import { clamp } from '../shared/utils.js';
+import {
+ std, baseCaposOf, baseTuningOf, effectiveCapoAt, buildTuningTimeline, resolveEffectiveAcoustics,
+} from '../score/model.js';
+import { decodeBase64Bytes, context } from '../audio/decode.js';
+import { sixProfiles, sixBoard, sixPort } from '../physics/modal-guitar.js';
+import { isWood228 } from './wood228.js';
+import { createResonanceCore } from './resonance-core.js';
+
+export const RESONANCE_WORKER_B64=typeof __GENMU_RESONANCE_WORKER_B64__!=='undefined'?__GENMU_RESONANCE_WORKER_B64__:''
+export const resonanceWorkerHost=(()=>{
  let worker=null,failed=false,reqSeq=0,sessionSeq=0,workerChunksCompleted=0,workerInitCount=0,workerMode='none'
  const pending=new Map()
  const activeSessions=new Set()
@@ -117,7 +126,7 @@ const resonanceWorkerHost=(()=>{
  }
  return {nextSessionId,initSession,requestChunk,disposeSession,disposeAll,activeCount:()=>activeSessions.size,stats,_forceFailForTest,_resetForTest}
 })()
-function disposeResonanceSessions(sessionId=null){
+export function disposeResonanceSessions(sessionId=null){
  if(sessionId!=null)resonanceWorkerHost.disposeSession(sessionId)
  else resonanceWorkerHost.disposeAll()
 }
@@ -149,9 +158,9 @@ function cloneTimelineForWorker(timeline){
   return {at:entry.at,e:cloneResonanceEventForWorker(entry.e),nid:entry.nid}
  })
 }
-function resonanceTrack(p,events,from,end,probe,tm){
+export function resonanceTrack(p,events,from,end,probe,tm){
  const wood=typeof isWood228==='function'&&isWood228(p)
- if(wood&&(typeof sixBoard==='undefined'||typeof sixProfiles==='undefined'||typeof sixPort!=='function')){
+ if(wood&&(!Array.isArray(sixBoard)||!sixBoard.length||!Array.isArray(sixProfiles)||typeof sixPort!=='function')){
   throw Error('wood228 modal resonance requires sixBoard, sixProfiles, and sixPort from packages/physics/modal-guitar.js')
  }
  const woodModal=wood
@@ -456,7 +465,7 @@ function resonanceTrack(p,events,from,end,probe,tm){
  }
  return blocks
 }
-function modelVoice(ctx,b,e,buf,zero){
+export function modelVoice(ctx,b,e,buf,zero){
  let src=ctx.createBufferSource(),gain=ctx.createGain(),pan=null
  src.buffer=buf
  gain.gain.value=e.gain??1

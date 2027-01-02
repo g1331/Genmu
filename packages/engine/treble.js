@@ -1,6 +1,20 @@
 // Plan the stopped-string gestures only after rests, tied durations and
 // legato destinations have been resolved. This state is per playback pass.
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getSampleResolver, setEventResolver } from '../instrument/sample-resolver.js';
+import { decode, context } from '../audio/decode.js';
+import { measuredAttack } from '../audio/attack.js';
+import { steelPitchComp } from '../core/performance.js';
+import { isWood228, wood228CleanEvent } from './wood228.js';
+import { fretMotion, slideRecording, rmsWindow, readAt } from './slide.js';
+import { directResponse } from './response.js';
+import { matchHammer, fingerRelease } from './takes.js';
+
 function planTreble(notes,p){
+ const bank=getBank()
  const wood=!!p&&typeof isWood228==='function'&&isWood228(p)
  const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const lanes=[]
@@ -180,6 +194,7 @@ function leftRecording(e){
  return linkBuffers.get(e)
 }
 async function renderLink(e){
+ const bank=getBank()
  const f=e.fx,a=f.leftVoice,hammer=f.link==='hammer'
  const previous=priorLink.get(e)
  const [rec,old,hit]=await Promise.all([decode(e.id),previous?.path?slideRecording(previous):previous?leftRecording(previous):decode(a.old),a.hit?decode(a.hit):null])
@@ -273,4 +288,9 @@ function trebleProfile(e){
  const f=e.fx,soft=clamp((87-e.velocity)/36,0,1)
  return {hz:440*2**((e.midiOpen+e.f-69)/12),soft,nail:f.edge??.52,bodyGain:-(1.8+soft*1.45),fundGain:e.s===2?.74:1.72}
 }
+
+export {
+ planTreble, vibPoints, fingerVibrato, topResponse, priorLink, linkBuffers,
+ leftRecording, renderLink, trebleRatio, trebleProfile,
+};
 

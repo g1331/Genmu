@@ -1,10 +1,22 @@
 
 
 
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getSampleResolver } from '../instrument/sample-resolver.js';
+import { WOOD228_QUARANTINED, WOOD228_STEEL_CAL } from '../instrument/instrument-profile.js';
+import { measuredAttack } from '../audio/attack.js';
+import { steelPitchComp } from '../core/performance.js';
+import { isWood228, wood228NeutralEdge } from './wood228.js';
+import { trebleRatio } from './treble.js';
+
 // Plain string excitation. All timing and velocity have already been decided.
 // History belongs to the physical string, across bar lines. A fresh render
 // gets its own history, including during offline export.
 function planPlucks(events,p,from){
+ const bank=getBank()
  const wood=typeof isWood228==='function'&&isWood228(p)
  const resolver=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const isSelectable=id=>resolver?resolver.isSelectable(bank,id):Boolean(bank[id]&&!(typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(id)))
@@ -339,3 +351,7 @@ function pluckGain(e,buf,offset,rate){
  const ratio=f.wood228?clamp(10**(-eqDb/20),.88,1.14):trebleRatio(e,buf,offset,rate,length)
  return f.target*compensation*ratio/power
 }
+
+export {
+ planPlucks, plainString, pluckLead, effectivePluckLead, sourceStart, takeEnergy, pluckGain,
+};

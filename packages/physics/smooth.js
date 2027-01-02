@@ -1,5 +1,8 @@
 // Shared by the offline experiment and the editor worker. Never mutate score events.
-function smoothString(wasm,plan){
+import { render } from './player.js';
+import { balancePlucks } from './continuous.js';
+
+export function smoothString(wasm,plan){
  if(new WebAssembly.Instance(wasm).exports.pluck.length!==10)throw Error('一弦模型与渲染器版本不匹配')
  const events=plan.events.map(({at,end,open,fret,g,v})=>({at,end,open,fret,g,v}))
  const ref={audio:new Float32Array(plan.frames),events}

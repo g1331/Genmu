@@ -1,5 +1,9 @@
 // 48 kHz folded digital waveguide. All parameters shared across scores.
-const SR=48000
+import micResponse from './radiation.json';
+import bodyModes from './body.json';
+import profile from './profile.json';
+
+export const SR=48000
 // The worklet renders B. The short B-to-C difference is decoded only on
 // the main thread, where base64 decoding is available.
 const attacks=profile.attackKeys
@@ -163,7 +167,7 @@ function nearRoom(){
   return (ma-mb+mc+md)*.5
  }
 }
-function stringPlayer(module,ref,params){
+export function stringPlayer(module,ref,params){
  const w=new WebAssembly.Instance(module).exports
  w.reset()
  const pcm=new Float32Array(w.memory.buffer,w.output(),128)
@@ -264,24 +268,24 @@ function stringPlayer(module,ref,params){
  return {block,shape:()=>{w.snapshot();return shape},position:()=>n}
 }
 
-function render(module,ref,params){
+export function render(module,ref,params){
  const a=new Float32Array(ref.audio.length)
  const player=stringPlayer(module,ref,params)
  player.block(a)
  return a
 }
-function rms(a,start=0,end=a.length){
+export function rms(a,start=0,end=a.length){
  let p=0
  for(let i=start;i<end;i++)p+=a[i]*a[i]
  return Math.sqrt(p/(end-start))
 }
-function match(ref,raw){
+export function match(ref,raw){
  const peak=x=>x.reduce((m,v)=>Math.max(m,Math.abs(v)),0)
  const ratio=rms(ref.audio)/rms(raw)
  const gain=Math.min(.84/Math.max(peak(ref.audio),peak(raw)*ratio),.09/rms(ref.audio))
  return [gain,gain*ratio]
 }
-function unpack(data){
+export function unpack(data){
  for(const ref of Object.values(data)){
   const shorts=new Int16Array(Uint8Array.from(atob(ref.pcm),c=>c.charCodeAt(0)).buffer)
   ref.audio=Float32Array.from(shorts,v=>v/32767)

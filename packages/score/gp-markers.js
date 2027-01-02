@@ -2,9 +2,7 @@
 // Single source of truth used by both packages/score/import-gp.js and
 // packages/score/export-gp.js so human-readable fingerstyle markers round-trip
 // symmetrically with strict token boundaries and zero annotation accumulation.
-
-;(function () {
-  'use strict';
+import { columnRightTapStrings, isWholeColumnRightTap } from './model.js';
 
   const SEP = ' · ';
   const NOTE_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -664,12 +662,4 @@
     return labels.join(SEP);
   }
 
-  if (typeof globalThis !== 'undefined') {
-    globalThis.parseGpBeatText = parseGpBeatText;
-    globalThis.formatGpBeatText = formatGpBeatText;
-    globalThis.escapeLiteralGpUserText = escapeLiteralGpUserText;
-  }
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { parseGpBeatText, formatGpBeatText };
-  }
-})();
+export { parseGpBeatText, formatGpBeatText, escapeLiteralGpUserText };

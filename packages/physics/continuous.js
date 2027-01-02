@@ -1,12 +1,14 @@
 // A shared response over sounding pitch and vibrating length. No fret-indexed profiles.
-function continuousResponse(e,model){
+import { SR } from './player.js';
+
+export function continuousResponse(e,model){
  const pitch=Math.log2(440*2**((e.open+e.fret-69)/12)/440)
  const lengthLog=e.fret/12-.5
  const x=Math.max(-.65,Math.min(.65,.72*pitch+.28*lengthLog))
  const rows=model.weights.map(row=>row.map(([a,b,c])=>a+b*x+c*(x*x-.125)))
  return {attack:rows[0],decay:rows.slice(1)}
 }
-function airGesture(e,index,model){
+export function airGesture(e,index,model){
  const response=continuousResponse(e,model)
  // Contact variations are sampled together, preserving correlations across partials.
  const choice=model.gestures[(index*7+Math.round(e.v))%model.gestures.length]
@@ -37,7 +39,7 @@ function airGesture(e,index,model){
 
 // Offline energy prediction. Compensate the transfer function before exciting
 // the string. No automatic gain control during sustain.
-function balancePlucks(events,probe,guarded=false){
+export function balancePlucks(events,probe,guarded=false){
  for(const e of events){
   const start=e.at+720,last=Math.min(e.end,e.at+5760,probe.length)
   let power=0
@@ -49,7 +51,7 @@ function balancePlucks(events,probe,guarded=false){
 }
 // Two low resonances from the air recordings. Accumulate bridge impulses,
 // allowing a previous note's body response to ring through the next attack.
-function radiateBridge(samples,events,modes){
+export function radiateBridge(samples,events,modes){
  for(const e of events){
   const hz=440*2**((e.open+e.fret-69)/12)
   const scale=.062*e.g*Math.min(1.1,(440/hz)**1.7)

@@ -1,7 +1,9 @@
 
+import { clamp } from '../shared/utils.js';
+
 // A pickup records a narrow band of bridge motion. Leave the broadband
 // attack and the damped steel partials on independent time constants.
-function directResponse(ctx,e,output,t,dur){
+export function directResponse(ctx,e,output,t,dur){
  const f=e.fx,hz=440*2**((e.midiOpen+e.f-69)/12)
  let head=output
  function shape(type,w,q,early,late,time,relative=false){

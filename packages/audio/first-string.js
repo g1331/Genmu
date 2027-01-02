@@ -1,13 +1,28 @@
 // The standalone file carries its own worker, WASM and calibrated parameters.
 // Only eligible notes reach the worker. The original score and shared bus stay intact.
-const firstStringEngine=(()=>{
- const src=/*STRING_WORKER*/
+import { decodeBase64Bytes } from './decode.js';
+import { bus } from './mix.js';
+import { voice } from './voice.js';
+import { eventAudio } from '../engine/slide.js';
+import { normalizePlaybackEngine } from '../engine/wood228.js';
+
+const FIRST_STRING_WORKER_B64=typeof __GENMU_FIRST_STRING_WORKER_B64__!=='undefined'?__GENMU_FIRST_STRING_WORKER_B64__:''
+
+export const firstStringEngine=(()=>{
  const jobs=new Map()
  let worker,sequence=0
  function compute(plan,reference){
   if(!worker){
-   const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}))
-   try{worker=new Worker(url)}finally{URL.revokeObjectURL(url)}
+   const workerUrl=typeof window!=='undefined'&&window.__GENMU_WORKER_URLS__?.firstString
+   if(workerUrl){
+    worker=new Worker(workerUrl)
+   }else if(FIRST_STRING_WORKER_B64&&typeof Blob==='function'&&typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
+    const bytes=decodeBase64Bytes(FIRST_STRING_WORKER_B64)
+    const url=URL.createObjectURL(new Blob([bytes],{type:'text/javascript;charset=utf-8'}))
+    try{worker=new Worker(url)}finally{URL.revokeObjectURL(url)}
+   }else{
+    return Promise.reject(Error('一弦模型启动失败，请切回经典音色。'))
+   }
    worker.onmessage=({data:{key,error,pcm}})=>{
     const job=jobs.get(key)
     jobs.delete(key)

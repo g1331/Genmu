@@ -1,6 +1,13 @@
 // Group by notated sixteenths, including a change of bar. Timing is
 // expressed relative to the written attack, never cumulatively rescaled.
-function alternatingHand(p,tm){
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { toneDefaults, std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { isDeadStroke, isBrush } from './soundboard.js';
+import { contactLayer } from './roll.js';
+
+export function alternatingHand(p,tm){
  const plan=new Map(),depth=(p.flow??72)/100*(p.human/69)
  
  let chain=[]
@@ -59,7 +66,8 @@ function alternatingHand(p,tm){
 }
 // In a tightly damped stroke, only a small length of string near the hand
 // vibrates freely. The partial fades as pressure builds at the next reversal.
-function clippedStroke(events,group,c,hand,t,beat,p,quiet){
+export function clippedStroke(events,group,c,hand,t,beat,p,quiet){
+ const bank=getBank()
  const e=group[0],s=Math.max(...group.map(a=>a.s)),at=e.at
  const j=(Math.floor(t/240)*13+s*5)%7
  const strength=(c.v/80)**.91*(1+hand.contact)*(quiet<1?quiet:1)
@@ -85,7 +93,7 @@ function clippedStroke(events,group,c,hand,t,beat,p,quiet){
 // The broad palm compresses the top above the soundhole, with a short
 // impact followed by a slower coupled air/top decay. Keep this voicing
 // independent of AM, nail knocks and tapped harmonics.
-function kick30(data,sr,raw,tap,edge,layer,rand){
+export function kick30(data,sr,raw,tap,edge,layer,rand){
  const force=[.76,1,1.16][layer],jitter=rand()-.5,skin=rand()-.5,disp=rand()-.5
  let f=97.8+2.8*jitter,dur=(.0038+.0012*jitter)/force
  let low=0,hp=0,sl=0

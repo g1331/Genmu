@@ -1,8 +1,11 @@
 
 
+import { clamp } from '../shared/utils.js';
+import { isStringRightTap, isStringTapH } from '../score/model.js';
+
 // A thumb and fingers pinch the strings as one gesture. A brush, fan or
 // hammer-on already has its own contact order and never passes this gate.
-function pinchedChord(p,c,order,t,room,tempo,plan){
+export function pinchedChord(p,c,order,t,room,tempo,plan){
  if(!['pick','mute'].includes(c.mode)||order.length<2||c.spread!=null||c.brushTicks||c.roll||c.am||c.tapH||c.rightTap||c.slap||c.thumb)return
  if(order.some(s=>{
   let fx=c.fx?.[s]||{}
