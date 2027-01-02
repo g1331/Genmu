@@ -1632,7 +1632,7 @@
                 nailClickStrings ??= [];
                 nailClickStrings.push(s);
               }
-              if (fxS.zone === 'bridge' || fxS.zone === 'capo' || fxS.zone === 'nut') {
+              if (fxS.zone === 'tasto' || fxS.zone === 'bridge' || fxS.zone === 'capo' || fxS.zone === 'nut') {
                 zoneMap ??= {};
                 zoneMap[s] = fxS.zone;
               }

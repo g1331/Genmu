@@ -4,6 +4,29 @@ function validate(p){
  const FORBIDDEN_KEYS=new Set(['__proto__','constructor','prototype'])
  const VALID_STR_KEYS=new Set(['0','1','2','3','4','5'])
  const VALID_HIT_TONE_KEYS=new Set(['transient','low','resonance','decay'])
+ const VALID_ACOUSTICS_PRESETS=new Set(typeof VALID_BODY_PRESETS!=='undefined'?VALID_BODY_PRESETS:['neutral','om-fingerstyle','dreadnought','parlor','warm-studio'])
+ const VALID_ACOUSTICS_KEYS=new Set(typeof ACOUSTICS_KEYS!=='undefined'?ACOUSTICS_KEYS:['bodyWarmth','topBrightness','airResonance','stringCoupling'])
+ const checkRawAcoustics=raw=>{
+  if(raw===undefined||raw===null)return
+  check(typeof raw==='object'&&!Array.isArray(raw))
+  checkNoBadKeys(raw)
+  for(const k of Object.getOwnPropertyNames(raw)){
+   check(k==='bodyPreset'||VALID_ACOUSTICS_KEYS.has(k))
+   const v=raw[k]
+   if(k==='bodyPreset'){
+    if(v!=null)check(typeof v==='string'&&VALID_ACOUSTICS_PRESETS.has(v))
+   }else{
+    if(v!=null)check(typeof v==='number'&&num(v,0,100))
+   }
+  }
+ }
+ const validateAcousticsField=obj=>{
+  if(obj.acoustics===undefined||obj.acoustics===null){delete obj.acoustics;return}
+  checkRawAcoustics(obj.acoustics)
+  const norm=typeof normalizeAcoustics==='function'?normalizeAcoustics(obj.acoustics):null
+  if(norm)obj.acoustics=norm
+  else delete obj.acoustics
+ }
  const checkNoBadKeys=(o,depth=0)=>{
   if(!o||typeof o!=='object')return
   check(depth<=8)
@@ -27,6 +50,7 @@ function validate(p){
  p.title=decode(p.title)
  check(p.title.length<=200)
  validateCaposField(p)
+ checkRawAcoustics(p.acoustics)
  if(!Array.isArray(p.tracks)){
   check(Array.isArray(p.tuning)&&p.tuning.length===6&&p.tuning.every(n=>Number.isInteger(n)&&num(n,15,95))&&num(p.capo,0,30))
   check(Array.isArray(p.bars)&&p.bars.length>0&&p.bars.length<=5000)
@@ -36,6 +60,7 @@ function validate(p){
    check(tr&&typeof tr==='object')
    if(tr.tuning!==undefined)check(Array.isArray(tr.tuning)&&tr.tuning.length===6&&tr.tuning.every(n=>Number.isInteger(n)&&num(n,15,95)))
    validateCaposField(tr)
+   checkRawAcoustics(tr.acoustics)
    if(tr.capo!==undefined)check(num(tr.capo,0,30))
    if(tr.bars!==undefined)check(Array.isArray(tr.bars)&&tr.bars.length>0&&tr.bars.length<=5000)
   }
@@ -203,6 +228,8 @@ function validate(p){
      if(fx.slide!=null)check(Number.isInteger(fx.slide)&&Math.abs(fx.slide)<=36)
      if(fx.buzzMode!=null)check(['auto','off','light','grit'].includes(fx.buzzMode))
      if(fx.nail!=null)check(num(fx.nail,0,100))
+     if(fx.pluckPos!=null)check(num(fx.pluckPos,0,100))
+     if(fx.releaseMs!=null)check(num(fx.releaseMs,8,350))
      if(fx.force!=null)check(num(fx.force,1,127))
      if(fx.finger!=null)check(Number.isInteger(fx.finger)&&num(fx.finger,0,4))
      if(fx.rhFinger!=null)check(Number.isInteger(fx.rhFinger)&&num(fx.rhFinger,0,4))
@@ -224,7 +251,7 @@ function validate(p){
       else delete fx.nailClick
      }
      if(fx.zone!=null){
-      check((fx.zone==='bridge'||fx.zone==='capo'||fx.zone==='nut')&&!fx.dead)
+      check((fx.zone==='tasto'||fx.zone==='bridge'||fx.zone==='capo'||fx.zone==='nut')&&!fx.dead)
       if(fx.zone==='capo'||fx.zone==='nut'){
        check(c.mode!=='mute'&&fx.pitch==null&&fx.harmonicType==null&&!fx.tapH&&!fx.bend&&!fx.slide&&!fx.glideIn&&!fx.link&&!fx.snap&&!fx.mute&&!fx.tremolo)
       }
@@ -291,11 +318,13 @@ function validate(p){
   if(tr.pmBass!=null)check(typeof tr.pmBass==='boolean')
   if(tr.hitVolume!=null)check(num(tr.hitVolume,0,100))
   if(tr.firstString!=null)check(['wood228','classic','e16','six','hybrid','live227'].includes(tr.firstString))
+  validateAcousticsField(tr)
   if(tr.color!=null)check(typeof tr.color==='string'&&/^#[0-9a-fA-F]{3,8}$/.test(tr.color))
   check(Array.isArray(tr.bars)&&tr.bars.length>0&&tr.bars.length<=5000)
   for(const b of tr.bars)validateBar(b)
  }
  validateCaposField(p)
+ validateAcousticsField(p)
  check(Array.isArray(p.tuning)&&p.tuning.length===6&&p.tuning.every(n=>Number.isInteger(n)&&num(n,15,95))&&num(p.capo,0,30))
  check(Array.isArray(p.bars)&&p.bars.length>0&&p.bars.length<=5000)
  return p

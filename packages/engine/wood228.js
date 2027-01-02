@@ -67,24 +67,45 @@ function wood228ToneDb(tone){
  return clamp(((tone??62)-62)*.12,-4.5,4.5)
 }
 
+function resolveProjectBusAcoustics(p){
+ if(!p||typeof normalizeAcoustics!=='function'||typeof resolveEffectiveAcoustics!=='function')return null
+ let raw=null
+ if(!Array.isArray(p.tracks)||p.tracks.length<=1){
+  raw=p.tracks?.[0]?.acoustics??p.acoustics
+ }else{
+  const hasSolo=p.tracks.some(tr=>tr.solo)
+  for(let ti=0;ti<p.tracks.length;ti++){
+   const tr=p.tracks[ti]
+   if(!tr||tr.kind==='percussion')continue
+   const audible=(hasSolo?!!tr.solo:!tr.mute)&&(tr.volume??85)>0
+   if(!audible)continue
+   const norm=normalizeAcoustics(tr.acoustics)
+   if(norm){raw=norm;break}
+  }
+ }
+ const norm=normalizeAcoustics(raw)
+ return norm?resolveEffectiveAcoustics(norm):null
+}
+
 function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=false){
  const diagLayer=p?._wood228Diag?.layer||null
+ const effAc=resolveProjectBusAcoustics(p)
  const input=ctx.createGain(),stringInput=ctx.createGain(),sum=ctx.createGain()
  // Shared anti-nasal spruce body voicing for Strings 1-5 plain plucks & legato.
  // Special techniques (AM, hits, harmonics, slides, palm mutes) enter `input` / `hits`
  // directly so AM attack snap and 40-85 Hz body-hit chest thump remain 100% intact.
  const cav=ctx.createBiquadFilter(),box=ctx.createBiquadFilter(),spruce=ctx.createBiquadFilter(),denasal=ctx.createBiquadFilter(),glare=ctx.createBiquadFilter()
- cav.type='peaking';cav.frequency.value=105;cav.Q.value=1.2;cav.gain.value=1.6
- box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=-1.5
- spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=1.5
- denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=-2.5
- glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=-.25
+ cav.type='peaking';cav.frequency.value=105;cav.Q.value=1.2;cav.gain.value=effAc?1.6+effAc.cavDb:1.6
+ box.type='peaking';box.frequency.value=225;box.Q.value=1.4;box.gain.value=effAc?-1.5+effAc.boxDb:-1.5
+ spruce.type='peaking';spruce.frequency.value=540;spruce.Q.value=1.3;spruce.gain.value=effAc?1.5+effAc.spruceDb:1.5
+ denasal.type='peaking';denasal.frequency.value=1150;denasal.Q.value=1.2;denasal.gain.value=effAc?-2.5+effAc.denasalDb:-2.5
+ glare.type='peaking';glare.frequency.value=2950;glare.Q.value=1.15;glare.gain.value=effAc?-.25+effAc.glareDb:-.25
  stringInput.connect(cav);cav.connect(box);box.connect(spruce);spruce.connect(denasal);denasal.connect(glare);glare.connect(sum)
  input.connect(sum)
 
  const dcHp=ctx.createBiquadFilter(),tone=ctx.createBiquadFilter()
  dcHp.type='highpass';dcHp.frequency.value=24;dcHp.Q.value=.707
- tone.type='highshelf';tone.frequency.value=2800;tone.gain.value=wood228ToneDb(p.tone)
+ tone.type='highshelf';tone.frequency.value=2800;tone.gain.value=effAc?clamp(wood228ToneDb(p.tone)+effAc.toneDb,-6.5,6.5):wood228ToneDb(p.tone)
  sum.connect(dcHp);dcHp.connect(tone)
 
  // Real 48 kHz OpenAIR natural wood studio room IR (RT60=0.66s, 240 Hz HPF, 6.2 kHz LPF, rLR=0.81).
@@ -175,7 +196,13 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
     const g=Math.max(0,(proj?.hitVolume??74)/74)
     for(const node of trackHits.values())node.gain.setTargetAtTime(g,t,.015)
    }
-   tone.gain.setTargetAtTime(wood228ToneDb(proj.tone),t,.015)
+   const nextAc=resolveProjectBusAcoustics(proj)
+   cav.gain.setTargetAtTime(nextAc?1.6+nextAc.cavDb:1.6,t,.015)
+   box.gain.setTargetAtTime(nextAc?-1.5+nextAc.boxDb:-1.5,t,.015)
+   spruce.gain.setTargetAtTime(nextAc?1.5+nextAc.spruceDb:1.5,t,.015)
+   denasal.gain.setTargetAtTime(nextAc?-2.5+nextAc.denasalDb:-2.5,t,.015)
+   glare.gain.setTargetAtTime(nextAc?-.25+nextAc.glareDb:-.25,t,.015)
+   tone.gain.setTargetAtTime(nextAc?clamp(wood228ToneDb(proj.tone)+nextAc.toneDb,-6.5,6.5):wood228ToneDb(proj.tone),t,.015)
    wet.gain.setTargetAtTime(wood228WetGain(proj.room),t,.015)
   }
  }
@@ -185,6 +212,11 @@ function wood228NeutralEdge(e){
  const s=e.s
  if(e.sweep)return s>=4?.25:s===3?.35:.39
  return s>=4?.27:s===3?.34:.43
+}
+
+function wood228PluckPosToPoint(pos){
+ const p=clamp(Number(pos),0,100)
+ return p<=50?(.055+(p/50)*.10):(.155+((p-50)/50)*.125)
 }
 
 function wood228VoiceChain(ctx,e,output,start){
@@ -206,25 +238,31 @@ function wood228VoiceChain(ctx,e,output,start){
  const plainAttack=!f.link&&!f.legato&&!f.glideIn
  const accentPush=clamp(((f.accent||0)/14)+(e.sweep&&!e.mute?(f.up?.16:.48)*clamp((vel-72)/30,0,1.15):0),0,1.15)
  const noteDur=Math.max(0,(e.end??start)-(e.at??start))
+ const effPluckPoint=f.pluckPoint||(f.pluckPos!=null?wood228PluckPosToPoint(f.pluckPos):((f.wood228Tasto||f.zone==='tasto')?.255:0))
 
  // 1. Calibrated dynamic pluck touch & two-stage radiative upper-partial decay (skips explicit ponticello).
  if((f.voiced||f.edge!=null)&&!f.wood228Ponticello){
   const shelfHz=s<=2?2250:1550
-  const atkGain=clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0)
+  const hasNail=f.nail!=null
+  const atkGain=hasNail
+   ?clamp(8.0*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-7.5,6.5)
+   :clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0)
   const thumbRelax=(f.thumbFilter&&(s>=3||f.rhFinger===0))?.55*Math.min(.9,f.thumbFilter.depth||0):0
   const earlyLoss=Math.max(.1,.55+1.05*soft+.65*shortening+(e.f===0?-.35:0)-thumbRelax)
-  const earlySusGain=clamp(3.4*edgeDelta+.32*tilt+.30*accentPush-earlyLoss,-6.2,3.4)
+  const earlySusGain=hasNail
+   ?clamp(5.8*edgeDelta+.32*tilt+.30*accentPush-earlyLoss,-7.8,4.8)
+   :clamp(3.4*edgeDelta+.32*tilt+.30*accentPush-earlyLoss,-6.2,3.4)
   const tau1=clamp(.068-.028*shortening-(s>=3?.012:0),.028,.078)
   const sh=add('highshelf',shelfHz,.7,atkGain)
   sh.gain.setValueAtTime(atkGain,start)
   sh.gain.setTargetAtTime(earlySusGain,start+.014,tau1)
   if(noteDur>.30){
-   const lateSusGain=clamp(earlySusGain-(.85+1.05*shortening),-6.8,2.4)
+   const lateSusGain=clamp(earlySusGain-(.85+1.05*shortening),hasNail?-8.2:-6.8,hasNail?3.6:2.4)
    const tau2=clamp(.42-.14*shortening,.22,.46)
    sh.gain.setTargetAtTime(lateSusGain,start+.14,tau2)
   }
-  if(f.pluckPoint&&f.voiced){
-   const combHz=clamp(hz/f.pluckPoint,420,7600)
+  if(effPluckPoint&&(f.voiced||f.pluckPos!=null)){
+   const combHz=clamp(hz/effPluckPoint,420,7600)
    const combInit=clamp(-1.15+.40*(f.variation||0),-1.7,-.55)
    const pk=add('peaking',combHz,1.35,combInit)
    if(noteDur>.30){
@@ -244,6 +282,22 @@ function wood228VoiceChain(ctx,e,output,start){
      dp.gain.setTargetAtTime(-1.25*depth,start+.008,tf.tau||.018)
     }
    }
+  }
+ }
+ if(f.pluckPos!=null&&!f.wood228Ponticello){
+  const pos=clamp(Number(f.pluckPos),0,100)
+  if(!(f.voiced||f.edge!=null)&&effPluckPoint){
+   const combHz=clamp(hz/effPluckPoint,420,7600)
+   const combInit=clamp(-1.15+.40*(f.variation||0),-1.7,-.55)
+   const pk=add('peaking',combHz,1.35,combInit)
+   if(noteDur>.30){
+    pk.gain.setValueAtTime(combInit,start)
+    pk.gain.setTargetAtTime(-.45,start+.16,.35)
+   }
+  }
+  const posTiltDb=(50-pos)/50*2.8
+  if(Math.abs(posTiltDb)>1e-4){
+   add('highshelf',2300,.7,posTiltDb)
   }
  }
 
@@ -607,6 +661,21 @@ function wood228PonticelloChain(ctx,e,dst){
  add('peaking',clamp(f0,82,780),1.35,-8.5)
  add('peaking',3600,1.0,8.2)
  add('highshelf',5400,.7,6.8)
+ return head
+}
+
+// Sul Tasto (over-fingerboard pluck) post-chain EQ: warm, round fundamental-led voicing with gentle HF roll-off.
+function wood228TastoChain(ctx,e,dst){
+ const f0=440*2**(((e.midiOpen??std[e.s])+(e.f||0)-69)/12)
+ let head=dst
+ const add=(type,freq,q,gain)=>{
+  const b=ctx.createBiquadFilter()
+  b.type=type;b.frequency.value=freq;if(q!=null)b.Q.value=q;if(gain!=null)b.gain.value=gain
+  b.connect(head);head=b;return b
+ }
+ add('peaking',clamp(f0,95,460),1.15,1.8)
+ add('peaking',380,.95,2.6)
+ add('highshelf',2300,.7,-4.6)
  return head
 }
 

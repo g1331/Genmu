@@ -451,7 +451,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
       if(parsed.nailClickStrings?.includes(s))fx.nailClick=true
       if(parsed.zoneMap?.[s]){
        const z=parsed.zoneMap[s]
-       if(z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
+       if(z==='tasto'||z==='bridge'||(!n.harmonicType&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!n.bendPoints?.length&&!fx.slide&&!fx.link&&!fx.glideIn)){
         fx.zone=z
        }
       }
@@ -583,7 +583,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
    for(const [sStr,z] of Object.entries(tm.zoneMap)){
     const s=+sStr,fx=c.fx?.[s]
     if(c.f[s]==null||!fx||fx.dead||fx.zone)continue
-    if(z==='bridge'||(fx.pitch==null&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!fx.bend&&!fx.slide&&!fx.link&&!fx.glideIn)){
+    if(z==='tasto'||z==='bridge'||(fx.pitch==null&&!fx.tremolo&&!fx.snap&&!fx.mute&&c.mode!=='mute'&&!fx.bend&&!fx.slide&&!fx.link&&!fx.glideIn)){
      fx.zone=z
     }
    }

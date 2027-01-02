@@ -848,8 +848,8 @@
         if(!fxS.dead){
          if(fxS.snap)snapToks.push((s+1)+(fxS.accent>=20?'!':''))
          if(fxS.nailClick)nailStrs.push(s+1)
-         if(fxS.zone==='bridge'||fxS.zone==='capo'||fxS.zone==='nut'){
-          zonePairs.push((s+1)+':'+(fxS.zone==='bridge'?'桥':fxS.zone==='capo'?'夹':'枕'))
+         if(fxS.zone==='tasto'||fxS.zone==='bridge'||fxS.zone==='capo'||fxS.zone==='nut'){
+          zonePairs.push((s+1)+':'+(fxS.zone==='tasto'?'指':fxS.zone==='bridge'?'桥':fxS.zone==='capo'?'夹':'枕'))
          }
         }
        }

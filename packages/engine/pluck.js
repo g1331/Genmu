@@ -184,7 +184,14 @@ function planPlucks(events,p,from){
   if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null,rhFinger:f.rhFinger??null}
   f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4),-4.4,4.4)
   const hasRhFinger=Number.isInteger(f.rhFinger)&&f.rhFinger>=0&&f.rhFinger<=4
-  if(hasRhFinger){
+  if(f.pluckPos!=null){
+   const pos=clamp(Number(f.pluckPos),0,100)
+   f.pluckPoint=pos<=50?(.055+(pos/50)*.10):(.155+((pos-50)/50)*.125)
+   f.variation=wood?clamp((.65*touchBias+.35*dice())*humanScale,-1,1):dice()
+  }else if(f.zone==='tasto'||f.wood228Tasto){
+   f.pluckPoint=clamp(.255+(wood?.008*humanScale*handPos:.008*dice()),.23,.28)
+   f.variation=wood?clamp((.65*touchBias+.35*dice())*humanScale,-1,1):dice()
+  }else if(hasRhFinger){
    const rhPluckBase=[.205,.165,.145,.122,.110][f.rhFinger]
    if(wood){
     f.pluckPoint=clamp(rhPluckBase+.012*humanScale*handPos+.008*(1-ideal)+.004*humanScale*dice(),.095,.225)

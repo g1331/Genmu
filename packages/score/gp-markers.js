@@ -236,12 +236,12 @@
         entry.kind = 'canonical';
         continue;
       }
-      if ((m = seg.match(/^弦区((?:[1-6]:(?:桥|夹|枕))(?:,[1-6]:(?:桥|夹|枕))*)$/))) {
+      if ((m = seg.match(/^弦区((?:[1-6]:(?:指|桥|夹|枕))(?:,[1-6]:(?:指|桥|夹|枕))*)$/))) {
         res.zoneMap ??= {};
         for (const pair of m[1].split(',')) {
           const [sStr, zCh] = pair.split(':');
           const sIdx = Number(sStr) - 1;
-          const zVal = zCh === '桥' ? 'bridge' : zCh === '夹' ? 'capo' : 'nut';
+          const zVal = zCh === '指' ? 'tasto' : zCh === '桥' ? 'bridge' : zCh === '夹' ? 'capo' : 'nut';
           if (sIdx >= 0 && sIdx <= 5) res.zoneMap[sIdx] = zVal;
         }
         entry.kind = 'canonical';
@@ -613,7 +613,7 @@
         .sort((a, z) => a - z)
         .map(s => {
           const z = zoneMap[s];
-          const ch = z === 'bridge' ? '桥' : z === 'capo' ? '夹' : z === 'nut' ? '枕' : '';
+          const ch = z === 'tasto' ? '指' : z === 'bridge' ? '桥' : z === 'capo' ? '夹' : z === 'nut' ? '枕' : '';
           return ch ? `${s + 1}:${ch}` : '';
         })
         .filter(Boolean);

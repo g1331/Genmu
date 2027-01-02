@@ -152,6 +152,7 @@ function voice(ctx,b,e,buf,zero){
  if(!rawDiag&&!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
  if(!rawDiag&&!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
  if(!rawDiag&&fx.wood228Ponticello&&typeof wood228PonticelloChain==='function')dry=wood228PonticelloChain(ctx,e,dry)
+ if(!rawDiag&&fx.wood228Tasto&&fx.pluckPos==null&&typeof wood228TastoChain==='function')dry=wood228TastoChain(ctx,e,dry)
  if(fx.pulseBass&&!fx.voiced&&e.s>=3&&!e.path){
   // Model radiation in absolute Hz separately from the winding. Transposing
   // a whole recording otherwise moves the strong air/top modes with the note.
@@ -234,6 +235,9 @@ function voice(ctx,b,e,buf,zero){
   const isSingleWoodHarm=b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')
   let taper=Math.min(dur*.4,e.live&&e.damp==='lift'?.043:fx.catchTime??(isSingleWoodHarm?(e.damp==='link'?.032:e.damp==='lift'?.052:.044):(b.isWood228&&fx.wood228Harm?(e.damp==='link'?.014:e.damp==='lift'?.040:.026):(e.damp==='link'?.004:e.damp==='lift'?.021:e.damp==='damp'?.013:.008))))
   dur-=taper;release=taper
+ }
+ if(fx.releaseMs!=null&&Number.isFinite(fx.releaseMs)){
+  release=clamp(fx.releaseMs/1000,.008,.35)
  }
  if(e.tailStop!=null)release=Math.max(b.isWood228?.006:0,Math.min(release,e.tailStop-e.at-dur))
  onset=Math.min(dur*.8,onset)

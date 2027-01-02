@@ -1107,6 +1107,41 @@ async function testLiveRealEngineIfPresent(tmpDir) {
     assert.match(cliReadText.stdout, /s1f4\([^)]+\)\[hammer\]/);
     assert.match(cliReadText.stdout, /s1f5\([^)]+\)\[slide\]/);
 
+    // Issue #65 live MCP & CLI tests: setAcoustics, layer score/performance, sustain, resetPerformance
+    const p65 = await srv.callTool('genmu_patch_bars', {
+      ops: [
+        { op: 'setAcoustics', acoustics: { bodyPreset: 'dreadnought', bodyWarmth: 72 } },
+        { op: 'set_note', bar: 1, beat: 1, string: 0, fret: 5, len: 480, fx: { zone: 'tasto', nail: 15, pluckPos: 85, releaseMs: 120, hold: 'damp' } },
+      ],
+    });
+    assert.equal(Boolean(p65.isError), false, p65.content[0].text);
+    const rScore65 = await srv.callTool('genmu_read_bars', { fromBar: 1, toBar: 1, layer: 'score' });
+    assert.equal(Boolean(rScore65.isError), false, rScore65.content[0].text);
+    const rScoreData = JSON.parse(rScore65.content[0].text);
+    assert.equal(rScoreData.acoustics, undefined, 'MCP layer:score must omit acoustics');
+    const nScore65 = rScoreData.bars[0].beats[0].notes.find((n) => n.s === 0);
+    assert.equal(nScore65.fx.zone, 'tasto');
+    assert.equal(nScore65.fx.nail, undefined);
+    assert.equal(nScore65.fx.pluckPos, undefined);
+    assert.equal(nScore65.fx.releaseMs, undefined);
+
+    const rPerf65 = await srv.callTool('genmu_read_bars', { fromBar: 1, toBar: 1, layer: 'performance', sustain: true });
+    assert.equal(Boolean(rPerf65.isError), false, rPerf65.content[0].text);
+    const rPerfData = JSON.parse(rPerf65.content[0].text);
+    assert.equal(rPerfData.acoustics.resolved.bodyPreset, 'dreadnought');
+    const nPerf65 = rPerfData.bars[0].beats[0].notes.find((n) => n.s === 0);
+    assert.equal(nPerf65.performance.pluckPos, 85);
+    assert.equal(nPerf65.sustain.dampReason, 'damp');
+
+    const rReset65 = await srv.callTool('genmu_patch_bars', {
+      ops: [{ op: 'resetPerformance' }],
+    });
+    assert.equal(Boolean(rReset65.isError), false, rReset65.content[0].text);
+    const rAfterReset = JSON.parse((await srv.callTool('genmu_read_bars', { fromBar: 1, toBar: 1, layer: 'performance' })).content[0].text);
+    assert.equal(rAfterReset.acoustics.overrides, null);
+    assert.equal(rAfterReset.bars[0].beats[0].notes.find((n) => n.s === 0).fx.zone, 'tasto');
+    assert.equal(rAfterReset.bars[0].beats[0].notes.find((n) => n.s === 0).fx.pluckPos, undefined);
+
     // If built dist HTML & playwright-core exist, also test live wood228 render + self-diff!
     const distHtmlAscii = path.join(ROOT, 'dist', 'genmu-standalone.html');
     const distHtmlLegacy = path.join(ROOT, 'dist', '弦木-指弹版-2.28.html');

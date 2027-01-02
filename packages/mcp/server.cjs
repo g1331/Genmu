@@ -520,7 +520,7 @@ const TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'genmu_read_bars',
     description:
-      'Read structured 1-indexed bars [fromBar, toBar] including beats, string/fret notes with sounding MIDI & note names, techniques, and percussion hits.',
+      'Read structured 1-indexed bars [fromBar, toBar] including beats, string/fret notes with sounding MIDI & note names, techniques, percussion hits, optional layer projection (all|score|performance), and optional resolved sustain timings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -529,6 +529,15 @@ const TOOL_DEFINITIONS = Object.freeze([
         fromBar: { type: 'integer', minimum: 1, description: '1-indexed start bar (default 1).' },
         toBar: { type: 'integer', minimum: 1, description: '1-indexed inclusive end bar.' },
         trackIndex: { type: 'integer', minimum: 0, description: '0-indexed track index (defaults to active track).' },
+        layer: {
+          type: 'string',
+          enum: ['all', 'score', 'performance'],
+          description: 'Projection layer: "all" (default), "score" (pure human notation), or "performance" (acoustics + micro-voicing overrides).',
+        },
+        sustain: {
+          type: 'boolean',
+          description: 'If true, run timing + performanceNotes to attach onsetSec, notatedEndSec, actualEndSec, sustainSec, and dampReason per note.',
+        },
       },
       additionalProperties: false,
     },
@@ -536,7 +545,7 @@ const TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'genmu_patch_bars',
     description:
-      'Atomically apply an array of score patch operations (set_note, delete_note, set_beat, clear_beat, set_technique, set_hit, set_bar_meta, insert_bar, delete_bar, set_tuning, set_track) with transactional rollback on error.',
+      'Atomically apply an array of score patch operations (set_note, delete_note, set_beat, clear_beat, set_technique, set_hit, set_bar_meta, insert_bar, delete_bar, set_tuning, set_track, setAcoustics, resetPerformance) with transactional rollback on error.',
     inputSchema: {
       type: 'object',
       required: ['ops'],
@@ -565,6 +574,10 @@ const TOOL_DEFINITIONS = Object.freeze([
                   'delete_bar',
                   'set_tuning',
                   'set_track',
+                  'setAcoustics',
+                  'set_acoustics',
+                  'resetPerformance',
+                  'reset_performance',
                 ],
               },
             },
@@ -1228,6 +1241,8 @@ function createMcpServer(opts = {}) {
           fromBar: args.fromBar,
           toBar: args.toBar,
           trackIndex: args.trackIndex,
+          ...(args.layer !== undefined ? { layer: args.layer } : {}),
+          ...(args.sustain !== undefined ? { sustain: Boolean(args.sustain) } : {}),
         });
         return makeToolSuccess({
           ok: true,
