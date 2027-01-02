@@ -1485,6 +1485,11 @@ html[data-ui-theme="light"] .pk-speed-badge {
   font-weight: 600;
 }
 
+#notePane .rhFingerSeg button:not([data-rh-finger=""]) {
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+}
+
 #notePane .beatTextRow {
   margin-top: 8px;
 }

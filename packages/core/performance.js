@@ -300,6 +300,8 @@ function performanceNotes(p,tm,from=0){
     const strTapH=typeof isStringTapH==='function'?isStringTapH(c,s):!!c.fx?.[s]?.tapH
     const strRightTap=typeof isStringRightTap==='function'?isStringRightTap(c,s):(!!c.rightTap&&!c.fx?.[s]?.dead&&c.fx?.[s]?.pitch==null)
     let f=c.f[s],fx={...c.fx?.[s],am:!!c.am},mute=c.mode==='mute'||fx.mute||fx.dead
+    const rhFinger=Number.isInteger(fx.rhFinger)&&fx.rhFinger>=0&&fx.rhFinger<=4?fx.rhFinger:null
+    if(rhFinger!=null)fx.rhFinger=rhFinger;else delete fx.rhFinger
     if(strTapH)fx.tapH=true
     else delete fx.tapH
     if(fx.pitch!=null){
@@ -321,12 +323,20 @@ function performanceNotes(p,tm,from=0){
     }
     if(!mute&&!c.am&&!fx.tapH&&!fx.legato&&!fx.link&&!fx.glideIn&&!c.slap){
      // Contact duration, release edge and partial mix vary independently of velocity.
-     fx.edge=(fx.nail??(sweep?(strokeDir==='up'?49:76):s>=4?27:s===3?44:61))/100
+     if(fx.nail!=null){
+      fx.edge=fx.nail/100
+     }else if(rhFinger!=null&&!strRightTap){
+      const rhEdges=s>=3?[.22,.36,.44,.52,.56]:[.28,.48,.58,.68,.73]
+      fx.edge=rhEdges[rhFinger]
+      fx.rhEdgePrior=true
+     }else{
+      fx.edge=(sweep?(strokeDir==='up'?49:76):s>=4?27:s===3?44:61)/100
+     }
     }
     if(sweep&&!arpDir&&!c.am&&!c.tapH&&!c.slap&&!fx.link&&!fx.glideIn&&order.length>1&&!c.spread)fx.brush=(strokeDir==='up'?.83:1)*(mute?.35:.39)*(1-.23*j/order.length)
     if(fx.am&&c.glance){fx.glance=true;fx.short=true}
     if(c.slap)fx.fullStop=true
-    if(sweep&&s>=3&&!mute&&!fx.am&&!fx.slide&&f===0&&order.length>=3){if(fx.nail==null)fx.edge=.76;fx.ringBass=true}
+    if(sweep&&s>=3&&!mute&&!fx.am&&!fx.slide&&f===0&&order.length>=3){if(fx.nail==null&&!fx.rhEdgePrior)fx.edge=.76;fx.ringBass=true}
     if(fx.am&&c.muteHigh&&s<3){fx.short=true}
     fx.thumb=c.thumb&&s===5&&fx.dead
     // A thumb X denotes the impact. Only an explicit choke keeps it down.
@@ -353,8 +363,8 @@ function performanceNotes(p,tm,from=0){
      fx.lift=.009+.007*(1-c.v/127)+.007*(s/5)+.003*human*Math.sin(t*.41+s)
      at+=.0037+.001*(5-s)
     }
-    if(fx.edge!=null&&fx.nail==null&&!sweep&&s<4)fx.edge*=.77
-    if(fx.edge!=null&&fx.nail==null&&sweep&&order.length>=4&&s<3)fx.edge*=.83
+    if(fx.edge!=null&&fx.nail==null&&!fx.rhEdgePrior&&!sweep&&s<4)fx.edge*=.77
+    if(fx.edge!=null&&fx.nail==null&&!fx.rhEdgePrior&&sweep&&order.length>=4&&s<3)fx.edge*=.83
     const upChord=fx.up&&sweep&&!mute&&!fx.am&&!fx.link&&!fx.tapH&&!c.roll&&order.length>=2
     let emphasis=expression(c,s,order,j,beat,last,nextColumn.get(c),fx,human)
     if(hand){

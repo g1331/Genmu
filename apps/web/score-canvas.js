@@ -1394,6 +1394,7 @@
       let lastXShift = 0;
       const accPlaced = beatAccPlaced || [];
       const fingerPlaced = [];
+      const rhFingerPlaced = [];
       for (let k = 0; k < notes.length; k++) {
         const n = notes[k];
         const prev = notes[k - 1];
@@ -1445,6 +1446,22 @@
               class: 'scStaffFinger',
               'font-family': 'Consolas, "Segoe UI", sans-serif'
             });
+          }
+          // Right-hand fingering italic label (p, i, m, a, c) on right side of notehead (never collides with LH)
+          if (Number.isInteger(n.fx?.rhFinger) && n.fx.rhFinger >= 0 && n.fx.rhFinger <= 4) {
+            const rhLbl = typeof formatRhFinger === 'function' ? formatRhFinger(n.fx.rhFinger) : ['p', 'i', 'm', 'a', 'c'][n.fx.rhFinger];
+            if (rhLbl) {
+              let rColIdx = 0;
+              while (rhFingerPlaced.some(p => p.col === rColIdx && Math.abs(p.y - n.y) < 9.5)) rColIdx++;
+              rhFingerPlaced.push({ col: rColIdx, y: n.y });
+              const baseRhX = Math.max(cx, n.nx) + 8.6;
+              const rhX = Math.min(barRight - 3.5, baseRhX + rColIdx * 6.0);
+              svgText(parent, rhX, n.y + 2.6, rhLbl, isFS ? pal.ink : pal.teal, 8.8, 'middle', 700, {
+                class: 'scStaffRhFinger',
+                'font-family': 'Georgia, "Times New Roman", serif',
+                'font-style': 'italic'
+              });
+            }
           }
         }
 
@@ -1785,6 +1802,9 @@
             abovePacker.reserve(cx - 14, cx - 5, -3.5, 5.5);
           }
           if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4 && !fx.dead) {
+            abovePacker.reserve(cx - 13, cx + 13, -5.5, 4.5);
+          }
+          if (Number.isInteger(fx.rhFinger) && fx.rhFinger >= 0 && fx.rhFinger <= 4 && !fx.dead) {
             abovePacker.reserve(cx - 13, cx + 13, -5.5, 4.5);
           }
           if (_isStringRightTap(c, 0) && !_isWholeColumnRightTap(c)) {
@@ -2513,24 +2533,56 @@
             }
 
             // Left-hand fingering micro-badge (T, 1..4) on TAB with composite-technique collision avoidance
+            let lhFingerPos = null;
+            const lhLeftBusy = !!((['auto', 'light', 'grit'].includes(fx.buzzMode) && !fx.glideIn && !isHarm) || fx.nailClick || fx.entry || (fx.grace && Number.isInteger(fx.grace.fret)) || (isHarm && (isAH || fx.harmonicType === 2)));
+            const lhRightBusy = !!(isHarm || fx.bend || fx.slide);
             if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4 && !fx.dead) {
               const fLbl = fx.finger === 0 ? 'T' : String(fx.finger);
-              const leftBusy = !!((['auto', 'light', 'grit'].includes(fx.buzzMode) && !fx.glideIn && !isHarm) || fx.nailClick || fx.entry || (fx.grace && Number.isInteger(fx.grace.fret)) || (isHarm && (isAH || fx.harmonicType === 2)));
-              const rightBusy = !!(isHarm || fx.bend || fx.slide);
               const dispW = String(dispF).length > 1 ? 10.2 : 8.0;
               let bx, by = y - 5.3;
-              if (leftBusy && rightBusy) {
+              if (lhLeftBusy && lhRightBusy) {
                 bx = cx - (isHarm ? 12.6 : dispW);
                 by = y - 6.8;
-              } else if (leftBusy) {
+              } else if (lhLeftBusy) {
                 bx = cx + dispW + (isHarm ? 3.5 : 0);
               } else {
                 bx = cx - dispW;
               }
+              lhFingerPos = { x: bx, y: by };
               const fCol = isFS ? pal.ink : pal.blue;
               const fg = svgEl(parent, 'g', { class: 'scTabFinger' });
               svgEl(fg, 'circle', { cx: bx.toFixed(1), cy: by.toFixed(1), r: 4.1, fill: pal.halo, stroke: fCol, 'stroke-width': 0.85 });
               svgText(fg, bx, by + 2.4, fLbl, fCol, 7.2, 'middle', 700, { 'font-family': 'Consolas, "Segoe UI", sans-serif' });
+            }
+
+            // Right-hand fingering italic badge (p, i, m, a, c) on TAB — positioned opposite LH finger to prevent collision
+            if (Number.isInteger(fx.rhFinger) && fx.rhFinger >= 0 && fx.rhFinger <= 4 && !fx.dead) {
+              const rhLbl = typeof formatRhFinger === 'function' ? formatRhFinger(fx.rhFinger) : ['p', 'i', 'm', 'a', 'c'][fx.rhFinger];
+              if (rhLbl) {
+                const dispW = String(dispF).length > 1 ? 10.6 : 8.4;
+                const rhRightBusy = !!(lhRightBusy || (!wholeRhtBeat && _isStringRightTap(c, s)));
+                const lhOnRight = !!(lhFingerPos && lhFingerPos.x > cx);
+                let rx, ry;
+                if (!rhRightBusy && !lhOnRight) {
+                  rx = cx + dispW;
+                  ry = y - 5.0;
+                } else if (!lhFingerPos && !lhLeftBusy) {
+                  rx = cx - dispW;
+                  ry = y - 5.0;
+                } else {
+                  rx = cx + dispW + (isHarm ? 2.5 : 0);
+                  ry = y + 5.6;
+                }
+                const rhCol = isFS ? pal.ink : pal.teal;
+                const rhg = svgEl(parent, 'g', { class: 'scTabRhFinger' });
+                svgText(rhg, rx, ry + 2.6, rhLbl, rhCol, 8.6, 'middle', 700, {
+                  'font-family': 'Georgia, "Times New Roman", serif',
+                  'font-style': 'italic',
+                  stroke: pal.halo,
+                  'stroke-width': 2.4,
+                  'paint-order': 'stroke'
+                });
+              }
             }
 
             // Pre-pluck fingernail plant click marker (‹)

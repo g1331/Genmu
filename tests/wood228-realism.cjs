@@ -450,6 +450,50 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const pStopHit = mk({ bpm: 120, human: 0, resonate: true, withBody: true }, [bStopHit]);
       const seekStopE2 = goertzel((await render(pStopHit, 0.5, e => e.fx && e.fx.model, 0.50)).M, 0.30, 0.75, 82.41);
 
+      // 11. Right-hand fingering (p/i/m/a/c) physical voicing prior on String 2 (s=1, fret 3, D4)
+      const spectralCentroid = (arr, t0, t1) => {
+        let num = 0, den = 0;
+        for (let f = 200; f <= 8000; f += 100) {
+          const m = goertzel(arr, t0, t1, f);
+          const p = m * m;
+          num += f * p;
+          den += p;
+        }
+        return den > 0 ? num / den : 0;
+      };
+      const rhCentroids = [];
+      const rhHfTilts = [];
+      const rhPluckPoints = [];
+      const rhEdges = [];
+      let rhThumbHasFilter = false;
+      for (const rf of [0, 1, 2, 3, 4]) {
+        const bRh = bar(4, 4);
+        bRh.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: rf }]]);
+        const rRh = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRh]), 0.3);
+        const ev = rRh.evs.find(e => e.s === 1 && e.f === 3);
+        if (rf === 0) rhThumbHasFilter = Boolean(ev?.fx?.thumbFilter);
+        rhPluckPoints.push(+(ev?.fx?.pluckPoint ?? 0).toFixed(4));
+        rhEdges.push(+(ev?.fx?.edge ?? 0).toFixed(4));
+        rhCentroids.push(+spectralCentroid(rRh.M, 0.02, 0.25).toFixed(1));
+        const tilt = bandEnergy(rRh.M, 0.02, 0.22, 1800, 7500) / Math.max(1e-14, bandEnergy(rRh.M, 0.02, 0.22, 250, 1200));
+        rhHfTilts.push(+(10 * Math.log10(Math.max(1e-14, tilt))).toFixed(2));
+      }
+      // Explicit fx.nail overrides edge while keeping rhFinger pluckPoint geometry prior
+      const bRhNailP = bar(4, 4), bRhNailA = bar(4, 4);
+      bRhNailP.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: 0, nail: 75 }]]);
+      bRhNailA.cols[0] = col('pick', 84, [[1, 3, { len: 1920, rhFinger: 3, nail: 75 }]]);
+      const rRhNailP = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRhNailP]), 0.2);
+      const rRhNailA = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRhNailA]), 0.2);
+      const evNailP = rRhNailP.evs.find(e => e.s === 1 && e.f === 3);
+      const evNailA = rRhNailA.evs.find(e => e.s === 1 && e.f === 3);
+      const rhNailOverride = {
+        pEdge: evNailP?.fx?.edge,
+        aEdge: evNailA?.fx?.edge,
+        pPluck: evNailP?.fx?.pluckPoint,
+        aPluck: evNailA?.fx?.pluckPoint,
+        pThumbFilter: Boolean(evNailP?.fx?.thumbFilter),
+      };
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -465,6 +509,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         detMaxAbsDiff: maxAbsDiff, exPeak: rDet1.peak,
         strumRmsJumpDb, strumHfJumpDb, downS0Id: downS0Ev?.id || null, downS1Id: downS1Ev?.id || null,
         diagRms, steadyIds, steadyMaxCalJumpDb: +steadyMaxCalJumpDb.toFixed(2), seekDeadRelE2, seekStopE2,
+        rhCentroids, rhHfTilts, rhPluckPoints, rhEdges, rhThumbHasFilter, rhNailOverride,
       };
     });
 
@@ -532,6 +577,19 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert(res.steadyMaxCalJumpDb <= 4.2, `Steady S0 fret 4 v=56 human=50 jumped >4.2 dB calibrated HF: ${res.steadyMaxCalJumpDb} dB (${res.steadyIds.join(',')})`);
     assert(res.seekDeadRelE2 > 0.0005, `Seek after ordinary dead note must restore S6 open sympathetic ring (got ${res.seekDeadRelE2})`);
     assert(res.seekStopE2 < 0.00025, `Seek after written bar stop must preserve S6 damped isolation (got ${res.seekStopE2})`);
+
+    console.log(`  [11] RH fingering (p/i/m/a/c) S2f3: centroids=${res.rhCentroids.join(' < ')} Hz | hfTilt=${res.rhHfTilts.join(' < ')} dB | pluck=${res.rhPluckPoints.join(' > ')} | thumbFilterOnS2=${res.rhThumbHasFilter}`);
+    assert.equal(res.rhThumbHasFilter, true, 'Thumb (rhFinger=0) on String 2 must activate thumbFilter');
+    for (let k = 1; k < res.rhCentroids.length; k++) {
+      assert(res.rhCentroids[k] > res.rhCentroids[k - 1], `Expected monotonic spectral centroid p<i<m<a<c, got ${JSON.stringify(res.rhCentroids)}`);
+      assert(res.rhHfTilts[k] > res.rhHfTilts[k - 1], `Expected monotonic HF brightness p<i<m<a<c, got ${JSON.stringify(res.rhHfTilts)}`);
+      assert(res.rhPluckPoints[k] < res.rhPluckPoints[k - 1], `Expected monotonic pluckPoint p>i>m>a>c, got ${JSON.stringify(res.rhPluckPoints)}`);
+    }
+    assert(res.rhHfTilts[3] - res.rhHfTilts[0] >= 1.5, `Expected a-vs-p HF brightness contrast >= 1.5 dB, got ${(res.rhHfTilts[3] - res.rhHfTilts[0]).toFixed(2)} dB`);
+    assert.equal(res.rhNailOverride.pEdge, 0.75, 'Explicit fx.nail must override edge for p');
+    assert.equal(res.rhNailOverride.aEdge, 0.75, 'Explicit fx.nail must override edge for a');
+    assert(res.rhNailOverride.pPluck > res.rhNailOverride.aPluck + 0.05, `Explicit fx.nail must still honor rhFinger pluckPoint prior (p=${res.rhNailOverride.pPluck} vs a=${res.rhNailOverride.aPluck})`);
+    assert.equal(res.rhNailOverride.pThumbFilter, false, 'Explicit fx.nail override on p should not force flesh thumbFilter');
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

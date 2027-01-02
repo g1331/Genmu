@@ -239,6 +239,9 @@ function loadGenmuCore() {
     NH_FRET_SEMITONES,
     VALID_PLUCK_ZONES,
     VALID_BAR_SFX_KINDS,
+    RH_FINGER_LABELS,
+    normalizeRhFinger,
+    formatRhFinger,
     HIT_TONE_KEYS,
     HIT_TONE_DEFAULT,
     normalizeHitTone,
@@ -331,6 +334,7 @@ function loadGenmuCore() {
   exported.TUNINGS = toHostPlain(exported.TUNINGS);
   exported.CAPO_PRESETS = toHostPlain(exported.CAPO_PRESETS);
   exported.TRACK_COLORS = toHostPlain(exported.TRACK_COLORS);
+  exported.RH_FINGER_LABELS = toHostPlain(exported.RH_FINGER_LABELS);
   exported.toneDefaults = toHostPlain(exported.toneDefaults);
   exported.shapes = toHostPlain(exported.shapes);
   exported.clone = toHostPlain;

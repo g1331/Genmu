@@ -1428,6 +1428,178 @@ test('Issue #52: autoPerc & per-event hit tone validation, security bounds, patc
   assert(gpAutoOnly.warnings.items.some(w => w.code === 'WOOD228_ACOUSTIC_PARAMS'), 'autoPerc alone triggers WOOD228_ACOUSTIC_PARAMS');
 });
 
+test('Issue #64: rhFinger normalization, validate.js bounds, CLI/patch round-trip, FINGER_HOLD_CONFLICT, and fretted sustain cap', () => {
+  const core = loadGenmuCore();
+  // 1) RH_FINGER_LABELS, normalizeRhFinger, formatRhFinger
+  assert.deepStrictEqual(core.RH_FINGER_LABELS, ['p', 'i', 'm', 'a', 'c']);
+  for (let i = 0; i < 5; i++) {
+    const ch = core.RH_FINGER_LABELS[i];
+    assert.strictEqual(core.normalizeRhFinger(i), i);
+    assert.strictEqual(core.normalizeRhFinger(ch), i);
+    assert.strictEqual(core.normalizeRhFinger(ch.toUpperCase()), i);
+    assert.strictEqual(core.formatRhFinger(i), ch);
+    assert.strictEqual(core.formatRhFinger(ch.toUpperCase()), ch);
+  }
+  for (const bad of [null, undefined, '', -1, 5, 1.5, 'x', '0', 'T', true, {}]) {
+    assert.strictEqual(core.normalizeRhFinger(bad), null, `normalizeRhFinger(${JSON.stringify(bad)}) must be null`);
+  }
+  assert.strictEqual(core.formatRhFinger(null), null);
+  assert.strictEqual(core.formatRhFinger(5), null);
+
+  // 2) validate.js accepts 0..4 and rejects invalid values
+  const pVal = createBlankScore({ bars: 1 });
+  pVal.bars[0].cols[0] = { mode: 'pick', v: 80, f: [3, 2, 0, 0, 0, 3], fx: { 0: { rhFinger: 3 }, 1: { rhFinger: 2 }, 5: { rhFinger: 0 } } };
+  core.syncActiveTrack(pVal);
+  const validated = core.validate(core.clone(pVal));
+  assert.strictEqual(validated.bars[0].cols[0].fx[0].rhFinger, 3);
+  assert.strictEqual(validated.bars[0].cols[0].fx[5].rhFinger, 0);
+  for (const badRh of [-1, 5, 1.5, 'p', true]) {
+    const pBad = core.clone(pVal);
+    pBad.bars[0].cols[0].fx[0].rhFinger = badRh;
+    core.syncActiveTrack(pBad);
+    assert.throws(() => core.validate(pBad), /格式或数值有误/);
+  }
+
+  // 3) score-patch.js readBars & patchBars (set_note, set_beat, set_technique, clear, invalid rollback)
+  let pPatch = createBlankScore({ bars: 1 });
+  const r1 = patchBars(pPatch, [
+    {
+      op: 'set_beat',
+      bar: 1,
+      tick: 0,
+      len: 960,
+      notes: [
+        { s: 5, f: 3, rhFinger: 'p' },
+        { s: 2, f: 0, fx: { rhFinger: 'I' } },
+        { s: 1, f: 1, fx: { rhFinger: 2 } },
+        { s: 0, f: 3, rhFinger: 3 },
+      ],
+    },
+    { op: 'set_note', bar: 1, tick: 960, string: 0, fret: 5, len: 960, rhFinger: 'C' },
+    { op: 'set_note', bar: 1, tick: 1920, string: 1, fret: 3, len: 960 },
+    { op: 'set_technique', bar: 1, tick: 1920, string: 1, technique: 'rhFinger', value: 'a' },
+  ]);
+  assert.strictEqual(r1.ok, true, JSON.stringify(r1.errors));
+  const rb1 = readBars(r1.project, { fromBar: 1, toBar: 1 });
+  const b0Notes = rb1.bars[0].beats[0].notes;
+  assert.strictEqual(b0Notes.find(n => n.s === 5).rhFinger, 'p');
+  assert.strictEqual(b0Notes.find(n => n.s === 5).fx.rhFinger, 0);
+  assert.strictEqual(b0Notes.find(n => n.s === 2).rhFinger, 'i');
+  assert.strictEqual(b0Notes.find(n => n.s === 2).fx.rhFinger, 1);
+  assert.strictEqual(b0Notes.find(n => n.s === 1).rhFinger, 'm');
+  assert.strictEqual(b0Notes.find(n => n.s === 1).fx.rhFinger, 2);
+  assert.strictEqual(b0Notes.find(n => n.s === 0).rhFinger, 'a');
+  assert.strictEqual(b0Notes.find(n => n.s === 0).fx.rhFinger, 3);
+  assert.strictEqual(rb1.bars[0].beats[1].notes[0].rhFinger, 'c');
+  assert.strictEqual(rb1.bars[0].beats[1].notes[0].fx.rhFinger, 4);
+  assert.strictEqual(rb1.bars[0].beats[2].notes[0].rhFinger, 'a');
+  assert.strictEqual(rb1.bars[0].beats[2].notes[0].fx.rhFinger, 3);
+
+  // Clear rhFinger via null / '' / enabled:false
+  const rClear = patchBars(r1.project, [
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 3, rhFinger: null },
+    { op: 'set_note', bar: 1, tick: 960, string: 0, fret: 5, fx: { rhFinger: '' } },
+    { op: 'set_technique', bar: 1, tick: 1920, string: 1, technique: 'rhFinger', enabled: false },
+  ]);
+  assert.strictEqual(rClear.ok, true, JSON.stringify(rClear.errors));
+  const rbClear = readBars(rClear.project, { fromBar: 1, toBar: 1 });
+  assert.strictEqual(rbClear.bars[0].beats[0].notes.find(n => n.s === 5).rhFinger, undefined);
+  assert.strictEqual(rbClear.bars[0].beats[0].notes.find(n => n.s === 5).fx.rhFinger, undefined);
+  assert.strictEqual(rbClear.bars[0].beats[1].notes[0].rhFinger, undefined);
+  assert.strictEqual(rbClear.bars[0].beats[2].notes[0].rhFinger, undefined);
+
+  // Invalid rhFinger fails cleanly with rollback
+  const snapBefore = JSON.stringify(r1.project);
+  for (const badOp of [
+    { op: 'set_note', bar: 1, tick: 0, string: 0, fret: 3, rhFinger: 'z' },
+    { op: 'set_note', bar: 1, tick: 0, string: 0, fret: 3, fx: { rhFinger: 5 } },
+    { op: 'set_beat', bar: 1, tick: 0, notes: [{ s: 0, f: 3, rhFinger: -1 }] },
+    { op: 'set_technique', bar: 1, tick: 0, string: 0, technique: 'rhFinger', value: 'x' },
+  ]) {
+    const rBad = patchBars(r1.project, [badOp]);
+    assert.strictEqual(rBad.ok, false, `Expected invalid rhFinger to fail: ${JSON.stringify(badOp)}`);
+    assert(rBad.errors.some(e => /Invalid rhFinger/i.test(e)), `Expected clear error message, got: ${JSON.stringify(rBad.errors)}`);
+  }
+  assert.strictEqual(JSON.stringify(r1.project), snapBefore);
+
+  // 4) Cross-time left-hand finger hold conflict detection (FINGER_HOLD_CONFLICT)
+  // (a) Cross-beat same-finger different-fret overlap -> warning
+  let pConflict = createBlankScore({ bars: 2 });
+  pConflict = patchBars(pConflict, [
+    { op: 'set_note', bar: 1, tick: 0, string: 4, fret: 2, len: 1920, fx: { finger: 1 } },
+    { op: 'set_note', bar: 1, tick: 960, string: 2, fret: 4, len: 960, fx: { finger: 1 } },
+    // Cross-bar overlap: Bar 1 tick 2880 (len 1920 -> ends at Bar 2 tick 960) vs Bar 2 tick 0
+    { op: 'set_note', bar: 1, tick: 2880, string: 5, fret: 3, len: 1920, fx: { finger: 0 } },
+    { op: 'set_note', bar: 2, tick: 0, string: 3, fret: 5, len: 960, fx: { finger: 0 } },
+  ]).project;
+  const vConf = validateFingering(pConflict);
+  const holdConflicts = vConf.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT');
+  assert.strictEqual(holdConflicts.length, 2, `Expected 2 cross-time hold conflicts, got: ${JSON.stringify(holdConflicts)}`);
+  assert(holdConflicts.every(i => i.severity === 'warning'));
+  assert(holdConflicts.some(i => i.bar === 1 && i.tick === 960 && i.conflictWith.bar === 1 && i.conflictWith.tick === 0));
+  assert(holdConflicts.some(i => i.bar === 2 && i.tick === 0 && i.conflictWith.bar === 1 && i.conflictWith.tick === 2880 && i.finger === 0));
+
+  // (b) Valid single-finger barre (same physical fret), same-string transition, staccato/choke truncation, and non-LH exclusion -> 0 conflicts
+  let pValidHold = createBlankScore({ bars: 2 });
+  pValidHold = patchBars(pValidHold, [
+    // Valid index barre at fret 2 across strings 5 -> 2
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 2, len: 1920, fx: { finger: 1 } },
+    { op: 'set_note', bar: 1, tick: 960, string: 2, fret: 2, len: 960, fx: { finger: 1 } },
+    // Same-string finger transition (truncates prior note on same string)
+    { op: 'set_note', bar: 1, tick: 1920, string: 0, fret: 3, len: 1920, fx: { finger: 2 } },
+    { op: 'set_note', bar: 1, tick: 2400, string: 0, fret: 5, len: 960, fx: { finger: 2 } },
+    // Staccato (fx.short) cuts Bar 2 tick 0 short so tick 480 does not conflict
+    { op: 'set_note', bar: 2, tick: 0, string: 3, fret: 2, len: 960, fx: { finger: 3, short: true } },
+    { op: 'set_note', bar: 2, tick: 480, string: 1, fret: 4, len: 480, fx: { finger: 3 } },
+    // Non-LH note (rightTap) must not conflict with held LH finger
+    { op: 'set_note', bar: 2, tick: 960, string: 4, fret: 3, len: 1920, fx: { finger: 4 } },
+    { op: 'set_note', bar: 2, tick: 1440, string: 0, fret: 12, len: 480, fx: { finger: 4, rightTap: true } },
+  ]).project;
+  const vValidHold = validateFingering(pValidHold);
+  const falseHoldConflicts = vValidHold.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT');
+  assert.strictEqual(falseHoldConflicts.length, 0, `Expected 0 false hold conflicts, got: ${JSON.stringify(falseHoldConflicts)}`);
+
+  // (c) Trapped open string inside same-fret barre -> emits FINGER_HOLD_CONFLICT
+  let pTrapped = createBlankScore({ bars: 1 });
+  pTrapped = patchBars(pTrapped, [
+    { op: 'set_beat', bar: 1, tick: 0, len: 1920, notes: [{ s: 4, f: 2, fx: { finger: 1, len: 1920 } }, { s: 2, f: 0, fx: { len: 1920 } }] },
+    { op: 'set_note', bar: 1, tick: 960, string: 0, fret: 2, len: 960, fx: { finger: 1 } },
+  ]).project;
+  const vTrapped = validateFingering(pTrapped);
+  assert(vTrapped.issues.some(i => i.code === 'FINGER_HOLD_CONFLICT'), 'Same-fret barre trapping an intermediate open string must warn');
+
+  // 5) Multi-bar fretted sustain cap in fretting.js (without fx.len)
+  const pCap = core.blank();
+  pCap.bpm = pCap.base = 120;
+  pCap.resonate = true;
+  pCap.bars = Array.from({ length: 10 }, () => core.bar(4, 4));
+  // Bar 1 beat 0: fretted note WITHOUT fx.len, open string WITHOUT fx.len, NH WITHOUT fx.len, and explicit writtenRing fretted note
+  pCap.bars[0].cols[0] = {
+    mode: 'pick',
+    v: 82,
+    f: [5, 0, 12, 3, null, null],
+    fx: {
+      0: {}, // fretted note without fx.len -> must cap cleanly (~1.7s), NOT ring 20s!
+      1: {}, // open string -> rings to final
+      2: { harmonicType: 1, pitch: 55 + 12, touch: 12 }, // NH -> rings to final
+      3: { writtenRing: true }, // explicit letRing -> rings to final
+    },
+  };
+  core.syncActiveTrack(pCap);
+  const tmCap = core.timing(pCap);
+  const evsCap = core.performanceNotes(pCap, tmCap, 0);
+  const evFretted = evsCap.find(e => e.s === 0 && e.f === 5);
+  const evOpen = evsCap.find(e => e.s === 1 && e.f === 0);
+  const evNh = evsCap.find(e => e.s === 2 && e.f === 12);
+  const evRing = evsCap.find(e => e.s === 3 && e.f === 3);
+  assert(evFretted, 'Missing fretted event');
+  assert(evFretted.end < 3.5, `Fretted note without fx.len must cap cleanly instead of ringing to song end (got end=${evFretted.end}s vs total=${tmCap.time}s)`);
+  assert(evFretted.end >= 1.5, `Fretted note without fx.len should retain natural sustain room (got ${evFretted.end}s)`);
+  assert(evOpen.end >= tmCap.time, `Open string must still ring to final (got ${evOpen.end}s vs ${tmCap.time}s)`);
+  assert(evNh.end >= tmCap.time, `Natural harmonic must still ring to final (got ${evNh.end}s vs ${tmCap.time}s)`);
+  assert(evRing.end >= tmCap.time, `Explicit writtenRing fretted note must still ring to final (got ${evRing.end}s vs ${tmCap.time}s)`);
+});
+
 (async () => {
   try {
     const renderer = createRenderer();

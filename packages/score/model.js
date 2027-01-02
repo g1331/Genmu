@@ -125,6 +125,23 @@ const NH_FRET_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
 const VALID_PLUCK_ZONES=['bridge','capo','nut']
 const VALID_BAR_SFX_KINDS=['golpe','brush','scrape','choke']
+const RH_FINGER_LABELS=['p','i','m','a','c']
+function normalizeRhFinger(val){
+ if(val===null||val===undefined||val==='')return null
+ if(typeof val==='number'){
+  return Number.isInteger(val)&&val>=0&&val<=4?val:null
+ }
+ if(typeof val==='string'){
+  const s=val.trim().toLowerCase()
+  const idx=RH_FINGER_LABELS.indexOf(s)
+  return idx>=0?idx:null
+ }
+ return null
+}
+function formatRhFinger(val){
+ const n=normalizeRhFinger(val)
+ return n!=null?RH_FINGER_LABELS[n]:null
+}
 const HIT_TONE_KEYS=['transient','low','resonance','decay']
 const HIT_TONE_DEFAULT=50
 function normalizeHitTone(raw){
@@ -745,6 +762,9 @@ if(typeof window!=='undefined'){
  window.normalizeHitTone=normalizeHitTone
  window.hitToneValues=hitToneValues
  window.columnAutoPercLevel=columnAutoPercLevel
+ window.RH_FINGER_LABELS=RH_FINGER_LABELS
+ window.normalizeRhFinger=normalizeRhFinger
+ window.formatRhFinger=formatRhFinger
 }
 if(typeof globalThis!=='undefined'){
  globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
@@ -770,6 +790,9 @@ if(typeof globalThis!=='undefined'){
  globalThis.normalizeHitTone=normalizeHitTone
  globalThis.hitToneValues=hitToneValues
  globalThis.columnAutoPercLevel=columnAutoPercLevel
+ globalThis.RH_FINGER_LABELS=RH_FINGER_LABELS
+ globalThis.normalizeRhFinger=normalizeRhFinger
+ globalThis.formatRhFinger=formatRhFinger
 }
 const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}

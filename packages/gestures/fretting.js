@@ -73,11 +73,12 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
    if(!e.mute&&!e.fx.slide&&!e.fx.short&&!e.fx.tambora){
     if(action==='lift'||action==='damp'){
      e.end=Math.min(final,e.notatedEnd);e.damp=action
-    }else if(action==='hold'||e.fx.writtenRing)e.end=final
+    }else if(action==='hold'||e.fx.writtenRing||e.fx.naturalLength)e.end=final
     else if(p.resonate!==false&&!e.fx.strict){
      // The hand can keep fretting across a compatible change of string.
-     if(e.f===0||(e.fx.pitch!=null&&e.fx.harmonicType!==2)||!e.fx.len)e.end=final
+     if(e.f===0||(e.fx.pitch!=null&&e.fx.harmonicType!==2))e.end=final
      else if(e.fx.octaveNode)e.end=Math.min(final,e.notatedEnd+clamp(3.5*(e.notatedEnd-e.beat),1.34,3.1))
+     else if(!e.fx.len)e.end=Math.min(final,Math.max(e.ringUntil??e.notatedEnd,Math.min(e.notatedEnd+1.45,e.barEnd+.92)))
      else e.end=Math.min(final,Math.max(e.ringUntil??e.notatedEnd,Math.min(e.notatedEnd+.92,e.barEnd+.26)))
     }
    }

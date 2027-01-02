@@ -503,5 +503,50 @@ test('per-string fx.rightTap, tapH, L.H. tap, plain pluck, and whole-column R.H.
   assert.deepStrictEqual(rt2.project.bars, rt3.project.bars, 'MusicXML RT2 === RT3');
 });
 
+test('per-string right-hand fingering <pluck>p/i/m/a/c</pluck> round-trips 3x cleanly alongside <fingering> and supports uppercase import', () => {
+  const p = core.blank();
+  p.bpm = p.base = 100;
+  p.bars = [core.bar(4, 4)];
+  p.bars[0].cols[0] = mkCol([
+    [5, 0, { len: 960, rhFinger: 0 }],
+    [3, 2, { len: 960, finger: 2, rhFinger: 1 }],
+    [2, 0, { len: 960, rhFinger: 2 }],
+    [1, 1, { len: 960, finger: 1, rhFinger: 3 }],
+    [0, 3, { len: 960, finger: 4, rhFinger: 4 }],
+  ]);
+  p.bars[0].cols[960] = mkCol([[0, 0, { len: 960 }]]);
+  core.syncActiveTrack(p);
+
+  const rt1 = roundTripMusicXML(p);
+  const rt2 = roundTripMusicXML(rt1.project);
+  const rt3 = roundTripMusicXML(rt2.project);
+
+  for (const ch of ['p', 'i', 'm', 'a', 'c']) {
+    assert(rt1.xml.includes(`<pluck>${ch}</pluck>`), `MusicXML must emit <pluck>${ch}</pluck>`);
+  }
+  for (const [label, res] of [['RT1', rt1], ['RT2', rt2], ['RT3', rt3]]) {
+    const c0 = res.project.bars[0].cols[0];
+    assert.strictEqual(c0.fx[5].rhFinger, 0, `${label} p`);
+    assert.strictEqual(c0.fx[3].rhFinger, 1, `${label} i`);
+    assert.strictEqual(c0.fx[3].finger, 2, `${label} LH 2`);
+    assert.strictEqual(c0.fx[2].rhFinger, 2, `${label} m`);
+    assert.strictEqual(c0.fx[1].rhFinger, 3, `${label} a`);
+    assert.strictEqual(c0.fx[1].finger, 1, `${label} LH 1`);
+    assert.strictEqual(c0.fx[0].rhFinger, 4, `${label} c`);
+    assert.strictEqual(c0.fx[0].finger, 4, `${label} LH 4`);
+    assert.strictEqual(res.project.bars[0].cols[960].fx[0].rhFinger, undefined, `${label} unset stays undefined`);
+  }
+
+  // Case-insensitive uppercase <pluck>P/I/M/A/C</pluck> import
+  const upperXml = rt1.xml.replace(/<pluck>([pimac])<\/pluck>/g, (_, c) => `<pluck>${c.toUpperCase()}</pluck>`);
+  const upperScore = alphaTab.importer.ScoreLoader.loadScoreFromBytes(Buffer.from(upperXml, 'utf8'), new alphaTab.Settings());
+  const upperProj = core.fromGPProject(upperScore, { name: 'UpperPluck' });
+  assert.strictEqual(upperProj.bars[0].cols[0].fx[5].rhFinger, 0);
+  assert.strictEqual(upperProj.bars[0].cols[0].fx[3].rhFinger, 1);
+  assert.strictEqual(upperProj.bars[0].cols[0].fx[2].rhFinger, 2);
+  assert.strictEqual(upperProj.bars[0].cols[0].fx[1].rhFinger, 3);
+  assert.strictEqual(upperProj.bars[0].cols[0].fx[0].rhFinger, 4);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

@@ -205,6 +205,7 @@ function validate(p){
      if(fx.nail!=null)check(num(fx.nail,0,100))
      if(fx.force!=null)check(num(fx.force,1,127))
      if(fx.finger!=null)check(Number.isInteger(fx.finger)&&num(fx.finger,0,4))
+     if(fx.rhFinger!=null)check(Number.isInteger(fx.rhFinger)&&num(fx.rhFinger,0,4))
      if(fx.short!=null)check(typeof fx.short==='boolean')
      if(fx.rightTap!=null)check(typeof fx.rightTap==='boolean')
      if(fx.tapH!=null)check(typeof fx.tapH==='boolean')

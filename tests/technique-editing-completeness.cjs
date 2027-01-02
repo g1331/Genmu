@@ -212,6 +212,87 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     console.log('  PASS  [2] Left-hand fingering (fx.finger T/1..4): UI, validate, Staff+TAB SVG, MusicXML, GP7 RT, fretting & clearFx');
 
     // -----------------------------------------------------------------------
+    // [2b] Right-Hand Fingering (`fx.rhFinger` 0..4: p/i/m/a/c) + non-overlapping LH+RH SVG badges
+    // -----------------------------------------------------------------------
+    await resetBlankScore(p => {
+      const b = p.bars[0];
+      b.cols[0] = { mode: 'pick', v: 84, f: [null, 3, null, null, null, 2], fx: {} };
+      b.cols[960] = { mode: 'pick', v: 84, f: [5, null, null, null, null, null], fx: {} };
+      b.rhythm = [
+        { x: 0, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+        { x: 960, len: 960, den: 4, dots: 0, tuplet: 0, rest: false, tie: false },
+      ];
+    });
+
+    const rhFingerRes = await page.evaluate(() => {
+      if (typeof ScoreCanvas !== 'undefined') ScoreCanvas.setView({ showStaff: true });
+      // Set BOTH LH finger (T) and RH finger (p) on string 6 fret 2, plus LH (2) + RH (a) on string 2 fret 3, and RH (c) on string 1 fret 5
+      selectCell(0, 0, 5);
+      document.querySelector('#lhFinger [data-finger="0"]').click();
+      document.querySelector('#rhFinger [data-rh-finger="0"]').click();
+      selectCell(0, 0, 1);
+      document.querySelector('#lhFinger [data-finger="2"]').click();
+      document.querySelector('#rhFinger [data-rh-finger="3"]').click();
+      selectCell(0, 960, 0);
+      document.querySelector('#rhFinger [data-rh-finger="4"]').click();
+
+      const rhP = project.bars[0].cols[0].fx?.[5]?.rhFinger;
+      const rhA = project.bars[0].cols[0].fx?.[1]?.rhFinger;
+      const rhC = project.bars[0].cols[960].fx?.[0]?.rhFinger;
+      const activeBtnPressed = document.querySelector('#rhFinger [data-rh-finger="4"]')?.getAttribute('aria-pressed');
+
+      const staffRhTexts = [...document.querySelectorAll('.scStaffRhFinger')].map(el => el.textContent.trim());
+      const tabRhTexts = [...document.querySelectorAll('.scTabRhFinger text')].map(el => el.textContent.trim());
+
+      // Check geometric SVG bounding-box non-overlap between every LH and RH badge
+      const overlap = (a, b) => !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+      const tabLhBoxes = [...document.querySelectorAll('.scTabFinger')].map(el => el.getBBox());
+      const tabRhBoxes = [...document.querySelectorAll('.scTabRhFinger')].map(el => el.getBBox());
+      const staffLhBoxes = [...document.querySelectorAll('.scStaffFinger')].map(el => el.getBBox());
+      const staffRhBoxes = [...document.querySelectorAll('.scStaffRhFinger')].map(el => el.getBBox());
+      let tabCollisions = 0;
+      for (const lb of tabLhBoxes) for (const rb of tabRhBoxes) if (overlap(lb, rb)) tabCollisions++;
+      let staffCollisions = 0;
+      for (const lb of staffLhBoxes) for (const rb of staffRhBoxes) if (overlap(lb, rb)) staffCollisions++;
+
+      const xml = exportMusicXML(project);
+      const hasPluckP = xml.includes('<pluck>p</pluck>');
+      const hasPluckA = xml.includes('<pluck>a</pluck>');
+      const hasPluckC = xml.includes('<pluck>c</pluck>');
+
+      const gpScore = alphaTab.importer.ScoreLoader.loadScoreFromBytes(exportGPBytes(project), new alphaTab.Settings());
+      const rtProj = fromGPProject(gpScore, { name: 'rt-rh' });
+      const rtP = rtProj.bars[0].cols[0]?.fx?.[5]?.rhFinger;
+      const rtA = rtProj.bars[0].cols[0]?.fx?.[1]?.rhFinger;
+      const rtC = rtProj.bars[0].cols[960]?.fx?.[0]?.rhFinger;
+
+      // Clear via clearFx
+      selectCell(0, 960, 0);
+      document.querySelector('#gtpPalette [data-gtp-act="clearFx"]').click();
+      const clearedRh = project.bars[0].cols[960].fx?.[0]?.rhFinger;
+
+      return {
+        rhP, rhA, rhC, activeBtnPressed,
+        staffRhTexts, tabRhTexts, tabCollisions, staffCollisions,
+        hasPluckP, hasPluckA, hasPluckC, rtP, rtA, rtC, clearedRh,
+      };
+    });
+    assert.equal(rhFingerRes.rhP, 0);
+    assert.equal(rhFingerRes.rhA, 3);
+    assert.equal(rhFingerRes.rhC, 4);
+    assert.equal(rhFingerRes.activeBtnPressed, 'true');
+    assert(rhFingerRes.staffRhTexts.includes('p') && rhFingerRes.staffRhTexts.includes('a') && rhFingerRes.staffRhTexts.includes('c'), `Expected p/a/c in staff RH fingers, got ${JSON.stringify(rhFingerRes.staffRhTexts)}`);
+    assert(rhFingerRes.tabRhTexts.includes('p') && rhFingerRes.tabRhTexts.includes('a') && rhFingerRes.tabRhTexts.includes('c'), `Expected p/a/c in TAB RH fingers, got ${JSON.stringify(rhFingerRes.tabRhTexts)}`);
+    assert.equal(rhFingerRes.tabCollisions, 0, `TAB LH/RH badges overlapped (${rhFingerRes.tabCollisions} collisions)`);
+    assert.equal(rhFingerRes.staffCollisions, 0, `Staff LH/RH badges overlapped (${rhFingerRes.staffCollisions} collisions)`);
+    assert.equal(rhFingerRes.hasPluckP && rhFingerRes.hasPluckA && rhFingerRes.hasPluckC, true, 'MusicXML missing <pluck> tags');
+    assert.equal(rhFingerRes.rtP, 0);
+    assert.equal(rhFingerRes.rtA, 3);
+    assert.equal(rhFingerRes.rtC, 4);
+    assert.equal(rhFingerRes.clearedRh, undefined);
+    console.log('  PASS  [2b] Right-hand fingering (fx.rhFinger p/i/m/a/c): UI, Staff+TAB non-overlapping SVG, MusicXML, GP7 RT & clearFx');
+
+    // -----------------------------------------------------------------------
     // [3] Beat Text Annotations (`b.annotations`), zero #roll pollution, copy/paste & autoShift
     // -----------------------------------------------------------------------
     await resetBlankScore(p => {
