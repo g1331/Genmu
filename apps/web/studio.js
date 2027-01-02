@@ -323,6 +323,15 @@ bindStudio()
 
 // A parallel tap after the monitor gain. Do not double-route it to speakers.
 let meters=null,meterSplitter=null,animateUntil=0,meterFrame=0
+let _meterOffTheme=null,_meterOffCol='#353c42',_meterLastDraw=0
+function isMobileMeterThrottle(){
+ if(typeof window==='undefined')return false
+ if(window.innerWidth<=820)return true
+ if(typeof window.matchMedia==='function'){
+  try{if(window.matchMedia('(pointer: coarse)').matches)return true}catch{}
+ }
+ return false
+}
 function reconnectMeters(){
  if(meterSplitter&&preview){try{preview.monitor.connect(meterSplitter)}catch{}}
 }
@@ -337,6 +346,7 @@ function watchLevels(){
   })
  }
  animateUntil=performance.now()+4000
+ if(typeof document!=='undefined'&&document.hidden)return
  if(!meterFrame)meterFrame=requestAnimationFrame(meterTick)
 }
 function drawTrackMeterCanvas(cvs,peak,offCol){
@@ -351,9 +361,24 @@ function drawTrackMeterCanvas(cvs,peak,offCol){
   ctx.fillRect(j*(sw+gap),1,sw,h-2)
  }
 }
-function meterTick(){
+function meterTick(ts){
+ if(typeof document!=='undefined'&&document.hidden){
+  meterFrame=0
+  return
+ }
+ const now=typeof ts==='number'&&ts>0?ts:performance.now()
+ if(isMobileMeterThrottle()&&now-_meterLastDraw<40){
+  meterFrame=running||now<animateUntil||meters.some(m=>m.peak>.004)?requestAnimationFrame(meterTick):0
+  return
+ }
+ _meterLastDraw=now
+ const curTheme=document.documentElement.dataset.uiTheme||''
+ if(_meterOffTheme!==curTheme){
+  _meterOffTheme=curTheme
+  _meterOffCol=getComputedStyle(document.documentElement).getPropertyValue('--ui-meter-off').trim()||'#353c42'
+ }
  const ctx=$('meterOut')?.getContext?.('2d')
- const offCol=getComputedStyle(document.documentElement).getPropertyValue('--ui-meter-off').trim()||'#353c42'
+ const offCol=_meterOffCol
  if(ctx){
   for(const [i,track]of meters.entries()){
    track.meter.getFloatTimeDomainData(track.data)
