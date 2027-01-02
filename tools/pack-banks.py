@@ -9,7 +9,7 @@ Reads local `assets/banks/*.json`, retains only the 8 active `wood228` banks:
   - `hammer`: full (18 samples)
   - `microphone-and-mutes`: keeps only `mu_*` (378 samples), drops `air_*`
   - `wood228-harmonics`: full (54 samples)
-  - `wood228-room`: full (1 impulse response)
+  - `wood228-room`: first-party CC0 1.0 3D wood-studio IR from `assets/ir/room_wood228.pcm` (1 impulse response)
 
 Decodes Base64 payloads to native `.ogg` / `.opus` / `.wav` / `.pcm` files under
 gitignored `assets/banks-bin/` alongside lightweight `banks-meta.json`, produces
@@ -51,6 +51,36 @@ DEAD_BANKS = [
 ]
 
 DEFAULT_RELEASE_BASE = "https://github.com/g1331/Genmu/releases/download"
+RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
+
+
+def load_first_party_wood228_room(root: Path = ROOT) -> tuple[bytes, dict]:
+    ir_dir = root / "assets" / "ir"
+    pcm_path = ir_dir / "room_wood228.pcm"
+    meta_path = ir_dir / "room_wood228.json"
+    if not pcm_path.is_file() or not meta_path.is_file():
+        raise FileNotFoundError(
+            "Missing first-party CC0 1.0 room IR in assets/ir/ "
+            '(run "python3 tools/gen-wood228-room-ir.py").'
+        )
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    pcm_bytes = pcm_path.read_bytes()
+    actual_sha = hashlib.sha256(pcm_bytes).hexdigest()
+    expected_sha = str(meta.get("sha256") or "").lower()
+    if len(pcm_bytes) != 182400 or meta.get("frames") != 45600 or meta.get("sampleRate") != 48000:
+        raise ValueError(
+            f"Invalid assets/ir/room_wood228.pcm dimensions (bytes={len(pcm_bytes)}, "
+            f"frames={meta.get('frames')}, sampleRate={meta.get('sampleRate')})"
+        )
+    if meta.get("license") != "CC0-1.0":
+        raise ValueError(f"assets/ir/room_wood228.json license must be CC0-1.0 (got {meta.get('license')!r})")
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"assets/ir/room_wood228.pcm SHA-256 mismatch (expected {expected_sha}, actual {actual_sha})"
+        )
+    if actual_sha == RETIRED_OPENAIR_ROOM_SHA256:
+        raise ValueError("Refusing to pack retired OpenAIR room_wood228.pcm")
+    return pcm_bytes, meta
 
 
 def load_quarantined_ids(root: Path = ROOT) -> set[str]:
@@ -167,13 +197,6 @@ def pack_banks(
     mutes_air_removed = 0
 
     for bank_name in ACTIVE_BANKS:
-        src_path = banks_src / f"{bank_name}.json"
-        if not src_path.exists():
-            raise FileNotFoundError(f"Missing source audio bank JSON: {src_path}")
-        raw_bank = json.loads(src_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(raw_bank, dict) or not raw_bank:
-            raise ValueError(f"Invalid or empty audio bank JSON: {src_path}")
-
         bank_dir = staging / bank_name
         bank_dir.mkdir(parents=True, exist_ok=True)
 
@@ -181,32 +204,56 @@ def pack_banks(
         bank_bytes = 0
         formats: set[str] = set()
 
-        for key in sorted(raw_bank.keys()):
-            if bank_name == "steel" and key in quarantined:
-                steel_quarantined_removed += 1
-                continue
-            if bank_name == "microphone-and-mutes" and not key.startswith("mu_"):
-                mutes_air_removed += 1
-                continue
-
-            rec = raw_bank[key]
-            if not isinstance(rec, list) or len(rec) < 5 or not isinstance(rec[4], str):
-                raise ValueError(f"Unexpected entry format in {bank_name}.json for key {key!r}")
-
-            audio_bytes = base64.b64decode(rec[4])
-            ext = detect_audio_ext(audio_bytes)
-            formats.add(ext.lstrip("."))
-            fname = sanitize_filename(key) + ext
-            rel_file = f"{bank_name}/{fname}"
-            (bank_dir / fname).write_bytes(audio_bytes)
-
-            meta_rec = list(rec)
-            meta_rec[4] = rel_file
-            entries_meta[key] = meta_rec
-
-            bank_bytes += len(audio_bytes)
-            total_audio_bytes += len(audio_bytes)
+        if bank_name == "wood228-room":
+            pcm_bytes, ir_meta = load_first_party_wood228_room(ROOT)
+            rel_file = "wood228-room/room_wood228.pcm"
+            (bank_dir / "room_wood228.pcm").write_bytes(pcm_bytes)
+            entries_meta["room_wood228"] = [
+                int(ir_meta["sampleRate"]),
+                float(ir_meta["peak"]),
+                int(ir_meta["frames"]),
+                int(ir_meta.get("cents", 0)),
+                rel_file,
+                str(ir_meta["label"]),
+            ]
+            formats.add("pcm")
+            bank_bytes = len(pcm_bytes)
+            total_audio_bytes += bank_bytes
             total_entries += 1
+        else:
+            src_path = banks_src / f"{bank_name}.json"
+            if not src_path.exists():
+                raise FileNotFoundError(f"Missing source audio bank JSON: {src_path}")
+            raw_bank = json.loads(src_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw_bank, dict) or not raw_bank:
+                raise ValueError(f"Invalid or empty audio bank JSON: {src_path}")
+
+            for key in sorted(raw_bank.keys()):
+                if bank_name == "steel" and key in quarantined:
+                    steel_quarantined_removed += 1
+                    continue
+                if bank_name == "microphone-and-mutes" and not key.startswith("mu_"):
+                    mutes_air_removed += 1
+                    continue
+
+                rec = raw_bank[key]
+                if not isinstance(rec, list) or len(rec) < 5 or not isinstance(rec[4], str):
+                    raise ValueError(f"Unexpected entry format in {bank_name}.json for key {key!r}")
+
+                audio_bytes = base64.b64decode(rec[4])
+                ext = detect_audio_ext(audio_bytes)
+                formats.add(ext.lstrip("."))
+                fname = sanitize_filename(key) + ext
+                rel_file = f"{bank_name}/{fname}"
+                (bank_dir / fname).write_bytes(audio_bytes)
+
+                meta_rec = list(rec)
+                meta_rec[4] = rel_file
+                entries_meta[key] = meta_rec
+
+                bank_bytes += len(audio_bytes)
+                total_audio_bytes += len(audio_bytes)
+                total_entries += 1
 
         meta_banks[bank_name] = {
             "count": len(entries_meta),

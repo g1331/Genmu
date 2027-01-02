@@ -899,6 +899,30 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         hitToneMono.decay.push(rms(rD.M, 0.28, 0.46));
       }
 
+      // 17. Issue #79: First-party CC0 1.0 wood228-room IR invariants (label, 45600 stereo frames, unit L2, rLR)
+      const roomRec = bank.room_wood228;
+      const roomIrBuf = wood228RoomBuffer(context());
+      let roomIrStats = null;
+      if (roomRec && roomIrBuf) {
+        const iL = roomIrBuf.getChannelData(0), iR = roomIrBuf.getChannelData(1);
+        let l2L = 0, l2R = 0, dot = 0;
+        for (let i = 0; i < roomIrBuf.length; i++) {
+          l2L += iL[i] * iL[i];
+          l2R += iR[i] * iR[i];
+          dot += iL[i] * iR[i];
+        }
+        roomIrStats = {
+          label: String(roomRec[5] || ''),
+          channels: roomIrBuf.numberOfChannels,
+          length: roomIrBuf.length,
+          l2L: +l2L.toFixed(5),
+          l2R: +l2R.toFixed(5),
+          meanL2: +(0.5 * (l2L + l2R)).toFixed(5),
+          rLR: +(dot / Math.sqrt(Math.max(1e-18, l2L * l2R))).toFixed(4),
+          tailEndAbs: Math.max(Math.abs(iL[roomIrBuf.length - 1]), Math.abs(iR[roomIrBuf.length - 1])),
+        };
+      }
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -923,7 +947,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         expRefEarlyD4, expRefEarlyD2, liftWorkerMaxDiff,
         tapAhOnsetRms, tapAhBellRms, tapAhBellSpreadDb, tapAhF0SpreadDb, tapHOnsetRms, tapHBellRms, tapHBellSpreadDb, tapHF0SpreadDb,
         tremNoNail, tremWithNail, tremMarkUniqueIds, tremMarkFingers, rhNail65Centroids, coldCrest, warmCrest,
-        pmRepStats, bodyRepStats, hitToneMono,
+        pmRepStats, bodyRepStats, hitToneMono, roomIrStats,
       };
     });
 
@@ -1070,6 +1094,16 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert(res.hitToneMono.trans[0] < res.hitToneMono.trans[1] && res.hitToneMono.trans[1] < res.hitToneMono.trans[2], `hitTone.transient monotonicity broken: ${res.hitToneMono.trans}`);
     assert(res.hitToneMono.low[0] < res.hitToneMono.low[1] && res.hitToneMono.low[1] < res.hitToneMono.low[2], `hitTone.low monotonicity broken: ${res.hitToneMono.low}`);
     assert(res.hitToneMono.decay[0] < res.hitToneMono.decay[1] && res.hitToneMono.decay[1] < res.hitToneMono.decay[2], `hitTone.decay monotonicity broken: ${res.hitToneMono.decay}`);
+
+    const rIr = res.roomIrStats;
+    console.log(`  [17] Issue #79 CC0 room IR: label="${rIr?.label}" frames=${rIr?.length}x${rIr?.channels} L2=(${rIr?.l2L},${rIr?.l2R} mean=${rIr?.meanL2}) rLR=${rIr?.rLR} endAbs=${rIr?.tailEndAbs}`);
+    assert.ok(rIr && rIr.label.includes('CC0 1.0') && !/openair/i.test(rIr.label), `bank.room_wood228[5] must carry CC0 1.0 without OpenAIR (got ${rIr?.label})`);
+    assert.equal(rIr.channels, 2, 'wood228RoomBuffer must be stereo');
+    assert.equal(rIr.length, 45600, `wood228RoomBuffer must decode to 45600 frames (got ${rIr.length})`);
+    assert(Math.abs(rIr.meanL2 - 1.0) <= 0.01, `wood228RoomBuffer mean L2 must be 1.00 +- 0.01 (got ${rIr.meanL2})`);
+    assert(rIr.l2L >= 0.85 && rIr.l2L <= 1.15 && rIr.l2R >= 0.85 && rIr.l2R <= 1.15, `wood228RoomBuffer per-channel L2 out of 0.85..1.15 (L=${rIr.l2L}, R=${rIr.l2R})`);
+    assert(rIr.rLR >= 0.76 && rIr.rLR <= 0.86, `wood228RoomBuffer stereo rLR must be in [0.76, 0.86] (got ${rIr.rLR})`);
+    assert.equal(rIr.tailEndAbs, 0, `wood228RoomBuffer must fade cleanly to 0 at end (got ${rIr.tailEndAbs})`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

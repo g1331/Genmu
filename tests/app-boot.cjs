@@ -74,6 +74,26 @@ function startServer() {
     const info = await page.evaluate(async () => {
       const vpH = document.getElementById('scoreViewport')?.getBoundingClientRect().height || 0;
       const decodedProbe = await Promise.all([decode('0_0_1'), decode('rh_0_2_1')]);
+      const roomRec = window.bank['room_wood228'];
+      const irBuf = wood228RoomBuffer(context());
+      let irMetrics = null;
+      if (irBuf) {
+        const L = irBuf.getChannelData(0), R = irBuf.getChannelData(1);
+        let l2L = 0, l2R = 0, dot = 0;
+        for (let i = 0; i < irBuf.length; i++) {
+          l2L += L[i] * L[i];
+          l2R += R[i] * R[i];
+          dot += L[i] * R[i];
+        }
+        irMetrics = {
+          channels: irBuf.numberOfChannels,
+          length: irBuf.length,
+          l2L: +l2L.toFixed(4),
+          l2R: +l2R.toFixed(4),
+          meanL2: +(0.5 * (l2L + l2R)).toFixed(4),
+          rLR: +(dot / Math.sqrt(Math.max(1e-18, l2L * l2R))).toFixed(4),
+        };
+      }
       return {
         bankKeys: Object.keys(window.bank || {}).length,
         hasCoreSamples: Boolean(
@@ -84,6 +104,8 @@ function startServer() {
           window.bank['mu_0_0_1'] &&
           window.bank['2_0_2']
         ),
+        roomLabel: roomRec ? String(roomRec[5] || '') : '',
+        irMetrics,
         decodedProbeOk: decodedProbe.every(b => b && b.length > 0),
         oggFallbackGlobalsLoaded: Boolean(window['ogg-vorbis-decoder'] || window['ogg-opus-decoder']),
         builtinLen: (window.__GENMU_SCORES__ || []).length,
@@ -98,6 +120,10 @@ function startServer() {
     console.log('PWA SPLIT-ASSET BOOT:', { bootMs, ...info });
     assert.ok(info.bankKeys >= 800, 'Split audio banks must load >= 800 active wood228 keys');
     assert.equal(info.hasCoreSamples, true, 'Split audio banks must populate core samples and quarantined steel aliases');
+    assert.ok(info.roomLabel.includes('CC0 1.0') && !/openair/i.test(info.roomLabel), `room_wood228 label must carry CC0 1.0 without OpenAIR (got ${info.roomLabel})`);
+    assert.ok(info.irMetrics && info.irMetrics.channels === 2 && info.irMetrics.length === 45600, `wood228RoomBuffer must decode to 45600 stereo frames (got ${JSON.stringify(info.irMetrics)})`);
+    assert.ok(Math.abs(info.irMetrics.meanL2 - 1.0) <= 0.01, `wood228RoomBuffer mean stereo L2 must be 1.00 +- 0.01 (got ${info.irMetrics.meanL2})`);
+    assert.ok(info.irMetrics.rLR >= 0.76 && info.irMetrics.rLR <= 0.86, `wood228RoomBuffer rLR must be in [0.76, 0.86] (got ${info.irMetrics.rLR})`);
     assert.equal(info.decodedProbeOk, true, 'Native decode of Ogg Vorbis & Ogg/Opus samples must succeed');
     assert.equal(info.oggFallbackGlobalsLoaded, false, 'Normal Chromium boot & playback must NOT load Ogg WASM fallback decoders');
     assert.deepEqual(fallbackReqs, [], 'Normal Chromium boot & playback must make 0 page requests for ogg-*-decoder.min.js');

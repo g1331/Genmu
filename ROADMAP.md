@@ -31,8 +31,8 @@ Every major product and engineering decision is evaluated against these principl
 
 Focus: close the highest-impact cross-platform, compliance, and code-hygiene gaps without breaking single-file offline simplicity.
 
-- **Unambiguous CC0 Wood-Room Impulse Response (`wood228-room`)**:
-  - Verify upstream archival metadata for the OpenAIR Spring Lane IR and replace it with an unambiguously **CC0 1.0** acoustic wood-studio impulse response (~230 KB) to eliminate any historical CC BY / CC BY-SA licensing ambiguity while preserving `wood228`'s warm room response.
+- **✅ Unambiguous CC0 Wood-Room Impulse Response (`wood228-room`)**:
+  - Replaced the legacy OpenAIR Spring Lane IR with a deterministic first-party **CC0 1.0** physical 3D wood-studio room impulse response (`tools/gen-wood228-room-ir.py` → `assets/ir/room_wood228.pcm`, 48 kHz stereo 16-bit PCM, `RT60 ≈ 0.66 s`, unit stereo L2 calibration), loaded directly by all standalone, PWA/Tauri, and soundbank-packing builds with zero legacy OpenAIR dependency.
 - **✅ Apple WebKit (iOS / iPadOS / macOS Safari & WKWebView) Ogg Vorbis & Ogg/Opus WASM Fallback Decoder**:
   - Shipped lazy-loaded WebAssembly Ogg Vorbis (`@wasm-audio-decoders/ogg-vorbis`) and Ogg/Opus (`ogg-opus-decoder`) fallback decoders triggered automatically when `AudioContext.decodeAudioData` rejects `OggS` containers, with zero startup overhead on native-Ogg browsers and full offline support across both PWA/Tauri (`dist/app/`) and single-file standalone HTML (`dist/genmu-standalone.html`).
 - **Dead-Code Removal & Pure-Node Unit Test Coverage**:

@@ -195,21 +195,74 @@ def load_quarantined_ids() -> set[str]:
     return set(re.findall(r"'([^']+)'", m.group(1)))
 
 
+RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
+
+
+def load_first_party_wood228_room() -> dict[str, list]:
+    """Load the Git-tracked first-party CC0 1.0 wood-studio room IR directly from assets/ir/."""
+    ir_dir = ROOT / "assets" / "ir"
+    pcm_path = ir_dir / "room_wood228.pcm"
+    meta_path = ir_dir / "room_wood228.json"
+    if not pcm_path.is_file() or not meta_path.is_file():
+        raise FileNotFoundError(
+            "Missing first-party CC0 1.0 room IR in assets/ir/ "
+            '(run "python3 tools/gen-wood228-room-ir.py").'
+        )
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    pcm_bytes = pcm_path.read_bytes()
+    actual_sha = sha256_bytes(pcm_bytes)
+    expected_sha = str(meta.get("sha256") or "").lower()
+    if len(pcm_bytes) != 182400 or meta.get("frames") != 45600 or meta.get("sampleRate") != 48000:
+        raise ValueError(
+            f"Invalid assets/ir/room_wood228.pcm dimensions (bytes={len(pcm_bytes)}, "
+            f"frames={meta.get('frames')}, sampleRate={meta.get('sampleRate')})"
+        )
+    if meta.get("license") != "CC0-1.0":
+        raise ValueError(f"assets/ir/room_wood228.json license must be CC0-1.0 (got {meta.get('license')!r})")
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"assets/ir/room_wood228.pcm SHA-256 mismatch (expected {expected_sha}, actual {actual_sha})"
+        )
+    if actual_sha == RETIRED_OPENAIR_ROOM_SHA256:
+        raise ValueError("Refusing to bundle retired OpenAIR room_wood228.pcm")
+    b64 = base64.b64encode(pcm_bytes).decode("ascii")
+    return {
+        "room_wood228": [
+            int(meta["sampleRate"]),
+            float(meta["peak"]),
+            int(meta["frames"]),
+            int(meta.get("cents", 0)),
+            b64,
+            str(meta["label"]),
+        ]
+    }
+
+
 def materialize_pruned_bank_bytes(spec: dict) -> dict[str, bytes]:
-    """Return {bank_filename.json: utf8_json_bytes} from assets/banks-bin/ or pruned assets/banks/."""
+    """Return {bank_filename.json: utf8_json_bytes} from assets/banks-bin/ or pruned assets/banks/.
+
+    Always materializes `wood228-room.json` directly from Git-tracked CC0 1.0 `assets/ir/room_wood228.pcm`.
+    """
     bank_rels = spec.get("banks") or []
     bank_names = [Path(rel).stem for rel in bank_rels]
     banks_bin = ROOT / "assets" / "banks-bin"
     meta_path = banks_bin / "banks-meta.json"
+    external_names = [name for name in bank_names if name != "wood228-room"]
 
     if meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         banks_map = meta.get("banks") or {}
-        if all(name in banks_map for name in bank_names):
+        if all(name in banks_map for name in external_names):
             out: dict[str, bytes] = {}
             for name in bank_names:
+                if name == "wood228-room":
+                    rebuilt = load_first_party_wood228_room()
+                    out[f"{name}.json"] = json.dumps(
+                        rebuilt, ensure_ascii=False, separators=(",", ":")
+                    ).encode("utf-8")
+                    continue
                 entries = banks_map[name].get("entries") or {}
-                rebuilt: dict[str, list] = {}
+                rebuilt = {}
                 for k, rec in entries.items():
                     audio_path = banks_bin / rec[4]
                     if not audio_path.is_file():
@@ -230,10 +283,14 @@ def materialize_pruned_bank_bytes(spec: dict) -> dict[str, bytes]:
     missing: list[str] = []
     for rel in bank_rels:
         src = ROOT / rel
+        name = src.stem
+        if name == "wood228-room":
+            raw = load_first_party_wood228_room()
+            out[src.name] = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            continue
         if not src.exists():
             missing.append(rel)
             continue
-        name = src.stem
         raw = json.loads(src.read_text(encoding="utf-8-sig"))
         if name == "steel":
             raw = {k: raw[k] for k in sorted(raw) if k not in quarantined}
