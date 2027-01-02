@@ -404,6 +404,93 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.deepEqual(afterPercUndo.perc, [60, 61, 62, 63, 64, 65, 66, 67]);
     console.log('3e. Percussion track cut/paste + undo OK');
 
+    // =========================================================================
+    // 4. Stable bar IDs on paste-before-original (GTPEditor, studio.js, spliceMasterBars)
+    //    and bounded barId allocator with >= 2**53 opaque IDs
+    // =========================================================================
+    await page.evaluate(() => {
+      const p = blank();
+      p.title = 'BarId Paste Stability';
+      p.bpm = p.base = 100;
+      p.bars = Array.from({ length: 4 }, (_, idx) => {
+        const b = bar(4, 4);
+        b.cols[0] = { ...column('pick', 80), f: [10 + idx, null, null, null, null, null], fx: { 0: { len: 3840 } } };
+        writeBeat(b, 0, 3840);
+        return b;
+      });
+      syncActiveTrack(p);
+      replace(p);
+      window.__origB3 = project.bars[2];
+      window.__origB4 = project.bars[3];
+    });
+
+    // 4a. GTPEditor Ctrl+C on bars 3-4 ([2, 4)) -> Ctrl+V at bar 1 (inserts at index 1 BEFORE originals!)
+    await page.evaluate(() => { setRegion({ lo: 2, hi: 4 }); selectCell(2, 0, 0); });
+    await page.keyboard.press('Control+c');
+    await page.evaluate(() => { setRegion(null); selectCell(0, 0, 0); });
+    await page.keyboard.press('Control+v');
+    const editorPasteRes = await page.evaluate(() => {
+      validate(clone(project));
+      return {
+        ids: project.bars.map(b => b.id),
+        frets: project.bars.map(b => b.cols[0]?.f?.[0] ?? null),
+        origB3SameRef: project.bars[4] === window.__origB3,
+        origB4SameRef: project.bars[5] === window.__origB4,
+        origB3Id: window.__origB3.id,
+        origB4Id: window.__origB4.id,
+      };
+    });
+    assert.deepEqual(editorPasteRes.ids, ['b1', 'b5', 'b6', 'b2', 'b3', 'b4'], 'GTPEditor paste before originals must mint fresh b5/b6 and preserve b3/b4');
+    assert.deepEqual(editorPasteRes.frets, [10, 12, 13, 11, 12, 13]);
+    assert.equal(editorPasteRes.origB3SameRef, true);
+    assert.equal(editorPasteRes.origB4SameRef, true);
+    assert.equal(editorPasteRes.origB3Id, 'b3');
+    assert.equal(editorPasteRes.origB4Id, 'b4');
+
+    // 4b. studio.js clipboardBars('c') / clipboardBars('v') pasting before originals
+    await page.evaluate(() => {
+      setRegion({ lo: 4, hi: 6 }); // original b3, b4
+      selectCell(4, 0, 0);
+      clipboardBars('c');
+      setRegion(null);
+      selectCell(0, 0, 0); // inserts at index 1 before originals
+      clipboardBars('v');
+    });
+    const studioPasteRes = await page.evaluate(() => {
+      validate(clone(project));
+      return {
+        ids: project.bars.map(b => b.id),
+        origB3Id: window.__origB3.id,
+        origB4Id: window.__origB4.id,
+      };
+    });
+    assert.deepEqual(studioPasteRes.ids, ['b1', 'b7', 'b8', 'b5', 'b6', 'b2', 'b3', 'b4'], 'studio.js clipboardBars paste before originals must preserve surviving IDs');
+    assert.equal(studioPasteRes.origB3Id, 'b3');
+    assert.equal(studioPasteRes.origB4Id, 'b4');
+
+    // 4c. Multi-track spliceMasterBars + >= 2**53 opaque ID safety in browser bundle
+    const mtBarIdRes = await page.evaluate(() => {
+      const p = blank();
+      p.bars = [bar(4, 4, 'b1'), bar(4, 4, 'b9007199254740992'), bar(4, 4, 'b3')];
+      syncActiveTrack(p);
+      addTrack(p, 'guitar', { name: 'Companion', select: false });
+      const origBig = p.bars[1];
+      const origB3 = p.bars[2];
+      spliceMasterBars(p, 0, 0, [clone(origBig), clone(origB3)]);
+      validate(clone(p));
+      return {
+        t0Ids: p.tracks[0].bars.map(b => b.id),
+        t1Ids: p.tracks[1].bars.map(b => b.id),
+        origBigId: origBig.id,
+        origB3Id: origB3.id,
+      };
+    });
+    assert.deepEqual(mtBarIdRes.t0Ids, ['b4', 'b5', 'b1', 'b9007199254740992', 'b3']);
+    assert.deepEqual(mtBarIdRes.t1Ids, ['b4', 'b5', 'b1', 'b9007199254740992', 'b3']);
+    assert.equal(mtBarIdRes.origBigId, 'b9007199254740992');
+    assert.equal(mtBarIdRes.origB3Id, 'b3');
+    console.log('4. Bar ID stability on editor paste-before-original & >= 2**53 allocator safety OK');
+
     assert.deepEqual(errors, [], 'Zero browser page/network errors expected: ' + errors.join('; '));
     console.log('tests/multitrack-bar-ops.cjs PASSED!');
   } finally {

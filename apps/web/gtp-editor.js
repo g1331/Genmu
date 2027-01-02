@@ -579,6 +579,7 @@ function spliceMasterBarsLocal(p, at, deleteCount = 0, insertBars = []){
  const pos = uClamp(Math.round(at), 0, p.bars.length);
  const del = uClamp(Math.round(deleteCount || 0), 0, p.bars.length - pos);
  const ins = Array.isArray(insertBars) ? insertBars : [];
+ for(const b of ins) if(b && typeof b === 'object') delete b.id;
  if(Array.isArray(p.tracks) && p.tracks.length){
   const activeIdx = uClamp(p.activeTrack || 0, 0, p.tracks.length - 1);
   for(let ti = 0; ti < p.tracks.length; ti++){

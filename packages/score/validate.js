@@ -55,18 +55,29 @@ function validate(p){
  check(p.title.length<=200)
  validateCaposField(p)
  checkRawAcoustics(p.acoustics)
+ const checkRawBarIds=bars=>{
+  if(!Array.isArray(bars))return
+  for(const b of bars){
+   if(b&&typeof b==='object'&&b.id!=null)check(typeof b.id==='string'&&b.id.length>0&&b.id.length<=64)
+  }
+ }
  if(!Array.isArray(p.tracks)){
   check(Array.isArray(p.tuning)&&p.tuning.length===6&&p.tuning.every(n=>Number.isInteger(n)&&num(n,15,95))&&num(p.capo,0,30))
   check(Array.isArray(p.bars)&&p.bars.length>0&&p.bars.length<=5000)
+  checkRawBarIds(p.bars)
  }else{
   check(p.tracks.length>0&&p.tracks.length<=32)
+  checkRawBarIds(p.bars)
   for(const tr of p.tracks){
    check(tr&&typeof tr==='object')
    if(tr.tuning!==undefined)check(Array.isArray(tr.tuning)&&tr.tuning.length===6&&tr.tuning.every(n=>Number.isInteger(n)&&num(n,15,95)))
    validateCaposField(tr)
    checkRawAcoustics(tr.acoustics)
    if(tr.capo!==undefined)check(num(tr.capo,0,30))
-   if(tr.bars!==undefined)check(Array.isArray(tr.bars)&&tr.bars.length>0&&tr.bars.length<=5000)
+   if(tr.bars!==undefined){
+    check(Array.isArray(tr.bars)&&tr.bars.length>0&&tr.bars.length<=5000)
+    checkRawBarIds(tr.bars)
+   }
   }
  }
  ensureMultiTrack(p)

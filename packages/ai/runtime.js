@@ -204,6 +204,8 @@ function loadGenmuCore() {
     syncActiveTrack,
     addTrack,
     removeTrack,
+    ensureBarCount,
+    spliceMasterBars,
     insertMasterBar,
     deleteMasterBar,
     clearTrackBarContent,

@@ -377,6 +377,100 @@ test('patchBars supports all 11 op types and all 23 techniques cleanly', () => {
   assert.strictEqual(trEdit.project.tracks[1].bars[0].hits[0][2], 'pm');
 });
 
+test('barId allocator bounds sequence numbers and handles >= 2**53 opaque IDs without hanging', () => {
+  const core = loadGenmuCore();
+  const p = createBlankScore({ bars: 5 });
+  p.bars[0].id = 'b9007199254740992'; // 2**53 (would hang ++maxNum without bound)
+  p.bars[1].id = 'b9007199254740991'; // Number.MAX_SAFE_INTEGER
+  p.bars[2].id = 'b99999999999999999999'; // > Number.MAX_SAFE_INTEGER
+  p.bars[3].id = 'b9007199254740992'; // duplicate of 2**53 ID
+  delete p.bars[4].id; // missing ID
+  core.validate(p);
+
+  assert.strictEqual(p.bars[0].id, 'b9007199254740992', 'Valid opaque 2**53 bar ID must be preserved');
+  assert.strictEqual(p.bars[1].id, 'b9007199254740991', 'Valid opaque MAX_SAFE_INTEGER bar ID must be preserved');
+  assert.strictEqual(p.bars[2].id, 'b99999999999999999999', 'Valid opaque oversized numeric bar ID must be preserved');
+  assert.strictEqual(p.bars[3].id, 'b1', 'Duplicate oversized ID must allocate bounded b1');
+  assert.strictEqual(p.bars[4].id, 'b2', 'Missing ID must allocate bounded b2');
+  assert.strictEqual(core.nextBarId(p), 'b3', 'nextBarId must continue bounded sequence after opaque IDs');
+
+  // insertMasterBar on a project containing >= 2**53 IDs must mint unique bounded IDs across tracks
+  core.addTrack(p, 'guitar', { name: 'Accomp', select: false });
+  core.insertMasterBar(p, 0, true);
+  assert.strictEqual(p.bars[0].id, 'b3', 'insertMasterBar(at=0) must mint fresh bounded b3');
+  assert.strictEqual(p.bars[1].id, 'b9007199254740992', 'Existing 2**53 ID must remain intact after insertMasterBar');
+  assert.deepStrictEqual(p.tracks[0].bars.map(b => b.id), p.tracks[1].bars.map(b => b.id));
+
+  // Ceiling boundary near 1e12: b999999999999 + opaque b1000000000000 must skip collision cleanly
+  const pCeil = createBlankScore({ bars: 3 });
+  pCeil.bars[0].id = 'b999999999999';
+  pCeil.bars[1].id = 'b1000000000000';
+  delete pCeil.bars[2].id;
+  core.ensureBarIds(pCeil);
+  assert.deepStrictEqual(
+    pCeil.bars.map(b => b.id),
+    ['b999999999999', 'b1000000000000', 'b1000000000001'],
+    'Allocator must skip existing opaque b1000000000000 without collision'
+  );
+  assert.strictEqual(core.nextBarId(pCeil), 'b1000000000002');
+
+  // Malformed bar IDs must be rejected by validate()
+  for (const badId of ['', 123, 'x'.repeat(65)]) {
+    const pBad = createBlankScore({ bars: 1 });
+    pBad.bars[0].id = badId;
+    assert.throws(() => core.validate(pBad), `validate() must reject invalid b.id=${JSON.stringify(badId)}`);
+  }
+});
+
+test('spliceMasterBars preserves surviving bar IDs when splicing clones before or after originals', () => {
+  const core = loadGenmuCore();
+  const p = createBlankScore({ bars: 4 });
+  core.addTrack(p, 'guitar', { name: 'Track 2', select: false });
+  assert.deepStrictEqual(p.tracks[0].bars.map(b => b.id), ['b1', 'b2', 'b3', 'b4']);
+  assert.deepStrictEqual(p.tracks[1].bars.map(b => b.id), ['b1', 'b2', 'b3', 'b4']);
+
+  // Single clone spliced BEFORE its original (index 1 < original index 2)
+  const orig = p.bars[2];
+  const origT1 = p.tracks[1].bars[2];
+  assert.strictEqual(orig.id, 'b3');
+  assert.strictEqual(core.spliceMasterBars(p, 1, 0, [core.clone(orig)]), true);
+  assert.strictEqual(orig.id, 'b3', 'Original bar must retain its b3 ID when clone is spliced before it');
+  assert.strictEqual(origT1.id, 'b3', 'Track 2 original bar must retain b3');
+  assert.strictEqual(p.bars[3], orig, 'Original bar must now reside at index 3');
+  assert.deepStrictEqual(p.tracks[0].bars.map(b => b.id), ['b1', 'b5', 'b2', 'b3', 'b4']);
+  assert.deepStrictEqual(p.tracks[1].bars.map(b => b.id), ['b1', 'b5', 'b2', 'b3', 'b4']);
+
+  // Batch paste multiple cloned bars BEFORE index 0 (including duplicate within batch)
+  const batch = [core.clone(p.bars[2]), core.clone(p.bars[3]), core.clone(p.bars[2])];
+  assert.strictEqual(core.spliceMasterBars(p, 0, 0, batch), true);
+  assert.strictEqual(orig.id, 'b3', 'Original bar must retain b3 after batch splice before index 0');
+  assert.deepStrictEqual(p.tracks[0].bars.map(b => b.id), ['b6', 'b7', 'b8', 'b1', 'b5', 'b2', 'b3', 'b4']);
+  assert.deepStrictEqual(p.tracks[1].bars.map(b => b.id), ['b6', 'b7', 'b8', 'b1', 'b5', 'b2', 'b3', 'b4']);
+
+  // Batch paste AFTER originals at end
+  assert.strictEqual(core.spliceMasterBars(p, p.bars.length, 0, [core.clone(p.bars[3]), core.clone(orig)]), true);
+  assert.strictEqual(orig.id, 'b3');
+  assert.deepStrictEqual(p.tracks[0].bars.map(b => b.id), ['b6', 'b7', 'b8', 'b1', 'b5', 'b2', 'b3', 'b4', 'b9', 'b10']);
+  assert.deepStrictEqual(p.tracks[1].bars.map(b => b.id), ['b6', 'b7', 'b8', 'b1', 'b5', 'b2', 'b3', 'b4', 'b9', 'b10']);
+
+  // Replacing a deleted slot: default mints fresh ID; explicit preserveDeletedIds preserves deleted slot ID
+  assert.strictEqual(core.spliceMasterBars(p, 1, 1, [core.clone(p.bars[1])]), true);
+  assert.strictEqual(p.bars[1].id, 'b11', 'Replacing deleted slot without preserveDeletedIds must mint fresh ID');
+  assert.strictEqual(p.tracks[1].bars[1].id, 'b11');
+
+  const movedClone = core.clone(p.bars[1]);
+  assert.strictEqual(core.spliceMasterBars(p, 1, 1, [movedClone], { preserveDeletedIds: true }), true);
+  assert.strictEqual(p.bars[1].id, 'b11', 'preserveDeletedIds: true must allow preserving deleted-slot identity');
+  assert.strictEqual(p.tracks[1].bars[1].id, 'b11');
+
+  // patchBars insert_bar before original also preserves original bar IDs across tracks
+  const patched = patchBars(p, [{ op: 'insert_bar', afterBar: 0, copyFromBar: 7 }]);
+  assert.strictEqual(patched.ok, true, JSON.stringify(patched.errors));
+  assert.strictEqual(patched.project.bars[0].id, 'b12');
+  assert.strictEqual(patched.project.bars[7].id, 'b3', 'Original b3 must keep its ID after patchBars insert_bar before it');
+  assert.deepStrictEqual(patched.project.tracks[0].bars.map(b => b.id), patched.project.tracks[1].bars.map(b => b.id));
+});
+
 // ---------------------------------------------------------------------------
 // 3. packages/ai/fretboard-solver.js
 // ---------------------------------------------------------------------------

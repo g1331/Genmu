@@ -880,31 +880,50 @@ function normalizeTrackInstrument(raw){
  }
  return Object.keys(out).length?out:null
 }
+const _BAR_ID_SEQ_RE=/^b([1-9]\d{0,11})$/
 function _isValidBarId(id){
  return typeof id==='string'&&id.length>0&&id.length<=64
 }
-function nextBarId(barsOrProject){
+function _barIdSeqNum(id){
+ if(!_isValidBarId(id))return 0
+ const m=_BAR_ID_SEQ_RE.exec(id)
+ return m?Number(m[1]):0
+}
+function _createBarIdAllocator(){
+ const used=new Set()
  let maxNum=0
- const scan=list=>{
+ const addId=id=>{
+  if(!_isValidBarId(id))return
+  used.add(id)
+  const n=_barIdSeqNum(id)
+  if(n>maxNum)maxNum=n
+ }
+ const addBars=list=>{
   if(!Array.isArray(list))return
-  for(const b of list){
-   if(!_isValidBarId(b?.id))continue
-   const m=/^b(\d+)$/.exec(b.id)
-   if(m){
-    const n=Number(m[1])
-    if(n>maxNum)maxNum=n
+  for(const b of list)addId(b?.id)
+ }
+ const addProject=barsOrProject=>{
+  if(Array.isArray(barsOrProject)){
+   addBars(barsOrProject)
+  }else if(barsOrProject&&typeof barsOrProject==='object'){
+   addBars(barsOrProject.bars)
+   if(Array.isArray(barsOrProject.tracks)){
+    for(const tr of barsOrProject.tracks)addBars(tr?.bars)
    }
   }
  }
- if(Array.isArray(barsOrProject)){
-  scan(barsOrProject)
- }else if(barsOrProject&&typeof barsOrProject==='object'){
-  scan(barsOrProject.bars)
-  if(Array.isArray(barsOrProject.tracks)){
-   for(const tr of barsOrProject.tracks)scan(tr?.bars)
-  }
+ const next=()=>{
+  let cand='b'+(++maxNum)
+  while(used.has(cand))cand='b'+(++maxNum)
+  used.add(cand)
+  return cand
  }
- return 'b'+(maxNum+1)
+ return {used,addId,addBars,addProject,next}
+}
+function nextBarId(barsOrProject){
+ const alloc=_createBarIdAllocator()
+ alloc.addProject(barsOrProject)
+ return alloc.next()
 }
 function ensureBarIds(p){
  if(!p||typeof p!=='object')return p
@@ -912,31 +931,19 @@ function ensureBarIds(p){
   ?(p.tracks[Number.isInteger(p.activeTrack)?clamp(p.activeTrack,0,p.tracks.length-1):0]?.bars||p.bars)
   :p.bars
  if(!Array.isArray(master))return p
- let maxNum=0
- const scanMax=list=>{
-  if(!Array.isArray(list))return
-  for(const b of list){
-   if(!_isValidBarId(b?.id))continue
-   const m=/^b(\d+)$/.exec(b.id)
-   if(m){
-    const n=Number(m[1])
-    if(n>maxNum)maxNum=n
-   }
-  }
- }
- scanMax(master)
- if(Array.isArray(p.tracks))for(const tr of p.tracks)scanMax(tr?.bars)
- const used=new Set()
+ const alloc=_createBarIdAllocator()
+ alloc.addBars(master)
+ if(Array.isArray(p.tracks))for(const tr of p.tracks)alloc.addBars(tr?.bars)
+ const seen=new Set()
  for(let i=0;i<master.length;i++){
   const b=master[i]
   if(!b||typeof b!=='object')continue
-  if(_isValidBarId(b.id)&&!used.has(b.id)){
-   used.add(b.id)
+  if(_isValidBarId(b.id)&&!seen.has(b.id)){
+   seen.add(b.id)
   }else{
-   let cand='b'+(++maxNum)
-   while(used.has(cand))cand='b'+(++maxNum)
+   const cand=alloc.next()
    b.id=cand
-   used.add(cand)
+   seen.add(cand)
   }
  }
  if(Array.isArray(p.tracks)){
@@ -1391,6 +1398,31 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
  const ins=Array.isArray(insertActiveBars)?insertActiveBars:[]
  if(len-del+ins.length>5000)return false
  const copyMeta=opts.copyMeta!==false
+ const preserveDeleted=opts.preserveDeletedIds===true
+ const reservedIds=new Set()
+ const alloc=_createBarIdAllocator()
+ for(const tr of p.tracks){
+  for(let i=0;i<tr.bars.length;i++){
+   const id=tr.bars[i]?.id
+   if(_isValidBarId(id)){
+    alloc.addId(id)
+    if(!preserveDeleted||i<pos||i>=pos+del)reservedIds.add(id)
+   }
+  }
+ }
+ for(const sb of ins)alloc.addId(sb?.id)
+ const batchIds=new Set()
+ const slotIds=new Array(ins.length)
+ for(let k=0;k<ins.length;k++){
+  const cand=ins[k]?.id
+  if(_isValidBarId(cand)&&!reservedIds.has(cand)&&!batchIds.has(cand)){
+   slotIds[k]=cand
+  }else{
+   slotIds[k]=alloc.next()
+  }
+  batchIds.add(slotIds[k])
+ }
+ const fallbackBarId=(len-del+ins.length===0)?alloc.next():null
  for(let ti=0;ti<p.tracks.length;ti++){
   const tr=p.tracks[ti]
   let toInsert
@@ -1401,10 +1433,13 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
   }else{
    toInsert=ins.map(sb=>cloneMasterBarLayout(sb,copyMeta))
   }
+  for(let k=0;k<toInsert.length;k++){
+   if(toInsert[k]&&slotIds[k])toInsert[k].id=slotIds[k]
+  }
   const hadPitchChanges=tr.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)||(Array.isArray(toInsert)&&toInsert.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length))
   const harmSnap=hadPitchChanges?snapshotSettledHarmonics(tr):null
   tr.bars.splice(pos,del,...toInsert)
-  if(!tr.bars.length)tr.bars.push(bar())
+  if(!tr.bars.length)tr.bars.push(bar(4,4,fallbackBarId))
   if(hadPitchChanges)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
  ensureBarIds(p)

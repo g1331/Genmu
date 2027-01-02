@@ -217,7 +217,13 @@ function clipboardBars(k){
      else project.bars.push(bar(barClipboard.bars[j]?.n||4,barClipboard.bars[j]?.d||4))
     }
     if(typeof replaceTrackBarContent==='function')replaceTrackBarContent(project.bars[at+j],barClipboard.bars[j])
-    else project.bars[at+j]=clone(barClipboard.bars[j])
+    else{
+     const prevId=project.bars[at+j]?.id
+     const nb=clone(barClipboard.bars[j])
+     if(prevId!=null)nb.id=prevId
+     else delete nb.id
+     project.bars[at+j]=nb
+    }
    }
    pos.i=at;pos.x=0
   },false)
@@ -228,7 +234,11 @@ function clipboardBars(k){
  const at=pos.i+1
  change(()=>{
   if(typeof spliceMasterBars==='function')spliceMasterBars(project,at,0,clone(barClipboard.bars))
-  else project.bars.splice(at,0,...clone(barClipboard.bars))
+  else{
+   const ins=clone(barClipboard.bars)
+   for(const b of ins)if(b&&typeof b==='object')delete b.id
+   project.bars.splice(at,0,...ins)
+  }
   pos.i=at;pos.x=0
  },false)
  setRegion({lo:at,hi:at+count})

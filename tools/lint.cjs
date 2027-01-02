@@ -90,22 +90,242 @@ for (const dir of EXTRA_JS_DIRS) {
 }
 
 // 3b. Pure Zero-DOM architectural seam check:
-//     packages/shared/, packages/score/, and packages/time/ must never reference `document` or `window`.
+//     packages/shared/, packages/score/, and packages/time/ (recursively) must never reference `document` or `window`.
 const PURE_ZERO_DOM_DIRS = ['packages/shared', 'packages/score', 'packages/time'];
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'case', 'throw', 'typeof', 'void', 'delete',
+  'in', 'instanceof', 'new', 'of', 'yield', 'await', 'else', 'do',
+]);
 function stripJsCommentsAndStrings(code) {
-  return code
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/\/\/[^\n]*/g, '')
-    .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, '""');
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  let inTemplate = false;
+  const templateBraceDepths = [];
+  // Track whether `/` can start a RegExp literal based on the previous code token.
+  let canStartRegex = true;
+
+  while (i < n) {
+    const ch = code[i];
+    const next = i + 1 < n ? code[i + 1] : '';
+
+    if (inTemplate) {
+      if (ch === '\\') {
+        if (next === '\n') out += ' \n';
+        else out += '  ';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += ' ';
+        i++;
+        inTemplate = false;
+        canStartRegex = false;
+        continue;
+      }
+      if (ch === '$' && next === '{') {
+        out += '  ';
+        i += 2;
+        templateBraceDepths.push(0);
+        inTemplate = false;
+        canStartRegex = true;
+        continue;
+      }
+      out += ch === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+
+    // Line comment
+    if (ch === '/' && next === '/') {
+      out += '  ';
+      i += 2;
+      while (i < n && code[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < n) {
+        if (code[i] === '*' && code[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          break;
+        }
+        out += code[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+
+    // Single or double quoted string
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      out += ' ';
+      i++;
+      while (i < n) {
+        const c = code[i];
+        if (c === '\\') {
+          const nc = i + 1 < n ? code[i + 1] : '';
+          out += nc === '\n' ? ' \n' : '  ';
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          out += ' ';
+          i++;
+          break;
+        }
+        if (c === '\n') {
+          out += '\n';
+          i++;
+          break;
+        }
+        out += ' ';
+        i++;
+      }
+      canStartRegex = false;
+      continue;
+    }
+
+    // Template literal start
+    if (ch === '`') {
+      out += ' ';
+      i++;
+      inTemplate = true;
+      continue;
+    }
+
+    // RegExp literal (only when syntactically allowed and closing `/` appears on the same line)
+    if (ch === '/' && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n && code[j] !== '\n' && code[j] !== '\r') {
+        const rc = code[j];
+        if (rc === '\\') {
+          j += 2;
+          continue;
+        }
+        if (rc === '[') {
+          inClass = true;
+          j++;
+          continue;
+        }
+        if (rc === ']' && inClass) {
+          inClass = false;
+          j++;
+          continue;
+        }
+        if (rc === '/' && !inClass) {
+          j++;
+          while (j < n && /[a-zA-Z]/.test(code[j])) j++;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        out += ' '.repeat(j - i);
+        i = j;
+        canStartRegex = false;
+        continue;
+      }
+    }
+
+    // Braces (tracking nested braces inside `${ ... }` template expressions)
+    if (ch === '{') {
+      if (templateBraceDepths.length > 0) {
+        templateBraceDepths[templateBraceDepths.length - 1]++;
+      }
+      out += ch;
+      i++;
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === '}') {
+      if (templateBraceDepths.length > 0) {
+        if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+          templateBraceDepths.pop();
+          out += ' ';
+          i++;
+          inTemplate = true;
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1]--;
+      }
+      out += ch;
+      i++;
+      canStartRegex = true;
+      continue;
+    }
+
+    // Identifiers / keywords
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+      out += word;
+      i = j;
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
+      continue;
+    }
+
+    // Numbers
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9a-zA-Z_.]/.test(code[j])) j++;
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    // Whitespace
+    if (/\s/.test(ch)) {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    // Increment / decrement (`++` / `--`)
+    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
+      out += ch + next;
+      i += 2;
+      continue;
+    }
+
+    // Other punctuation / operators
+    out += ch;
+    i++;
+    canStartRegex = ch !== ')' && ch !== ']';
+  }
+
+  return out;
+}
+function walkJsFiles(rootDir, relPrefix) {
+  const results = [];
+  if (!fs.existsSync(rootDir)) return results;
+  for (const ent of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, ent.name);
+    const rel = `${relPrefix}/${ent.name}`;
+    if (ent.isDirectory()) {
+      results.push(...walkJsFiles(full, rel));
+    } else if (ent.isFile() && (ent.name.endsWith('.js') || ent.name.endsWith('.cjs') || ent.name.endsWith('.mjs'))) {
+      results.push({ full, rel });
+    }
+  }
+  return results;
 }
 let pureZeroDomChecked = 0;
 for (const dir of PURE_ZERO_DOM_DIRS) {
-  const fullDir = path.join(ROOT, dir);
-  if (!fs.existsSync(fullDir)) continue;
-  for (const ent of fs.readdirSync(fullDir, { withFileTypes: true })) {
-    if (!ent.isFile() || (!ent.name.endsWith('.js') && !ent.name.endsWith('.cjs') && !ent.name.endsWith('.mjs'))) continue;
-    const rel = `${dir}/${ent.name}`;
-    const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(path.join(fullDir, ent.name)));
+  for (const { full, rel } of walkJsFiles(path.join(ROOT, dir), dir)) {
+    const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(full));
     const lines = cleaned.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const m = /\b(document|window)\b/.exec(lines[i]);
