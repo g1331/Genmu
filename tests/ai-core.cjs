@@ -1568,6 +1568,64 @@ test('Issue #64: rhFinger normalization, validate.js bounds, CLI/patch round-tri
   const vTrapped = validateFingering(pTrapped);
   assert(vTrapped.issues.some(i => i.code === 'FINGER_HOLD_CONFLICT'), 'Same-fret barre trapping an intermediate open string must warn');
 
+  // (d) P1-1: Explicit ring-hold (hold:'hold', writtenRing, naturalLength) extends past effDur & retires cleanly after first conflict
+  let pRingHold = createBlankScore({ bars: 3 });
+  pRingHold = patchBars(pRingHold, [
+    { op: 'set_note', bar: 1, tick: 0, string: 4, fret: 3, len: 480, fx: { finger: 1, hold: 'hold' } },
+    { op: 'set_note', bar: 1, tick: 960, string: 2, fret: 5, len: 480, fx: { finger: 1 } },
+    // Subsequent bar using finger 1 must NOT cascade-spam from the already-retired Bar 1 hold
+    { op: 'set_note', bar: 2, tick: 0, string: 1, fret: 7, len: 480, fx: { finger: 1 } },
+    { op: 'set_note', bar: 3, tick: 0, string: 0, fret: 8, len: 480, fx: { finger: 1 } },
+  ]).project;
+  const vRingHold = validateFingering(pRingHold);
+  const ringConflicts = vRingHold.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT');
+  assert.strictEqual(ringConflicts.length, 1, `Expected 1 non-cascading conflict for hold:'hold' ring tail, got: ${JSON.stringify(ringConflicts)}`);
+  assert.strictEqual(ringConflicts[0].bar, 1);
+  assert.strictEqual(ringConflicts[0].tick, 960);
+  assert.strictEqual(ringConflicts[0].conflictWith.bar, 1);
+  assert.strictEqual(ringConflicts[0].conflictWith.tick, 0);
+
+  // Un-damped open string rings past its beatLen until replacement/stop and still triggers trapped-open-barre
+  let pOpenRingTrap = createBlankScore({ bars: 1 });
+  pOpenRingTrap = patchBars(pOpenRingTrap, [
+    { op: 'set_beat', bar: 1, tick: 0, len: 480, notes: [{ s: 4, f: 3, fx: { finger: 1, len: 1920 } }, { s: 2, f: 0, fx: { len: 480 } }] },
+    { op: 'set_note', bar: 1, tick: 960, string: 0, fret: 3, len: 960, fx: { finger: 1 } },
+  ]).project;
+  const vOpenRingTrap = validateFingering(pOpenRingTrap);
+  assert.strictEqual(
+    vOpenRingTrap.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT').length,
+    1,
+    'Un-damped ringing open string (past beatLen 480) must be detected as trapped by barre at tick 960'
+  );
+
+  // (e) P1-2: Intermediate open string plucked AFTER a same-fret barre is already formed triggers trapped_open_barre
+  let pOpenAfterBarre = createBlankScore({ bars: 1 });
+  pOpenAfterBarre = patchBars(pOpenAfterBarre, [
+    { op: 'set_note', bar: 1, tick: 0, string: 1, fret: 5, len: 1920, fx: { finger: 1 } },
+    { op: 'set_note', bar: 1, tick: 240, string: 3, fret: 5, len: 1920, fx: { finger: 1 } },
+    { op: 'set_note', bar: 1, tick: 480, string: 2, fret: 0, len: 480 },
+  ]).project;
+  const vOpenAfterBarre = validateFingering(pOpenAfterBarre);
+  const openAfterConflicts = vOpenAfterBarre.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT');
+  assert.strictEqual(openAfterConflicts.length, 1, `Expected 1 trapped_open_barre conflict on arriving open string, got: ${JSON.stringify(openAfterConflicts)}`);
+  assert.strictEqual(openAfterConflicts[0].bar, 1);
+  assert.strictEqual(openAfterConflicts[0].tick, 480);
+  assert.strictEqual(openAfterConflicts[0].string, 2);
+  assert.strictEqual(openAfterConflicts[0].finger, 1);
+
+  // Simultaneous onset of barre note + intermediate open string must not double-emit
+  let pSimulOpenBarre = createBlankScore({ bars: 1 });
+  pSimulOpenBarre = patchBars(pSimulOpenBarre, [
+    { op: 'set_note', bar: 1, tick: 0, string: 1, fret: 5, len: 1920, fx: { finger: 1 } },
+    { op: 'set_beat', bar: 1, tick: 480, len: 960, notes: [{ s: 3, f: 5, fx: { finger: 1, len: 960 } }, { s: 2, f: 0, fx: { len: 960 } }] },
+  ]).project;
+  const vSimulOpenBarre = validateFingering(pSimulOpenBarre);
+  assert.strictEqual(
+    vSimulOpenBarre.issues.filter(i => i.code === 'FINGER_HOLD_CONFLICT').length,
+    1,
+    'Simultaneous barre completion + open string must emit exactly 1 conflict (no duplicate)'
+  );
+
   // 5) Multi-bar fretted sustain cap in fretting.js (without fx.len)
   const pCap = core.blank();
   pCap.bpm = pCap.base = 120;
