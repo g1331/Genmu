@@ -500,7 +500,7 @@ function mkBase(title, opts = {}) {
       const defaultFolded = [...document.querySelectorAll('.gtp-pal-group.folded')].map(g => g.dataset.group);
 
       const expectedActs = [
-        'bend', 'grace', 'lht', 'arpeggio', 'amUp', 'amMod', 'rht',
+        'bend', 'grace', 'lht', 'arpeggio', 'am', 'rht',
         'staccato', 'accent', 'ghost', 'vibrato', 'catchBrush', 'clearTop',
       ];
       const missingActs = expectedActs.filter(id => !document.querySelector(`[data-gtp-act="${id}"]`));
@@ -529,8 +529,9 @@ function mkBase(title, opts = {}) {
       document.getElementById('ok')?.click();
       const graceSaved = b.cols[0].fx[0]?.grace?.fret === 3 && b.cols[0].fx[0]?.grace?.kind === 'slide';
 
-      // Test AM Modifiers modal
-      document.querySelector('[data-gtp-act="amMod"]').click();
+      // Test AM Modifiers modal via unified AM variant popover (Alt+Click -> AM⚙)
+      document.querySelector('[data-gtp-act="am"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
+      document.querySelector('#gtpVariantMenu [data-var-idx="3"]')?.click();
       const amModalOpen = !!document.getElementById('gtpAmModModal');
       document.querySelector('[data-am-dir="up"]')?.click();
       const gl = document.getElementById('gtpAmGlance'); if (gl) gl.checked = true;

@@ -231,7 +231,7 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
 
       // (a) Single-click toggle ON then 1-click toggle OFF for multi-state & single-state techniques
       const singleChecks = {};
-      for (const act of ['slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'amDown', 'ta', 'pm', 'letRing']) {
+      for (const act of ['slideIn', 'slideOut', 'vibrato', 'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'ras', 'down', 'up', 'am', 'ta', 'pm', 'letRing']) {
         clickPal(act);
         const afterOn = isOn(act);
         clickPal(act);

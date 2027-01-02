@@ -1358,13 +1358,13 @@ function parseMidiEvents(bytes) {
         // Expand articulation group if folded
         document.querySelectorAll('.gtp-pal-group.folded .gtp-pal-ghead').forEach(btn => btn.click());
 
-        // Muted AM via palette button
-        document.querySelector('[data-gtp-act="amDown"]').click();
-        const deadAmPreserved = !!project.bars[0].cols[0].fx[0]?.dead && !!project.bars[0].cols[0].am;
+        // Muted AM via unified AM palette button (1-click enables AM↓)
+        document.querySelector('[data-gtp-act="am"]').click();
+        const deadAmPreserved = !!project.bars[0].cols[0].fx[0]?.dead && !!project.bars[0].cols[0].am && project.bars[0].cols[0].mode === 'down';
 
         // Column mode='mute' -> AM↓ -> right-panel #modes [data-m="mute"] toggle keeps c.am!
         pos.i = 0; pos.x = 960; pos.s = 2; redraw();
-        document.querySelector('[data-gtp-act="amDown"]').click();
+        document.querySelector('[data-gtp-act="am"]').click();
         const migratedMute = !!project.bars[0].cols[960].fx[2]?.mute && !!project.bars[0].cols[960].am;
         document.querySelector('#modes [data-m="mute"]')?.click(); // toggles off per-string mute
         const afterModeToggleOff = !project.bars[0].cols[960].fx[2]?.mute && !!project.bars[0].cols[960].am;

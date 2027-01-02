@@ -71,7 +71,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
 
     const variantRes = await page.evaluate(async () => {
       const checked = [];
-      const multiActs = ['dot', 'triplet', 'slideIn', 'slideOut', 'vibrato', 'buzz', 'ah', 'th', 'ras', 'arpeggio', 'golpe', 'scrape', 'accent', 'tremolo', 'zone'];
+      const multiActs = ['dot', 'triplet', 'slideIn', 'slideOut', 'vibrato', 'buzz', 'ah', 'th', 'ras', 'arpeggio', 'golpe', 'scrape', 'accent', 'tremolo', 'zone', 'am'];
       for (const act of multiActs) {
         const btn = document.querySelector(`#gtpPalette [data-gtp-act="${act}"]`);
         if (!btn) throw new Error(`Missing palette button for ${act}`);
@@ -160,6 +160,72 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       document.querySelector('#gtpVariantMenu [data-var-idx="3"]')?.click();
       checked.push({ act: 'ras', roll: project.bars[0].cols[0].roll, badge: rasBtn.querySelector('.gtp-var-badge')?.textContent || '', rasAnnot: project.bars[0].annotations?.[0] || null });
 
+      // Unified AM button (Issue #80): 3x3 rh-body grid, 1-click AM↓ default, Shift+Click cycle, Right-Click/Alt+Click popover, badges & programmatic aliases
+      const rhBodyActs = [...document.querySelectorAll('#gtpPalette [data-gtp-sub="rh-body"]')].map(b => b.dataset.gtpAct);
+      const noLegacyAmBtns = !document.querySelector('#gtpPalette [data-gtp-act="amDown"]') &&
+        !document.querySelector('#gtpPalette [data-gtp-act="amUp"]') &&
+        !document.querySelector('#gtpPalette [data-gtp-act="amMod"]');
+      const amBtn = document.querySelector('#gtpPalette [data-gtp-act="am"]');
+      // Reset col 0 cleanly
+      const amCol = project.bars[0].cols[0];
+      amCol.am = false; amCol.mode = 'pick'; delete amCol.roll; delete amCol.arpeggio; delete amCol.glance; delete amCol.nearBridge; delete amCol.muteHigh;
+      GTPEditor.syncPalette();
+      // 1-click enables AM↓ (mode: 'down') with badge '↓'
+      amBtn.click();
+      const amClick1 = { am: amCol.am, mode: amCol.mode, on: amBtn.classList.contains('on'), badge: amBtn.querySelector('.gtp-var-badge')?.textContent || '' };
+      // 2nd click toggles AM OFF
+      amBtn.click();
+      const amClick2 = { am: amCol.am, mode: amCol.mode, on: amBtn.classList.contains('on'), badgeHidden: !!amBtn.querySelector('.gtp-var-badge')?.hidden };
+      // Shift+Click cycles: off -> down -> pick -> up -> off
+      amBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const amShift1 = { am: amCol.am, mode: amCol.mode, badge: amBtn.querySelector('.gtp-var-badge')?.textContent || '' };
+      amBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const amShift2 = { am: amCol.am, mode: amCol.mode, badge: amBtn.querySelector('.gtp-var-badge')?.textContent || '' };
+      // Verify EN badge for pick ('Pk')
+      GenmuI18n.setLang('en');
+      GTPEditor.syncPalette();
+      const amPickBadgeEn = amBtn.querySelector('.gtp-var-badge')?.textContent || '';
+      GenmuI18n.setLang('zh');
+      GTPEditor.syncPalette();
+      amBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const amShift3 = { am: amCol.am, mode: amCol.mode, badge: amBtn.querySelector('.gtp-var-badge')?.textContent || '' };
+      amBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const amShift4 = { am: amCol.am, mode: amCol.mode, on: amBtn.classList.contains('on') };
+      // Right-click opens #gtpVariantMenu -> index 3 ('mod') auto-enables AM↓ and opens #gtpAmModModal
+      amBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      const amCtxMenuOpen = !!document.getElementById('gtpVariantMenu');
+      const amOptCount = document.querySelectorAll('#gtpVariantMenu [data-var-idx]').length;
+      document.querySelector('#gtpVariantMenu [data-var-idx="3"]')?.click();
+      const amModOpened = !!document.getElementById('gtpAmModModal');
+      const amAutoDownBeforeOk = amCol.am === true && amCol.mode === 'down';
+      const glCb = document.getElementById('gtpAmGlance'); if (glCb) glCb.checked = true;
+      const brCb = document.getElementById('gtpAmBridge'); if (brCb) brCb.checked = true;
+      document.getElementById('ok')?.click();
+      const amModBadgeZh = amBtn.querySelector('.gtp-var-badge')?.textContent || '';
+      // Re-open menu via Alt+Click: 'down' aria-checked=true, 'mod' annotated with '轻/桥', then click Turn Off / Remove
+      amBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
+      const amDownChecked = document.querySelector('#gtpVariantMenu [data-var-idx="0"]')?.getAttribute('aria-checked');
+      const amModSubTag = document.querySelector('#gtpVariantMenu [data-var-idx="3"] .gtp-var-sub')?.textContent || '';
+      const amModMarkedOn = !!document.querySelector('#gtpVariantMenu [data-var-idx="3"]')?.classList.contains('on');
+      document.querySelector('#gtpVariantMenu .off-opt')?.click();
+      const amAfterOff = { am: amCol.am, glance: !!amCol.glance, nearBridge: !!amCol.nearBridge, on: amBtn.classList.contains('on') };
+      // Programmatic backward compatibility: amDown, amUp, amMod
+      window.GTPEditor.applyTechnique(null, 'amDown');
+      const progAmDownOk = amCol.am === true && amCol.mode === 'down';
+      window.GTPEditor.applyTechnique(null, 'amUp');
+      const progAmUpOk = amCol.am === true && amCol.mode === 'up';
+      window.GTPEditor.applyTechnique(null, 'amMod');
+      const progAmModOk = !!document.getElementById('gtpAmModModal');
+      document.getElementById('popup')?.close();
+      window.GTPEditor.applyTechnique(null, 'am', { forceOff: true });
+      checked.push({
+        act: 'am', rhBodyCount: rhBodyActs.length, noLegacyAmBtns,
+        amClick1, amClick2, amShift1, amShift2, amPickBadgeEn, amShift3, amShift4,
+        amCtxMenuOpen, amOptCount, amModOpened, amAutoDownBeforeOk, amModBadgeZh,
+        amDownChecked, amModSubTag, amModMarkedOn, amAfterOff,
+        progAmDownOk, progAmUpOk, progAmModOk,
+      });
+
       // TouchPad Alt+Click on `dot` -> index 1 is double-dot (`..`) & `triplet` -> index 1 is quintuplet (`5`)
       document.getElementById('toggleTouchPad')?.click();
       const tpDot = document.querySelector('#gtpTouchPad [data-tp-act="dot"]');
@@ -198,9 +264,32 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.equal(variantRes[5].roll, 5);
     assert.equal(variantRes[5].badge, '×5');
     assert.equal(variantRes[5].rasAnnot, null, 'Palette ras must NOT pollute b.annotations with 小轮扫5 (A6)');
-    assert.equal(variantRes[6].dotsAfterTp, 2);
-    assert.equal(variantRes[6].tupletAfterTp, 5);
-    console.log('  PASS  [1] #gtpVariantMenu Alt+Click & 360ms long-press + live .gtp-var-badge + #gtpTouchPad dot/triplet');
+    const amRes = variantRes.find(x => x.act === 'am');
+    const tpRes = variantRes.find(x => x.act === 'touchPad');
+    assert.equal(amRes.rhBodyCount, 9, `rh-body must have 9 items (3x3 grid), got ${amRes.rhBodyCount}`);
+    assert.equal(amRes.noLegacyAmBtns, true, 'Standalone amDown/amUp/amMod buttons must be removed from palette');
+    assert.deepEqual(amRes.amClick1, { am: true, mode: 'down', on: true, badge: '↓' }, '1-click AM must enable AM↓ with ↓ badge');
+    assert.deepEqual(amRes.amClick2, { am: false, mode: 'pick', on: false, badgeHidden: true }, '2nd click AM must toggle off cleanly');
+    assert.deepEqual(amRes.amShift1, { am: true, mode: 'down', badge: '↓' });
+    assert.deepEqual(amRes.amShift2, { am: true, mode: 'pick', badge: '·' });
+    assert.equal(amRes.amPickBadgeEn, 'Pk', 'EN badge for AM pick must be Pk');
+    assert.deepEqual(amRes.amShift3, { am: true, mode: 'up', badge: '↑' });
+    assert.deepEqual(amRes.amShift4, { am: false, mode: 'pick', on: false });
+    assert.equal(amRes.amCtxMenuOpen, true, 'Right-click on AM button must open #gtpVariantMenu');
+    assert.equal(amRes.amOptCount, 4, 'AM variant menu must expose 4 options (down, pick, up, mod)');
+    assert.equal(amRes.amModOpened, true, 'Selecting AM⚙ in popover must open #gtpAmModModal');
+    assert.equal(amRes.amAutoDownBeforeOk, true, 'Selecting AM⚙ when AM is off must auto-enable AM↓');
+    assert.equal(amRes.amModBadgeZh, '↓+', 'Active AM modifiers must append + indicator to direction badge');
+    assert.equal(amRes.amDownChecked, 'true', 'Active AM direction option must have aria-checked=true');
+    assert.equal(amRes.amModSubTag, '轻/桥', 'Active AM modifiers must be summarized on AM⚙ menu item');
+    assert.equal(amRes.amModMarkedOn, true, 'AM⚙ menu item must be marked .on when modifiers are active');
+    assert.deepEqual(amRes.amAfterOff, { am: false, glance: false, nearBridge: false, on: false });
+    assert.equal(amRes.progAmDownOk, true, 'Programmatic applyTechnique(amDown) must remain supported');
+    assert.equal(amRes.progAmUpOk, true, 'Programmatic applyTechnique(amUp) must remain supported');
+    assert.equal(amRes.progAmModOk, true, 'Programmatic applyTechnique(amMod) must remain supported');
+    assert.equal(tpRes.dotsAfterTp, 2);
+    assert.equal(tpRes.tupletAfterTp, 5);
+    console.log('  PASS  [1] #gtpVariantMenu Alt+Click, Right-Click & 360ms long-press + live .gtp-var-badge + unified AM + #gtpTouchPad dot/triplet');
 
     // -----------------------------------------------------------------------
     // [2] Left-Hand Fingering (`fx.finger` 0..4: T, 1..4) across UI, SVG, MusicXML, GP & fretting.js
