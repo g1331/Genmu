@@ -22,6 +22,9 @@ export function createAudioSession() {
    decodeImpl = fn;
    if (!decodeFn) decodeFn = fn;
   },
+  get hasCustomDecode() {
+   return Boolean(decodeFn && decodeImpl && decodeFn !== decodeImpl);
+  },
   get decodeFn() {
    return decodeFn || decodeImpl;
   },

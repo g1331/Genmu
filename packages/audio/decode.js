@@ -255,10 +255,32 @@ export function decodeCacheKey(id,profileOrProject,sampleRate,bankObj){
  const bankToken=bankProvider.getBankToken(bankObj)
  return digest+'@'+sr+'@'+bankToken+':'+id
 }
-function decodeImpl(id,profileOrProject){
+function resolveDecodeArgs(profileOrProjectOrOpts,maybeOpts){
+ if(maybeOpts&&typeof maybeOpts==='object'){
+  return {profileOrProject:profileOrProjectOrOpts,offline:maybeOpts.offline===true}
+ }
+ if(
+  profileOrProjectOrOpts&&
+  typeof profileOrProjectOrOpts==='object'&&
+  !Array.isArray(profileOrProjectOrOpts)&&
+  'offline' in profileOrProjectOrOpts&&
+  !profileOrProjectOrOpts.officialExcluded&&
+  !Array.isArray(profileOrProjectOrOpts.bars)&&
+  !Array.isArray(profileOrProjectOrOpts.tracks)&&
+  !profileOrProjectOrOpts.instrument
+ ){
+  return {
+   profileOrProject:profileOrProjectOrOpts.profileOrProject,
+   offline:profileOrProjectOrOpts.offline===true
+  }
+ }
+ return {profileOrProject:profileOrProjectOrOpts,offline:false}
+}
+function decodeImpl(id,profileOrProjectOrOpts,maybeOpts){
+ const {profileOrProject,offline}=resolveDecodeArgs(profileOrProjectOrOpts,maybeOpts)
  audioSession.notifyDecode(id,profileOrProject)
  if(typeof id==='object'){
-  if(typeof id.createAsync==='function'&&editorSession.isRunning()){
+  if(!offline&&typeof id.createAsync==='function'&&editorSession.isRunning()){
    return id.createAsync()
   }
   return Promise.resolve(id.create())
@@ -287,6 +309,8 @@ function decodeImpl(id,profileOrProject){
 }
 audioSession.setDecodeImpl(decodeImpl)
 
-export function decode(id,profileOrProject){
- return audioSession.decodeFn(id,profileOrProject)
+export function decode(id,profileOrProject,opts){
+ if(opts!==undefined)return audioSession.decodeFn(id,profileOrProject,opts)
+ if(profileOrProject!==undefined)return audioSession.decodeFn(id,profileOrProject)
+ return audioSession.decodeFn(id)
 }

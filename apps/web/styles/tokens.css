@@ -1,0 +1,206 @@
+/* Layer 1: Design Tokens — UI Shell Themes (Dark/Light) & Independent Score Paper Themes */
+
+/* ==========================================================================
+   Genmu 2.28 Phase 2 — Dual-Axis Theme System, GTP 8 Studio Layout & Print
+   Axes:
+     1. UI Shell:    <html data-ui-theme="dark|light">     (default: dark)
+     2. Score Paper: <html data-paper-theme="white|warm|dark"> (default: white)
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. UI Shell Theme Tokens (Dark default, Light daytime studio)
+   -------------------------------------------------------------------------- */
+:root,
+html[data-ui-theme="dark"] {
+  color-scheme: dark;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --ui-canvas: #15181c;
+  --ui-panel: #1b1f24;
+  --ui-panel-alt: #171a1f;
+  --ui-header: #111417;
+  --ui-elevated: #242930;
+  --ui-elevated-hover: #2d333c;
+  --ui-input: #0f1215;
+  --ui-border: #2b313a;
+  --ui-border-strong: #3c4450;
+  --ui-text: #eef1f4;
+  --ui-text-secondary: #98a3ad;
+  --ui-text-muted: #76818d;
+  --ui-accent: #f5a642;
+  --ui-accent-hover: #ffc06d;
+  --ui-accent-ink: #24190d;
+  --ui-accent-soft: rgba(245, 166, 66, 0.15);
+  --ui-accent-border: rgba(245, 166, 66, 0.44);
+  --ui-signal: #4fd1a5;
+  --ui-signal-soft: rgba(79, 209, 165, 0.14);
+  --ui-signal-border: rgba(79, 209, 165, 0.40);
+  --ui-danger: #f87171;
+  --ui-danger-soft: rgba(248, 113, 113, 0.16);
+  --ui-danger-border: rgba(248, 113, 113, 0.45);
+  --ui-hover: rgba(255, 255, 255, 0.065);
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --ui-scrollbar: #454d56;
+  --ui-track-thumb-ring: #1b1f24;
+  --ui-slider-track: #383f47;
+  --ui-meter-off: #30373e;
+  --ui-backdrop: rgba(7, 9, 12, 0.72);
+
+  /* Backward-compatible legacy variable aliases */
+  --bg: var(--ui-canvas);
+  --paper: var(--ui-panel);
+  --line: var(--ui-border);
+  --dim: var(--ui-text-secondary);
+  --gold: var(--ui-accent);
+  --ink: var(--ui-text);
+  --green: var(--ui-signal);
+}
+
+html[data-ui-theme="light"] {
+  color-scheme: light;
+  --ui-canvas: #eaeef3;
+  --ui-panel: #ffffff;
+  --ui-panel-alt: #f6f8fb;
+  --ui-header: #f3f5f8;
+  --ui-elevated: #e8ecf2;
+  --ui-elevated-hover: #dce2eb;
+  --ui-input: #f8fafc;
+  --ui-border: #d5dce5;
+  --ui-border-strong: #b8c2cf;
+  --ui-text: #1b2026;
+  --ui-text-secondary: #586370;
+  --ui-text-muted: #66717e;
+  --ui-accent: #9e4c00;
+  --ui-accent-hover: #823d00;
+  --ui-accent-ink: #ffffff;
+  --ui-accent-soft: rgba(158, 76, 0, 0.10);
+  --ui-accent-border: rgba(158, 76, 0, 0.38);
+  --ui-signal: #0a7560;
+  --ui-signal-soft: rgba(10, 117, 96, 0.10);
+  --ui-signal-border: rgba(10, 117, 96, 0.34);
+  --ui-danger: #dc2626;
+  --ui-danger-soft: rgba(220, 38, 38, 0.10);
+  --ui-danger-border: rgba(220, 38, 38, 0.36);
+  --ui-hover: rgba(15, 23, 42, 0.06);
+  --ui-shadow: 0 10px 28px rgba(15, 23, 42, 0.13);
+  --ui-scrollbar: #b8c1cc;
+  --ui-track-thumb-ring: #ffffff;
+  --ui-slider-track: #cfd6df;
+  --ui-meter-off: #dce2ea;
+  --ui-backdrop: rgba(15, 23, 42, 0.42);
+
+  --bg: var(--ui-canvas);
+  --paper: var(--ui-panel);
+  --line: var(--ui-border);
+  --dim: var(--ui-text-secondary);
+  --gold: var(--ui-accent);
+  --ink: var(--ui-text);
+  --green: var(--ui-signal);
+}
+
+/* --------------------------------------------------------------------------
+   2. Score Paper Theme Tokens (Independent of UI Shell! Default: white)
+   -------------------------------------------------------------------------- */
+:root,
+html[data-paper-theme="white"] {
+  --paper-bg: #ffffff;
+  --paper-surround: #242931;
+  --paper-border: #d5dce4;
+  --paper-shadow: 0 14px 36px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.18);
+  --paper-ink: #16181c;
+  --paper-muted: #5f6770;
+  --paper-staff: #6d757e;
+  --paper-staff-light: #a2aab3;
+  --paper-barline: #2c3138;
+  --paper-accent: #b45309;
+  --paper-teal: #0f766e;
+  --paper-blue: #1d4ed8;
+  --paper-danger: #dc2626;
+  --paper-cursor: #2563eb;
+  --paper-cursor-bg: rgba(37, 99, 235, 0.14);
+  --paper-sel-bg: rgba(37, 99, 235, 0.11);
+  --paper-playhead: #d97706;
+  --paper-playhead-bg: rgba(217, 119, 6, 0.13);
+  --paper-halo: #ffffff;
+  --paper-badge-bg: #f3f5f8;
+  --paper-badge-border: #cbd3dc;
+  --paper-hover: rgba(37, 99, 235, 0.065);
+  --paper-vel-bg: #f4f6f9;
+  --paper-vel-bar: #0f766e;
+  --paper-vel-active: #2563eb;
+}
+
+html[data-ui-theme="light"]:not([data-paper-theme]),
+html[data-ui-theme="light"][data-paper-theme="white"] {
+  --paper-surround: #dfe4ec;
+  --paper-shadow: 0 8px 26px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+html[data-paper-theme="warm"] {
+  --paper-bg: #fbf7ef;
+  --paper-surround: #292520;
+  --paper-border: #dcd2c1;
+  --paper-shadow: 0 12px 32px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16);
+  --paper-ink: #241e18;
+  --paper-muted: #6c6155;
+  --paper-staff: #8a7f72;
+  --paper-staff-light: #b4a99a;
+  --paper-barline: #3e342a;
+  --paper-accent: #a64b0a;
+  --paper-teal: #15695d;
+  --paper-blue: #245294;
+  --paper-danger: #c0392b;
+  --paper-cursor: #b45309;
+  --paper-cursor-bg: rgba(180, 83, 9, 0.15);
+  --paper-sel-bg: rgba(180, 83, 9, 0.11);
+  --paper-playhead: #c25e00;
+  --paper-playhead-bg: rgba(194, 94, 0, 0.13);
+  --paper-halo: #fbf7ef;
+  --paper-badge-bg: #f1e9db;
+  --paper-badge-border: #d5c7b2;
+  --paper-hover: rgba(180, 83, 9, 0.07);
+  --paper-vel-bg: #f3ede0;
+  --paper-vel-bar: #15695d;
+  --paper-vel-active: #b45309;
+}
+
+html[data-ui-theme="light"][data-paper-theme="warm"] {
+  --paper-surround: #e6dfd2;
+  --paper-shadow: 0 8px 24px rgba(68, 52, 32, 0.10), 0 1px 3px rgba(68, 52, 32, 0.08);
+}
+
+html[data-paper-theme="dark"] {
+  --paper-bg: #1b1e21;
+  --paper-surround: #121518;
+  --paper-border: #323840;
+  --paper-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --paper-ink: #ece5d8;
+  --paper-muted: #98a3ad;
+  --paper-staff: #687178;
+  --paper-staff-light: #505860;
+  --paper-barline: #848a8e;
+  --paper-accent: #ffbe6d;
+  --paper-teal: #7fe2cf;
+  --paper-blue: #8ec5ff;
+  --paper-danger: #ff8e7a;
+  --paper-cursor: #ffbe6d;
+  --paper-cursor-bg: rgba(255, 190, 109, 0.18);
+  --paper-sel-bg: rgba(255, 190, 109, 0.12);
+  --paper-playhead: #4fd1a5;
+  --paper-playhead-bg: rgba(79, 209, 165, 0.16);
+  --paper-halo: #1b1e21;
+  --paper-badge-bg: #252a30;
+  --paper-badge-border: #3b424c;
+  --paper-hover: rgba(255, 190, 109, 0.08);
+  --paper-vel-bg: #16191c;
+  --paper-vel-bar: #4fd1a5;
+  --paper-vel-active: #ffbe6d;
+}
+
+html[data-ui-theme="light"][data-paper-theme="dark"] {
+  --paper-surround: #2a2f36;
+  --paper-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+}
+

@@ -620,12 +620,21 @@ function buildSingleVoiceFixture() {
         DEFAULT_SAMPLE_RESOLVER.isDirectSample(bank, '0_0_1') &&
         DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_1');
 
-      // Phase 3: Verify frozen GenmuRuntime facade & browser-native fretboard-solver / score-patch
+      // Phase 3 & 4: Verify frozen GenmuRuntime facade, packages/edit parity, byte-identical
+      // browser vs Node patchBars, and unified renderOfflineBuffer tail preservation & running decoupling
+      const phase4ParityOps = [
+        { op: 'set_note', bar: 1, tick: 480, string: 0, fret: 7, duration: 480, velocity: 88 },
+        { op: 'set_technique', barId: p.bars[0].id, tick: 480, string: 0, technique: 'vibrato', value: true },
+        { op: 'set_bar_meta', barId: p.bars[1].id, section: 'Phase4Parity' },
+        { op: 'set_acoustics', acoustics: { bodyPreset: 'warm-studio', bodyWarmth: 64, topBrightness: 56 } },
+      ];
       const runtimeCheck = (() => {
         const rt = window.GenmuRuntime;
         const frozen = Boolean(rt && Object.isFrozen(rt));
         const fingering = rt.validateFingering(p);
         const dryPatch = rt.patchBars(p, [{ op: 'set_bar_meta', bar: 1, section: 'BrowserDryRun' }]);
+        const parityPatch = rt.patchBars(p, phase4ParityOps);
+        const proposal = rt.summarizePatchProposal(p, parityPatch, phase4ParityOps);
         return {
           frozen,
           apiVersion: rt?.apiVersion,
@@ -634,6 +643,224 @@ function buildSingleVoiceFixture() {
           dryPatchOk: dryPatch?.ok === true && dryPatch?.project?.bars?.[0]?.section === 'BrowserDryRun',
           originalUnmutated: p.bars[0].section !== 'BrowserDryRun',
           hasPatchScoreAlias: rt?.patchScore === rt?.patchBars,
+          hasEditHelpers: typeof rt?.createAnchor === 'function' && typeof rt?.resolveBarAnchor === 'function' && typeof rt?.summarizePatchProposal === 'function',
+          hasRenderOfflineBuffer: typeof rt?.renderOfflineBuffer === 'function',
+          parityOk: parityPatch?.ok === true,
+          parityJson: parityPatch?.ok ? JSON.stringify(parityPatch.project) : null,
+          proposalTouchedBars: proposal?.touchedBars?.bars || [],
+        };
+      })();
+
+      // Phase 4: Verify renderOfflineBuffer preserves <= 350 ms release tails under tight batchSec=0.25
+      // AND decouples offline model rendering from live playback's running flag.
+      const offlineSchedulerCheck = await (async () => {
+        const pTail = validate(clone(singleProj));
+        pTail.bpm = 120;
+        pTail.room = 0;
+        pTail.resonate = false;
+        pTail.bars[0].cols[0] = {
+          mode: 'pick',
+          v: 92,
+          f: [0, null, null, null, null, null],
+          fx: { 0: { len: 240, hold: 'lift', releaseMs: 350 } },
+        };
+        const unbatched = await window.GenmuRuntime.renderOfflineBuffer(pTail, {
+          sampleRate: 48000,
+          tailSec: 0.6,
+          batchSec: 0,
+          zero: 0.02,
+        });
+        const batched = await window.GenmuRuntime.renderOfflineBuffer(pTail, {
+          sampleRate: 48000,
+          tailSec: 0.6,
+          batchSec: 0.25,
+          explicitBatchSec: true,
+          zero: 0.02,
+        });
+        // Check late release tail window [0.24s, 0.46s] (note dur ~0.125s + 0.350s release = ~0.495s)
+        const i0 = Math.floor(0.24 * 48000);
+        const i1 = Math.min(unbatched.length, Math.floor(0.46 * 48000));
+        const uL = unbatched.getChannelData(0), bL = batched.getChannelData(0);
+        let uSq = 0, bSq = 0, maxDiff = 0;
+        for (let i = i0; i < i1; i++) {
+          uSq += uL[i] * uL[i];
+          bSq += bL[i] * bL[i];
+          maxDiff = Math.max(maxDiff, Math.abs(uL[i] - bL[i]));
+        }
+        // Round-1 P1-1: Call-scoped offline model evaluation must NEVER disrupt concurrent
+        // live playback's Resonance Worker sequence (even with 1-arg custom window.decode wrappers).
+        const prevRunning = window.GenmuRuntime.editorSession.isRunning();
+        let runningDecoupledOk = false;
+        let concurrentLiveOk = false;
+        let customWrapperConcurrentOk = false;
+        let liveErrors = [];
+        try {
+          window.GenmuRuntime.editorSession.setRunning(true);
+          const runConcurrentCase = async () => {
+            const liveClock = timing(p);
+            const liveEvs = arrangeAll(p, liveClock, 0);
+            const liveModel = liveEvs.filter((e) => e.fx && e.fx.model);
+            if (liveModel.length < 4) {
+              throw new Error(`Expected >= 4 live resonance chunks, got ${liveModel.length}`);
+            }
+            // Advance live[0] & live[1] on the Resonance Worker
+            const b0 = await eventAudio(liveModel[0]);
+            const b1 = await eventAudio(liveModel[1]);
+
+            let midLive2Promise = null;
+            let midLive3Promise = null;
+            const offlinePromise = window.GenmuRuntime.renderOfflineBuffer(p, {
+              sampleRate: 48000,
+              tailSec: 0.3,
+              batchSec: 0.4,
+              explicitBatchSec: true,
+              zero: 0.02,
+              onProgress: () => {
+                if (!midLive2Promise) {
+                  midLive2Promise = eventAudio(liveModel[2]);
+                } else if (!midLive3Promise) {
+                  midLive3Promise = eventAudio(liveModel[3]);
+                }
+              },
+            });
+            // Also ensure live[2] & live[3] advance while offline export is in flight
+            if (!midLive2Promise) midLive2Promise = eventAudio(liveModel[2]);
+            const b2 = await midLive2Promise;
+            if (!midLive3Promise) midLive3Promise = eventAudio(liveModel[3]);
+            const [b3, renderedOffline] = await Promise.all([midLive3Promise, offlinePromise]);
+            const b4 = liveModel[4] ? await eventAudio(liveModel[4]) : b3;
+            return (
+              b0?.length > 0 &&
+              b1?.length > 0 &&
+              b2?.length > 0 &&
+              b3?.length > 0 &&
+              b4?.length > 0 &&
+              renderedOffline?.length > 0
+            );
+          };
+
+          concurrentLiveOk = await runConcurrentCase();
+          runningDecoupledOk = concurrentLiveOk && window.GenmuRuntime.audioSession.offlineRendering === undefined;
+
+          // Verify 100% compatibility when a custom 1-arg window.decode wrapper only forwards (id)
+          const origDecode = decode;
+          try {
+            decode = function (id) {
+              return origDecode(id);
+            };
+            customWrapperConcurrentOk = await runConcurrentCase();
+          } finally {
+            decode = origDecode;
+          }
+        } catch (err) {
+          liveErrors.push(String(err && err.message ? err.message : err));
+        } finally {
+          window.GenmuRuntime.editorSession.setRunning(prevRunning);
+        }
+
+        // Round-1 P1-4: Bulletproof renderOfflineBuffer abort & early startRendering() rejection cleanup
+        const abortCleanupCheck = await (async () => {
+          // (a1) Pre-aborted AbortSignal rejects immediately with AbortError
+          const preCtrl = new AbortController();
+          preCtrl.abort();
+          let preAbortName = null;
+          try {
+            await window.GenmuRuntime.renderOfflineBuffer(p, {
+              sampleRate: 48000,
+              tailSec: 0.3,
+              batchSec: 0.4,
+              explicitBatchSec: true,
+              signal: preCtrl.signal,
+            });
+          } catch (err) {
+            preAbortName = err?.name || String(err);
+          }
+
+          // (a2) Abort at the first suspend boundary resumes the suspended context and throws AbortError
+          const OrigOfflineCtx = window.OfflineAudioContext;
+          let suspendAbortName = null;
+          let suspendResumeCalls = 0;
+          let suspendCount = 0;
+          const midCtrl = new AbortController();
+          window.OfflineAudioContext = class SpyAbortOfflineAudioContext extends OrigOfflineCtx {
+            suspend(time) {
+              suspendCount++;
+              const sp = super.suspend(time);
+              if (suspendCount === 1) {
+                return sp.then(() => {
+                  midCtrl.abort();
+                });
+              }
+              return sp;
+            }
+            resume() {
+              suspendResumeCalls++;
+              return super.resume();
+            }
+          };
+          try {
+            await window.GenmuRuntime.renderOfflineBuffer(p, {
+              sampleRate: 48000,
+              tailSec: 0.3,
+              batchSec: 0.4,
+              explicitBatchSec: true,
+              signal: midCtrl.signal,
+            });
+          } catch (err) {
+            suspendAbortName = err?.name || String(err);
+          } finally {
+            window.OfflineAudioContext = OrigOfflineCtx;
+          }
+
+          // (b) startRendering() rejecting BEFORE the first suspend boundary resolves must reject immediately (zero hang)
+          let earlyRejectMsg = null;
+          let earlyTimedOut = false;
+          window.OfflineAudioContext = class SpyEarlyFailOfflineAudioContext extends OrigOfflineCtx {
+            suspend() {
+              return new Promise(() => {}); // never resolves
+            }
+            startRendering() {
+              return Promise.reject(new Error('Injected early startRendering failure'));
+            }
+          };
+          try {
+            await Promise.race([
+              window.GenmuRuntime.renderOfflineBuffer(p, {
+                sampleRate: 48000,
+                tailSec: 0.3,
+                batchSec: 0.4,
+                explicitBatchSec: true,
+              }),
+              new Promise((_, reject) => setTimeout(() => {
+                earlyTimedOut = true;
+                reject(new Error('TIMEOUT_HANG'));
+              }, 2000)),
+            ]);
+          } catch (err) {
+            earlyRejectMsg = err?.message || String(err);
+          } finally {
+            window.OfflineAudioContext = OrigOfflineCtx;
+          }
+
+          return {
+            preAbortName,
+            suspendAbortName,
+            suspendCount,
+            suspendResumeCalls,
+            earlyRejectMsg,
+            earlyTimedOut,
+          };
+        })();
+
+        return {
+          unbatchedTailRms: Math.sqrt(uSq / Math.max(1, i1 - i0)),
+          batchedTailRms: Math.sqrt(bSq / Math.max(1, i1 - i0)),
+          tailMaxAbsDiff: maxDiff,
+          runningDecoupledOk,
+          concurrentLiveOk,
+          customWrapperConcurrentOk,
+          liveErrors,
+          abortCleanupCheck,
         };
       })();
 
@@ -670,6 +897,7 @@ function buildSingleVoiceFixture() {
         quarantineImmutable,
         bankAliasSeparated,
         runtimeCheck,
+        offlineSchedulerCheck,
       };
     }, { multiProj: multi, singleProj: single });
 
@@ -750,6 +978,50 @@ function buildSingleVoiceFixture() {
     assert.equal(out.runtimeCheck.dryPatchOk, true, 'Browser GenmuRuntime.patchBars(..., { dryRun: true }) must execute cleanly in Chromium');
     assert.equal(out.runtimeCheck.originalUnmutated, true, 'Dry-run patchBars must not mutate original project');
     assert.equal(out.runtimeCheck.hasPatchScoreAlias, true, 'GenmuRuntime.patchScore must alias patchBars');
+    assert.equal(out.runtimeCheck.hasEditHelpers, true, 'GenmuRuntime must expose packages/edit anchor & diagnostic helpers');
+    assert.equal(out.runtimeCheck.hasRenderOfflineBuffer, true, 'GenmuRuntime must expose unified renderOfflineBuffer');
+    assert.equal(out.runtimeCheck.parityOk, true, 'Browser multi-op patchBars must succeed');
+    assert.deepEqual(out.runtimeCheck.proposalTouchedBars, [1, 2], 'summarizePatchProposal must report touched bars [1, 2]');
+
+    // Phase 4: Byte-identical serialized .genmu.json parity between Browser GenmuRuntime.patchBars and Node patchBars!
+    const nodeParityOps = [
+      { op: 'set_note', bar: 1, tick: 480, string: 0, fret: 7, duration: 480, velocity: 88 },
+      { op: 'set_technique', barId: multi.bars[0].id, tick: 480, string: 0, technique: 'vibrato', value: true },
+      { op: 'set_bar_meta', barId: multi.bars[1].id, section: 'Phase4Parity' },
+      { op: 'set_acoustics', acoustics: { bodyPreset: 'warm-studio', bodyWarmth: 64, topBrightness: 56 } },
+    ];
+    const nodeParityRes = patchBars(multi, nodeParityOps);
+    assert.equal(nodeParityRes.ok, true, 'Node multi-op patchBars must succeed');
+    assert.equal(
+      out.runtimeCheck.parityJson,
+      JSON.stringify(nodeParityRes.project),
+      'Browser GenmuRuntime.patchBars vs Node patchBars must produce byte-identical .genmu.json!'
+    );
+
+    // Phase 4: Unified renderOfflineBuffer tail preservation (<= 350 ms) & running-flag decoupling
+    assert(out.offlineSchedulerCheck.unbatchedTailRms > 0.001, `Expected audible 350 ms release tail (got ${out.offlineSchedulerCheck.unbatchedTailRms})`);
+    assert(
+      out.offlineSchedulerCheck.batchedTailRms > out.offlineSchedulerCheck.unbatchedTailRms * 0.99,
+      `Batched renderOfflineBuffer pruned 350 ms voice release tail prematurely (${out.offlineSchedulerCheck.batchedTailRms} vs ${out.offlineSchedulerCheck.unbatchedTailRms})`
+    );
+    assert(
+      out.offlineSchedulerCheck.tailMaxAbsDiff < 1e-5,
+      `Batched vs unbatched 350 ms release tail maxAbsDiff=${out.offlineSchedulerCheck.tailMaxAbsDiff}`
+    );
+    assert.equal(out.offlineSchedulerCheck.runningDecoupledOk, true, 'renderOfflineBuffer must stay decoupled from live playback running flag');
+    assert.deepEqual(out.offlineSchedulerCheck.liveErrors, [], 'Concurrent live Resonance Worker + offline export must produce zero errors');
+    assert.equal(out.offlineSchedulerCheck.concurrentLiveOk, true, 'P1-1: live resonanceTrack Worker chunks [0..4] must succeed concurrently with renderOfflineBuffer');
+    assert.equal(out.offlineSchedulerCheck.customWrapperConcurrentOk, true, 'P1-1: 1-arg custom window.decode wrapper must not disrupt concurrent live/offline resonance streams');
+    assert.equal(out.offlineSchedulerCheck.abortCleanupCheck.preAbortName, 'AbortError', 'P1-4: pre-aborted renderOfflineBuffer must throw AbortError');
+    assert.equal(out.offlineSchedulerCheck.abortCleanupCheck.suspendAbortName, 'AbortError', 'P1-4: aborting at first suspend boundary must throw AbortError');
+    assert(out.offlineSchedulerCheck.abortCleanupCheck.suspendCount >= 1, 'P1-4: batched abort test must hit at least one suspend boundary');
+    assert(out.offlineSchedulerCheck.abortCleanupCheck.suspendResumeCalls >= 1, 'P1-4: aborting at suspend boundary must resume suspended OfflineAudioContext during cleanup');
+    assert.equal(out.offlineSchedulerCheck.abortCleanupCheck.earlyTimedOut, false, 'P1-4: early startRendering() rejection must not hang waiting on pending suspend');
+    assert.equal(
+      out.offlineSchedulerCheck.abortCleanupCheck.earlyRejectMsg,
+      'Injected early startRendering failure',
+      'P1-4: early startRendering() rejection must propagate original error immediately'
+    );
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
       out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),

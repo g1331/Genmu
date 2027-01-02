@@ -917,6 +917,10 @@ function _createBarIdAllocator(){
   const n=_barIdSeqNum(id)
   if(n>maxNum)maxNum=n
  }
+ const addIds=ids=>{
+  if(!ids||typeof ids[Symbol.iterator]!=='function')return
+  for(const id of ids)addId(id)
+ }
  const addBars=list=>{
   if(!Array.isArray(list))return
   for(const b of list)addId(b?.id)
@@ -937,12 +941,15 @@ function _createBarIdAllocator(){
   used.add(cand)
   return cand
  }
- return {used,addId,addBars,addProject,next}
+ return {used,addId,addIds,addBars,addProject,next}
 }
-function nextBarId(barsOrProject){
+function nextBarId(barsOrProject,reservedIds=null){
  const alloc=_createBarIdAllocator()
  alloc.addProject(barsOrProject)
- return alloc.next()
+ if(reservedIds)alloc.addIds(reservedIds)
+ const cand=alloc.next()
+ if(reservedIds&&typeof reservedIds.add==='function')reservedIds.add(cand)
+ return cand
 }
 function ensureBarIds(p){
  if(!p||typeof p!=='object')return p
@@ -1418,6 +1425,7 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
  if(len-del+ins.length>5000)return false
  const copyMeta=opts.copyMeta!==false
  const preserveDeleted=opts.preserveDeletedIds===true
+ const extReserved=opts.reservedIds
  const reservedIds=new Set()
  const alloc=_createBarIdAllocator()
  for(const tr of p.tracks){
@@ -1426,6 +1434,14 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
    if(_isValidBarId(id)){
     alloc.addId(id)
     if(!preserveDeleted||i<pos||i>=pos+del)reservedIds.add(id)
+   }
+  }
+ }
+ if(extReserved&&typeof extReserved[Symbol.iterator]==='function'){
+  for(const id of extReserved){
+   if(_isValidBarId(id)){
+    alloc.addId(id)
+    reservedIds.add(id)
    }
   }
  }
@@ -1440,8 +1456,10 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
    slotIds[k]=alloc.next()
   }
   batchIds.add(slotIds[k])
+  if(extReserved&&typeof extReserved.add==='function')extReserved.add(slotIds[k])
  }
  const fallbackBarId=(len-del+ins.length===0)?alloc.next():null
+ if(fallbackBarId&&extReserved&&typeof extReserved.add==='function')extReserved.add(fallbackBarId)
  for(let ti=0;ti<p.tracks.length;ti++){
   const tr=p.tracks[ti]
   let toInsert
@@ -1465,7 +1483,7 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
  _mirrorTrackToTop(p,p.tracks[activeIdx])
  return true
 }
-function insertMasterBar(p,at,copy=false){
+function insertMasterBar(p,at,copy=false,opts=null){
  ensureMultiTrack(p)
  syncActiveTrack(p)
  const len=p.tracks[p.activeTrack].bars.length
@@ -1473,7 +1491,8 @@ function insertMasterBar(p,at,copy=false){
  const pos=clamp(Math.round(at),0,len)
  const refIdx=clamp(pos>0?pos-1:0,0,len-1)
  const refBar=p.tracks[p.activeTrack].bars[refIdx]
- const freshBarId=nextBarId(p)
+ const reservedIds=opts instanceof Set?opts:(opts&&opts.reservedIds?opts.reservedIds:null)
+ const freshBarId=nextBarId(p,reservedIds)
  for(const tr of p.tracks){
   const src=tr.bars[refIdx]
   const hadPitchChanges=tr.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)

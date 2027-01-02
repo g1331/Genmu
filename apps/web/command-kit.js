@@ -33,7 +33,6 @@ const WELCOME_HIDE_KEY = 'genmu_welcome_hide_v1';
 const SESSION_ID = 'sess_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 
 let _defaultHost = null;
-let _stylesInjected = false;
 const _customCommands = [];
 
 const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
@@ -326,91 +325,6 @@ function normalizeHost(raw){
 // ----------------------------------------------------------------------------
 // Scoped Styles
 // ----------------------------------------------------------------------------
-function ensureStyles(){
- if(_stylesInjected || typeof document === 'undefined') return;
- if(document.getElementById('command-kit-style')){ _stylesInjected = true; return; }
- _stylesInjected = true;
- const st = document.createElement('style');
- st.id = 'command-kit-style';
- st.textContent = `
-/* Command Palette */
-#ckPaletteBackdrop,.ck-backdrop{position:fixed;inset:0;z-index:9600;display:flex;align-items:flex-start;justify-content:center;padding:min(11vh,88px) 16px 24px;background:rgba(10,12,15,.56)}
-html[data-ui-theme="light"] #ckPaletteBackdrop,html[data-ui-theme="light"] .ck-backdrop{background:rgba(15,23,42,.38)}
-.ck-backdrop.center{align-items:center;padding:16px}
-.ck-palette{width:min(600px,96vw);max-height:min(74vh,560px);display:flex;flex-direction:column;border-radius:8px;border:1px solid var(--ui-border-strong,#434b55);background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);box-shadow:0 16px 40px rgba(0,0,0,.46);overflow:hidden}
-.ck-pal-head{display:flex;align-items:center;gap:9px;padding:10px 14px;border-bottom:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20)}
-.ck-pal-icon{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;color:var(--ui-text-secondary,#98a3ad)}
-.ck-pal-input{flex:1;min-width:0;border:none;outline:none;background:transparent;color:var(--ui-text,#eef1f4);font-size:14px;line-height:1.4}
-.ck-pal-input::placeholder{color:var(--ui-text-muted,#7b8691)}
-.ck-pal-list{overflow:auto;padding:5px 6px 8px;flex:1;scrollbar-width:thin}
-.ck-pal-cat{padding:7px 9px 3px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ui-text-muted,#7b8691)}
-.ck-pal-item{display:flex;align-items:center;gap:8px;width:100%;height:auto;padding:7px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--ui-text,#eef1f4);text-align:left;cursor:pointer;justify-content:flex-start}
-.ck-pal-item:hover,.ck-pal-item.active{background:var(--ui-accent-soft,rgba(245,166,66,.14));border-color:var(--ui-accent-border,rgba(245,166,66,.36))}
-.ck-pal-label{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ck-pal-label mark{background:transparent;color:var(--ui-accent,#f5a642);font-weight:700}
-.ck-pal-badge{font-size:11px;padding:1px 6px;border-radius:4px;background:var(--ui-elevated,#252a30);color:var(--ui-signal,#4fd1a5);border:1px solid var(--ui-signal-border,rgba(79,209,165,.35))}
-.ck-pal-kbd{font:600 11px var(--mono,Consolas,monospace);padding:1px 6px;border-radius:4px;background:var(--ui-elevated,#252a30);border:1px solid var(--ui-border,#323840);color:var(--ui-text-secondary,#98a3ad)}
-.ck-pal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 14px;border-top:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20);font-size:11.5px;color:var(--ui-text-secondary,#98a3ad)}
-.ck-pal-empty{padding:24px 16px;text-align:center;color:var(--ui-text-muted,#7b8691);font-size:12.5px}
-
-/* Recovery Banner */
-#ckRecoveryBanner{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:9500;display:flex;align-items:center;gap:10px;flex-wrap:wrap;max-width:min(740px,94vw);padding:9px 12px;border-radius:8px;border:1px solid var(--ui-accent-border,rgba(245,166,66,.5));background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);box-shadow:0 12px 32px rgba(0,0,0,.4);font-size:13px}
-#ckRecoveryBanner .ck-rec-dot{width:7px;height:7px;border-radius:50%;background:var(--ui-accent,#f5a642);flex:none}
-#ckRecoveryBanner .ck-rec-msg{flex:1;min-width:200px}
-#ckRecoveryBanner button{height:28px;padding:0 11px;border-radius:6px;font-size:12.5px;cursor:pointer}
-
-/* Generic Modal Shell (Welcome & Stems) */
-.ck-modal{width:min(720px,95vw);max-height:90vh;display:flex;flex-direction:column;border-radius:8px;border:1px solid var(--ui-border-strong,#434b55);background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);box-shadow:0 16px 40px rgba(0,0,0,.46);overflow:hidden}
-.ck-modal.ck-sm{width:min(540px,95vw)}
-.ck-m-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20)}
-.ck-m-head h2{margin:0;font-size:15.5px;font-weight:650}
-.ck-m-head small{color:var(--ui-text-secondary,#98a3ad);font-size:12px}
-.ck-m-close{margin-left:auto;width:28px;height:28px;padding:0;border-radius:6px;border:none;background:transparent;color:var(--ui-text-secondary,#98a3ad);font-size:18px;cursor:pointer}
-.ck-m-close:hover{background:var(--ui-hover,rgba(255,255,255,.08));color:var(--ui-text,#fff)}
-.ck-m-body{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:14px}
-.ck-m-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-top:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20)}
-
-/* Welcome Workbench */
-.ck-w-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:14px}
-.ck-w-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.ck-w-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 12px;height:auto;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-elevated,#252a30);color:var(--ui-text,#eef1f4);text-align:left;cursor:pointer;white-space:normal;transition:border-color .1s ease,background-color .1s ease}
-.ck-w-card:hover{border-color:var(--ui-accent,#f5a642);background:var(--ui-elevated-hover,#2e343c)}
-.ck-w-card:active{transform:translateY(0.5px)}
-.ck-w-card.span2{grid-column:1 / -1;border-style:dashed;border-color:var(--ui-accent-border,rgba(245,166,66,.46));background:var(--ui-accent-soft,rgba(245,166,66,.07))}
-.ck-w-card.dragover{border-color:var(--ui-accent,#f5a642);background:var(--ui-accent-soft,rgba(245,166,66,.18))}
-.ck-w-card-head{display:flex;align-items:center;gap:7px}
-.ck-w-ico{width:16px;height:16px;flex:none;color:var(--ui-text-secondary,#98a3ad);transition:color .1s ease}
-.ck-w-card:hover .ck-w-ico,.ck-w-card.span2 .ck-w-ico{color:var(--ui-accent,#f5a642)}
-.ck-w-card strong{font-size:13px;font-weight:600}
-.ck-w-card small{font-size:11.5px;color:var(--ui-text-secondary,#98a3ad);line-height:1.45}
-.ck-w-recent{display:flex;flex-direction:column;gap:5px;max-height:296px;overflow:auto}
-.ck-w-rec-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20);cursor:pointer;transition:border-color .1s ease}
-.ck-w-rec-item:hover{border-color:var(--ui-accent,#f5a642)}
-.ck-w-rec-main{flex:1;min-width:0}
-.ck-w-rec-title{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ck-w-rec-meta{font-size:11px;color:var(--ui-text-secondary,#98a3ad);font-family:var(--mono,Consolas,monospace)}
-.ck-w-rec-del{width:24px;height:24px;padding:0;border-radius:4px;border:none;background:transparent;color:var(--ui-text-muted,#7b8691);font-size:15px;cursor:pointer}
-.ck-w-rec-del:hover{color:var(--ui-danger,#f87171);background:var(--ui-danger-soft,rgba(248,113,113,.14))}
-.ck-sec-title{font-size:11.5px;font-weight:600;color:var(--ui-text-secondary,#98a3ad);letter-spacing:.03em;margin-bottom:6px;display:flex;align-items:center;justify-content:space-between}
-
-/* Stems Export Dialog */
-.ck-mode-list{display:flex;flex-direction:column;gap:7px}
-.ck-mode-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20);cursor:pointer}
-.ck-mode-opt:has(input:checked){border-color:var(--ui-accent,#f5a642);background:var(--ui-accent-soft,rgba(245,166,66,.11))}
-.ck-mode-opt input{margin-top:3px}
-.ck-mode-opt strong{display:block;font-size:13px}
-.ck-mode-opt small{display:block;font-size:12px;color:var(--ui-text-secondary,#98a3ad);margin-top:2px}
-.ck-track-chips{display:flex;flex-wrap:wrap;gap:6px}
-.ck-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;font-size:12px;background:var(--ui-elevated,#252a30);border:1px solid var(--ui-border,#323840)}
-.ck-chip-dot{width:7px;height:7px;border-radius:50%}
-.ck-prog-box{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:6px;background:var(--ui-canvas,#14171a);border:1px solid var(--ui-border,#323840)}
-.ck-prog-track{height:6px;border-radius:3px;background:var(--ui-elevated,#252a30);overflow:hidden}
-.ck-prog-fill{height:100%;width:0%;background:var(--ui-accent,#f5a642);transition:width 100ms linear}
-.ck-prog-meta{display:flex;justify-content:space-between;font-size:12px;color:var(--ui-text-secondary,#98a3ad);font-family:var(--mono,Consolas,monospace)}
-@media(max-width:680px){.ck-w-grid{grid-template-columns:1fr}.ck-w-cards{grid-template-columns:1fr}}
-`;
- document.head.append(st);
-}
 
 // ============================================================================
 // 1. Ctrl+K Global Command Palette (`openPalette`, `bindShortcut`)
@@ -973,7 +887,6 @@ let _activePaletteClose = null;
 function openPalette(rawHost){
  if(typeof document === 'undefined') return null;
  if(_activePaletteClose){ _activePaletteClose(); return null; }
- ensureStyles();
 
  const en = isEn();
  const host = normalizeHost(rawHost);
@@ -1491,7 +1404,6 @@ async function checkRecovery(rawHost, opts = {}){
  if(!drafts.length) return null;
 
  if(typeof document === 'undefined') return drafts.length === 1 ? drafts[0] : drafts;
- ensureStyles();
 
  const existing = document.getElementById('ckRecoveryBanner');
  if(existing) existing.remove();
@@ -1884,7 +1796,6 @@ function openWelcome(rawHost){
   return { close: () => global.setHomeView(false) };
  }
  if(_activeWelcomeClose){ _activeWelcomeClose(); _activeWelcomeClose = null; }
- ensureStyles();
 
  const en = isEn();
  const host = normalizeHost(rawHost);
@@ -2177,85 +2088,37 @@ function buildStemProject(baseProject, tr, dry = false){
  return copy;
 }
 
-function fallbackEncodeWav(buffer){
- const n = buffer.length;
- const data = new ArrayBuffer(44 + 4 * n);
- const d = new DataView(data);
- const left = buffer.getChannelData(0);
- const right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
- const str = (i, s) => { for(let k = 0; k < s.length; k++) d.setUint8(i + k, s.charCodeAt(k)); };
- str(0, 'RIFF'); d.setUint32(4, 36 + 4 * n, true); str(8, 'WAVEfmt ');
- d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 2, true);
- d.setUint32(24, buffer.sampleRate, true); d.setUint32(28, buffer.sampleRate * 4, true);
- d.setUint16(32, 4, true); d.setUint16(34, 16, true); str(36, 'data'); d.setUint32(40, n * 4, true);
- let peak = 0.001;
- for(let i = 0; i < n; i++){
-  peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
- }
- const scale = 32767 * Math.min(2, 0.95 / peak);
- for(let i = 0; i < n; i++){
-  d.setInt16(44 + i * 4, Math.round(scale * left[i]), true);
-  d.setInt16(46 + i * 4, Math.round(scale * right[i]), true);
- }
- return new Blob([data], { type: 'audio/wav' });
-}
-
 async function renderWavAbortable(p, opts = {}){
  const { signal, onProgress } = opts;
  if(signal?.aborted) throw makeAbortError();
 
- if(typeof timing !== 'function' || typeof bus !== 'function' || typeof eventAudio !== 'function' || typeof voice !== 'function'){
+ const renderBuf = (typeof GenmuRuntime !== 'undefined' && typeof GenmuRuntime.renderOfflineBuffer === 'function')
+  ? GenmuRuntime.renderOfflineBuffer
+  : (typeof renderOfflineBuffer === 'function' ? renderOfflineBuffer : null);
+ const encodeWav = (typeof GenmuRuntime !== 'undefined' && typeof GenmuRuntime.wav === 'function')
+  ? GenmuRuntime.wav
+  : (typeof wav === 'function' ? wav : null);
+
+ if(!renderBuf || !encodeWav){
   throw new Error('音频渲染引擎未就绪');
  }
- if(typeof OfflineAudioContext === 'undefined'){
-  throw new Error('当前浏览器不支持 OfflineAudioContext 音频导出');
- }
 
- const clock = timing(p);
- const notes = typeof arrangeAll === 'function'
-  ? arrangeAll(p, clock, 0)
-  : (typeof performanceNotes === 'function' ? performanceNotes(p, clock, 0) : []);
- if(!notes.length) throw new Error('该轨道没有可渲染的音符或敲击。');
- if(clock.time > 600) throw new Error('单次导出上限为 10 分钟，请使用选区分段导出。');
-
- const ctx = new OfflineAudioContext(2, Math.ceil((clock.time + 1.55) * 48000), 48000);
- const b = bus(ctx, p);
- if(typeof phraseGain === 'function') phraseGain(p, clock, b, 0.02, 0);
-
- let index = 0;
- async function schedule(until){
-  if(signal?.aborted) throw makeAbortError();
-  const startIdx = index;
-  while(index < notes.length && notes[index].at < until) index++;
-  const chunk = notes.slice(startIdx, index);
-  const buffers = await Promise.all(chunk.map(eventAudio));
-  if(signal?.aborted) throw makeAbortError();
-  chunk.forEach((e, j) => voice(ctx, b, e, buffers[j], 0.02));
-  if(typeof onProgress === 'function'){
-   onProgress(uClamp(index / Math.max(1, notes.length), 0, 0.96));
-  }
- }
-
- const batch = 4;
- await schedule(batch + 0.05);
+ const rendered = await renderBuf(p, {
+  sampleRate: Number.isFinite(opts.sampleRate) ? opts.sampleRate : 48000,
+  tailSec: Number.isFinite(opts.tailSec) ? opts.tailSec : 1.55,
+  batchSec: Number.isFinite(opts.batchSec) ? opts.batchSec : 4,
+  explicitBatchSec: Boolean(opts.explicitBatchSec),
+  maxDurationSec: Number.isFinite(opts.maxDurationSec) ? opts.maxDurationSec : 600,
+  zero: Number.isFinite(opts.zero) ? opts.zero : 0.02,
+  signal,
+  onProgress: typeof onProgress === 'function'
+   ? (ratio) => { if(!signal?.aborted) onProgress(uClamp(ratio, 0, 1)); }
+   : null,
+  emptyError: '该轨道没有可渲染的音符或敲击。',
+  maxDurationError: '单次导出上限为 10 分钟，请使用选区分段导出。',
+ });
  if(signal?.aborted) throw makeAbortError();
-
- let pending = clock.time > batch ? ctx.suspend(batch) : null;
- const resultPromise = ctx.startRendering();
-
- for(let t = batch; t < clock.time; t += batch){
-  await pending;
-  if(signal?.aborted) throw makeAbortError();
-  await schedule(t + batch + 0.05);
-  if(signal?.aborted) throw makeAbortError();
-  if(t + batch < clock.time) pending = ctx.suspend(t + batch);
-  await ctx.resume();
- }
-
- const rendered = await resultPromise;
- if(signal?.aborted) throw makeAbortError();
- if(typeof onProgress === 'function') onProgress(1);
- return typeof wav === 'function' ? wav(rendered) : fallbackEncodeWav(rendered);
+ return encodeWav(rendered);
 }
 
 let _activeStemsClose = null;
@@ -2263,7 +2126,6 @@ let _activeStemsClose = null;
 function exportStemsDialog(rawHost, opts = {}){
  if(typeof document === 'undefined') return null;
  if(_activeStemsClose){ _activeStemsClose(); _activeStemsClose = null; }
- ensureStyles();
 
  const host = normalizeHost(rawHost);
  const baseProject = host.getProject();

@@ -78,6 +78,7 @@ const EXTRA_JS_DIRS = [
   'packages/shared',
   'packages/score',
   'packages/time',
+  'packages/edit',
   'packages/instrument',
   'packages/core',
   'packages/audio',
@@ -85,9 +86,13 @@ const EXTRA_JS_DIRS = [
   'packages/gestures',
   'packages/workers',
   'packages/ai',
+  'packages/ai/patch',
   'packages/mcp',
   'packages/physics',
   path.join('apps', 'web', 'boot'),
+  path.join('apps', 'web', 'editor'),
+  path.join('apps', 'web', 'engraver'),
+  path.join('apps', 'web', 'workspace'),
   'tools',
   'tests',
   path.join('tests', 'lib'),
@@ -137,6 +142,7 @@ const PURE_ZERO_DOM_DIRS = [
   'packages/shared',
   'packages/score',
   'packages/time',
+  'packages/edit',
   'packages/instrument',
   'packages/workers',
 ];
@@ -468,11 +474,13 @@ const NO_GLOBALTHIS_MUTATION_DIRS = [
   'packages/shared',
   'packages/score',
   'packages/time',
+  'packages/edit',
   'packages/instrument',
   'packages/core',
   'packages/engine',
   'packages/gestures',
   'packages/physics',
+  'packages/ai/patch',
 ];
 for (const dir of NO_GLOBALTHIS_MUTATION_DIRS) {
   for (const { full, rel } of walkJsFiles(path.join(ROOT, dir), dir)) {
@@ -485,6 +493,24 @@ for (const dir of NO_GLOBALTHIS_MUTATION_DIRS) {
       ) {
         check(false, `Forbidden host globalThis mutation in ${rel}:${i + 1}`);
       }
+    }
+  }
+}
+
+// 3g. Forbid runtime <style> tag injection (`createElement('style')` / `ensureStyles`)
+//     anywhere under apps/web/ outside pre-boot apps/web/boot/.
+for (const { full, rel } of walkJsFiles(path.join(ROOT, 'apps', 'web'), 'apps/web')) {
+  if (rel.startsWith('apps/web/boot/')) continue;
+  const raw = readUtf8NoBom(full);
+  const cleaned = stripJsCommentsAndStrings(raw);
+  const rawLines = raw.split(/\r?\n/);
+  const cleanedLines = cleaned.split(/\r?\n/);
+  for (let i = 0; i < cleanedLines.length; i++) {
+    if (/\bensureStyles\b/.test(cleanedLines[i])) {
+      check(false, `Forbidden runtime ensureStyles() reference in ${rel}:${i + 1}`);
+    }
+    if (/createElement\s*\(\s*['"]style['"]\s*\)/.test(rawLines[i])) {
+      check(false, `Forbidden runtime createElement('style') injection in ${rel}:${i + 1}`);
     }
   }
 }

@@ -56,8 +56,18 @@
     "packages/score/links.js",
     "apps/web/dom.js",
     "apps/web/inspector-links.js",
-    "apps/web/score-canvas.js",
-    "apps/web/gtp-editor.js",
+    "apps/web/engraver/layout.js",
+    "apps/web/engraver/articulations.js",
+    "apps/web/engraver/staff-tab.js",
+    "apps/web/engraver/hit-test.js",
+    "apps/web/engraver/index.js",
+    "apps/web/editor/palette-spec.js",
+    "apps/web/editor/variant-menu.js",
+    "apps/web/editor/technique-actions.js",
+    "apps/web/editor/cursor-ops.js",
+    "apps/web/editor/keyboard.js",
+    "apps/web/editor/dialogs.js",
+    "apps/web/editor/index.js",
     "apps/web/practice.js",
     "apps/web/tuner-sync.js",
     "apps/web/command-kit.js",
@@ -69,7 +79,9 @@
     "apps/web/columns.js",
     "apps/web/tabs.js",
     "apps/web/showcase.js",
-    "apps/web/workspace-v2.js"
+    "apps/web/workspace/storage-updater.js",
+    "apps/web/workspace/inspector.js",
+    "apps/web/workspace/index.js"
   ],
   "banks": [
     "assets/banks/steel.json",
@@ -83,8 +95,12 @@
   ],
   "scores": [],
   "styles": [
-    "apps/web/studio.css",
-    "apps/web/tabs.css",
-    "apps/web/themes.css"
+    "apps/web/styles/tokens.css",
+    "apps/web/styles/shell-layout.css",
+    "apps/web/styles/palette-inspector.css",
+    "apps/web/styles/score-paper.css",
+    "apps/web/styles/dialogs-overlays.css",
+    "apps/web/styles/mobile-touch.css",
+    "apps/web/styles/print.css"
   ]
 }

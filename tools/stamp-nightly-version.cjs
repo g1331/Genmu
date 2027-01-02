@@ -233,14 +233,14 @@ function stampNightlyVersion(opts = {}) {
   );
   stamped.push('tools/genmu-cli.cjs');
 
-  // 11. apps/web/workspace-v2.js
+  // 11. apps/web/workspace/storage-updater.js
   stampTextPattern(
-    path.join(root, 'apps', 'web', 'workspace-v2.js'),
+    path.join(root, 'apps', 'web', 'workspace', 'storage-updater.js'),
     /(UPD_APP_VERSION\s*=\s*['"])([^'"]+)(['"])/,
     (_m, prefix, _oldVer, suffix) => `${prefix}${version}${suffix}`,
-    'apps/web/workspace-v2.js'
+    'apps/web/workspace/storage-updater.js'
   );
-  stamped.push('apps/web/workspace-v2.js');
+  stamped.push('apps/web/workspace/storage-updater.js');
 
   // 12. apps/web/app.js (EN + ZH help dialog titles)
   const appJsPath = path.join(root, 'apps', 'web', 'app.js');

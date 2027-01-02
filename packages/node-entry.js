@@ -41,6 +41,8 @@ import {
 } from './ai/helpers.js';
 import { createFretboardSolver } from './ai/fretboard-solver-core.js';
 import { createScorePatch } from './ai/score-patch-core.js';
+import * as editAnchors from './edit/anchors.js';
+import * as editDiagnostics from './edit/diagnostics.js';
 
 const barSummary = makeBarSummary(rhythm.inspectRhythm);
 
@@ -282,6 +284,17 @@ export function createGenmuCore(opts = {}) {
  core.readBars = scorePatch.readBars;
  core.patchBars = scorePatch.patchBars;
  core.patchScore = scorePatch.patchBars;
+ core.createAnchor = editAnchors.createAnchor;
+ core.resolveBarAnchor = editAnchors.resolveBarAnchor;
+ core.normalizeBarRange = editAnchors.normalizeBarRange;
+ core.collectTouchedBars = editAnchors.collectTouchedBars;
+ core.anchorKey = editAnchors.anchorKey;
+ core.anchorsEqual = editAnchors.anchorsEqual;
+ core.DIAGNOSTIC_SEVERITIES = editDiagnostics.DIAGNOSTIC_SEVERITIES;
+ core.createDiagnostic = editDiagnostics.createDiagnostic;
+ core.normalizeDiagnostic = editDiagnostics.normalizeDiagnostic;
+ core.summarizeDiagnostics = editDiagnostics.summarizeDiagnostics;
+ core.summarizePatchProposal = editDiagnostics.summarizePatchProposal;
 
  return core;
 }
