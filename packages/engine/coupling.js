@@ -121,22 +121,23 @@ function createResonanceCore(cfg){
   }
  }
  let cursor=0,index=0
- const activeOffset=[0,0,0,0,0,0],activeNoteId=[-1,-1,-1,-1,-1,-1],dampedStr=new Uint8Array(cfg.dampedStr),sympOnly=new Uint8Array(6)
+ const activeOffset=[0,0,0,0,0,0],activeNoteId=[-1,-1,-1,-1,-1,-1],dampedStr=new Uint8Array(cfg.dampedStr),sympOnly=new Uint8Array(6),heldActive=new Uint8Array(6)
  function exciteSympatheticStrings(strCoup,dMask){
   const sympWindow=Math.round(sr*1.25)
   for(let lane=0;lane<6;lane++){
    if(target[lane]||dampedStr[lane]||guarded?.[lane]||(dMask&(1<<lane)))continue
-   const isIdle=cursor>stop[lane]||sympOnly[lane]===1
-   if(cursor>stop[lane]){
-    if(activeOffset[lane]!==0){
+   const isHeld=heldActive[lane]===1&&cursor<=stop[lane]
+   const isIdle=!isHeld
+   if(isIdle){
+    if(cursor>stop[lane]&&activeOffset[lane]!==0){
      for(let j=0;j<H;j++){const idx=lane*H+j;v[idx]*=.15;q[idx]*=.15}
      activeOffset[lane]=0
      tune(lane,openMidi[lane])
     }
+    heldActive[lane]=0
     sympOnly[lane]=1
-    stop[lane]=cursor+sympWindow
-   }else if(sympOnly[lane]===1){
-    stop[lane]=Math.max(stop[lane],cursor+sympWindow)
+    if(!Number.isFinite(stop[lane])||cursor>stop[lane])stop[lane]=cursor+sympWindow
+    else stop[lane]=Math.max(stop[lane],cursor+sympWindow)
    }
    const laneW=(lane>=3?1.08:.82)*(isIdle?.72:1)
    for(let h=1;h<=Math.min(4,H);h++){
@@ -196,7 +197,7 @@ function createResonanceCore(cfg){
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
+      activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;heldActive[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -216,8 +217,8 @@ function createResonanceCore(cfg){
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
-      else if(n.damp==='damp'||n.damp==='rest'||n.damp==='grip'){dampedStr[n.s]=1;sympOnly[n.s]=0}
+      if(n.damp==='lift'){activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;heldActive[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      else if(n.damp==='damp'||n.damp==='rest'||n.damp==='grip'){dampedStr[n.s]=1;sympOnly[n.s]=0;heldActive[n.s]=0}
      }
      continue
     }
@@ -289,6 +290,7 @@ function createResonanceCore(cfg){
     activeNoteId[s]=entry.nid
     dampedStr[s]=e.mute?1:0
     sympOnly[s]=0
+    heldActive[s]=1
     const moving=continuous&&movingFingerFn(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal

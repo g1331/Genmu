@@ -1541,7 +1541,7 @@ function computeTransientSharpnessDeltas(refSamples, synthSamples, sr, matchedPa
  * (>= 18 dB below preceding local peak, or near silence) while gain-aligned synth remains
  * loud (>= +9 dB above reference and above active tail floor).
  */
-function detectRingoverMismatches({ fastRef, fastSynth, pitchSynth, gainScale, barGrid }) {
+function detectRingoverMismatches({ fastRef, fastSynth, pitchSynth, onsetsRef = [], onsetsSynth = [], gainScale, barGrid }) {
   const nFast = Math.min(fastRef.nFrames, fastSynth.nFrames);
   const hopSec = fastRef.hopSec;
   if (nFast < 20) return { hints: [], sustainTailDeltaDb: 0 };
@@ -1624,8 +1624,46 @@ function detectRingoverMismatches({ fastRef, fastSynth, pitchSynth, gainScale, b
       const srJ = fastSynth.frameRms[j] * gainScale;
       if (srJ > maxSynPre) maxSynPre = srJ;
     }
+    if (maxRefPre < nearSilenceFloor || maxSynPre < tailFloor * 0.65) {
+      continue;
+    }
+
+    // Enforce immediate pre-run synth continuity (allows a 1-frame beating dip, rejects >=2-frame silence gaps)
+    const immLo = Math.max(0, runStart - 3);
+    const immCount = runStart - immLo;
+    if (immCount === 0) continue;
+    const prev1Syn = fastSynth.frameRms[runStart - 1] * gainScale;
+    if (prev1Syn < tailFloor * 0.55) continue;
+    let immActive = 0;
+    let immSum = 0;
+    for (let j = immLo; j < runStart; j++) {
+      const synR = fastSynth.frameRms[j] * gainScale;
+      if (synR >= tailFloor * 0.65) immActive++;
+      immSum += synR;
+    }
+    if (immActive < Math.max(1, immCount - 1)) continue;
+    const meanImmSyn = immSum / immCount;
+
+    // Reject sharp upward attack jumps at run start relative to immediate pre-run synth level
     const startSyn = fastSynth.frameRms[runStart] * gainScale;
-    if (maxSynPre < tailFloor * 0.65 || startSyn > maxSynPre * 2.2 || maxRefPre < nearSilenceFloor) {
+    const earlyEnd = Math.min(runEnd, runStart + 3);
+    let earlyRunPeakSyn = startSyn;
+    for (let j = runStart + 1; j <= earlyEnd; j++) {
+      const synR = fastSynth.frameRms[j] * gainScale;
+      if (synR > earlyRunPeakSyn) earlyRunPeakSyn = synR;
+    }
+    if (startSyn > meanImmSyn * 1.55 || earlyRunPeakSyn > meanImmSyn * 1.75) {
+      continue;
+    }
+
+    // Reject candidates with a fresh unmatched synth onset right around runStart
+    const runStartSec = runStart * hopSec;
+    const onsetTolSec = Math.max(0.028, 3 * hopSec);
+    const hasUnmatchedSynthOnset = onsetsSynth.some((so) => {
+      if (Math.abs(so.timeSec - runStartSec) > onsetTolSec) return false;
+      return !onsetsRef.some((ro) => Math.abs(ro.timeSec - so.timeSec) <= 0.045);
+    });
+    if (hasUnmatchedSynthOnset) {
       continue;
     }
 
@@ -2327,6 +2365,8 @@ function diffAudio(refInput, synthInput, {
     fastRef,
     fastSynth,
     pitchSynth,
+    onsetsRef,
+    onsetsSynth,
     gainScale,
     barGrid,
   });

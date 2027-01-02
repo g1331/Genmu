@@ -705,6 +705,45 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const mtHvZeroD4 = goertzel(rMtHvZero.M, 2.06, 2.75, 293.66);
       const mtHvZeroD2 = goertzel(rMtHvZero.M, 2.06, 2.75, 73.42);
 
+      // P1-1 regression: lift-released fretted note, initially unplucked open string, and naturally expired open note
+      // must all use idle 0.72 scaling and bounded 1.25s sympWindow (decay cleanly after 1.25s, not stop===Infinity)
+      const bLift1 = bar(4, 4), bLift2 = bar(4, 4), bLift3 = bar(4, 4);
+      bLift1.cols[0] = col('pick', 84, [[0, 5, { len: 480, hold: 'lift' }], [1, 0, { len: 480, strict: true }]]);
+      bLift2.hits = [[0, 96, 'pm', 2, 0]];
+      const pLiftHit = mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: true, withBody: true }, [bLift1, bLift2, bLift3]);
+      const rLiftHit = await render(pLiftHit, 0.4, e => e.fx && e.fx.model);
+      const liftEarlyD4 = goertzel(rLiftHit.M, 2.06, 2.75, 293.66); // S1 lift-released
+      const liftLateD4 = goertzel(rLiftHit.M, 3.55, 4.25, 293.66);  // >280ms past 2.02+1.25=3.27s
+      const expOpenEarlyA3 = goertzel(rLiftHit.M, 2.06, 2.75, 220.00); // S2 naturally expired open
+      const expOpenLateA3 = goertzel(rLiftHit.M, 3.55, 4.25, 220.00);
+      const unpluckedEarlyD2 = goertzel(rLiftHit.M, 2.06, 2.75, 73.42); // S6 initially unplucked open
+      const unpluckedLateD2 = goertzel(rLiftHit.M, 3.55, 4.25, 73.42);
+
+      // Reference score where S1 & S6 are naturally expired open notes (exact idle 0.72 scaling benchmark)
+      const bExpRef1 = bar(4, 4), bExpRef2 = bar(4, 4), bExpRef3 = bar(4, 4);
+      bExpRef1.cols[0] = col('pick', 84, [[0, 0, { len: 480, strict: true }], [5, 0, { len: 480, strict: true }]]);
+      bExpRef2.hits = [[0, 96, 'pm', 2, 0]];
+      const pExpRef = mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: true, withBody: true }, [bExpRef1, bExpRef2, bExpRef3]);
+      const rExpRef = await render(pExpRef, 0.4, e => e.fx && e.fx.model);
+      const expRefEarlyD4 = goertzel(rExpRef.M, 2.06, 2.75, 293.66);
+      const expRefEarlyD2 = goertzel(rExpRef.M, 2.06, 2.75, 73.42);
+
+      // Sync vs Worker bit-exact parity (maxAbsDiff === 0) on lift-released + unplucked idle timeline
+      const tmLift = timing(pLiftHit);
+      const evsLift = arrangeAll(pLiftHit, tmLift, 0).filter(e => !e.fx?.model);
+      const liftSyncBlocks = resonanceTrack(pLiftHit, evsLift, 0, tmLift.time + 0.4, null, tmLift);
+      const liftAsyncBlocks = resonanceTrack(pLiftHit, evsLift, 0, tmLift.time + 0.4, null, tmLift);
+      const liftAsyncBufs = await Promise.all(liftAsyncBlocks.map(b => b.id.createAsync()));
+      const liftSyncBufs = liftSyncBlocks.map(b => b.id.create());
+      let liftWorkerMaxDiff = 0;
+      for (let k = 0; k < liftSyncBufs.length; k++) {
+        const a = liftSyncBufs[k].getChannelData(0), b = liftAsyncBufs[k].getChannelData(0);
+        for (let i = 0; i < Math.min(a.length, b.length); i++) {
+          liftWorkerMaxDiff = Math.max(liftWorkerMaxDiff, Math.abs(a[i] - b[i]));
+        }
+      }
+      disposeResonanceSessions();
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -725,6 +764,8 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         idleOpenD4, idleOpenA3, idleOpenD2, idleChokeD4, idleChokeA3, idleResZeroD4, idleResZeroD2,
         slapOpenD2, slapMutedD2, idleWorkerMaxDiff,
         mtBothD4, mtBothD2, mtSoloPercModels, mtResOffModels, mtHvZeroD4, mtHvZeroD2, mtCoupActiveDiff,
+        liftEarlyD4, liftLateD4, expOpenEarlyA3, expOpenLateA3, unpluckedEarlyD2, unpluckedLateD2,
+        expRefEarlyD4, expRefEarlyD2, liftWorkerMaxDiff,
       };
     });
 
@@ -830,6 +871,12 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.strictEqual(res.mtResOffModels, 0, `resonate=false must emit 0 sympathetic resonance blocks (got ${res.mtResOffModels})`);
     assert(res.mtHvZeroD4 < res.mtBothD4 * 0.1 && res.mtHvZeroD2 < res.mtBothD2 * 0.1, `Percussion hitVolume=0 must produce zero sympathetic bleed (hv0 D4=${res.mtHvZeroD4}, D2=${res.mtHvZeroD2})`);
     assert(res.mtCoupActiveDiff < 5e-4, `Multi-track Guitar+Percussion coupling must remain activeTrack-invariant (maxAbsDiff=${res.mtCoupActiveDiff})`);
+    console.log(`  [13b] Idle sympWindow/scaling: liftD4(early=${res.liftEarlyD4.toFixed(6)} late=${res.liftLateD4.toFixed(6)} ref=${res.expRefEarlyD4.toFixed(6)}) | expOpenA3(early=${res.expOpenEarlyA3.toFixed(6)} late=${res.expOpenLateA3.toFixed(6)}) | unpluckedD2(early=${res.unpluckedEarlyD2.toFixed(6)} late=${res.unpluckedLateD2.toFixed(6)} ref=${res.expRefEarlyD2.toFixed(6)}) | liftWorkerMaxDiff=${res.liftWorkerMaxDiff}`);
+    assert(res.liftEarlyD4 > 0.00012 && res.expOpenEarlyA3 > 0.00012 && res.unpluckedEarlyD2 > 0.00015, `Lift-released, expired-open, and unplucked strings must excite sympathetically on body hit`);
+    assert(res.liftLateD4 < res.liftEarlyD4 * 0.05 && res.expOpenLateA3 < res.expOpenEarlyA3 * 0.05 && res.unpluckedLateD2 < res.unpluckedEarlyD2 * 0.05, `Sympathetic excitation on lift/expired/unplucked strings must decay cleanly after 1.25s window (lift=${res.liftLateD4}/${res.liftEarlyD4}, expA3=${res.expOpenLateA3}/${res.expOpenEarlyA3}, unpluckedD2=${res.unpluckedLateD2}/${res.unpluckedEarlyD2})`);
+    assert(Math.abs(res.liftEarlyD4 - res.expRefEarlyD4) / Math.max(1e-9, res.expRefEarlyD4) < 0.08, `Lift-released string must match idle 0.72 scaling of expired open string (lift=${res.liftEarlyD4} vs ref=${res.expRefEarlyD4})`);
+    assert(Math.abs(res.unpluckedEarlyD2 - res.expRefEarlyD2) / Math.max(1e-9, res.expRefEarlyD2) < 0.08, `Initially unplucked open string must match idle 0.72 scaling of expired open string (unplucked=${res.unpluckedEarlyD2} vs ref=${res.expRefEarlyD2})`);
+    assert.strictEqual(res.liftWorkerMaxDiff, 0, `Lift/unplucked idle-string coupling sync vs Worker must be bit-identical (maxAbsDiff=${res.liftWorkerMaxDiff})`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

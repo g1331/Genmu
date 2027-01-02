@@ -2098,13 +2098,15 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
           const rel = Math.min(1, (endI - i) / relSamples);
           const decay = Math.exp(-t * (note.decayRate ?? 1.4));
           const spike = spikeGain > 0 ? 1 + spikeGain * Math.exp(-t / spikeTauSec) : 1;
+          const mod = note.modDepth ? 1 + note.modDepth * Math.sin(2 * Math.PI * (note.modHz ?? 6) * t) : 1;
+          const amp = note.amp ?? 1;
           let s = 0;
           for (let h = 1; h <= 14; h++) {
             const hz = f0 * h;
             if (hz > 9500) break;
             s += (0.22 / Math.pow(h, 0.65)) * Math.sin(2 * Math.PI * hz * t);
           }
-          buf[i] += s * atk * rel * decay * spike;
+          buf[i] += s * atk * rel * decay * spike * mod * amp;
         }
       }
       return buf;
@@ -2188,6 +2190,32 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
     assert(/hold:\s*"damp"/.test(ringHint.detail) && /--sustain/.test(ringHint.detail), `Expected actionable sustain advice in detail: ${ringHint.detail}`);
     passed++;
     console.log(`  PASS  diffAudio sustain ring-over mismatch (count=${ringD.metrics.ringoverCount}, tail=+${ringD.metrics.sustainTailDeltaDb} dB, pitch=${ringHint.note}/${ringHint.midi})`);
+
+    // (C2) P1-2 regression: Matching note + ~65 ms silence in both ref & synth + fresh synth-only note -> must NOT emit ringover_mismatch
+    const wavRefGap = synthPluckSequence([{ at: 0.05, dur: 0.35, midi: 57, decayRate: 0.4, releaseMs: 12 }], 1.4, { attackMs: 2 });
+    const wavSynGapExtra = synthPluckSequence(
+      [
+        { at: 0.05, dur: 0.35, midi: 57, decayRate: 0.4, releaseMs: 12 },
+        { at: 0.465, dur: 0.65, midi: 57, decayRate: 0.5, releaseMs: 20, amp: 0.45 },
+      ],
+      1.4,
+      { attackMs: 2 }
+    );
+    const gapExtraD = diffAudio({ mono: wavRefGap, sampleRate: sr }, { mono: wavSynGapExtra, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    assert.strictEqual(gapExtraD.metrics.ringoverCount, 0, `Fresh synth-only note after ~65ms silence must NOT emit ringover_mismatch (got ${JSON.stringify(gapExtraD.techniqueHints)})`);
+    assert(!gapExtraD.techniqueHints.some(h => h.kind === 'ringover_mismatch'), 'Expected zero ringover_mismatch hints for fresh extra note after silence gap');
+    assert(gapExtraD.extraPitches.length >= 1, `Fresh synth-only note after silence should still be captured in extraPitches (got ${JSON.stringify(gapExtraD.extraPitches)})`);
+    passed++;
+    console.log(`  PASS  diffAudio rejects fresh synth-only note after ~65 ms silence gap (ringoverCount=${gapExtraD.metrics.ringoverCount}, extraPitches=${gapExtraD.extraPitches.length})`);
+
+    // (C3) P1-2 regression: Genuine ringing tail with mild envelope beating/ripple -> still emits ringover_mismatch
+    const wavRefBeat = synthPluckSequence([{ at: 0.05, dur: 0.40, midi: 57, decayRate: 0.4, releaseMs: 25, modDepth: 0.18, modHz: 6 }], 2.2, { attackMs: 2 });
+    const wavSynBeat = synthPluckSequence([{ at: 0.05, dur: 1.95, midi: 57, decayRate: 0.4, releaseMs: 30, modDepth: 0.18, modHz: 6 }], 2.2, { attackMs: 2 });
+    const beatRingD = diffAudio({ mono: wavRefBeat, sampleRate: sr }, { mono: wavSynBeat, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    assert(beatRingD.metrics.ringoverCount >= 1, `Genuine ringing tail with mild beating must still emit ringover_mismatch (got ${JSON.stringify(beatRingD.techniqueHints)})`);
+    assert(beatRingD.techniqueHints.some(h => h.kind === 'ringover_mismatch'), 'Expected ringover_mismatch hint on genuine beating sustain tail');
+    passed++;
+    console.log(`  PASS  diffAudio retains genuine ringing tail with mild beating/ripple (ringoverCount=${beatRingD.metrics.ringoverCount})`);
 
     // (D) CLI diff human-readable output surfaces diagnostics summary line
     let diffOut = '';
