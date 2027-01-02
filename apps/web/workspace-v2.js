@@ -795,6 +795,19 @@
         $('trackCapoSummary').textContent = curLbl + (hasMid ? (en ? ' (Bar change)' : ' (本节已换夹)') : '');
       }
     }
+    if ($('trackAcousticsBlock')) {
+      $('trackAcousticsBlock').hidden = isPerc;
+      if (!isPerc) {
+        const ac = typeof acousticsValues === 'function'
+          ? acousticsValues(tr.acoustics)
+          : { bodyPreset: 'neutral', bodyWarmth: 50, topBrightness: 50, airResonance: 50, stringCoupling: 50 };
+        if ($('acousticsPreset')) $('acousticsPreset').value = ac.bodyPreset;
+        if ($('acBodyWarmth')) range('acBodyWarmth', ac.bodyWarmth);
+        if ($('acTopBrightness')) range('acTopBrightness', ac.topBrightness);
+        if ($('acAirResonance')) range('acAirResonance', ac.airResonance);
+        if ($('acStringCoupling')) range('acStringCoupling', ac.stringCoupling);
+      }
+    }
   }
 
   // ---- Score View Controls ----
@@ -2458,6 +2471,71 @@
     }
     if ($('trackOpenTuningBtn')) $('trackOpenTuningBtn').onclick = () => host.openTuning();
     if ($('trackMidCapoBtn')) $('trackMidCapoBtn').onclick = () => host.openBarCapo();
+
+    // Per-Track Guitar Body Acoustics (`tr.acoustics`)
+    const readAcousticsCand = () => ({
+      bodyPreset: $('acousticsPreset')?.value || 'neutral',
+      bodyWarmth: +($('acBodyWarmth')?.value ?? 50),
+      topBrightness: +($('acTopBrightness')?.value ?? 50),
+      airResonance: +($('acAirResonance')?.value ?? 50),
+      stringCoupling: +($('acStringCoupling')?.value ?? 50)
+    });
+    const applyTrackAcousticsState = cand => {
+      const tr = typeof activeTrackOf === 'function' ? activeTrackOf(project) : project;
+      if (!tr || tr.kind === 'percussion') return;
+      const norm = typeof normalizeAcoustics === 'function' ? normalizeAcoustics(cand) : null;
+      if (norm) {
+        tr.acoustics = norm;
+        if (project.tracks?.[project.activeTrack] === tr || tr === project) project.acoustics = { ...norm };
+      } else {
+        delete tr.acoustics;
+        if (project.tracks?.[project.activeTrack] === tr || tr === project) delete project.acoustics;
+      }
+    };
+    if ($('acousticsPreset')) {
+      $('acousticsPreset').onchange = () => {
+        const cand = readAcousticsCand();
+        change(() => { applyTrackAcousticsState(cand); }, false);
+        if (typeof updateTone === 'function') updateTone();
+      };
+    }
+    for (const id of ['acBodyWarmth', 'acTopBrightness', 'acAirResonance', 'acStringCoupling']) {
+      const el = $(id);
+      if (!el) continue;
+      let prevSnap = null;
+      el.oninput = () => {
+        if (!prevSnap && typeof snapshot === 'function') prevSnap = snapshot();
+        range(id, +el.value);
+        applyTrackAcousticsState(readAcousticsCand());
+        scoreTabs?.markEdited?.();
+        dirty = true; showSaveState();
+        if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project, { skipEditBump: true });
+        if (typeof updateTone === 'function') updateTone();
+      };
+      el.onchange = () => {
+        const cand = readAcousticsCand();
+        if (prevSnap) {
+          undo.push(prevSnap);
+          if (undo.length > 100) undo.shift();
+          prevSnap = null;
+          redo = [];
+          if ($('undo')) $('undo').disabled = false;
+          if ($('redo')) $('redo').disabled = true;
+          if ($('menuUndo')) $('menuUndo').disabled = false;
+          if ($('menuRedo')) $('menuRedo').disabled = true;
+          applyTrackAcousticsState(cand);
+          if (typeof syncActiveTrack === 'function') syncActiveTrack(project);
+          dirty = JSON.stringify(project) !== savedScore;
+          showSaveState();
+          if (window.CommandKit?.autoDraft) CommandKit.autoDraft.schedule(project);
+          if (typeof updateTone === 'function') updateTone();
+        } else {
+          range(id, +el.value);
+          change(() => { applyTrackAcousticsState(cand); }, false);
+          if (typeof updateTone === 'function') updateTone();
+        }
+      };
+    }
 
     // Right Sound Presets
     document.querySelectorAll('[data-sound-preset]').forEach(btn => {

@@ -344,33 +344,52 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 </section>
 </div>
 <aside class="panel" id="rightInspector">
-<div class="tabs"><button data-panel="note" aria-pressed="true">音符</button><button data-panel="gesture" aria-pressed="false">奏法</button><button data-panel="track" aria-pressed="false">轨道</button><button data-panel="tone" aria-pressed="false">音色</button></div>
+<div class="tabs"><button data-panel="note" aria-pressed="true" title="音符记谱与左右手指法">记谱</button><button data-panel="gesture" aria-pressed="false" title="单音与拍点演绎微调">演绎</button><button data-panel="track" aria-pressed="false" title="轨道配置、琴体声学与拍箱混音">轨道</button><button data-panel="tone" aria-pressed="false" title="全曲空间混响与宏观律动">空间</button></div>
 <div class="inspector" id="notePane">
 <div class="selectedNote"><div><strong id="noteName"></strong><small id="notePos"></small></div><div class="stepper"><button id="lowerNote" title="降低一品" data-i="minus"></button><input id="fretValue" type="number" aria-label="品位" min="0" max="36" placeholder="—"><button id="raiseNote" title="升高一品" data-i="plus"></button></div></div>
 <div class="emptyNoteHint" id="emptyNoteHint" hidden>输入 0–24 品位或填入下方和弦</div>
 <label class="field"><span>音符时值</span><select aria-label="当前弦音符时长" id="length" title="当前弦音符时长"><option value="0">自然延音</option><optgroup label="常规时值"><option value="120">三十二分音符</option><option value="240">十六分音符</option><option value="480">八分音符</option><option value="960">四分音符</option><option value="1920">二分音符</option><option value="3840">全音符</option></optgroup><optgroup label="附点时值"><option value="360">附点十六分</option><option value="720">附点八分</option><option value="1440">附点四分</option><option value="2880">附点二分</option><option value="210">双附点三十二分</option><option value="420">双附点十六分</option><option value="840">双附点八分</option><option value="1680">双附点四分</option><option value="3360">双附点二分</option></optgroup><optgroup label="连音时值"><option value="160">十六分三连音 (3:2)</option><option value="320">八分三连音 (3:2)</option><option value="640">四分三连音 (3:2)</option><option value="96">三十二分五连音 (5:4)</option><option value="192">十六分五连音 (5:4)</option><option value="384">八分五连音 (5:4)</option><option value="768">四分五连音 (5:4)</option><option value="80:6">三十二分六连音 (6:4)</option><option value="160:6">十六分六连音 (6:4)</option><option value="320:6">八分六连音 (6:4)</option></optgroup><option disabled="" value="-1">原谱时值</option></select></label>
-<div class="cap">演奏方式<small>当前列</small></div>
-<div class="segment" id="modes"><button data-m="pick">指弹</button><button data-m="down">下扫</button><button data-m="up">上扫</button><button data-m="mute" title="轻压琴桥旁的弦，保留品位音高">闷音</button></div>
-<label class="slider"><span class="row">拨弦力度<output class="value" id="velocityV"></output></span><input id="velocity" max="127" min="1" type="range"/></label>
 <div class="noteOnlyBlock" id="noteOnlyBlock">
-<label class="slider"><span class="row"><span id="oneName">单音力度</span><output class="value" id="singleV"></output></span><input id="single" max="127" min="0" title="0 为跟随声部自动演奏，1–127 指定当前弦力度" type="range"/></label><label class="slider" title="当前弦拨弦触点。最左端跟随手法，0 为纯指肚，100 为纯指甲。"><span class="row">指肚 ↔ 指甲<output class="value" id="nailV"></output></span><input aria-label="当前音的指甲参与程度" id="nail" max="100" min="-1" type="range"/></label>
-<div class="cap">连接与修饰</div>
+<div class="cap">左手记谱<small>当前弦</small></div>
+<div class="field fingerField"><span id="lhFingerLbl">左手指法</span><div class="segment fingerSeg" id="lhFinger" role="group" aria-label="左手指法"><button type="button" data-finger="" title="自动推算左手按弦指法">自动</button><button type="button" data-finger="0" title="左手拇指反扣 (T)">T</button><button type="button" data-finger="1" title="左手食指 (1)">1</button><button type="button" data-finger="2" title="左手中指 (2)">2</button><button type="button" data-finger="3" title="左手无名指 (3)">3</button><button type="button" data-finger="4" title="左手小指 (4)">4</button></div></div>
 <label class="field"><span>同弦连接</span><select aria-label="接下一音" id="touch" title="连接到同弦的下一个音符"><option value="">接下一音</option><option value="hammer">H · 击弦</option><option value="pull">P · 勾弦</option><option value="slide">连滑</option><option value="shift">滑到重拨</option><option value="outUp">↗ 高音滑出</option><option value="outDown">↘ 低音滑出</option><option value="clear">无连接</option></select></label>
+<div hidden="" id="slideEditor"><div class="slideHead"><strong>同弦滑音</strong><span id="slideString"></span></div><div class="stringSlide" id="slide-prev"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div><div class="stringSlide" id="slide-next"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div></div>
+<label class="row fretRow"><span>起音滑入</span><select aria-label="滑入起点" id="entry" title="从低品或高品滑入当前音，落点不再拨弦"><option value="0">不滑入</option><option value="-1">低 1 品 ↗</option><option value="-2">低 2 品 ↗</option><option value="-3">低 3 品 ↗</option><option value="1">高 1 品 ↘</option><option value="2">高 2 品 ↘</option><option value="3">高 3 品 ↘</option></select></label>
+<div class="cap">右手记谱<small>当前弦</small></div>
+<div class="field fingerField"><span id="rhFingerLbl">右手指法</span><div class="segment fingerSeg rhFingerSeg" id="rhFinger" role="group" aria-label="右手指法"><button type="button" data-rh-finger="" title="自动推算右手拨弦指法">无</button><button type="button" data-rh-finger="0" title="右手拇指 (p)">p</button><button type="button" data-rh-finger="1" title="右手食指 (i)">i</button><button type="button" data-rh-finger="2" title="右手中指 (m)">m</button><button type="button" data-rh-finger="3" title="右手无名指 (a)">a</button><button type="button" data-rh-finger="4" title="右手小指 (c)">c</button></div></div>
+<details class="inspQuickDisclosure"><summary>快捷技巧开关</summary>
 <div class="choices"><button id="vibrato" title="按弦后自然揉弦，作用于当前音符">揉弦 ∿</button>
 <button id="deadNote" title="切换所选单根弦的制音，保留品位">× 制音</button>
 <button id="ah" title="选中单音，左手按品，右手在高 12 品处轻触并拨响。再点恢复。">人工泛音</button>
-<button id="th" title="当前列的 5、7、12、19 品转为拍泛音，再点取消">拍泛音</button></div>
-<div hidden="" id="slideEditor"><div class="slideHead"><strong>同弦滑音</strong><span id="slideString"></span></div><div class="stringSlide" id="slide-prev"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div><div class="stringSlide" id="slide-next"><span></span><b></b><small></small><button data-slide="slide">连滑</button><button data-slide="shift">重拨</button><button data-slide="clear">移除</button></div></div>
-<label class="row fretRow"><span>起音滑入</span><select aria-label="滑入起点" id="entry" title="从低品或高品滑入当前音，落点不再拨弦"><option value="0">不滑入</option><option value="-1">低 1 品 ↗</option><option value="-2">低 2 品 ↗</option><option value="-3">低 3 品 ↗</option><option value="1">高 1 品 ↘</option><option value="2">高 2 品 ↘</option><option value="3">高 3 品 ↘</option></select></label><label class="field"><span>左手动作</span><select aria-label="左手动作" id="handAction" title="当前音结束时左手的动作"><option value="auto">自动判断</option><option value="hold">持续按住</option><option value="lift">到时松指</option><option value="damp">到时制音</option></select></label><label class="row fretRow"><span id="buzzName">单音打品</span><select aria-label="单音打品" id="buzzMode" title="连滑请在起点选择，设置随工程保存"><option value="off">干净</option><option value="auto">随力度</option><option value="light">轻碰</option><option value="grit">突出</option></select></label>
-<div class="field fingerField"><span id="lhFingerLbl">左手指法</span><div class="segment fingerSeg" id="lhFinger" role="group" aria-label="左手指法"><button type="button" data-finger="" title="自动推算左手按弦指法">自动</button><button type="button" data-finger="0" title="左手拇指反扣 (T)">T</button><button type="button" data-finger="1" title="左手食指 (1)">1</button><button type="button" data-finger="2" title="左手中指 (2)">2</button><button type="button" data-finger="3" title="左手无名指 (3)">3</button><button type="button" data-finger="4" title="左手小指 (4)">4</button></div></div>
-<div class="field fingerField"><span id="rhFingerLbl">右手指法</span><div class="segment fingerSeg rhFingerSeg" id="rhFinger" role="group" aria-label="右手指法"><button type="button" data-rh-finger="" title="自动推算右手拨弦指法">无</button><button type="button" data-rh-finger="0" title="右手拇指 (p)">p</button><button type="button" data-rh-finger="1" title="右手食指 (i)">i</button><button type="button" data-rh-finger="2" title="右手中指 (m)">m</button><button type="button" data-rh-finger="3" title="右手无名指 (a)">a</button><button type="button" data-rh-finger="4" title="右手小指 (c)">c</button></div></div>
+<button id="th" title="切换所选音符或当前拍的拍泛音（T.H.），空弦与按品均支持，再点取消">拍泛音</button></div>
+</details>
 </div>
+<div class="cap">当前拍<small>整列</small></div>
+<div class="field modeLabelRow"><span>演奏方式</span></div>
+<div class="segment" id="modes" aria-label="演奏方式"><button data-m="pick">指弹</button><button data-m="down">下扫</button><button data-m="up">上扫</button><button data-m="mute" title="轻压琴桥旁的弦，保留品位音高">闷音</button></div>
 <div class="field beatTextRow"><span>拍点标注</span><div class="beatTextBtns"><button type="button" class="box" id="beatTextBtn" title="编辑当前拍文字标注 (Shift+T)">添加标注…</button><button type="button" class="box beatTextClear" id="beatTextClear" hidden title="清除当前拍文字标注" aria-label="清除当前拍文字标注">×</button></div></div>
-<div class="cap">和弦</div><div class="row"><select aria-label="和弦指法" id="chord"></select>
+<div class="field chordLabelRow"><span>和弦指法</span></div>
+<div class="row chordInsertRow"><select aria-label="和弦指法" id="chord"></select>
 <button class="box insert" data-i="plus" id="insert">填入和弦</button></div>
 </div>
 <div class="inspector" id="gesturePane" hidden>
-<div class="cap">右手触弦<small>当前列</small></div>
+<div class="cap">左手释放与滑音<small>当前弦</small></div>
+<label class="field"><span>左手动作</span><select aria-label="左手动作" id="handAction" title="当前音结束时左手的动作"><option value="auto">自动判断</option><option value="hold">持续按住</option><option value="lift">到时松指</option><option value="damp">到时制音</option></select></label>
+<label class="slider" title="当前弦松指或制音时的包络收尾时长。0 为自动判断，8–350 ms 指定释放时长。"><span class="row">释放时长<output class="value" id="releaseMsV"></output></span><input aria-label="当前音的释放时长" id="releaseMs" max="350" min="0" step="1" type="range" value="0"/></label>
+<label class="row fretRow"><span id="buzzName">单音打品</span><select aria-label="单音打品" id="buzzMode" title="连滑请在起点选择，设置随工程保存"><option value="off">干净</option><option value="auto">随力度</option><option value="light">轻碰</option><option value="grit">突出</option></select></label>
+<label class="field"><span>滑音落点</span><select aria-label="滑音落点" id="landing" title="设置所选弦的滑音落点。选中其它弦时，作用于本列所有滑弦。"><option value="legato">落点不拨</option><option value="pick">落点重拨</option><option disabled="" value="exit">滑出收音</option><option disabled="" value="mixed">各弦不同</option></select></label>
+<label class="field"><span>滑动曲线</span><select id="motion" title="作用于本列有滑音的琴弦，选择滑音起点可编辑"><option value="auto">自然加减速</option><option value="steady">手指匀速</option><option value="early">先快后慢</option><option value="late">先慢后快</option><option value="pickup">起拍急滑</option></select></label>
+<label class="field"><span>滑动用时</span><select aria-label="滑动用时" id="travelMs" title="滑动用时，最长受两音间隔限制"><option value="0">自动用时</option><option value="55">55 毫秒</option><option value="100">100 毫秒</option><option value="160">160 毫秒</option><option value="240">240 毫秒</option><option value="350">350 毫秒</option><option value="500">500 毫秒</option></select></label>
+<div class="choices slideActionRow"><button id="soloSlide" title="只试听本列有滑音的弦及其目标音">只听滑弦</button><button type="button" id="graceSlideBtn" title="将本列滑音作为轻盈快速的装饰连滑演奏">装饰连滑</button></div>
+<div class="cap">右手触弦与声部<small>单音 / 整拍</small></div>
+<label class="slider"><span class="row"><span id="oneName">单音力度</span><output class="value" id="singleV"></output></span><input id="single" max="127" min="0" title="0 为跟随声部自动演奏，1–127 指定当前弦力度" type="range"/></label>
+<label class="slider" title="当前弦拨弦触点。最左端跟随手法，0 为纯指肚，100 为纯指甲。"><span class="row">指肚 ↔ 指甲<output class="value" id="nailV"></output></span><input aria-label="当前音的指甲参与程度" id="nail" max="100" min="-1" type="range"/></label>
+<label class="slider" title="当前弦拨弦位置。最左端跟随手法，0 为靠近琴桥（明亮紧致），100 为靠近指板（温润圆厚）。"><span class="row">拨弦位置<output class="value" id="pluckPosV"></output></span><input aria-label="当前音的拨弦位置" id="pluckPos" max="100" min="-1" step="1" type="range" value="-1"/></label>
+<label class="slider"><span class="row">整拍力度<output class="value" id="velocityV"></output></span><input id="velocity" max="127" min="1" type="range"/></label>
+<label class="field"><span>扫弦快慢</span><select aria-label="扫弦与琶音展开速度" id="strumSpeed" title="调节下扫、上扫或波浪琶音的各弦展开时长"><option value="auto">自动快慢</option><option value="0.035">利落急扫 · 35ms</option><option value="0.065">标准扫弦 · 65ms</option><option value="0.11">舒展琶音 · 110ms</option><option value="0.17">宽缓拨琶 · 170ms</option><option disabled="" value="custom">原谱自定义速度</option></select></label>
+<label class="field"><span>轮扫</span><select aria-label="小轮扫" id="roll" title="选择一列和弦。按所选弦组的跨度轮扫。前指擦过，逐弦离指后放响。"><option value="0">普通触弦</option><option value="2">小轮扫 × 2</option><option value="3">小轮扫 × 3</option><option value="4">弗拉门戈 × 4</option><option value="5">五连轮扫 × 5</option></select></label>
+<div class="choices rollActionRow"><button id="testRoll" data-i="sound">试听轮扫</button><button id="plain" title="保持音高与力度，临时去掉本列轮扫并试听">听单扫</button></div>
+<details class="inspQuickDisclosure" id="rhQuickDisclosure"><summary>右手触弦快捷开关</summary>
 <div class="choices"><button id="am" title="指甲近乎同时打响各弦，再点关闭">AM 同击</button>
 <button id="amDown" title="指甲从低音弦向高音弦快速扫响，再点切换为普通下扫">AM 下扫 ↓</button>
 <button id="amUp" title="指甲从高音弦向低音弦快速上扫击弦">AM 上扫 ↑</button>
@@ -379,11 +398,8 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button id="thumbAttack" title="Thumb Attack · 拇指侧面打六弦碰品，保留其余弦上的旋律">TA 拇指击弦</button>
 <button id="lightMute" title="把本列改成轻闷扫，空格位默认上扫低音弦。再次点击恢复正常力度。">轻闷扫</button>
 <button id="muteStopBtn" title="在休止、敲击或空白拍静音切断前音延音；在休止拍再点改为续响">静音止弦</button></div>
-<label class="field"><span>扫弦快慢</span><select aria-label="扫弦与琶音展开速度" id="strumSpeed" title="调节下扫、上扫或波浪琶音的各弦展开时长"><option value="auto">自动快慢</option><option value="0.035">利落急扫 · 35ms</option><option value="0.065">标准扫弦 · 65ms</option><option value="0.11">舒展琶音 · 110ms</option><option value="0.17">宽缓拨琶 · 170ms</option><option disabled="" value="custom">原谱自定义速度</option></select></label>
-<label class="field"><span>轮扫</span><select aria-label="小轮扫" id="roll" title="选择一列和弦。按所选弦组的跨度轮扫。前指擦过，逐弦离指后放响。"><option value="0">普通触弦</option><option value="2">小轮扫 × 2</option><option value="3">小轮扫 × 3</option><option value="4">弗拉门戈 × 4</option><option value="5">五连轮扫 × 5</option></select></label><button class="wide" id="testRoll" data-i="sound">试听轮扫</button><button id="plain" title="保持音高与力度，临时去掉本列轮扫并试听">听单扫</button>
-<div class="cap">滑音<small>选中滑音起点</small></div>
-<label class="field"><span>落点</span><select aria-label="滑音落点" id="landing" title="设置所选弦的滑音落点。选中其它弦时，作用于本列所有滑弦。"><option value="legato">落点不拨</option><option value="pick">落点重拨</option><option disabled="" value="exit">滑出收音</option><option disabled="" value="mixed">各弦不同</option></select></label><label class="field"><span>滑动曲线</span><select id="motion" title="作用于本列有滑音的琴弦，选择滑音起点可编辑"><option value="auto">自然加减速</option><option value="steady">手指匀速</option><option value="early">先快后慢</option><option value="late">先慢后快</option><option value="pickup">起拍急滑</option></select></label><label class="field"><span>滑动用时</span><select aria-label="滑动用时" id="travelMs" title="滑动用时，最长受两音间隔限制"><option value="0">自动用时</option><option value="55">55 毫秒</option><option value="100">100 毫秒</option><option value="160">160 毫秒</option><option value="240">240 毫秒</option><option value="350">350 毫秒</option><option value="500">500 毫秒</option></select></label><div class="choices slideActionRow"><button id="soloSlide" title="只试听本列有滑音的弦及其目标音">只听滑弦</button><button type="button" id="graceSlideBtn" title="将本列滑音作为轻盈快速的装饰连滑演奏">装饰连滑</button></div>
-<div class="cap">敲击<small>当前列</small></div>
+</details>
+<div class="cap">右手敲击与打击层<small>当前列</small></div>
 <label class="field"><span>类型</span><select aria-label="敲击类型" id="hit" title="给当前列添加敲击"><option value="">无敲击</option><option value="pm">PM 掌根敲音孔上方</option><option value="body">拍琴箱</option><option value="tap">敲面板</option><option value="slap">拍弦</option></select></label><button class="box" id="configureHit" title="选择琴箱位置、接触部位和力度">敲击设置</button>
 <div class="autoPercRow" id="autoPercRow" hidden>
 <div class="slider" title="控制制音/闷音/拍弦/AM 自动生成的拍弦与琴体响应层强度；0% 可关闭自动打击层避免与显式敲击叠响">
@@ -391,9 +407,8 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <input aria-label="当前拍自动打击层比例" id="autoPerc" type="range" min="0" max="100" step="1" value="100"/>
 </div>
 </div>
-<div class="cap">拍箱轨<small>全曲</small></div><div class="choices"><button aria-pressed="false" id="body" title="开关拍箱轨">拍箱轨</button>
-<button aria-pressed="false" id="pmBass" title="把未指定手法的 body hit 暂按掌根敲音孔上方演奏">底鼓用 PM</button></div>
-<label class="slider"><span class="row">拍箱音量<output class="value" id="hitVolumeV"></output></span><input aria-label="拍箱轨音量" id="hitVolume" title="拍箱轨音量" type="range"/></label>
+<div class="cap">演绎微调重置<small>保留记谱与指法</small></div>
+<div class="choices perfResetRow"><button type="button" id="resetBeatPerfBtn" title="清除当前拍的力度、指肚指甲、拨弦位置、释放时长、左手动作、打品、滑音曲线、自动打击层及敲击音色微调，保留所有音高、时值、技巧与指法">重置本拍演绎</button><button type="button" id="resetTrackPerfBtn" title="清除当前轨道全部小节的演绎微调与琴体声学配置，保留所有记谱音符、技巧与指法">重置本轨演绎</button></div>
 </div>
 <div class="inspector" id="trackPane" hidden>
 <div class="cap">当前轨道</div>
@@ -406,9 +421,23 @@ dialog{border:1px solid #44484a;border-radius:14px;background:#202326;padding:24
 <button type="button" id="trackOpenTuningBtn" class="box" style="width:100%;margin-top:8px">逐弦微调与变调夹设置…</button>
 <div class="field" style="margin-top:6px"><span>当前变调夹</span><small id="trackCapoSummary" class="mono">无</small></div>
 <button type="button" id="trackMidCapoBtn" class="box" style="width:100%;margin-top:6px">当前小节中途换夹 / 蜘蛛夹…</button>
+<div id="trackAcousticsBlock">
+<div class="cap">琴体声学模型<small>当前轨</small></div>
+<label class="field"><span>琴体型号</span><select id="acousticsPreset" aria-label="琴体型号" title="选择当前吉他轨的琴体共鸣与频响预设"><option value="neutral">默认原声</option><option value="om-fingerstyle">OM 指弹</option><option value="dreadnought">Dreadnought 大琴体</option><option value="parlor">Parlor 复古小琴体</option><option value="warm-studio">温暖录音室</option></select></label>
+<details class="acousticsFineDetails"><summary>共振频响微调</summary>
+<label class="slider" title="调节琴体低中频箱体共鸣（50 为默认均衡）"><span class="row">箱体温暖度<output class="value" id="acBodyWarmthV">50%</output></span><input id="acBodyWarmth" aria-label="箱体温暖度" type="range" min="0" max="100" step="1" value="50"/></label>
+<label class="slider" title="调节云杉面板高频明亮度与瞬态空气感（50 为默认均衡）"><span class="row">面板明亮度<output class="value" id="acTopBrightnessV">50%</output></span><input id="acTopBrightness" aria-label="面板明亮度" type="range" min="0" max="100" step="1" value="50"/></label>
+<label class="slider" title="调节音孔空气腔与共鸣室深度（50 为默认均衡）"><span class="row">空气腔共振<output class="value" id="acAirResonanceV">50%</output></span><input id="acAirResonance" aria-label="空气腔共振" type="range" min="0" max="100" step="1" value="50"/></label>
+<label class="slider" title="调节拨弦与拍箱激发其他空弦的跨弦耦合强度（50 为默认均衡）"><span class="row">跨弦耦合<output class="value" id="acStringCouplingV">50%</output></span><input id="acStringCoupling" aria-label="跨弦耦合" type="range" min="0" max="100" step="1" value="50"/></label>
+</details>
+</div>
 <div class="cap">混音与声像</div>
 <label class="slider"><span class="row">轨道音量<output class="value" id="trackVolV">85%</output></span><input id="trackVolRange" type="range" min="0" max="100" value="85"/></label>
 <label class="slider"><span class="row">立体声像<output class="value" id="trackPanV">居中 C</output></span><span class="panTrackWrap"><input id="trackPanRange" class="bipolarPan" type="range" min="-100" max="100" value="0"/></span></label>
+<div class="cap">拍箱与打击混音<small>当前轨</small></div>
+<div class="choices"><button aria-pressed="false" id="body" title="开关拍箱轨">拍箱轨</button>
+<button aria-pressed="false" id="pmBass" title="把未指定手法的 body hit 暂按掌根敲音孔上方演奏">底鼓用 PM</button></div>
+<label class="slider"><span class="row">拍箱音量<output class="value" id="hitVolumeV"></output></span><input aria-label="拍箱轨音量" id="hitVolume" title="拍箱轨音量" type="range"/></label>
 </div>
 <div class="inspector" id="tonePane" hidden>
 <div class="cap">风格预设<button class="icon" data-i="reset" id="reset" title="恢复全曲音色默认值"></button></div>

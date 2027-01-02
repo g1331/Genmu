@@ -591,6 +591,14 @@ function refresh(){
  $('handAction').value=effect.hold||'auto'
  $('nail').disabled=c.f[pos.s]==null||!!(c.am||c.slap||c.mode==='mute'||effect.mute||effect.dead||effect.link||effect.legato||effect.glideIn||effect.tapH)
  nailValue(effect.nail??-1)
+ if($('pluckPos')){
+  $('pluckPos').disabled=c.f[pos.s]==null||!!effect.dead
+  pluckPosValue(effect.pluckPos??-1)
+ }
+ if($('releaseMs')){
+  $('releaseMs').disabled=c.f[pos.s]==null||!!effect.dead
+  releaseMsValue(effect.releaseMs??0)
+ }
  $('buzzMode').disabled=c.f[pos.s]==null||!!(c.slap||c.tapH||c.mode==='mute'||effect.mute||effect.dead||effect.glideIn||effect.pitch!=null||effect.bend||c.glance)
  $('buzzName').textContent=en?('Str '+(pos.s+1)+' · Buzz'):((pos.s+1)+' 弦 · 打品')
  $('buzzMode').value=effect.buzzMode||'off'
@@ -617,7 +625,7 @@ function refresh(){
   })
  }
  $('oneName').textContent=en?('Str '+(pos.s+1)+' · Note Vel'):((pos.s+1)+' 弦 · 单音力度')
- range('single',effect.force||0);$('singleV').value=effect.force||(en?'Auto':'自动')
+ range('single',effect.force||0);$('singleV').value=$('single').disabled?'—':(effect.force||(en?'Auto':'自动'))
  const written=editableBeatAt(b,pos.x),rest=!!written?.rest&&!hasPitch(c)
  const hitOnly=!!hit&&!hasPitch(c)&&!rest&&!written?.tie
  const noteLength=window.GTPEditor?.autoShift?written?.len??effect.len:effect.len??written?.len
@@ -1510,7 +1518,13 @@ $('write').onclick=()=>{
 $('audition').onclick=()=>audition(getCol(),true)
 $('undo').onclick=()=>historyMove(undo,redo);$('redo').onclick=()=>historyMove(redo,undo)
 function editFX(fn){
- change(()=>{let c=getCol();c.fx??={};c.fx[pos.s]??={};fn(c.fx[pos.s])})
+ change(()=>{
+  let c=getCol()
+  c.fx??={};c.fx[pos.s]??={}
+  fn(c.fx[pos.s])
+  if(c.fx[pos.s]&&!Object.keys(c.fx[pos.s]).length)delete c.fx[pos.s]
+  if(c.fx&&!Object.keys(c.fx).length)delete c.fx
+ })
  audition(getCol(),true)
 }
 function applyContact(board){
@@ -1600,13 +1614,139 @@ $('backMute').onchange=()=>{
 $('entry').onchange=()=>{let x=+$('entry').value;editFX(f=>{delete f.entryMs;if(x){f.entry=x;if(f.zone==='capo'||f.zone==='nut')delete f.zone}else delete f.entry})}
 $('vibrato').onclick=()=>editFX(f=>{f.vib=!f.vib;if(f.vib&&(f.zone==='capo'||f.zone==='nut'))delete f.zone})
 $('deadNote').onclick=()=>editFX(f=>{if(!f.dead)unlinkCell(pos.s);f.dead=!f.dead;if(!f.dead)delete f.autoDead;if(typeof reconcileP2NoteFx==='function')reconcileP2NoteFx(f)})
-$('handAction').onchange=()=>{let a=$('handAction').value;editFX(f=>{f.hold=a;f.grid=step})}
+$('handAction').onchange=()=>{let a=$('handAction').value;editFX(f=>{if(a==='auto'){delete f.hold;delete f.grid}else{f.hold=a;f.grid=step}})}
 function nailValue(v){
  const en=window.GenmuI18n?.getLang?.()==='en'
  range('nail',v);$('nailV').value=$('nail').disabled?'—':v<0?(en?'Auto':'自动'):v===0?(en?'Flesh':'指肚'):v===100?(en?'Nail':'指甲'):(en?'Nail '+v+'%':'甲 '+v+'%')
 }
 $('nail').oninput=()=>nailValue(+$('nail').value)
 $('nail').onchange=()=>{let v=+$('nail').value;editFX(f=>{if(v<0)delete f.nail;else f.nail=v})}
+function pluckPosValue(v){
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ const raw=Math.round(v)
+ range('pluckPos',raw)
+ if($('pluckPos').disabled){$('pluckPosV').value='—';return}
+ if(raw<0){$('pluckPosV').value=en?'Auto':'跟随';return}
+ const p=clamp(raw,0,100)
+ $('pluckPosV').value=p<=30?(en?'Bridge '+p+'%':'近桥 '+p+'%'):p>=70?(en?'Neck '+p+'%':'近指板 '+p+'%'):(en?p+'%':'标准 '+p+'%')
+}
+if($('pluckPos')){
+ $('pluckPos').oninput=()=>pluckPosValue(+$('pluckPos').value)
+ $('pluckPos').onchange=()=>{
+  const v=Math.round(+$('pluckPos').value)
+  editFX(f=>{if(v<0)delete f.pluckPos;else f.pluckPos=clamp(v,0,100)})
+ }
+}
+function releaseMsValue(v){
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ const raw=clamp(Math.round(v),0,350)
+ range('releaseMs',raw)
+ if($('releaseMs').disabled){$('releaseMsV').value='—';return}
+ if(raw<=0){$('releaseMsV').value=en?'Auto':'自动';return}
+ $('releaseMsV').value=Math.max(8,raw)+' ms'
+}
+if($('releaseMs')){
+ $('releaseMs').oninput=()=>releaseMsValue(+$('releaseMs').value)
+ $('releaseMs').onchange=()=>{
+  const v=Math.round(+$('releaseMs').value)
+  editFX(f=>{if(v<=0)delete f.releaseMs;else f.releaseMs=clamp(Math.max(8,v),8,350)})
+ }
+}
+const PERF_RESET_FX_KEYS=['force','nail','pluckPos','releaseMs','buzzMode','motion','travelMs','entryMs']
+function hasBeatPerformanceData(b,x){
+ const c=b?.cols?.[x]
+ if(c&&typeof c==='object'){
+  if(c.spread!==undefined||c.graceSlide!==undefined||c.autoPerc!==undefined)return true
+  if(c.fx&&typeof c.fx==='object'){
+   for(let s=0;s<6;s++){
+    const fx=c.fx[s]
+    if(!fx||typeof fx!=='object')continue
+    for(const pk of PERF_RESET_FX_KEYS)if(fx[pk]!==undefined)return true
+    if(fx.hold!==undefined){
+     const keepLetRing=fx.hold==='hold'&&(fx.naturalLength||fx.writtenRing)
+     const keepExit=fx.hold==='lift'&&fx.exit
+     if(!keepLetRing&&!keepExit)return true
+    }
+   }
+  }
+ }
+ if(Array.isArray(b?.hits)&&b.hits.some(h=>Array.isArray(h)&&h[0]===x&&h.length>=6))return true
+ return false
+}
+function clearBeatPerformanceData(b,x){
+ let changed=false
+ const c=b?.cols?.[x]
+ if(c&&typeof c==='object'){
+  for(const ck of ['spread','graceSlide','autoPerc']){
+   if(c[ck]!==undefined){delete c[ck];changed=true}
+  }
+  if(c.fx&&typeof c.fx==='object'){
+   for(let s=0;s<6;s++){
+    const fx=c.fx[s]
+    if(!fx||typeof fx!=='object')continue
+    for(const pk of PERF_RESET_FX_KEYS){
+     if(fx[pk]!==undefined){delete fx[pk];changed=true}
+    }
+    if(fx.hold!==undefined){
+     const keepLetRing=fx.hold==='hold'&&(fx.naturalLength||fx.writtenRing)
+     const keepExit=fx.hold==='lift'&&fx.exit
+     if(!keepLetRing&&!keepExit){
+      delete fx.hold
+      if(fx.grid!==undefined)delete fx.grid
+      changed=true
+     }
+    }
+    if(Object.keys(fx).length===0)delete c.fx[s]
+   }
+   if(Object.keys(c.fx).length===0)delete c.fx
+  }
+ }
+ if(Array.isArray(b?.hits)){
+  for(const h of b.hits){
+   if(Array.isArray(h)&&h[0]===x&&h.length>=6){h.length=5;changed=true}
+  }
+ }
+ return changed
+}
+if($('resetBeatPerfBtn'))$('resetBeatPerfBtn').onclick=()=>{
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ if(!hasBeatPerformanceData(current(),pos.x)){
+  notify(en?'No performance overrides on this beat':'本拍当前无演绎微调')
+  return
+ }
+ change(()=>{clearBeatPerformanceData(current(),pos.x)},false)
+ notify(en?'Reset beat performance overrides (notation preserved)':'已重置本拍演绎微调（记谱与指法已保留）')
+}
+if($('resetTrackPerfBtn'))$('resetTrackPerfBtn').onclick=()=>{
+ const en=window.GenmuI18n?.getLang?.()==='en'
+ const tr=typeof activeTrackOf==='function'?activeTrackOf(project):project
+ const bars=tr?.bars||project.bars||[]
+ const hasAc=!!(tr?.acoustics||project.acoustics)
+ let anyBeat=false
+ for(const b of bars){
+  if(!b)continue
+  const xs=new Set([...Object.keys(b.cols||{}).map(Number),...(b.hits||[]).map(h=>h[0])])
+  for(const x of xs){if(hasBeatPerformanceData(b,x)){anyBeat=true;break}}
+  if(anyBeat)break
+ }
+ if(!anyBeat&&!hasAc){
+  notify(en?'No performance or acoustics overrides on this track':'本轨当前无演绎微调或声学配置')
+  return
+ }
+ change(()=>{
+  const curTr=typeof activeTrackOf==='function'?activeTrackOf(project):project
+  const curBars=curTr?.bars||project.bars||[]
+  for(const b of curBars){
+   if(!b)continue
+   const xs=new Set([...Object.keys(b.cols||{}).map(Number),...(b.hits||[]).map(h=>h[0])])
+   for(const x of xs)clearBeatPerformanceData(b,x)
+  }
+  if(curTr?.acoustics)delete curTr.acoustics
+  if(project.acoustics)delete project.acoustics
+ },false)
+ updateTone()
+ notify(en?'Reset track performance & body acoustics (notation preserved)':'已重置本轨演绎微调与琴体声学（记谱与指法已保留）')
+}
 $('single').oninput=()=>{let v=+$('single').value;range('single',v);$('singleV').value=v||(window.GenmuI18n?.getLang?.()==='en'?'Auto':'自动')}
 $('single').onchange=()=>{let v=+$('single').value;editFX(f=>{if(v)f.force=v;else delete f.force})}
 $('length').onchange=()=>{

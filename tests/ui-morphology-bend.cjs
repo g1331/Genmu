@@ -659,7 +659,365 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert(arrowCheck.arpDown.yTip < arrowCheck.arpUp.yTip, 'TAB arpeggio down tip (topY) must sit above up tip (botY)');
     assert.equal(arrowCheck.fsInternalStrumCount, 0, 'Fingerstyle mode must keep above-staff drawMiniStrumArrow instead of internal TAB strum line');
     assert.equal(arrowCheck.fsMiniArrows, true);
-    console.log('  PASS  [5/5] TAB internal strum & arpeggio arrowheads (down->topY up, up->botY down; fingerstyle mini arrows unchanged)');
+    console.log('  PASS  [5/6] TAB internal strum & arpeggio arrowheads (down->topY up, up->botY down; fingerstyle mini arrows unchanged)');
+
+    // -----------------------------------------------------------------------
+    // 6. Issue #73: Layered Right Inspector (Score/Perform/Track/Space),
+    //    #pluckPos, #releaseMs, Track Body Acoustics, & Beat/Track Perf Reset
+    // -----------------------------------------------------------------------
+    const inspCheck = await page.evaluate(() => {
+      // Load 3-track duo demo (2 guitar tracks + 1 percussion track)
+      replace(exampleDuo());
+      if (window.GenmuLayout) window.GenmuLayout.toggleRight(true);
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('zh');
+      if (window.ScoreCanvas?.setTheme) ScoreCanvas.setTheme({ ui: 'dark', paper: 'white' });
+      selectCell(0, 0, 0);
+
+      const readTabs = () => [...document.querySelectorAll('#rightInspector .tabs [data-panel]')].map(b => ({
+        panel: b.dataset.panel,
+        text: b.textContent.trim(),
+        title: b.title || '',
+      }));
+      const tabsZh = readTabs();
+
+      // Verify collapsed quick disclosures by default & directly visible #hit / #configureHit in #gesturePane
+      const noteQuickOpenDefault = !!document.querySelector('#notePane .inspQuickDisclosure')?.open;
+      const rhQuickOpenDefault = !!document.querySelector('#gesturePane .inspQuickDisclosure')?.open;
+      document.querySelector('#rightInspector [data-panel="gesture"]').click();
+      const hitVisDirect = getComputedStyle(document.getElementById('hit')).display !== 'none' &&
+        !document.getElementById('hit').closest('details:not([open])');
+      const cfgHitVisDirect = getComputedStyle(document.getElementById('configureHit')).display !== 'none' &&
+        !document.getElementById('configureHit').closest('details:not([open])');
+
+      // Verify English labels + zero leftover Chinese strings in #rightInspector across all 4 tabs
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('en');
+      if (window.ScoreCanvas?.setTheme) ScoreCanvas.setTheme({ ui: 'light', paper: 'white' });
+      const origTrName = project.tracks[0].name;
+      project.tracks[0].name = 'Lead Steel';
+      redraw();
+      const tabsEn = readTabs();
+      const cjkRe = /[\u4e00-\u9fff]/;
+      const enLeaks = [];
+      const tabOverflowsEn = {};
+      for (const pName of ['note', 'gesture', 'track', 'tone']) {
+        document.querySelector(`#rightInspector [data-panel="${pName}"]`).click();
+        if (pName === 'track') {
+          const det = document.querySelector('#trackPane .acousticsFineDetails');
+          if (det) det.open = true;
+        }
+        const pane = document.getElementById(pName + 'Pane');
+        tabOverflowsEn[pName] = document.getElementById('rightInspector').scrollWidth - document.getElementById('rightInspector').clientWidth;
+        const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT, null);
+        let nd;
+        while ((nd = walker.nextNode())) {
+          const txt = nd.nodeValue.trim();
+          if (txt && cjkRe.test(txt)) enLeaks.push(`${pName}:text:${txt}`);
+        }
+        for (const el of pane.querySelectorAll('[title], [aria-label]')) {
+          const t = el.getAttribute('title') || '';
+          const a = el.getAttribute('aria-label') || '';
+          if (cjkRe.test(t)) enLeaks.push(`${pName}:title:${t}`);
+          if (cjkRe.test(a)) enLeaks.push(`${pName}:aria:${a}`);
+        }
+      }
+      for (const btn of document.querySelectorAll('#rightInspector .tabs [data-panel]')) {
+        if (cjkRe.test(btn.textContent) || cjkRe.test(btn.title || '')) {
+          enLeaks.push(`tab:${btn.dataset.panel}:${btn.textContent}|${btn.title}`);
+        }
+      }
+      project.tracks[0].name = origTrName;
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('zh');
+      if (window.ScoreCanvas?.setTheme) ScoreCanvas.setTheme({ ui: 'dark', paper: 'white' });
+      redraw();
+
+      // Check percussion track hides #trackAcousticsBlock, guitar track shows it
+      document.querySelector('#rightInspector [data-panel="track"]').click();
+      const acVisGuitar = !document.getElementById('trackAcousticsBlock').hidden;
+      const percIdx = project.tracks.findIndex(t => t.kind === 'percussion');
+      if (percIdx >= 0) window.__gtpHost.switchTrack(percIdx);
+      const acVisPerc = !document.getElementById('trackAcousticsBlock').hidden;
+      window.__gtpHost.switchTrack(0);
+
+      // Build clean 2-bar test score for #pluckPos, #releaseMs, tr.acoustics, and Reset Beat/Track
+      const p = blank();
+      p.title = 'Layered Inspector Check';
+      p.bars = [bar(4, 4), bar(4, 4)];
+      p.bars[0].cols[0] = {
+        mode: 'pick',
+        v: 86,
+        f: [5, 7, null, null, null, null],
+        fx: {
+          0: { len: 960, vib: true, finger: 1, rhFinger: 2, accent: 12, zone: 'bridge', slide: 2, slideLegato: true },
+          1: { len: 960, naturalLength: true, hold: 'hold', finger: 3, rhFinger: 1 },
+        },
+      };
+      p.bars[0].cols[960] = { mode: 'pick', v: 84, f: [7, null, null, null, null, null], fx: { 0: { len: 960, glideIn: true } } };
+      p.bars[0].hits = [[0, 90, 'pm', 2, 0, { low: 78 }]];
+      p.bars[1].cols[0] = { mode: 'pick', v: 84, f: [3, null, null, null, null, null], fx: { 0: { len: 960, finger: 2, rhFinger: 0 } } };
+      p.tracks[0].bars = p.bars;
+      syncActiveTrack(p);
+      replace(validate(clone(p)));
+
+      // Empty string s=2 disables #pluckPos and #releaseMs
+      selectCell(0, 0, 2);
+      const emptyDisabled = {
+        pluck: document.getElementById('pluckPos').disabled,
+        pluckV: document.getElementById('pluckPosV').value,
+        rel: document.getElementById('releaseMs').disabled,
+        relV: document.getElementById('releaseMsV').value,
+      };
+
+      // Pitched note s=0: exercise #pluckPos and #releaseMs + sparse return + undo/redo
+      selectCell(0, 0, 0);
+      document.querySelector('#rightInspector [data-panel="gesture"]').click();
+      const pp = document.getElementById('pluckPos');
+      const rm = document.getElementById('releaseMs');
+      pp.value = '15'; pp.dispatchEvent(new Event('input')); pp.dispatchEvent(new Event('change'));
+      const pluck15 = {
+        val: project.bars[0].cols[0].fx[0].pluckPos,
+        outZh: document.getElementById('pluckPosV').value,
+        valid: !!validate(clone(project)),
+      };
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('en');
+      const pluck15OutEn = document.getElementById('pluckPosV').value;
+      if (window.GenmuI18n?.setLang) GenmuI18n.setLang('zh');
+
+      pp.value = '85'; pp.dispatchEvent(new Event('input')); pp.dispatchEvent(new Event('change'));
+      const pluck85OutZh = document.getElementById('pluckPosV').value;
+      pp.value = '-1'; pp.dispatchEvent(new Event('input')); pp.dispatchEvent(new Event('change'));
+      const pluckAuto = {
+        val: project.bars[0].cols[0].fx?.[0]?.pluckPos,
+        outZh: document.getElementById('pluckPosV').value,
+      };
+      document.getElementById('undo').click();
+      const pluckAfterUndo = project.bars[0].cols[0].fx?.[0]?.pluckPos;
+      document.getElementById('redo').click();
+      const pluckAfterRedo = project.bars[0].cols[0].fx?.[0]?.pluckPos;
+
+      // #releaseMs: 4 -> clamps to 8; 120 -> 120; 0 -> undefined; undo/redo
+      rm.value = '4'; rm.dispatchEvent(new Event('input')); rm.dispatchEvent(new Event('change'));
+      const relClamp8 = {
+        val: project.bars[0].cols[0].fx[0].releaseMs,
+        out: document.getElementById('releaseMsV').value,
+        valid: !!validate(clone(project)),
+      };
+      rm.value = '120'; rm.dispatchEvent(new Event('input')); rm.dispatchEvent(new Event('change'));
+      const rel120 = {
+        val: project.bars[0].cols[0].fx[0].releaseMs,
+        out: document.getElementById('releaseMsV').value,
+      };
+      rm.value = '0'; rm.dispatchEvent(new Event('input')); rm.dispatchEvent(new Event('change'));
+      const relAuto = {
+        val: project.bars[0].cols[0].fx?.[0]?.releaseMs,
+        outZh: document.getElementById('releaseMsV').value,
+      };
+      document.getElementById('undo').click();
+      const relAfterUndo = project.bars[0].cols[0].fx?.[0]?.releaseMs;
+      document.getElementById('redo').click();
+      const relAfterRedo = project.bars[0].cols[0].fx?.[0]?.releaseMs;
+
+      // Track Body Acoustics (#acousticsPreset + 4 sliders + sparse reset + single-step undo)
+      document.querySelector('#rightInspector [data-panel="track"]').click();
+      const acPreset = document.getElementById('acousticsPreset');
+      acPreset.value = 'dreadnought';
+      acPreset.dispatchEvent(new Event('change'));
+      const acAfterPreset = {
+        tr: clone(project.tracks[0].acoustics),
+        top: clone(project.acoustics),
+        valid: !!validate(clone(project)),
+      };
+
+      const undoLenBeforeDrag = undo.length;
+      const bw = document.getElementById('acBodyWarmth');
+      bw.value = '60'; bw.dispatchEvent(new Event('input'));
+      bw.value = '72'; bw.dispatchEvent(new Event('input'));
+      bw.dispatchEvent(new Event('change'));
+      const undoLenAfterDrag = undo.length;
+      const acAfterWarmth = {
+        tr: clone(project.tracks[0].acoustics),
+        top: clone(project.acoustics),
+        valid: !!validate(clone(project)),
+      };
+      document.getElementById('undo').click();
+      const acAfterWarmthUndo = {
+        tr: clone(project.tracks[0].acoustics),
+        sliderVal: Number(document.getElementById('acBodyWarmth').value),
+      };
+      document.getElementById('redo').click();
+      const acAfterWarmthRedo = {
+        tr: clone(project.tracks[0].acoustics),
+        sliderVal: Number(document.getElementById('acBodyWarmth').value),
+      };
+
+      // Reset acoustics back to neutral + 50 -> sparse undefined!
+      acPreset.value = 'neutral'; acPreset.dispatchEvent(new Event('change'));
+      bw.value = '50'; bw.dispatchEvent(new Event('input')); bw.dispatchEvent(new Event('change'));
+      const acSparseNeutral = {
+        tr: project.tracks[0].acoustics,
+        top: project.acoustics,
+        valid: !!validate(clone(project)),
+      };
+
+      // Seed Performance overrides on Bar 0 Beat 0, Bar 1 Beat 0, and Track Acoustics; test Beat Reset & Track Reset
+      project.bars[0].cols[0].spread = 0.11;
+      project.bars[0].cols[0].graceSlide = true;
+      project.bars[0].cols[0].autoPerc = 40;
+      Object.assign(project.bars[0].cols[0].fx[0], {
+        force: 96, nail: 80, pluckPos: 20, releaseMs: 45, hold: 'damp', buzzMode: 'light', motion: 'early', travelMs: 160,
+      });
+      project.bars[0].hits = [[0, 90, 'pm', 2, 0, { low: 78 }]];
+      Object.assign(project.bars[1].cols[0].fx[0], { pluckPos: 85, releaseMs: 90, nail: 10 });
+      project.tracks[0].acoustics = { bodyPreset: 'parlor', bodyWarmth: 65 };
+      project.acoustics = { bodyPreset: 'parlor', bodyWarmth: 65 };
+      syncActiveTrack(project);
+      redraw();
+
+      selectCell(0, 0, 0);
+      document.querySelector('#rightInspector [data-panel="gesture"]').click();
+      document.getElementById('resetBeatPerfBtn').click();
+      const afterBeatReset = {
+        fx0: clone(project.bars[0].cols[0].fx[0]),
+        fx1: clone(project.bars[0].cols[0].fx[1]),
+        col0: {
+          f: clone(project.bars[0].cols[0].f),
+          spread: project.bars[0].cols[0].spread,
+          graceSlide: project.bars[0].cols[0].graceSlide,
+          autoPerc: project.bars[0].cols[0].autoPerc,
+        },
+        hit0: clone(project.bars[0].hits[0]),
+        bar1Pluck: project.bars[1].cols[0].fx[0].pluckPos,
+        trAc: clone(project.tracks[0].acoustics),
+        valid: !!validate(clone(project)),
+      };
+      document.getElementById('undo').click();
+      const beatResetUndone = {
+        pluck0: project.bars[0].cols[0].fx[0].pluckPos,
+        hit0Len: project.bars[0].hits[0].length,
+      };
+      document.getElementById('redo').click();
+
+      // Now click #resetTrackPerfBtn
+      document.getElementById('resetTrackPerfBtn').click();
+      const afterTrackReset = {
+        bar1Fx0: clone(project.bars[1].cols[0].fx[0]),
+        bar0Fx0: clone(project.bars[0].cols[0].fx[0]),
+        bar0Fx1: clone(project.bars[0].cols[0].fx[1]),
+        trAc: project.tracks[0].acoustics,
+        topAc: project.acoustics,
+        acPresetVal: document.getElementById('acousticsPreset').value,
+        valid: !!validate(clone(project)),
+      };
+      document.getElementById('undo').click();
+      const trackResetUndone = {
+        bar1Pluck: project.bars[1].cols[0].fx[0].pluckPos,
+        trAc: clone(project.tracks[0].acoustics),
+      };
+
+      return {
+        tabsZh, tabsEn, noteQuickOpenDefault, rhQuickOpenDefault, hitVisDirect, cfgHitVisDirect,
+        enLeaks, tabOverflowsEn, acVisGuitar, acVisPerc, emptyDisabled,
+        pluck15, pluck15OutEn, pluck85OutZh, pluckAuto, pluckAfterUndo, pluckAfterRedo,
+        relClamp8, rel120, relAuto, relAfterUndo, relAfterRedo,
+        acAfterPreset, undoLenBeforeDrag, undoLenAfterDrag, acAfterWarmth, acAfterWarmthUndo, acAfterWarmthRedo, acSparseNeutral,
+        afterBeatReset, beatResetUndone, afterTrackReset, trackResetUndone,
+      };
+    });
+
+    assert.deepEqual(inspCheck.tabsZh.map(t => [t.panel, t.text]), [
+      ['note', '记谱'], ['gesture', '演绎'], ['track', '轨道'], ['tone', '空间'],
+    ], `Unexpected ZH tabs: ${JSON.stringify(inspCheck.tabsZh)}`);
+    assert.deepEqual(inspCheck.tabsEn.map(t => [t.panel, t.text]), [
+      ['note', 'Score'], ['gesture', 'Perform'], ['track', 'Track'], ['tone', 'Space'],
+    ], `Unexpected EN tabs: ${JSON.stringify(inspCheck.tabsEn)}`);
+    assert.equal(inspCheck.noteQuickOpenDefault, false, '#notePane quick disclosure must start collapsed');
+    assert.equal(inspCheck.rhQuickOpenDefault, false, '#gesturePane quick RH disclosure must start collapsed');
+    assert.equal(inspCheck.hitVisDirect, true, '#hit must remain directly visible in #gesturePane');
+    assert.equal(inspCheck.cfgHitVisDirect, true, '#configureHit must remain directly visible in #gesturePane');
+    assert.deepEqual(inspCheck.enLeaks, [], `Untranslated Chinese strings in EN right inspector: ${inspCheck.enLeaks.join(', ')}`);
+    for (const [pane, ov] of Object.entries(inspCheck.tabOverflowsEn)) {
+      assert(ov <= 1, `Horizontal overflow in #rightInspector tab ${pane} (EN): ${ov}px`);
+    }
+    assert.equal(inspCheck.acVisGuitar, true, '#trackAcousticsBlock must be visible on guitar track');
+    assert.equal(inspCheck.acVisPerc, false, '#trackAcousticsBlock must be hidden on percussion track');
+    assert.deepEqual(inspCheck.emptyDisabled, { pluck: true, pluckV: '—', rel: true, relV: '—' });
+    assert.equal(inspCheck.pluck15.val, 15);
+    assert.equal(inspCheck.pluck15.outZh, '近桥 15%');
+    assert.equal(inspCheck.pluck15OutEn, 'Bridge 15%');
+    assert.equal(inspCheck.pluck15.valid, true);
+    assert.equal(inspCheck.pluck85OutZh, '近指板 85%');
+    assert.equal(inspCheck.pluckAuto.val, undefined);
+    assert.equal(inspCheck.pluckAuto.outZh, '跟随');
+    assert.equal(inspCheck.pluckAfterUndo, 85);
+    assert.equal(inspCheck.pluckAfterRedo, undefined);
+    assert.equal(inspCheck.relClamp8.val, 8);
+    assert.equal(inspCheck.relClamp8.out, '8 ms');
+    assert.equal(inspCheck.relClamp8.valid, true);
+    assert.equal(inspCheck.rel120.val, 120);
+    assert.equal(inspCheck.rel120.out, '120 ms');
+    assert.equal(inspCheck.relAuto.val, undefined);
+    assert.equal(inspCheck.relAuto.outZh, '自动');
+    assert.equal(inspCheck.relAfterUndo, 120);
+    assert.equal(inspCheck.relAfterRedo, undefined);
+    assert.deepEqual(inspCheck.acAfterPreset.tr, { bodyPreset: 'dreadnought' });
+    assert.deepEqual(inspCheck.acAfterPreset.top, { bodyPreset: 'dreadnought' });
+    assert.equal(inspCheck.acAfterPreset.valid, true);
+    assert.equal(inspCheck.undoLenAfterDrag, inspCheck.undoLenBeforeDrag + 1, 'Continuous acoustics slider drag must produce exactly 1 undo step');
+    assert.deepEqual(inspCheck.acAfterWarmth.tr, { bodyPreset: 'dreadnought', bodyWarmth: 72 });
+    assert.deepEqual(inspCheck.acAfterWarmth.top, { bodyPreset: 'dreadnought', bodyWarmth: 72 });
+    assert.equal(inspCheck.acAfterWarmth.valid, true);
+    assert.deepEqual(inspCheck.acAfterWarmthUndo.tr, { bodyPreset: 'dreadnought' });
+    assert.equal(inspCheck.acAfterWarmthUndo.sliderVal, 50);
+    assert.deepEqual(inspCheck.acAfterWarmthRedo.tr, { bodyPreset: 'dreadnought', bodyWarmth: 72 });
+    assert.equal(inspCheck.acAfterWarmthRedo.sliderVal, 72);
+    assert.equal(inspCheck.acSparseNeutral.tr, undefined);
+    assert.equal(inspCheck.acSparseNeutral.top, undefined);
+    assert.equal(inspCheck.acSparseNeutral.valid, true);
+    // Beat reset assertions
+    assert.equal(inspCheck.afterBeatReset.fx0.force, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.nail, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.pluckPos, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.releaseMs, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.hold, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.buzzMode, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.motion, undefined);
+    assert.equal(inspCheck.afterBeatReset.fx0.travelMs, undefined);
+    assert.equal(inspCheck.afterBeatReset.col0.spread, undefined);
+    assert.equal(inspCheck.afterBeatReset.col0.graceSlide, undefined);
+    assert.equal(inspCheck.afterBeatReset.col0.autoPerc, undefined);
+    assert.deepEqual(inspCheck.afterBeatReset.hit0, [0, 90, 'pm', 2, 0], 'Beat reset must strip hit[5] tone while keeping the hit itself');
+    // Score-layer preservation assertions
+    assert.deepEqual(inspCheck.afterBeatReset.col0.f, [5, 7, null, null, null, null]);
+    assert.equal(inspCheck.afterBeatReset.fx0.len, 960);
+    assert.equal(inspCheck.afterBeatReset.fx0.vib, true);
+    assert.equal(inspCheck.afterBeatReset.fx0.finger, 1);
+    assert.equal(inspCheck.afterBeatReset.fx0.rhFinger, 2);
+    assert.equal(inspCheck.afterBeatReset.fx0.accent, 12);
+    assert.equal(inspCheck.afterBeatReset.fx0.zone, 'bridge');
+    assert.equal(inspCheck.afterBeatReset.fx0.slide, 2);
+    assert.equal(inspCheck.afterBeatReset.fx0.slideLegato, true);
+    assert.equal(inspCheck.afterBeatReset.fx1.naturalLength, true);
+    assert.equal(inspCheck.afterBeatReset.fx1.hold, 'hold', 'Score-Layer Let Ring hold:hold must survive beat reset');
+    assert.equal(inspCheck.afterBeatReset.fx1.finger, 3);
+    assert.equal(inspCheck.afterBeatReset.fx1.rhFinger, 1);
+    assert.equal(inspCheck.afterBeatReset.bar1Pluck, 85, 'Beat reset must not affect other bars');
+    assert.deepEqual(inspCheck.afterBeatReset.trAc, { bodyPreset: 'parlor', bodyWarmth: 65 });
+    assert.equal(inspCheck.afterBeatReset.valid, true);
+    assert.deepEqual(inspCheck.beatResetUndone, { pluck0: 20, hit0Len: 6 });
+    // Track reset assertions
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.pluckPos, undefined);
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.releaseMs, undefined);
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.nail, undefined);
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.len, 960);
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.finger, 2);
+    assert.equal(inspCheck.afterTrackReset.bar1Fx0.rhFinger, 0);
+    assert.equal(inspCheck.afterTrackReset.bar0Fx1.hold, 'hold', 'Score-Layer Let Ring hold:hold must survive track reset');
+    assert.equal(inspCheck.afterTrackReset.trAc, undefined);
+    assert.equal(inspCheck.afterTrackReset.topAc, undefined);
+    assert.equal(inspCheck.afterTrackReset.acPresetVal, 'neutral');
+    assert.equal(inspCheck.afterTrackReset.valid, true);
+    assert.equal(inspCheck.trackResetUndone.bar1Pluck, 85);
+    assert.deepEqual(inspCheck.trackResetUndone.trAc, { bodyPreset: 'parlor', bodyWarmth: 65 });
+    console.log('  PASS  [6/6] Layered Right Inspector (Score/Perform/Track/Space), #pluckPos, #releaseMs, Track Body Acoustics & Beat/Track Perf Reset');
 
     assert.equal(errors.length, 0, `Page errors: ${errors.join('; ')}`);
     await page.close();
