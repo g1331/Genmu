@@ -29,7 +29,7 @@ const path = require('node:path');
 
 const SERVER_INFO = Object.freeze({
   name: 'genmu-mcp',
-  version: '0.2.4',
+  version: '0.2.5',
 });
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];

@@ -1,6 +1,6 @@
 {
   "name": "genmu",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Genmu — Open-source acoustic steel-string fingerstyle guitar studio with WYSIWYG TAB/Staff editing, wood228 audio engine, PWA/Desktop apps, and AI MCP/CLI kit.",
   "author": "Tenko <caleb.1331@outlook.com>",
   "license": "MIT",

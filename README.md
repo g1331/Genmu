@@ -2,7 +2,7 @@
 
 # Genmu · 弦木
 
-**Open-source acoustic steel-string fingerstyle guitar tablature studio & real-time Web Audio engine (`v0.2.4` · `wood228`).**
+**Open-source acoustic steel-string fingerstyle guitar tablature studio & real-time Web Audio engine (`v0.2.5` · `wood228`).**
 
 **English** | [简体中文](README.zh-CN.md) | [**Open Web / PWA Studio →**](https://g1331.github.io/Genmu/)
 

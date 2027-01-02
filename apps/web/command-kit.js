@@ -1902,7 +1902,7 @@ function openWelcome(rawHost){
   <div class="ck-modal" role="dialog" aria-modal="true" aria-label="${en ? 'Start' : '开始'}">
    <div class="ck-m-head">
     <svg width="24" height="27" fill="none" viewBox="0 0 40 44" aria-hidden="true"><path d="M20 2C9 2 2 6 2 14c0 9 11 28 18 28s18-19 18-28C38 6 31 2 20 2Z" fill="#ffbe6d"/><path d="M10 16v8m5-12v15m5-19v24m5-19v14m5-11v7" stroke="#1c1d1c" stroke-linecap="round" stroke-width="2.4"/></svg>
-    <h2>${en ? 'Genmu 0.2.4' : '弦木 0.2.4'}</h2>
+    <h2>${en ? 'Genmu 0.2.5' : '弦木 0.2.5'}</h2>
     <button type="button" class="ck-m-close" id="ckWelcomeClose" aria-label="${en ? 'Close' : '关闭'}">×</button>
    </div>
    <div class="ck-m-body">

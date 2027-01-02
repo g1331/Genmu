@@ -2706,7 +2706,7 @@
   const UPD_MIRROR_KEY = 'genmu_updater_mirror_v1';
   const UPD_CHANNEL_KEY = 'genmu_updater_channel_v1';
   const UPD_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-  const UPD_APP_VERSION = '0.2.4';
+  const UPD_APP_VERSION = '0.2.5';
   const UPD_RELEASES_URL = 'https://github.com/g1331/Genmu/releases';
   const UPD_STABLE_ENDPOINT = 'https://github.com/g1331/Genmu/releases/latest/download/latest.json';
   const UPD_NIGHTLY_ENDPOINT = 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json';
