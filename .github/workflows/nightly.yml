@@ -1,0 +1,399 @@
+name: Nightly
+
+on:
+  schedule:
+    # 02:00 CST (UTC+8) daily
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build and publish Nightly even if main has no new commits"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Plan Nightly Build, Create Draft, or Heal Feed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      nightly_version: ${{ steps.plan.outputs.nightly_version }}
+      nightly_tag: ${{ steps.plan.outputs.nightly_tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      target_sha: ${{ steps.plan.outputs.target_sha }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+      heal_feed: ${{ steps.plan.outputs.heal_feed }}
+      heal_tag: ${{ steps.plan.outputs.heal_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Plan Nightly build or feed heal
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          FORCE_INPUT: ${{ inputs.force }}
+          PAUSE_NIGHTLY: ${{ vars.PAUSE_NIGHTLY }}
+          TARGET_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs plan \
+            --repo "$GH_REPO" \
+            --target-sha "$TARGET_SHA" \
+            --run-number "$RUN_NUMBER" \
+            --event-name "$EVENT_NAME" \
+            --github-ref "$GITHUB_REF" \
+            --force "${FORCE_INPUT:-false}" \
+            --pause-nightly "${PAUSE_NIGHTLY:-false}"
+
+      - name: Create immutable Draft Nightly pre-release
+        id: draft
+        if: steps.plan.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_TAG: ${{ steps.plan.outputs.nightly_tag }}
+          NIGHTLY_VERSION: ${{ steps.plan.outputs.nightly_version }}
+          TARGET_SHA: ${{ steps.plan.outputs.target_sha }}
+          PREVIOUS_TAG: ${{ steps.plan.outputs.previous_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs create-draft \
+            --repo "$GH_REPO" \
+            --tag "$NIGHTLY_TAG" \
+            --version "$NIGHTLY_VERSION" \
+            --target-sha "$TARGET_SHA" \
+            --previous-tag "$PREVIOUS_TAG"
+
+      - name: Heal out-of-sync Nightly OTA feed & enforce retention
+        if: steps.plan.outputs.should_build != 'true' && steps.plan.outputs.heal_feed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAL_TAG: ${{ steps.plan.outputs.heal_tag }}
+          HEAL_RELEASE_ID: ${{ steps.plan.outputs.heal_release_id }}
+          HEAL_COMMIT_SHA: ${{ steps.plan.outputs.heal_commit_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs sync-nightly-feed \
+            --repo "$GH_REPO" \
+            --source-tag "$HEAL_TAG" \
+            --source-release-id "$HEAL_RELEASE_ID" \
+            --commit-sha "$HEAL_COMMIT_SHA"
+          node tools/nightly-channel.cjs prune-nightlies \
+            --repo "$GH_REPO" \
+            --keep 15 \
+            --protect-tag "$HEAL_TAG"
+
+  build-web:
+    name: Build Nightly Standalone HTML & PWA
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Fetch & verify audio banks
+        env:
+          GENMU_BANKS_URL: ${{ vars.GENMU_BANKS_URL }}
+        run: npm run fetch-banks
+
+      - name: Stamp Nightly version in CI workspace
+        env:
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+        shell: bash
+        run: node tools/stamp-nightly-version.cjs --version "$NIGHTLY_VERSION"
+
+      - name: Lint stamped workspace
+        run: npm run lint
+
+      - name: Build standalone HTML & split-asset PWA
+        run: |
+          npm run build
+          npm run build:app
+
+      - name: Stage web Nightly artifacts
+        env:
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release-web
+          cp dist/genmu-standalone.html "dist/release-web/genmu-standalone-${NIGHTLY_VERSION}.html"
+          tar -czf "dist/release-web/genmu-pwa-${NIGHTLY_VERSION}.tar.gz" -C dist app
+
+      - name: Upload web Nightly artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: genmu-nightly-web
+          path: dist/release-web/*
+          if-no-files-found: error
+
+  build-desktop:
+    name: Build Nightly Desktop (${{ matrix.label }})
+    needs: [prepare]
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64
+            os: ubuntu-22.04
+          - label: windows-x64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri v2 Linux system libraries
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            patchelf \
+            pkg-config
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop/src-tauri/target/
+          key: nightly-${{ runner.os }}-cargo-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            nightly-${{ runner.os }}-cargo-
+            release-${{ runner.os }}-cargo-
+
+      - name: Install root & desktop npm dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix desktop ci
+
+      - name: Fetch & verify audio banks
+        env:
+          GENMU_BANKS_URL: ${{ vars.GENMU_BANKS_URL }}
+        run: npm run fetch-banks
+
+      - name: Stamp Nightly version in CI workspace
+        env:
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+        shell: bash
+        run: node tools/stamp-nightly-version.cjs --version "$NIGHTLY_VERSION"
+
+      - name: Lint stamped workspace
+        run: npm run lint
+
+      - name: Build Tauri v2 desktop bundle (Windows NSIS only)
+        if: matrix.os == 'windows-latest'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # WiX MSI rejects non-numeric SemVer prerelease suffixes; Nightly ships NSIS + portable .exe.
+        run: npm --prefix desktop run build -- --bundles nsis
+
+      - name: Build Tauri v2 desktop bundle (Linux)
+        if: matrix.os != 'windows-latest'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm --prefix desktop run build
+
+      - name: Collect desktop installers & signed OTA artifacts
+        env:
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release-desktop
+          find desktop/src-tauri/target/release/bundle \
+            -maxdepth 3 -type f \
+            \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.app.tar.gz' -o -name '*.sig' \) \
+            -not -name 'linuxdeploy*' \
+            -exec cp -v {} dist/release-desktop/ \;
+          if [ "${{ matrix.os }}" = "windows-latest" ] && [ -f desktop/src-tauri/target/release/genmu-desktop.exe ]; then
+            cp -v desktop/src-tauri/target/release/genmu-desktop.exe "dist/release-desktop/Genmu-${NIGHTLY_VERSION}-portable.exe"
+          fi
+          ls -la dist/release-desktop/
+
+      - name: Upload desktop Nightly artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: genmu-nightly-desktop-${{ matrix.label }}
+          path: dist/release-desktop/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish Immutable Nightly, Sync Feed & Prune
+    needs: [prepare, build-web, build-desktop]
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.target_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download all Nightly artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+          merge-multiple: true
+
+      - name: Fetch draft release notes for OTA manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq .body > "${RUNNER_TEMP}/nightly-updater-notes.md"
+
+      - name: Build & verify Tauri v2 Nightly OTA updater manifest (latest.json)
+        env:
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+          NIGHTLY_TAG: ${{ needs.prepare.outputs.nightly_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sig_files=(release-staging/*.sig)
+          if [ "${#sig_files[@]}" -eq 0 ]; then
+            echo "::error::No .sig files found in release-staging (TAURI_SIGNING_PRIVATE_KEY missing or signing failed); aborting publish."
+            exit 1
+          fi
+
+          if [ ! -f "release-staging/genmu-standalone-${NIGHTLY_VERSION}.html" ] || [ ! -f "release-staging/genmu-pwa-${NIGHTLY_VERSION}.tar.gz" ]; then
+            echo "::error::Required web Nightly artifacts for ${NIGHTLY_VERSION} are missing from release-staging."
+            ls -la release-staging/
+            exit 1
+          fi
+
+          node tools/build-updater-manifest.cjs \
+            --version "$NIGHTLY_VERSION" \
+            --tag "$NIGHTLY_TAG" \
+            --repo "$GH_REPO" \
+            --dir release-staging \
+            --notes-file "${RUNNER_TEMP}/nightly-updater-notes.md" \
+            --out release-staging/latest.json \
+            --strict
+
+          node -e '
+            const fs = require("node:fs");
+            const { validateNightlyManifest } = require("./tools/nightly-channel.cjs");
+            const manifestPath = "release-staging/latest.json";
+            if (!fs.existsSync(manifestPath)) {
+              throw new Error("release-staging/latest.json was not generated");
+            }
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+            validateNightlyManifest(manifest, {
+              expectedVersion: process.env.NIGHTLY_VERSION,
+              expectedTag: process.env.NIGHTLY_TAG,
+              repo: process.env.GH_REPO,
+            });
+            console.log(`Verified latest.json (v${manifest.version} -> ${process.env.NIGHTLY_TAG}) for windows-x86_64 and linux-x86_64`);
+          '
+          cat release-staging/latest.json
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-staging
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets, publish immutable Nightly release, sync feed & prune old builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          NIGHTLY_TAG: ${{ needs.prepare.outputs.nightly_tag }}
+          NIGHTLY_VERSION: ${{ needs.prepare.outputs.nightly_version }}
+          TARGET_SHA: ${{ needs.prepare.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/nightly-channel.cjs upload-draft \
+            --repo "$GH_REPO" \
+            --release-id "$RELEASE_ID" \
+            --tag "$NIGHTLY_TAG" \
+            --dir release-staging
+
+          node tools/nightly-channel.cjs publish-draft \
+            --repo "$GH_REPO" \
+            --release-id "$RELEASE_ID" \
+            --tag "$NIGHTLY_TAG" \
+            --version "$NIGHTLY_VERSION"
+
+          node tools/nightly-channel.cjs sync-nightly-feed \
+            --repo "$GH_REPO" \
+            --source-tag "$NIGHTLY_TAG" \
+            --source-release-id "$RELEASE_ID" \
+            --commit-sha "$TARGET_SHA"
+
+          node tools/nightly-channel.cjs prune-nightlies \
+            --repo "$GH_REPO" \
+            --keep 15 \
+            --protect-tag "$NIGHTLY_TAG"

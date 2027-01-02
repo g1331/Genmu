@@ -961,6 +961,7 @@ dependencies = [
 name = "genmu-desktop"
 version = "0.2.4"
 dependencies = [
+ "semver",
  "serde",
  "serde_json",
  "tauri",

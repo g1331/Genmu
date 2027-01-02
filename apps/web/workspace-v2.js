@@ -2626,9 +2626,12 @@
   const UPD_LAST_KEY = 'genmu_last_update_check_v1';
   const UPD_SKIP_KEY = 'genmu_skip_update_ver_v1';
   const UPD_MIRROR_KEY = 'genmu_updater_mirror_v1';
+  const UPD_CHANNEL_KEY = 'genmu_updater_channel_v1';
   const UPD_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
   const UPD_APP_VERSION = '0.2.4';
   const UPD_RELEASES_URL = 'https://github.com/g1331/Genmu/releases';
+  const UPD_STABLE_ENDPOINT = 'https://github.com/g1331/Genmu/releases/latest/download/latest.json';
+  const UPD_NIGHTLY_ENDPOINT = 'https://github.com/g1331/Genmu/releases/download/nightly/latest.json';
 
   const updaterState = {
     info: null,
@@ -2682,6 +2685,34 @@
     } catch (_) {}
   }
 
+  function detectBuildChannel(ver) {
+    const v = String(ver || updaterState.info?.version || UPD_APP_VERSION).toLowerCase();
+    return v.includes('-nightly') ? 'nightly' : 'stable';
+  }
+
+  function getDefaultUpdaterChannel() {
+    const infoCh = updaterState.info?.currentChannel;
+    if (infoCh === 'nightly' || infoCh === 'stable') return infoCh;
+    return detectBuildChannel(updaterState.info?.version || UPD_APP_VERSION);
+  }
+
+  function getSavedUpdaterChannel() {
+    try {
+      const raw = (localStorage.getItem(UPD_CHANNEL_KEY) || '').trim().toLowerCase();
+      if (raw === 'stable' || raw === 'nightly') return raw;
+    } catch (_) {}
+    return getDefaultUpdaterChannel();
+  }
+
+  function setSavedUpdaterChannel(channel) {
+    try {
+      const clean = String(channel || '').trim().toLowerCase();
+      if (clean === 'stable' || clean === 'nightly') {
+        localStorage.setItem(UPD_CHANNEL_KEY, clean);
+      }
+    } catch (_) {}
+  }
+
   function updateStatusPillUI() {
     const pill = $('updateAvailableBtn');
     if (!pill) return;
@@ -2689,8 +2720,17 @@
     const chk = updaterState.lastCheck;
     if (chk && chk.status === 'available' && chk.version && chk.version !== getSkippedUpdateVersion()) {
       const vLabel = chk.version.startsWith('v') ? chk.version : 'v' + chk.version;
-      pill.textContent = en ? `Update ${vLabel}` : `发现新版本 ${vLabel}`;
-      pill.title = en ? `Genmu ${vLabel} is available — click to review` : `弦木 ${vLabel} 已发布，点击查看更新`;
+      if (chk.isChannelSwitch) {
+        const chNameEn = chk.channel === 'nightly' ? 'Nightly' : 'Stable';
+        const chNameZh = chk.channel === 'nightly' ? '夜间版' : '正式版';
+        pill.textContent = en ? `Switch ${vLabel}` : `切换 ${vLabel}`;
+        pill.title = en
+          ? `Switch to ${chNameEn} ${vLabel} — click to review`
+          : `切换至${chNameZh} ${vLabel}，点击查看更新`;
+      } else {
+        pill.textContent = en ? `Update ${vLabel}` : `发现新版本 ${vLabel}`;
+        pill.title = en ? `Genmu ${vLabel} is available — click to review` : `弦木 ${vLabel} 已发布，点击查看更新`;
+      }
       pill.hidden = false;
     } else {
       pill.hidden = true;
@@ -2723,19 +2763,26 @@
     return (n / (1024 * 1024)).toFixed(1) + ' MB';
   }
 
-  async function ensureUpdaterInfo() {
+  async function ensureUpdaterInfo(forceRefresh = false) {
     if (!isDesktopUpdaterEnv()) return null;
-    if (updaterState.info) return updaterState.info;
+    if (updaterState.info && !forceRefresh) return updaterState.info;
     try {
-      updaterState.info = await getTauriCore().invoke('get_updater_info');
+      const info = await getTauriCore().invoke('get_updater_info');
+      updaterState.info = {
+        ...info,
+        currentChannel: info?.currentChannel || detectBuildChannel(info?.version || UPD_APP_VERSION),
+        nightlyEndpoint: info?.nightlyEndpoint || UPD_NIGHTLY_ENDPOINT,
+      };
     } catch (_) {
       updaterState.info = {
         version: UPD_APP_VERSION,
+        currentChannel: detectBuildChannel(UPD_APP_VERSION),
         platform: 'desktop',
         arch: '',
         installKind: 'unknown',
         canAutoUpdate: false,
-        defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+        defaultEndpoint: UPD_STABLE_ENDPOINT,
+        nightlyEndpoint: UPD_NIGHTLY_ENDPOINT,
         releasePageUrl: UPD_RELEASES_URL,
       };
     }
@@ -2751,10 +2798,14 @@
       updaterState.checking = true;
       if (opts.onRender) opts.onRender();
       try {
-        await ensureUpdaterInfo();
+        await ensureUpdaterInfo(!!opts.refreshInfo);
         const customEndpoint = (opts.customEndpoint !== undefined ? opts.customEndpoint : getSavedMirrorEndpoint()).trim();
+        const channel = (opts.channel === 'nightly' || opts.channel === 'stable')
+          ? opts.channel
+          : getSavedUpdaterChannel();
         const res = await getTauriCore().invoke('check_for_update', {
           customEndpoint: customEndpoint || null,
+          channel,
         });
         updaterState.lastCheck = res;
         try { localStorage.setItem(UPD_LAST_KEY, String(Date.now())); } catch (_) {}
@@ -2882,11 +2933,18 @@
       const en = window.GenmuI18n?.getLang?.() === 'en';
       const info = updaterState.info;
       const curVer = info?.version || updaterState.lastCheck?.currentVersion || UPD_APP_VERSION;
+      const isRunningNightly = detectBuildChannel(curVer) === 'nightly';
+      const activeChannel = getSavedUpdaterChannel();
       const chk = updaterState.lastCheck;
       const hasUpdate = isDesktop && chk && chk.status === 'available' && chk.version;
+      const isChannelSwitch = Boolean(hasUpdate && chk.isChannelSwitch);
+      const targetChannel = chk?.channel || activeChannel;
       const canAuto = isDesktop && !!(chk ? chk.canAutoUpdate : info?.canAutoUpdate);
       const installKind = chk?.installKind || info?.installKind || (isDesktop ? 'desktop' : 'web');
-      const releaseUrl = chk?.releaseUrl || info?.releasePageUrl || UPD_RELEASES_URL;
+      const releaseUrl = chk?.releaseUrl
+        || (activeChannel === 'nightly'
+          ? (isRunningNightly ? `${UPD_RELEASES_URL}/tag/v${curVer.replace(/^v/i, '')}` : `${UPD_RELEASES_URL}/tag/nightly`)
+          : (info?.releasePageUrl || UPD_RELEASES_URL));
 
       let statusHtml = '';
       if (updaterState.error) {
@@ -2915,18 +2973,30 @@
             </div>
           </div>`;
       } else if (updaterState.checking) {
+        const checkingTxt = activeChannel === 'nightly'
+          ? (en ? 'Checking Nightly prerelease channel…' : '正在检查夜间版更新通道…')
+          : (en ? 'Checking GitHub Releases for newer versions…' : '正在检查最新版本…');
         statusHtml = `
           <div class="updStatusBox">
             <span class="updStatusDot checking" aria-hidden="true"></span>
-            <div class="updStatusContent">${en ? 'Checking GitHub Releases for newer versions…' : '正在检查最新版本…'}</div>
+            <div class="updStatusContent">${escapeHtml(checkingTxt)}</div>
           </div>`;
       } else if (hasUpdate) {
         const nextLabel = chk.version.startsWith('v') ? chk.version : 'v' + chk.version;
         const dateStr = chk.date ? ` · ${escapeHtml(String(chk.date).slice(0, 10))}` : '';
+        const targetLabelEn = targetChannel === 'nightly' ? 'Nightly' : 'Stable';
+        const targetLabelZh = targetChannel === 'nightly' ? '夜间版' : '正式版';
+        const titleText = isChannelSwitch
+          ? (en ? `Switch to ${targetLabelEn} ${nextLabel}` : `切换至${targetLabelZh} ${nextLabel}`)
+          : (en ? `New version available: ${nextLabel}` : `发现新版本：${nextLabel}`);
         const modeHint = canAuto
-          ? (en
-              ? 'Cryptographic Ed25519 signature is verified automatically before installation. Your scores in Documents/Genmu/Scores are never touched.'
-              : '下载后将自动完成 Ed25519 签名校验再安装，你在 Documents/Genmu/Scores 中的个人曲谱不受影响。')
+          ? (isChannelSwitch
+              ? (en
+                  ? `Switching channels installs ${targetLabelEn} ${nextLabel} with automatic Ed25519 signature verification. Your scores in Documents/Genmu/Scores are never touched.`
+                  : `切换通道将安装${targetLabelZh} ${nextLabel}，下载后自动完成 Ed25519 签名校验，你在 Documents/Genmu/Scores 中的个人曲谱不受影响。`)
+              : (en
+                  ? 'Cryptographic Ed25519 signature is verified automatically before installation. Your scores in Documents/Genmu/Scores are never touched.'
+                  : '下载后将自动完成 Ed25519 签名校验再安装，你在 Documents/Genmu/Scores 中的个人曲谱不受影响。'))
           : (en
               ? 'This build cannot self-replace in place (portable or system-managed package). Open GitHub Releases to download the new version.'
               : '当前为便携版或系统包管理器安装形态，不支持原地自覆盖，请点击下方按钮前往 Releases 下载新版。');
@@ -2934,16 +3004,19 @@
           <div class="updStatusBox warn">
             <span class="updStatusDot warn" aria-hidden="true"></span>
             <div class="updStatusContent">
-              <div class="updStatusTitle"><strong>${en ? `New version available: ${escapeHtml(nextLabel)}` : `发现新版本：${escapeHtml(nextLabel)}`}</strong><span class="muted">${dateStr}</span></div>
+              <div class="updStatusTitle"><strong>${escapeHtml(titleText)}</strong><span class="muted">${dateStr}</span></div>
               <div class="updStatusHint">${escapeHtml(modeHint)}</div>
             </div>
           </div>
           ${chk.notes ? `<div class="updNotesWrap"><div class="updNotesLbl">${en ? 'Release Notes' : '更新说明'}</div><pre class="updNotes">${escapeHtml(chk.notes)}</pre></div>` : ''}`;
       } else if (isDesktop && chk && chk.status === 'up_to_date') {
+        const upToDateTxt = activeChannel === 'nightly'
+          ? (en ? `You are up to date on Nightly (v${curVer}).` : `当前夜间版已是最新（v${curVer}）。`)
+          : (en ? `You are up to date (v${curVer}).` : `当前已是最新版本（v${curVer}）。`);
         statusHtml = `
           <div class="updStatusBox ok">
             <span class="updStatusDot ok" aria-hidden="true"></span>
-            <div class="updStatusContent">${en ? `You are up to date (v${escapeHtml(curVer)}).` : `当前已是最新版本（v${escapeHtml(curVer)}）。`}</div>
+            <div class="updStatusContent">${escapeHtml(upToDateTxt)}</div>
           </div>`;
       } else if (!isDesktop && updaterState.pwaStatus) {
         statusHtml = `
@@ -2963,8 +3036,25 @@
         ? formatInstallKindLabel(installKind, canAuto, en)
         : (location.protocol === 'file:' ? (en ? 'Standalone HTML' : '单文件离线版') : 'Web / PWA');
 
+      const channelDesc = activeChannel === 'nightly'
+        ? (en ? 'Daily prerelease builds from main' : '来自 main 的每日夜间测试版')
+        : (en ? 'Recommended stable releases' : '推荐使用的正式稳定版');
+      const mirrorPlaceholder = activeChannel === 'nightly'
+        ? (info?.nightlyEndpoint || UPD_NIGHTLY_ENDPOINT)
+        : (info?.defaultEndpoint || UPD_STABLE_ENDPOINT);
+
       const desktopOptsHtml = isDesktop ? `
         <div class="updOpts">
+          <div class="updChannelRow">
+            <div class="updChannelMeta">
+              <span class="updChannelLbl">${en ? 'Update Channel' : '更新通道'}</span>
+              <span class="updChannelDesc">${escapeHtml(channelDesc)}</span>
+            </div>
+            <div class="updSeg" role="radiogroup" aria-label="${en ? 'Update Channel' : '更新通道'}">
+              <button type="button" class="updSegBtn ${activeChannel === 'stable' ? 'active' : ''}" data-upd-channel="stable" role="radio" aria-checked="${activeChannel === 'stable' ? 'true' : 'false'}" ${updaterState.checking || updaterState.downloading ? 'disabled' : ''}>${en ? 'Stable' : '正式版'}</button>
+              <button type="button" class="updSegBtn ${activeChannel === 'nightly' ? 'active' : ''}" data-upd-channel="nightly" role="radio" aria-checked="${activeChannel === 'nightly' ? 'true' : 'false'}" ${updaterState.checking || updaterState.downloading ? 'disabled' : ''}>${en ? 'Nightly' : '夜间版'}</button>
+            </div>
+          </div>
           <label class="updCheckRow">
             <input type="checkbox" id="updAutoCheck" ${getAutoUpdatePref() ? 'checked' : ''} ${updaterState.downloading ? 'disabled' : ''}>
             <span>${en ? 'Check for updates silently on startup (once every 24h)' : '启动时静默检查更新（每 24 小时最多一次，离线不打扰）'}</span>
@@ -2972,7 +3062,7 @@
           <details class="updMirrorDet" ${mirrorDraft ? 'open' : ''}>
             <summary>${en ? 'Custom HTTPS mirror endpoint (optional)' : '自定义 HTTPS 更新镜像源（可选，适合加速访问 GitHub）'}</summary>
             <div class="updMirrorBody">
-              <input type="url" id="updMirrorInput" value="${escapeHtml(mirrorDraft)}" placeholder="https://github.com/g1331/Genmu/releases/latest/download/latest.json" ${updaterState.downloading ? 'disabled' : ''}>
+              <input type="url" id="updMirrorInput" value="${escapeHtml(mirrorDraft)}" placeholder="${escapeHtml(mirrorPlaceholder)}" ${updaterState.downloading ? 'disabled' : ''}>
               <small class="muted">${en ? 'Leave blank for official GitHub Releases. Only HTTPS .json endpoints are accepted; Ed25519 signature verification is always enforced.' : '留空使用官方 GitHub Releases；仅允许 HTTPS 的 .json 清单地址，下载后仍强制校验内置 Ed25519 公钥签名。'}</small>
             </div>
           </details>
@@ -2980,7 +3070,10 @@
 
       let primaryBtn = '';
       if (hasUpdate && canAuto) {
-        primaryBtn = `<button type="button" class="primary" id="updInstallBtn" ${updaterState.downloading ? 'disabled' : ''}>${en ? 'Download & Install' : '立即下载并安装'}</button>`;
+        const installBtnLabel = isChannelSwitch
+          ? (en ? 'Switch & Install' : '切换并安装')
+          : (en ? 'Download & Install' : '立即下载并安装');
+        primaryBtn = `<button type="button" class="primary" id="updInstallBtn" ${updaterState.downloading ? 'disabled' : ''}>${escapeHtml(installBtnLabel)}</button>`;
       } else if (hasUpdate && !canAuto) {
         primaryBtn = `<button type="button" class="primary" id="updOpenRelBtn">${en ? 'Open Download Page' : '前往 Releases 下载'}</button>`;
       } else if (!isDesktop && updaterState.pwaWaitingReg) {
@@ -3006,6 +3099,7 @@
               </div>
               <div class="updVerRow">
                 <span>Genmu v${escapeHtml(curVer)}</span>
+                ${isRunningNightly ? '<span class="updNightlyBadge">Nightly</span>' : ''}
                 ${hasUpdate ? `<span class="updVerArrow">→</span><span class="updVerNext">v${escapeHtml(chk.version.replace(/^v/i, ''))}</span>` : ''}
               </div>
             </div>
@@ -3036,6 +3130,19 @@
           setSavedMirrorEndpoint(mirrorDraft);
         };
       }
+      dlg.querySelectorAll('[data-upd-channel]').forEach(btn => {
+        btn.onclick = () => {
+          if (updaterState.checking || updaterState.downloading) return;
+          const nextCh = btn.dataset.updChannel;
+          if (nextCh !== 'stable' && nextCh !== 'nightly') return;
+          setSavedUpdaterChannel(nextCh);
+          if (mirrorInput) {
+            mirrorDraft = mirrorInput.value.trim();
+            setSavedMirrorEndpoint(mirrorDraft);
+          }
+          performUpdateCheck({ channel: nextCh, customEndpoint: mirrorDraft, onRender: render });
+        };
+      });
       const closeHandler = () => { if (!updaterState.downloading) dlg.close(); };
       const closeBtn = dlg.querySelector('#updCloseBtn');
       if (closeBtn) closeBtn.onclick = closeHandler;
@@ -3047,7 +3154,7 @@
           mirrorDraft = mirrorInput.value.trim();
           setSavedMirrorEndpoint(mirrorDraft);
         }
-        performUpdateCheck({ customEndpoint: mirrorDraft, onRender: render });
+        performUpdateCheck({ channel: getSavedUpdaterChannel(), customEndpoint: mirrorDraft, onRender: render });
       };
       const installBtn = dlg.querySelector('#updInstallBtn');
       if (installBtn) installBtn.onclick = () => startDesktopUpdateInstall(render);
@@ -3073,9 +3180,9 @@
     render();
     dlg.showModal();
     if (opts.autoCheck) {
-      performUpdateCheck({ customEndpoint: mirrorDraft, onRender: render });
-    } else if (isDesktop && !updaterState.info) {
-      ensureUpdaterInfo().then(render);
+      performUpdateCheck({ refreshInfo: true, customEndpoint: mirrorDraft, onRender: render });
+    } else if (isDesktop) {
+      ensureUpdaterInfo(true).then(render);
     }
   }
 
@@ -3088,19 +3195,22 @@
     } catch (_) {}
     setTimeout(() => {
       if (!isDesktopUpdaterEnv() || !getAutoUpdatePref()) return;
-      performUpdateCheck({ silent: true });
+      performUpdateCheck({ silent: true, refreshInfo: true });
     }, 4500);
   }
 
   window.GenmuUpdater = {
     openDialog: openUpdateDialog,
     check: performUpdateCheck,
+    getChannel: getSavedUpdaterChannel,
+    setChannel: setSavedUpdaterChannel,
     getState: () => ({
       info: updaterState.info,
       lastCheck: updaterState.lastCheck,
       checking: updaterState.checking,
       downloading: updaterState.downloading,
       error: updaterState.error,
+      channel: getSavedUpdaterChannel(),
     }),
   };
 

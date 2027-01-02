@@ -1,3 +1,4 @@
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -5,7 +6,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{DragDropEvent, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -18,6 +19,8 @@ const MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024; // 128 MB safety cap for expo
 const MAX_FILENAME_STEM_CHARS: usize = 120;
 const DEFAULT_UPDATER_ENDPOINT: &str =
     "https://github.com/g1331/Genmu/releases/latest/download/latest.json";
+const NIGHTLY_UPDATER_ENDPOINT: &str =
+    "https://github.com/g1331/Genmu/releases/download/nightly/latest.json";
 const RELEASE_PAGE_BASE: &str = "https://github.com/g1331/Genmu/releases";
 const UPDATER_CHECK_TIMEOUT_SECS: u64 = 15;
 const MAX_CUSTOM_ENDPOINT_LEN: usize = 512;
@@ -1220,11 +1223,13 @@ impl Drop for BusyGuard<'_> {
 #[serde(rename_all = "camelCase")]
 pub struct UpdaterInfo {
     pub version: String,
+    pub current_channel: String,
     pub platform: String,
     pub arch: String,
     pub install_kind: String,
     pub can_auto_update: bool,
     pub default_endpoint: String,
+    pub nightly_endpoint: String,
     pub release_page_url: String,
 }
 
@@ -1233,6 +1238,8 @@ pub struct UpdaterInfo {
 pub struct UpdateCheckResult {
     pub status: String,
     pub current_version: String,
+    pub channel: String,
+    pub is_channel_switch: bool,
     pub version: Option<String>,
     pub date: Option<String>,
     pub notes: Option<String>,
@@ -1410,6 +1417,103 @@ fn current_install_kind() -> (&'static str, bool) {
     detect_install_kind_for_exe(&exe, has_appimage, std::env::consts::OS)
 }
 
+pub(crate) fn detect_build_channel(version: &str) -> &'static str {
+    if version.to_ascii_lowercase().contains("-nightly") {
+        "nightly"
+    } else {
+        "stable"
+    }
+}
+
+pub(crate) fn normalize_channel(
+    raw: Option<&str>,
+    fallback: &str,
+) -> Result<&'static str, String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    let candidate = if trimmed.is_empty() {
+        fallback.trim()
+    } else {
+        trimmed
+    };
+    match candidate.to_ascii_lowercase().as_str() {
+        "stable" => Ok("stable"),
+        "nightly" => Ok("nightly"),
+        other => Err(format!(
+            "Unsupported update channel '{}'. Expected 'stable' or 'nightly'.",
+            other
+        )),
+    }
+}
+
+pub(crate) fn resolve_updater_endpoint(
+    target_channel: &str,
+    custom_endpoint: Option<&str>,
+) -> Result<(Url, bool), String> {
+    if let Some(raw) = custom_endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = validate_custom_endpoint(raw)?;
+        return Ok((parsed, true));
+    }
+    let raw_default = if target_channel == "nightly" {
+        NIGHTLY_UPDATER_ENDPOINT
+    } else {
+        DEFAULT_UPDATER_ENDPOINT
+    };
+    let parsed = Url::parse(raw_default)
+        .map_err(|e| format!("Invalid default updater endpoint: {}", e))?;
+    Ok((parsed, false))
+}
+
+/// Decides whether a remote release version should be offered to the user.
+///
+/// - Remote release channel (`detect_build_channel(&remote.to_string())`) MUST match
+///   `target_channel`. This prevents a stale custom mirror serving a Stable manifest from
+///   being accepted while Nightly is selected, or injecting a Nightly prerelease on Stable.
+/// - Same channel (`current_channel == target_channel`): strict SemVer upgrade (`remote > current`)
+///   so users never silently downgrade.
+/// - Explicit cross-channel switch (`current_channel != target_channel`, e.g. `stable <-> nightly`):
+///   accepts any differing version (`remote != current`) matching `target_channel`, enabling
+///   immediate return from `0.2.5-nightly.*` to `0.2.4` Stable as well as opting from `0.2.4`
+///   into `0.2.5-nightly.*`.
+pub(crate) fn should_accept_update(
+    current: &Version,
+    remote: &Version,
+    current_channel: &str,
+    target_channel: &str,
+    has_custom_endpoint: bool,
+) -> bool {
+    let remote_channel = detect_build_channel(&remote.to_string());
+    if remote_channel != target_channel {
+        return false;
+    }
+    let is_channel_switch = current_channel != target_channel;
+    if is_channel_switch {
+        remote != current
+    } else {
+        let _ = has_custom_endpoint;
+        remote > current
+    }
+}
+
+pub(crate) fn format_channel_mismatch_error(
+    remote_channel: &str,
+    remote_version: &str,
+    target_channel: &str,
+    has_custom_endpoint: bool,
+) -> String {
+    let clean_ver = remote_version.trim().trim_start_matches('v');
+    if has_custom_endpoint {
+        format!(
+            "Update channel mismatch: the configured custom endpoint returned a {} release (v{}), while the {} channel is selected. Clear or update the custom mirror URL to match the {} channel.",
+            remote_channel, clean_ver, target_channel, target_channel
+        )
+    } else {
+        format!(
+            "Update channel mismatch: the configured endpoint returned a {} release (v{}), while the {} channel is selected.",
+            remote_channel, clean_ver, target_channel
+        )
+    }
+}
+
 fn release_url_for_version(version: &str) -> String {
     let clean = version.trim().trim_start_matches('v');
     let candidate = format!("{}/tag/v{}", RELEASE_PAGE_BASE, clean);
@@ -1419,13 +1523,17 @@ fn release_url_for_version(version: &str) -> String {
 #[tauri::command]
 fn get_updater_info() -> UpdaterInfo {
     let (install_kind, can_auto_update) = current_install_kind();
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let current_channel = detect_build_channel(&version).to_string();
     UpdaterInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version,
+        current_channel,
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         install_kind: install_kind.to_string(),
         can_auto_update,
         default_endpoint: DEFAULT_UPDATER_ENDPOINT.to_string(),
+        nightly_endpoint: NIGHTLY_UPDATER_ENDPOINT.to_string(),
         release_page_url: RELEASE_PAGE_BASE.to_string(),
     }
 }
@@ -1435,22 +1543,49 @@ async fn check_for_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, UpdaterState>,
     custom_endpoint: Option<String>,
+    channel: Option<String>,
 ) -> Result<UpdateCheckResult, String> {
     let (install_kind, can_auto_update) = current_install_kind();
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-
-    let endpoint_url = match custom_endpoint.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => validate_custom_endpoint(s)?,
-        _ => Url::parse(DEFAULT_UPDATER_ENDPOINT)
-            .map_err(|e| format!("Invalid default updater endpoint: {}", e))?,
-    };
+    let current_channel = detect_build_channel(&current_version);
+    let target_channel = normalize_channel(channel.as_deref(), current_channel)?;
+    let (endpoint_url, has_custom_endpoint) =
+        resolve_updater_endpoint(target_channel, custom_endpoint.as_deref())?;
     let endpoint_used = endpoint_url.to_string();
+    let is_channel_switch = current_channel != target_channel;
+
+    let channel_mismatch: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mismatch_tracker = Arc::clone(&channel_mismatch);
 
     let updater = app
         .updater_builder()
         .timeout(Duration::from_secs(UPDATER_CHECK_TIMEOUT_SECS))
         .endpoints(vec![endpoint_url])
         .map_err(|e| format!("Failed to configure updater endpoint: {}", e))?
+        .version_comparator(move |current, remote| {
+            let accepted = should_accept_update(
+                &current,
+                &remote.version,
+                current_channel,
+                target_channel,
+                has_custom_endpoint,
+            );
+            if !accepted {
+                let remote_ver = remote.version.to_string();
+                let remote_channel = detect_build_channel(&remote_ver);
+                if remote_channel != target_channel {
+                    if let Ok(mut slot) = mismatch_tracker.lock() {
+                        *slot = Some(format_channel_mismatch_error(
+                            remote_channel,
+                            &remote_ver,
+                            target_channel,
+                            has_custom_endpoint,
+                        ));
+                    }
+                }
+            }
+            accepted
+        })
         .build()
         .map_err(|e| format!("Failed to initialize updater: {}", e))?;
 
@@ -1472,6 +1607,8 @@ async fn check_for_update(
         Ok(UpdateCheckResult {
             status: "available".to_string(),
             current_version,
+            channel: target_channel.to_string(),
+            is_channel_switch,
             version: Some(next_version),
             date,
             notes,
@@ -1484,15 +1621,33 @@ async fn check_for_update(
         if let Ok(mut guard) = state.pending.lock() {
             *guard = None;
         }
+        if let Some(mismatch_err) = channel_mismatch
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            return Err(mismatch_err);
+        }
+        let release_url = if target_channel == "nightly" {
+            if current_channel == "nightly" {
+                release_url_for_version(&current_version)
+            } else {
+                format!("{}/tag/nightly", RELEASE_PAGE_BASE)
+            }
+        } else {
+            RELEASE_PAGE_BASE.to_string()
+        };
         Ok(UpdateCheckResult {
             status: "up_to_date".to_string(),
             current_version,
+            channel: target_channel.to_string(),
+            is_channel_switch,
             version: None,
             date: None,
             notes: None,
             install_kind: install_kind.to_string(),
             can_auto_update,
-            release_url: RELEASE_PAGE_BASE.to_string(),
+            release_url,
             endpoint_used,
         })
     }
@@ -1680,14 +1835,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_base64, delete_library_score_in_dir, detect_install_kind_for_exe, encode_base64,
-        extract_launch_arg, is_allowed_export_path, is_allowed_read_score_path,
-        is_allowed_write_score_path, list_library_scores_in_dir, read_local_file_b64_checked,
-        release_url_for_version, sanitize_export_filename, sanitize_library_filename,
-        save_library_score_in_dir, validate_custom_endpoint, validate_release_page_url,
-        write_export_file_in_authorized_dir, write_local_file_text_checked, write_text_atomic,
-        AuthorizedExportDirs, AuthorizedPaths, MAX_EXPORT_BYTES, MAX_WRITE_BYTES,
+        decode_base64, delete_library_score_in_dir, detect_build_channel,
+        detect_install_kind_for_exe, encode_base64, extract_launch_arg,
+        format_channel_mismatch_error, is_allowed_export_path,
+        is_allowed_read_score_path, is_allowed_write_score_path, list_library_scores_in_dir,
+        normalize_channel, read_local_file_b64_checked, release_url_for_version,
+        resolve_updater_endpoint, sanitize_export_filename, sanitize_library_filename,
+        save_library_score_in_dir, should_accept_update, validate_custom_endpoint,
+        validate_release_page_url, write_export_file_in_authorized_dir,
+        write_local_file_text_checked, write_text_atomic, AuthorizedExportDirs, AuthorizedPaths,
+        DEFAULT_UPDATER_ENDPOINT, MAX_EXPORT_BYTES, MAX_WRITE_BYTES, NIGHTLY_UPDATER_ENDPOINT,
     };
+    use semver::Version;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2250,6 +2409,16 @@ mod tests {
             release_url_for_version("v0.3.0-rc.1"),
             "https://github.com/g1331/Genmu/releases/tag/v0.3.0-rc.1"
         );
+        assert_eq!(
+            release_url_for_version("0.2.5-nightly.20270102.1"),
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1"
+        );
+        assert_eq!(
+            release_url_for_version("v0.2.5-nightly.20270102.42"),
+            "https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.42"
+        );
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/tag/v0.2.5-nightly.20270102.1").is_ok());
+        assert!(validate_release_page_url("https://github.com/g1331/Genmu/releases/tag/nightly").is_ok());
 
         for bad in [
             "https://evil.example/releases",
@@ -2325,5 +2494,113 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updater_channel_detection_normalization_and_endpoint_selection() {
+        assert_eq!(detect_build_channel("0.2.4"), "stable");
+        assert_eq!(detect_build_channel("0.2.5-rc.1"), "stable");
+        assert_eq!(detect_build_channel("0.2.5-nightly.20270102.1"), "nightly");
+        assert_eq!(detect_build_channel("0.2.5-NIGHTLY.20270102.2"), "nightly");
+
+        assert_eq!(normalize_channel(None, "stable").unwrap(), "stable");
+        assert_eq!(normalize_channel(None, "nightly").unwrap(), "nightly");
+        assert_eq!(normalize_channel(Some("   "), "nightly").unwrap(), "nightly");
+        assert_eq!(normalize_channel(Some("STABLE"), "nightly").unwrap(), "stable");
+        assert_eq!(normalize_channel(Some("Nightly"), "stable").unwrap(), "nightly");
+        assert!(normalize_channel(Some("beta"), "stable").is_err());
+        assert!(normalize_channel(Some("canary"), "nightly").is_err());
+
+        // Endpoint resolution precedence: custom_endpoint > nightly > stable
+        let (stable_url, is_custom) = resolve_updater_endpoint("stable", None).unwrap();
+        assert_eq!(stable_url.as_str(), DEFAULT_UPDATER_ENDPOINT);
+        assert!(!is_custom);
+
+        let (nightly_url, is_custom) = resolve_updater_endpoint("nightly", Some("  ")).unwrap();
+        assert_eq!(nightly_url.as_str(), NIGHTLY_UPDATER_ENDPOINT);
+        assert_eq!(
+            nightly_url.as_str(),
+            "https://github.com/g1331/Genmu/releases/download/nightly/latest.json"
+        );
+        assert!(!is_custom);
+
+        let mirror = "https://mirror.example.org/genmu/nightly/latest.json";
+        let (custom_url, is_custom) = resolve_updater_endpoint("nightly", Some(mirror)).unwrap();
+        assert_eq!(custom_url.as_str(), mirror);
+        assert!(is_custom);
+
+        assert!(resolve_updater_endpoint("stable", Some("http://insecure.example/latest.json")).is_err());
+    }
+
+    #[test]
+    fn updater_version_comparator_dual_channel_matrix() {
+        let stable_024 = Version::parse("0.2.4").unwrap();
+        let stable_023 = Version::parse("0.2.3").unwrap();
+        let stable_025 = Version::parse("0.2.5").unwrap();
+        let nightly_1 = Version::parse("0.2.5-nightly.20270102.1").unwrap();
+        let nightly_2 = Version::parse("0.2.5-nightly.20270102.2").unwrap();
+        let nightly_next_day = Version::parse("0.2.5-nightly.20270103.1").unwrap();
+
+        // Sanity check SemVer ordering: 0.2.4 < 0.2.5-nightly.20270102.1 < 0.2.5-nightly.20270102.2 < 0.2.5
+        assert!(stable_024 < nightly_1);
+        assert!(nightly_1 < nightly_2);
+        assert!(nightly_2 < nightly_next_day);
+        assert!(nightly_next_day < stable_025);
+
+        // 1. Same channel (stable -> stable): strict upgrade only
+        assert!(should_accept_update(&stable_024, &stable_025, "stable", "stable", false));
+        assert!(!should_accept_update(&stable_024, &stable_024, "stable", "stable", false));
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "stable", false));
+
+        // 2. Same channel (nightly -> nightly): strict upgrade only
+        assert!(should_accept_update(&nightly_1, &nightly_2, "nightly", "nightly", false));
+        assert!(should_accept_update(&nightly_2, &nightly_next_day, "nightly", "nightly", false));
+        assert!(!should_accept_update(&nightly_2, &nightly_2, "nightly", "nightly", false));
+        assert!(!should_accept_update(&nightly_2, &nightly_1, "nightly", "nightly", false));
+
+        // 3. Cross-channel (stable -> nightly): opt-in allowed whenever remote != current
+        assert!(should_accept_update(&stable_024, &nightly_1, "stable", "nightly", false));
+        assert!(should_accept_update(&stable_025, &nightly_1, "stable", "nightly", false));
+
+        // 4. Cross-channel (nightly -> stable): immediate return to Stable allowed even when remote < current!
+        assert!(should_accept_update(&nightly_1, &stable_024, "nightly", "stable", false));
+        assert!(should_accept_update(&nightly_1, &stable_025, "nightly", "stable", false));
+        assert!(!should_accept_update(&nightly_1, &nightly_1, "nightly", "stable", false));
+
+        // 5. Custom HTTPS mirror endpoint: same channel enforces strict upgrade; explicit cross-channel allows switch
+        assert!(should_accept_update(&stable_024, &stable_025, "stable", "stable", true));
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "stable", true));
+        assert!(!should_accept_update(&nightly_2, &nightly_1, "nightly", "nightly", true));
+        assert!(should_accept_update(&nightly_1, &stable_024, "nightly", "stable", true));
+        assert!(should_accept_update(&stable_024, &nightly_1, "stable", "nightly", true));
+
+        // 6. Target-channel match enforcement (prevents stale mirrors from serving opposite-channel builds)
+        // 0.2.4 Stable + target nightly + remote 0.2.3 Stable -> rejected!
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "nightly", false));
+        assert!(!should_accept_update(&stable_024, &stable_023, "stable", "nightly", true));
+        // 0.2.4 Stable + target stable + remote 0.2.5-nightly.20270102.1 -> rejected!
+        assert!(!should_accept_update(&stable_024, &nightly_1, "stable", "stable", false));
+        assert!(!should_accept_update(&stable_024, &nightly_1, "stable", "stable", true));
+        // 0.2.5-nightly.20270102.1 + target stable + remote 0.2.5-nightly.20270103.1 -> rejected!
+        assert!(!should_accept_update(&nightly_1, &nightly_next_day, "nightly", "stable", false));
+        assert!(!should_accept_update(&nightly_1, &nightly_next_day, "nightly", "stable", true));
+        // 0.2.5-nightly.20270102.1 + target nightly + remote 0.2.5 Stable -> rejected!
+        assert!(!should_accept_update(&nightly_1, &stable_025, "nightly", "nightly", true));
+        // 0.2.5-nightly.20270102.1 + target stable + remote 0.2.4 Stable -> allowed!
+        assert!(should_accept_update(&nightly_1, &stable_024, "nightly", "stable", false));
+        // 0.2.4 Stable + target nightly + remote 0.2.5-nightly.20270102.1 -> allowed!
+        assert!(should_accept_update(&stable_024, &nightly_1, "stable", "nightly", false));
+
+        // Channel mismatch diagnostic message mentions remote channel, remote version, and selected channel
+        let custom_msg = format_channel_mismatch_error("stable", "0.2.3", "nightly", true);
+        assert!(custom_msg.contains("stable"));
+        assert!(custom_msg.contains("v0.2.3"));
+        assert!(custom_msg.contains("nightly"));
+        assert!(custom_msg.contains("custom"));
+
+        let default_msg = format_channel_mismatch_error("nightly", "0.2.5-nightly.20270102.1", "stable", false);
+        assert!(default_msg.contains("nightly"));
+        assert!(default_msg.contains("v0.2.5-nightly.20270102.1"));
+        assert!(default_msg.contains("stable"));
     }
 }
