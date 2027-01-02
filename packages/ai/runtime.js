@@ -238,6 +238,12 @@ function loadGenmuCore() {
     HARMONIC_NODE_SEMITONES,
     NH_FRET_SEMITONES,
     VALID_PLUCK_ZONES,
+    VALID_BODY_PRESETS,
+    ACOUSTICS_KEYS,
+    ACOUSTICS_DEFAULT,
+    normalizeAcoustics,
+    acousticsValues,
+    resolveEffectiveAcoustics,
     VALID_BAR_SFX_KINDS,
     RH_FINGER_LABELS,
     normalizeRhFinger,
@@ -335,11 +341,14 @@ function loadGenmuCore() {
   exported.CAPO_PRESETS = toHostPlain(exported.CAPO_PRESETS);
   exported.TRACK_COLORS = toHostPlain(exported.TRACK_COLORS);
   exported.RH_FINGER_LABELS = toHostPlain(exported.RH_FINGER_LABELS);
+  exported.VALID_PLUCK_ZONES = toHostPlain(exported.VALID_PLUCK_ZONES);
+  exported.VALID_BODY_PRESETS = toHostPlain(exported.VALID_BODY_PRESETS);
+  exported.ACOUSTICS_KEYS = toHostPlain(exported.ACOUSTICS_KEYS);
   exported.toneDefaults = toHostPlain(exported.toneDefaults);
   exported.shapes = toHostPlain(exported.shapes);
   exported.clone = toHostPlain;
 
-  for (const fnName of ['bar', 'column']) {
+  for (const fnName of ['bar', 'column', 'normalizeAcoustics', 'acousticsValues', 'resolveEffectiveAcoustics']) {
     const orig = exported[fnName];
     exported[fnName] = (...args) => toHostPlain(orig(...args));
   }

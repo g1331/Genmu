@@ -36,6 +36,7 @@ function createResonanceCore(cfg){
  const {
   wood,six,woodModal,useBoard,H,port,sr,B,N,from,
   continuous,continuous227Val,rubGain,hitVolume,resonate,guarded,
+  airScale=1,couplingScale=1,
   sixProfilesVal,sixBoardVal,timeline
  }=cfg
  const modalReleaseFn=(e,h)=>{
@@ -85,7 +86,7 @@ function createResonanceCore(cfg){
  }
  for(let s=0;s<6;s++)tune(s,openMidi[s])
  if(six)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss);weights[B+i]=w/port.norm})
- else if(woodModal)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss*(i<2?1.45:1.05));weights[B+i]=w/port.norm})
+ else if(woodModal)sixBoardVal.forEach(([hz,loss,w],i)=>{set(B+i,hz,loss*(i<2?1.45:1.05));weights[B+i]=airScale===1?(w/port.norm):(w/port.norm)*airScale})
  else for(let i=0;i<5;i++){set(B+i,[96,182,211,352,531][i],[15,18,23,37,48][i]);weights[B+i]=[.62,.54,-.43,.32,-.19][i]/Math.sqrt(.9994)}
  let lastPitch=openMidi[0]
  let micFirst=false
@@ -224,9 +225,10 @@ function createResonanceCore(cfg){
         [1.00,0.95,0.85,0.70,0.50,0.35,0.25,0.20]
        const scale=resScale===1?(fx.pm?.86:.56):(fx.pm?.86:.56)*resScale
        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale*(spotW[i-B]??.6)
-       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&resonate&&resScale>0){
+       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&resonate&&resScale>0&&couplingScale>0){
         const baseStrCoup=(spot===1?.115:fx.pm||spot===0?.078:spot===2?.068:spot===3?.038:.028)*strength
-        const strCoup=resScale===1?baseStrCoup:baseStrCoup*resScale
+        const scaledBase=couplingScale===1?baseStrCoup:baseStrCoup*couplingScale
+        const strCoup=resScale===1?scaledBase:scaledBase*resScale
         const dMask=fx.deadMask||0
         for(let lane=0;lane<6;lane++){
          if(target[lane]||dampedStr[lane]||guarded?.[lane]||stop[lane]<cursor||(dMask&(1<<lane)))continue
@@ -473,7 +475,7 @@ function createResonanceCore(cfg){
     dp=-port.s*bridge+port.c*plate
     if(!resonate)dv=dp=str=plate=0
    }else if(woodModal){
-    dv=wPortC*bridge+wPortS*plate
+    dv=couplingScale===1?(wPortC*bridge+wPortS*plate):(wPortC*bridge+wPortS*couplingScale*plate)
     dp=-wPortS*bridge+wPortC*plate
     if(!resonate)dv=dp=str=plate=0
    }
@@ -826,6 +828,10 @@ function resonanceTrack(p,events,from,end,probe,tm){
   }
  }
  const guarded=p.guard?Array.from({length:6},(_,s)=>!!p.guard[s]):null
+ const rawAc=Array.isArray(p.tracks)&&p.tracks.length===1?(p.tracks[0]?.acoustics??p.acoustics):p.acoustics
+ const effAc=woodModal&&typeof resolveEffectiveAcoustics==='function'?resolveEffectiveAcoustics(rawAc):null
+ const airScale=effAc&&!effAc.isNeutral?effAc.airScale:1
+ const couplingScale=effAc&&!effAc.isNeutral?effAc.couplingScale:1
  function makeCoreCfg(forWorker){
   return {
    wood,six,woodModal,useBoard,H,port,sr,B,N,from,
@@ -835,6 +841,8 @@ function resonanceTrack(p,events,from,end,probe,tm){
    hitVolume:p.hitVolume??74,
    resonate:p.resonate!==false,
    guarded,
+   airScale,
+   couplingScale,
    curCapo:[...curCapo],
    curTuning:[...curTuning],
    openMidi:[...openMidi],

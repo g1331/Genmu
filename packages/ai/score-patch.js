@@ -22,8 +22,15 @@ const PRIMARY_NH_FRETS = new Set([5, 7, 12, 19]);
 const VALID_MODES = new Set(['pick', 'down', 'up', 'mute']);
 const VALID_HIT_KINDS = new Set(['pm', 'body', 'tap', 'slap', 'none']);
 const VALID_HIT_TONE_KEYS = new Set(['transient', 'low', 'resonance', 'decay']);
-const VALID_PLUCK_ZONES = new Set(['bridge', 'capo', 'nut']);
+const VALID_PLUCK_ZONES = new Set(['tasto', 'bridge', 'capo', 'nut']);
 const VALID_BAR_SFX_KINDS = new Set(['golpe', 'brush', 'scrape', 'choke']);
+const VALID_READ_LAYERS = new Set(['all', 'score', 'performance']);
+const PERFORMANCE_FX_KEYS = Object.freeze([
+  'nail', 'pluckPos', 'releaseMs', 'force', 'travelMs', 'entryMs', 'motion', 'buzzMode', 'strict',
+]);
+const PERFORMANCE_SURFACE_KEYS = Object.freeze([
+  'nail', 'pluckPos', 'releaseMs', 'hold', 'strict', 'force', 'accent', 'travelMs', 'entryMs', 'motion', 'buzzMode',
+]);
 const VALID_TECHNIQUES = new Set([
   'hp', 'hammer', 'pull', 'slide', 'shift', 'slideIn', 'slideOut',
   'vibrato', 'wideVib', 'neckVib', 'bend', 'grace', 'rht', 'lht',
@@ -38,7 +45,7 @@ const ALLOWED_FX_KEYS = new Set([
   'accent', 'ai', 'beforeTH', 'bend', 'buzzMode', 'capoShift', 'dead',
   'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn', 'grace',
   'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
-  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'rhFinger', 'rightTap', 'short',
+  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'pluckPos', 'releaseMs', 'rhFinger', 'rightTap', 'short',
   'slide', 'slideLegato', 'snap', 'strict', 'tapH', 'thumbAdded', 'touch',
   'travelMs', 'tremolo', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing', 'zone',
 ]);
@@ -152,8 +159,14 @@ function validateRawP2Fx(rawFx) {
   if (rawFx.nailClick != null && typeof rawFx.nailClick !== 'boolean') {
     return `Invalid fx.nailClick: ${JSON.stringify(rawFx.nailClick)}. Expected boolean.`;
   }
+  if (rawFx.pluckPos != null && (typeof rawFx.pluckPos !== 'number' || !Number.isFinite(rawFx.pluckPos) || rawFx.pluckPos < 0 || rawFx.pluckPos > 100)) {
+    return `Invalid fx.pluckPos: ${JSON.stringify(rawFx.pluckPos)}. Expected number in 0..100.`;
+  }
+  if (rawFx.releaseMs != null && (typeof rawFx.releaseMs !== 'number' || !Number.isFinite(rawFx.releaseMs) || rawFx.releaseMs < 8 || rawFx.releaseMs > 350)) {
+    return `Invalid fx.releaseMs: ${JSON.stringify(rawFx.releaseMs)}. Expected number in 8..350.`;
+  }
   if (rawFx.zone != null && rawFx.zone !== '' && rawFx.zone !== 'normal' && !VALID_PLUCK_ZONES.has(rawFx.zone)) {
-    return `Invalid fx.zone: ${JSON.stringify(rawFx.zone)}. Expected "bridge", "capo", or "nut".`;
+    return `Invalid fx.zone: ${JSON.stringify(rawFx.zone)}. Expected "tasto", "bridge", "capo", or "nut".`;
   }
   if (rawFx.dead === true && (rawFx.snap === true || rawFx.nailClick === true || (rawFx.zone != null && rawFx.zone !== '' && rawFx.zone !== 'normal'))) {
     return 'Contradictory fx: dead note cannot be combined with snap, nailClick, or zone.';
@@ -167,6 +180,96 @@ function validateRawP2Fx(rawFx) {
     return `Contradictory fx: zone="${rawFx.zone}" cannot be combined with mute, bend, tremolo, harmonic, or legato/slide link.`;
   }
   return null;
+}
+
+function parseAcousticsInput(raw, core) {
+  if (raw === null) return { ok: true, acoustics: null };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Invalid acoustics: expected a plain object or null.' };
+  }
+  const validPresets = new Set(core?.VALID_BODY_PRESETS || ['neutral', 'om-fingerstyle', 'dreadnought', 'parlor', 'warm-studio']);
+  const validKeys = new Set(core?.ACOUSTICS_KEYS || ['bodyWarmth', 'topBrightness', 'airResonance', 'stringCoupling']);
+  for (const k of Object.getOwnPropertyNames(raw)) {
+    if (FORBIDDEN_KEYS.has(k) || (k !== 'bodyPreset' && !validKeys.has(k))) {
+      return { ok: false, error: `Invalid acoustics key: "${k}". Allowed keys: bodyPreset, bodyWarmth, topBrightness, airResonance, stringCoupling.` };
+    }
+    const v = raw[k];
+    if (k === 'bodyPreset') {
+      if (v != null && (typeof v !== 'string' || !validPresets.has(v))) {
+        return { ok: false, error: `Invalid acoustics.bodyPreset: ${JSON.stringify(v)}. Expected one of: ${[...validPresets].join(', ')}.` };
+      }
+    } else if (v != null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100)) {
+      return { ok: false, error: `Invalid acoustics.${k}: ${JSON.stringify(v)}. Expected number in 0..100.` };
+    }
+  }
+  const norm = typeof core?.normalizeAcoustics === 'function' ? core.normalizeAcoustics(raw) : null;
+  return { ok: true, acoustics: norm ? { ...norm } : null };
+}
+
+function buildTrackPlaybackView(project, tr, core) {
+  const isPerc = tr.kind === 'percussion';
+  const baseCapos = core.baseCaposOf(tr);
+  const uniform = core.isUniformCapo(baseCapos);
+  const normAc = typeof core.normalizeAcoustics === 'function' ? core.normalizeAcoustics(tr.acoustics) : null;
+  const tv = {
+    ...core.clone(project),
+    tracks: undefined,
+    bars: core.clone(tr.bars || []),
+    tuning: Array.isArray(tr.tuning) && tr.tuning.length === 6 ? [...tr.tuning] : [...core.std],
+    capo: uniform ? baseCapos[0] : 0,
+    firstString: tr.firstString ?? project.firstString ?? 'wood228',
+    withBody: isPerc ? true : !!tr.withBody,
+    pmBass: !!tr.pmBass,
+    hitVolume: tr.hitVolume ?? 74,
+    resonate: isPerc ? false : project.resonate,
+  };
+  if (!uniform) tv.capos = [...baseCapos];
+  else delete tv.capos;
+  if (normAc) tv.acoustics = { ...normAc };
+  else delete tv.acoustics;
+  if (Array.isArray(tr.tuningCarry) && tr.tuningCarry.length) {
+    tv.tuningCarry = tr.tuningCarry.map(e => [...e]);
+  } else {
+    delete tv.tuningCarry;
+  }
+  return tv;
+}
+
+function roundSec4(val) {
+  return Math.round(Number(val) * 10000) / 10000;
+}
+
+function computeTrackSustainMap(project, tr, core) {
+  if (!tr || tr.kind === 'percussion' || !Array.isArray(tr.bars) || !tr.bars.length) return null;
+  const tv = buildTrackPlaybackView(project, tr, core);
+  const tm = core.timing(tv);
+  const events = core.performanceNotes(tv, tm, 0);
+  const byStrBeat = Array.from({ length: 6 }, () => new Map());
+  for (const e of events) {
+    if (!(e.s >= 0 && e.s < 6)) continue;
+    if (e.fx?.graceNote) continue;
+    if (e.fx?.tremoloStroke > 0) continue;
+    const key = Math.round(e.beat * 10000);
+    if (!byStrBeat[e.s].has(key)) {
+      byStrBeat[e.s].set(key, e);
+    }
+  }
+  return {
+    tm,
+    lookup(barIdx, tick, s) {
+      const barStart = tm.bars[barIdx]?.tick ?? 0;
+      const beatSec = tm.at(barStart + tick);
+      const key = Math.round(beatSec * 10000);
+      const ev = byStrBeat[s].get(key) || byStrBeat[s].get(key - 1) || byStrBeat[s].get(key + 1);
+      if (!ev) return null;
+      const onsetSec = roundSec4(ev.at);
+      const notatedEndSec = roundSec4(ev.notatedEnd);
+      const actualEndSec = roundSec4(ev.end);
+      const sustainSec = roundSec4(Math.max(0, ev.end - ev.at));
+      const dampReason = ev.damp || (ev.end >= tm.time - 0.05 ? 'songEnd' : 'natural');
+      return { onsetSec, notatedEndSec, actualEndSec, sustainSec, dampReason };
+    },
+  };
 }
 
 function roundBeat(tick) {
@@ -310,6 +413,7 @@ function getScoreOverview(project) {
   const trackSummaries = tracks.map((tr, index) => {
     const capos = core.baseCaposOf(tr);
     const uniform = core.isUniformCapo(capos);
+    const normAc = typeof core.normalizeAcoustics === 'function' ? core.normalizeAcoustics(tr.acoustics) : null;
     return {
       index,
       id: tr.id || `tr_${index + 1}`,
@@ -324,6 +428,7 @@ function getScoreOverview(project) {
       pan: tr.pan ?? 0,
       mute: !!tr.mute,
       solo: !!tr.solo,
+      ...(normAc ? { acoustics: { ...normAc } } : {}),
     };
   });
 
@@ -397,9 +502,13 @@ function compactFx(rawFx) {
   return out;
 }
 
-function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
+function readBars(project, { fromBar = 1, toBar, trackIndex, layer = 'all', sustain = false } = {}) {
   if (!project || typeof project !== 'object') {
     throw new Error('readBars requires a valid project object.');
+  }
+  const resolvedLayer = layer == null ? 'all' : String(layer);
+  if (!VALID_READ_LAYERS.has(resolvedLayer)) {
+    throw new Error(`Invalid layer: ${JSON.stringify(layer)}. Expected "all", "score", or "performance".`);
   }
   const core = loadGenmuCore();
   const { tracks, activeTrack } = getEffectiveTracks(project, core);
@@ -419,6 +528,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
   const baseCapos = core.baseCaposOf(tr);
   const tl = core.buildTuningTimeline(tr);
   const barTempos = computeBarTempos(project, bars);
+  const sustainCtx = sustain ? computeTrackSustainMap(project, tr, core) : null;
 
   const outBars = [];
   for (let bNum = clampedFrom; bNum <= clampedTo; bNum++) {
@@ -505,6 +615,16 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           const rhFingerLbl = rhFingerVal != null && typeof core.formatRhFinger === 'function'
             ? core.formatRhFinger(rhFingerVal)
             : null;
+          let perfView;
+          if (resolvedLayer === 'score') {
+            for (const pk of PERFORMANCE_FX_KEYS) delete fx[pk];
+          } else if (resolvedLayer === 'performance') {
+            perfView = {};
+            for (const pk of PERFORMANCE_SURFACE_KEYS) {
+              if (fx[pk] !== undefined) perfView[pk] = fx[pk];
+            }
+          }
+          const sustainInfo = sustainCtx ? sustainCtx.lookup(i, tick, s) : null;
           notes.push({
             s,
             f,
@@ -513,6 +633,8 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
             note: midiToNoteName(midi),
             ...(rhFingerLbl != null ? { rhFinger: rhFingerLbl } : {}),
             fx,
+            ...(perfView ? { performance: perfView } : {}),
+            ...(sustainInfo ? { sustain: sustainInfo } : {}),
           });
         }
       }
@@ -520,7 +642,9 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const hits = (b.hits || [])
         .filter(h => h[0] === tick)
         .map(h => {
-          const normTone = typeof core.normalizeHitTone === 'function' ? core.normalizeHitTone(h[5]) : null;
+          const normTone = resolvedLayer !== 'score' && typeof core.normalizeHitTone === 'function'
+            ? core.normalizeHitTone(h[5])
+            : null;
           return {
             kind: h[2] || 'body',
             velocity: h[1],
@@ -540,7 +664,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
           ...((se[1] === 'brush' || se[1] === 'scrape') ? { durTicks: se[4] || len || 480 } : {}),
         }));
 
-      const hasCustomAutoPerc = !!(c && c.autoPerc !== undefined && c.autoPerc !== true && c.autoPerc !== 100);
+      const hasCustomAutoPerc = resolvedLayer !== 'score' && !!(c && c.autoPerc !== undefined && c.autoPerc !== true && c.autoPerc !== 100);
       beats.push({
         tick,
         beat: roundBeat(tick),
@@ -577,13 +701,27 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
     });
   }
 
+  const normAc = typeof core.normalizeAcoustics === 'function' ? core.normalizeAcoustics(tr.acoustics) : null;
+  let acousticsField;
+  if (resolvedLayer === 'performance') {
+    acousticsField = {
+      overrides: normAc ? { ...normAc } : null,
+      resolved: typeof core.acousticsValues === 'function' ? core.acousticsValues(tr.acoustics) : null,
+      effective: typeof core.resolveEffectiveAcoustics === 'function' ? core.resolveEffectiveAcoustics(tr.acoustics) : null,
+    };
+  } else if (resolvedLayer === 'all' && normAc) {
+    acousticsField = { ...normAc };
+  }
+
   return {
     trackIndex: trIdx,
     trackName: tr.name || (tr.kind === 'percussion' ? '琴体打击乐' : '原声吉他'),
     kind: tr.kind || 'guitar',
+    layer: resolvedLayer,
     tuning,
     capo: core.isUniformCapo(baseCapos) ? baseCapos[0] : 0,
     capos: [...baseCapos],
+    ...(acousticsField !== undefined ? { acoustics: acousticsField } : {}),
     fromBar: clampedFrom,
     toBar: clampedTo,
     bars: outBars,
@@ -910,6 +1048,12 @@ function patchBars(project, ops, { trackIndex } = {}) {
           if (hasOwn(incomingFx, 'zone') && (incomingFx.zone === null || incomingFx.zone === '' || incomingFx.zone === 'normal')) {
             delete incomingFx.zone;
             delete curFx.zone;
+          }
+          for (const clearKey of ['pluckPos', 'releaseMs', 'nail']) {
+            if (hasOwn(incomingFx, clearKey) && incomingFx[clearKey] == null) {
+              delete incomingFx[clearKey];
+              delete curFx[clearKey];
+            }
           }
         }
         if (incomingFx && hasOwn(incomingFx, 'tremolo') && incomingFx.tremolo != null) {
@@ -3255,7 +3399,7 @@ function patchBars(project, ops, { trackIndex } = {}) {
             } else {
               const z = (op.value === undefined || op.value === true) ? 'bridge' : op.value;
               if (!VALID_PLUCK_ZONES.has(z)) {
-                techErr = `Invalid "zone" value: ${JSON.stringify(op.value)}. Expected "bridge", "capo", or "nut".`;
+                techErr = `Invalid "zone" value: ${JSON.stringify(op.value)}. Expected "tasto", "bridge", "capo", or "nut".`;
               } else {
                 const isChime = z === 'capo' || z === 'nut';
                 if (isChime) {
@@ -3898,50 +4042,154 @@ function patchBars(project, ops, { trackIndex } = {}) {
           }
           if (op.volume !== undefined) addOpts.volume = op.volume;
           if (op.pan !== undefined) addOpts.pan = op.pan;
-          if (op.mute !== undefined) addOpts.mute = Boolean(op.mute);
-          if (op.solo !== undefined) addOpts.solo = Boolean(op.solo);
-
-          core.addTrack(next, op.kind || 'guitar', addOpts);
-          if (addOpts.select) trackSelectionChanged = true;
-          applied++;
-          break;
+        if (op.mute !== undefined) addOpts.mute = Boolean(op.mute);
+        if (op.solo !== undefined) addOpts.solo = Boolean(op.solo);
+        if (op.acoustics !== undefined) {
+          const acChk = parseAcousticsInput(op.acoustics, core);
+          if (!acChk.ok) { fail(idx, acChk.error); break; }
+          if (acChk.acoustics) addOpts.acoustics = acChk.acoustics;
         }
 
-        // action === 'update'
-        const updIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
-        if (!Number.isInteger(updIdx) || updIdx < 0 || updIdx >= next.tracks.length) {
-          fail(idx, `Invalid trackIndex: ${updIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
-          break;
-        }
-        const target = next.tracks[updIdx];
-        if (op.kind !== undefined) {
-          target.kind = op.kind;
-          if (op.kind === 'percussion') target.withBody = true;
-        }
-        if (op.name !== undefined) target.name = String(op.name).slice(0, 80);
-        const harmSnapTrUpd = (resolvedTuning || capoSpec) ? core.snapshotSettledHarmonics(target) : null;
-        if (resolvedTuning) target.tuning = [...resolvedTuning];
-        if (capoSpec) {
-          target.capo = capoSpec.capo;
-          if (capoSpec.capos) target.capos = [...capoSpec.capos];
-          else delete target.capos;
-        }
-        if (harmSnapTrUpd) core.reconcileTrackHarmonics(target, harmSnapTrUpd);
-        if (op.volume !== undefined) target.volume = op.volume;
-        if (op.pan !== undefined) target.pan = op.pan;
-        if (op.mute !== undefined) target.mute = Boolean(op.mute);
-        if (op.solo !== undefined) target.solo = Boolean(op.solo);
-
-        if (updIdx === next.activeTrack) {
-          next.tuning = target.tuning;
-          next.capo = target.capo;
-          if (target.capos) next.capos = [...target.capos];
-          else delete next.capos;
-          next.withBody = target.kind === 'percussion' ? true : !!target.withBody;
-        }
+        core.addTrack(next, op.kind || 'guitar', addOpts);
+        if (addOpts.select) trackSelectionChanged = true;
         applied++;
         break;
       }
+
+      // action === 'update'
+      const updIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+      if (!Number.isInteger(updIdx) || updIdx < 0 || updIdx >= next.tracks.length) {
+        fail(idx, `Invalid trackIndex: ${updIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
+        break;
+      }
+      const target = next.tracks[updIdx];
+      let updAcoustics = undefined;
+      if (op.acoustics !== undefined) {
+        const acChk = parseAcousticsInput(op.acoustics, core);
+        if (!acChk.ok) { fail(idx, acChk.error); break; }
+        updAcoustics = acChk.acoustics;
+      }
+      if (op.kind !== undefined) {
+        target.kind = op.kind;
+        if (op.kind === 'percussion') target.withBody = true;
+      }
+      if (op.name !== undefined) target.name = String(op.name).slice(0, 80);
+      const harmSnapTrUpd = (resolvedTuning || capoSpec) ? core.snapshotSettledHarmonics(target) : null;
+      if (resolvedTuning) target.tuning = [...resolvedTuning];
+      if (capoSpec) {
+        target.capo = capoSpec.capo;
+        if (capoSpec.capos) target.capos = [...capoSpec.capos];
+        else delete target.capos;
+      }
+      if (harmSnapTrUpd) core.reconcileTrackHarmonics(target, harmSnapTrUpd);
+      if (op.volume !== undefined) target.volume = op.volume;
+      if (op.pan !== undefined) target.pan = op.pan;
+      if (op.mute !== undefined) target.mute = Boolean(op.mute);
+      if (op.solo !== undefined) target.solo = Boolean(op.solo);
+      if (updAcoustics !== undefined) {
+        if (updAcoustics) target.acoustics = updAcoustics;
+        else delete target.acoustics;
+      }
+
+      if (updIdx === next.activeTrack) {
+        next.tuning = target.tuning;
+        next.capo = target.capo;
+        if (target.capos) next.capos = [...target.capos];
+        else delete next.capos;
+        next.withBody = target.kind === 'percussion' ? true : !!target.withBody;
+        if (updAcoustics !== undefined) {
+          if (updAcoustics) next.acoustics = { ...updAcoustics };
+          else delete next.acoustics;
+        }
+      }
+      applied++;
+      break;
+    }
+
+    case 'setAcoustics':
+    case 'set_acoustics': {
+      if (op.acoustics === undefined) {
+        fail(idx, 'setAcoustics requires an "acoustics" object or null.');
+        break;
+      }
+      const targetIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+      if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= next.tracks.length) {
+        fail(idx, `Invalid trackIndex: ${targetIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
+        break;
+      }
+      const acChk = parseAcousticsInput(op.acoustics, core);
+      if (!acChk.ok) {
+        fail(idx, acChk.error);
+        break;
+      }
+      const targetTr = next.tracks[targetIdx];
+      if (acChk.acoustics) {
+        targetTr.acoustics = { ...acChk.acoustics };
+        if (targetIdx === next.activeTrack) next.acoustics = { ...acChk.acoustics };
+      } else {
+        delete targetTr.acoustics;
+        if (targetIdx === next.activeTrack) delete next.acoustics;
+      }
+      applied++;
+      break;
+    }
+
+    case 'resetPerformance':
+    case 'reset_performance': {
+      const targetIdx = op.trackIndex !== undefined ? op.trackIndex : next.activeTrack;
+      if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= next.tracks.length) {
+        fail(idx, `Invalid trackIndex: ${targetIdx}. Expected integer in 0..${next.tracks.length - 1}.`);
+        break;
+      }
+      const targetTr = next.tracks[targetIdx];
+      const targetBars = targetTr.bars || [];
+      const fromB = op.fromBar !== undefined && op.fromBar !== null ? op.fromBar : 1;
+      const toB = op.toBar !== undefined && op.toBar !== null ? op.toBar : targetBars.length;
+      if (!Number.isInteger(fromB) || fromB < 1 || fromB > targetBars.length) {
+        fail(idx, `Invalid fromBar: ${fromB}. Expected integer in 1..${targetBars.length}.`);
+        break;
+      }
+      if (!Number.isInteger(toB) || toB < fromB || toB > targetBars.length) {
+        fail(idx, `Invalid toBar: ${toB}. Expected integer in ${fromB}..${targetBars.length}.`);
+        break;
+      }
+      if (op.includeAcoustics !== undefined && typeof op.includeAcoustics !== 'boolean') {
+        fail(idx, `Invalid includeAcoustics: ${JSON.stringify(op.includeAcoustics)}. Expected boolean.`);
+        break;
+      }
+      const isWholeTrack = fromB === 1 && toB === targetBars.length;
+      for (let bi = fromB - 1; bi < toB; bi++) {
+        const b = targetBars[bi];
+        if (!b) continue;
+        if (b.cols && typeof b.cols === 'object') {
+          for (const c of Object.values(b.cols)) {
+            if (!c || typeof c !== 'object') continue;
+            delete c.autoPerc;
+            if (c.fx && typeof c.fx === 'object') {
+              for (let s = 0; s < 6; s++) {
+                const fx = c.fx[s];
+                if (!fx || typeof fx !== 'object') continue;
+                for (const pk of PERFORMANCE_FX_KEYS) delete fx[pk];
+                if ((fx.hold === 'lift' || fx.hold === 'damp') && !fx.exit) {
+                  delete fx.hold;
+                }
+              }
+            }
+          }
+        }
+        if (Array.isArray(b.hits)) {
+          for (const h of b.hits) {
+            if (Array.isArray(h) && h.length >= 6) h.length = 5;
+          }
+        }
+      }
+      if (op.includeAcoustics === true || (op.includeAcoustics !== false && isWholeTrack)) {
+        delete targetTr.acoustics;
+        if (targetIdx === next.activeTrack) delete next.acoustics;
+      }
+      applied++;
+      break;
+    }
 
       default:
         fail(idx, `Unknown operation type: "${op.op}".`);

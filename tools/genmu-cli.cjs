@@ -71,7 +71,8 @@ Usage:
 
 Commands:
   overview <score>                                    Print score overview (tracks, tuning, capo, sections, meter)
-  read <score> [--from 1] [--to 4] [--track 0]        Read structured bar/beat/note data
+  read <score> [--from 1] [--to 4] [--track 0] [--layer all|score|performance] [--sustain]
+                                                      Read structured bar/beat/note data (optional layer view & sustain timings)
   patch <score> --ops <file-or-json> [--out <path>] [--in-place] [--track 0]
                                                       Atomically patch a score (dry-run if neither --out nor --in-place)
   validate <score> [--from 1] [--to N] [--track 0]    Validate fingering playability, spans, techniques & meter
@@ -96,7 +97,7 @@ Global Options:
 
 const SUBCOMMAND_HELP = {
   overview: 'Usage: genmu-cli overview <score> [--json]\nShow tracks, tuning, capo, sections, bar count, and meter status.',
-  read: 'Usage: genmu-cli read <score> [--from 1] [--to 4] [--track 0] [--json]\nRead structured bars, beats, MIDI pitches, techniques, and percussion hits.',
+  read: 'Usage: genmu-cli read <score> [--from 1] [--to 4] [--track 0] [--layer all|score|performance] [--sustain] [--json]\nRead structured bars, beats, MIDI pitches, techniques, percussion hits, optional layer view, and resolved sustain timings.',
   patch:
     'Usage: genmu-cli patch <score> --ops <file-or-json> [--out <path>] [--in-place] [--track 0] [--json]\nAtomically apply patch operations. Without --out or --in-place, runs as a dry-run.',
   validate:
@@ -120,6 +121,7 @@ const VALUE_FLAGS = new Set([
   'from',
   'to',
   'track',
+  'layer',
   'ops',
   'out',
   'top',
@@ -150,6 +152,7 @@ const BOOL_FLAGS = new Set([
   'no-prefer-open',
   'no-align',
   'allow-any-path',
+  'sustain',
 ]);
 
 function parseArgs(argv) {
@@ -299,6 +302,9 @@ function formatNoteTags(n, bt) {
   if (fx.snap) tags.push('snap');
   if (fx.nailClick) tags.push('nailClick');
   if (fx.zone) tags.push(`zone:${fx.zone}`);
+  if (fx.nail != null) tags.push(`nail:${fx.nail}`);
+  if (fx.pluckPos != null) tags.push(`pluckPos:${fx.pluckPos}`);
+  if (fx.releaseMs != null) tags.push(`releaseMs:${fx.releaseMs}`);
   if (fx.am) tags.push('am');
   if (fx.roll) tags.push(`ras${fx.roll}`);
   if (fx.arpeggio) tags.push(`arp:${fx.arpeggio}`);
@@ -335,16 +341,23 @@ function formatHumanOutput(cmd, data) {
     }
 
     case 'read': {
+      const layerHdr = data.layer && data.layer !== 'all' ? ` | Layer: ${data.layer}` : '';
       lines.push(
-        `Track [${data.trackIndex ?? 0}] ${data.trackName || ''} | Bars ${data.fromBar}..${data.toBar} | Tuning: ${(data.tuning || []).join(',')}`
+        `Track [${data.trackIndex ?? 0}] ${data.trackName || ''} | Bars ${data.fromBar}..${data.toBar} | Tuning: ${(data.tuning || []).join(',')}${layerHdr}`
       );
+      if (data.acoustics) {
+        lines.push(`Acoustics: ${JSON.stringify(data.acoustics)}`);
+      }
       for (const b of data.bars || []) {
         const ts = Array.isArray(b.timeSig) ? `${b.timeSig[0]}/${b.timeSig[1]}` : '';
         const sec = b.section ? ` [${b.section}]` : '';
         lines.push(`Bar ${b.bar} (${ts}${b.tempo ? `, ${b.tempo} BPM` : ''})${sec}: ${(b.beats || []).length} beat(s)`);
         for (const bt of b.beats || []) {
           const notesStr = (bt.notes || [])
-            .map((n) => `s${n.s + 1}f${n.f}(${n.note || n.midi})${formatNoteTags(n, bt)}`)
+            .map((n) => {
+              const sus = n.sustain ? `{${n.sustain.sustainSec}s:${n.sustain.dampReason}}` : '';
+              return `s${n.s + 1}f${n.f}(${n.note || n.midi})${formatNoteTags(n, bt)}${sus}`;
+            })
             .join(' ');
           const modeStr = bt.mode && bt.mode !== 'pick' && bt.mode !== 'mute' ? ` mode=${bt.mode}` : '';
           const autoPercStr = bt.autoPerc !== undefined
@@ -536,11 +549,16 @@ async function runCli(argv, opts = {}) {
       case 'read': {
         const scoreArg = positionals[1];
         if (!scoreArg) throw new Error('read requires <score>');
+        if (flags.layer !== undefined && !['all', 'score', 'performance'].includes(flags.layer)) {
+          throw new Error(`--layer must be "all", "score", or "performance" (got "${flags.layer}")`);
+        }
         const project = await deps.loadScoreFile(path.resolve(scoreArg));
         const res = await deps.readBars(project, {
           fromBar: parseIntOpt(flags.from, 'from') ?? 1,
           toBar: parseIntOpt(flags.to, 'to'),
           trackIndex: parseIntOpt(flags.track, 'track'),
+          ...(flags.layer !== undefined ? { layer: flags.layer } : {}),
+          ...(flags.sustain ? { sustain: true } : {}),
         });
         emit(res);
         return 0;

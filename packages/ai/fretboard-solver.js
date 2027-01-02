@@ -579,6 +579,96 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
     }
   }
 
+  // 8. Unbounded sustain check across >= 4 bars (non-letRing note ringing >= 6.0s AND >= 3 full bars)
+  if (bars.length >= 4) {
+    const baseCapos = core.baseCaposOf(tr);
+    const uniformCapo = core.isUniformCapo(baseCapos);
+    const tv = {
+      ...core.clone(project),
+      tracks: undefined,
+      bars: core.clone(bars),
+      tuning: [...tuning],
+      capo: uniformCapo ? baseCapos[0] : 0,
+      firstString: tr.firstString ?? project.firstString ?? 'wood228',
+      withBody: !!tr.withBody,
+      pmBass: !!tr.pmBass,
+      hitVolume: tr.hitVolume ?? 74,
+      human: 0,
+      resonate: project.resonate,
+    };
+    if (!uniformCapo) tv.capos = [...baseCapos];
+    else delete tv.capos;
+    if (Array.isArray(tr.tuningCarry) && tr.tuningCarry.length) {
+      tv.tuningCarry = tr.tuningCarry.map(e => [...e]);
+    } else {
+      delete tv.tuningCarry;
+    }
+    const tm = core.timing(tv);
+    const perfEvs = core.performanceNotes(tv, tm, 0);
+    const barCumTicks = new Array(bars.length + 1);
+    barCumTicks[0] = 0;
+    for (let bi = 0; bi < bars.length; bi++) {
+      barCumTicks[bi + 1] = barCumTicks[bi] + (bars[bi]?.len || 3840);
+    }
+    const totalTicks = barCumTicks[bars.length];
+    const secToTick = targetSec => {
+      if (targetSec <= 0) return 0;
+      if (targetSec >= tm.time) return totalTicks;
+      let lo = 0, hi = totalTicks;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (tm.at(mid) < targetSec) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const evByStrBeat = Array.from({ length: 6 }, () => new Map());
+    for (const e of perfEvs) {
+      if (!(e.s >= 0 && e.s < 6)) continue;
+      if (e.fx?.graceNote) continue;
+      if (e.fx?.tremoloStroke > 0) continue;
+      const key = Math.round(e.beat * 10000);
+      if (!evByStrBeat[e.s].has(key)) evByStrBeat[e.s].set(key, e);
+    }
+    for (let s = 0; s < 6; s++) {
+      for (const n of stringNotes[s]) {
+        const fx = n.fx || {};
+        if (fx.dead || fx.mute || n.col?.mode === 'mute') continue;
+        if (fx.writtenRing || fx.naturalLength || fx.hold === 'hold') continue;
+        const beatSec = tm.at(n.absTick);
+        const key = Math.round(beatSec * 10000);
+        const ev = evByStrBeat[s].get(key) || evByStrBeat[s].get(key - 1) || evByStrBeat[s].get(key + 1);
+        if (!ev) continue;
+        const sustainSec = ev.end - ev.at;
+        if (sustainSec < 6.0 - 1e-6) continue;
+        const bIdx = n.bar - 1;
+        let threeBarEndTick;
+        if (bIdx + 3 < bars.length) {
+          threeBarEndTick = barCumTicks[bIdx + 3] + Math.min(n.tick, bars[bIdx + 3]?.len || 3840);
+        } else if (bIdx + 3 === bars.length && n.tick === 0) {
+          threeBarEndTick = barCumTicks[bars.length];
+        } else {
+          threeBarEndTick = Infinity;
+        }
+        const actualEndTick = secToTick(ev.end);
+        if (actualEndTick >= threeBarEndTick) {
+          issues.push({
+            severity: 'warning',
+            code: 'UNBOUNDED_SUSTAIN',
+            bar: n.bar,
+            tick: n.tick,
+            string: s,
+            onsetSec: Math.round(ev.at * 10000) / 10000,
+            actualEndSec: Math.round(ev.end * 10000) / 10000,
+            sustainSec: Math.round(sustainSec * 10000) / 10000,
+            message: `Note on string ${s + 1} fret ${n.f} sustains unchecked for ${sustainSec.toFixed(2)}s (>= 3 bars) without letRing.`,
+            suggestion: 'Add hold: "damp" or "lift" with an explicit len to bound sustain, or mark letRing if long resonance is intentional.',
+          });
+        }
+      }
+    }
+  }
+
   const errorCount = issues.filter(i => i.severity === 'error').length;
   const warningCount = issues.filter(i => i.severity === 'warning').length;
   const score = Math.max(0, Math.min(100, 100 - errorCount * 20 - warningCount * 6));

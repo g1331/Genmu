@@ -2031,7 +2031,7 @@
             for (const ps of playedStrings) {
               const z = c.fx?.[ps]?.zone;
               if (z && !c.fx?.[ps]?.dead) {
-                const zLbl = z === 'bridge' ? 'Pont.' : z === 'capo' ? (_isEn() ? 'B.Capo' : '夹后') : (_isEn() ? 'B.Nut' : '枕后');
+                const zLbl = z === 'tasto' ? 'S.T.' : z === 'bridge' ? 'Pont.' : z === 'capo' ? (_isEn() ? 'B.Capo' : '夹后') : (_isEn() ? 'B.Nut' : '枕后');
                 if (!zSet.includes(zLbl)) zSet.push(zLbl);
               }
             }

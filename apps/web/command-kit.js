@@ -2173,6 +2173,8 @@ function buildStemProject(baseProject, tr, dry = false){
   copy.withBody = stemTrack.kind === 'percussion' ? true : !!stemTrack.withBody;
   copy.pmBass = !!stemTrack.pmBass;
   copy.hitVolume = stemTrack.hitVolume ?? 74;
+  if(stemTrack.acoustics && typeof stemTrack.acoustics === 'object') copy.acoustics = uClone(stemTrack.acoustics);
+  else delete copy.acoustics;
  }
  if(stemTrack.kind === 'percussion') copy.resonate = false;
  if(dry) copy.room = 0;

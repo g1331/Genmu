@@ -494,6 +494,110 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         pThumbFilter: Boolean(evNailP?.fx?.thumbFilter),
       };
 
+      // 12. Issue #65: Zero bit-drift neutral acoustics, body presets spectral contrast,
+      //     monotonic zone (tasto < normal < bridge), pluckPos (90 < 50 < 10), releaseMs (20 vs 280),
+      //     and multi-track activeTrack invariance with acoustics.
+      // Single-source bit-exact check (avoids Blink multi-node fan-in ordering jitter)
+      const bAcSingle = bar(4, 4);
+      bAcSingle.cols[0] = col('pick', 84, [[1, 3, { len: 1920 }]]);
+      const pAcS0 = mk({ bpm: 100, human: 0, resonate: false }, [bAcSingle]);
+      const pAcSN = mk({ bpm: 100, human: 0, resonate: false }, [bAcSingle]);
+      pAcSN.acoustics = { bodyPreset: 'neutral', bodyWarmth: 50, topBrightness: 50, airResonance: 50, stringCoupling: 50 };
+      const rAcS0 = await render(pAcS0, 0.25);
+      const rAcSN = await render(pAcSN, 0.25);
+      let neutralSingleBitDiff = 0;
+      for (let i = 0; i < Math.min(rAcS0.L.length, rAcSN.L.length); i++) {
+        neutralSingleBitDiff = Math.max(
+          neutralSingleBitDiff,
+          Math.abs(rAcS0.L[i] - rAcSN.L[i]),
+          Math.abs(rAcS0.R[i] - rAcSN.R[i])
+        );
+      }
+
+      const bAc = bar(4, 4);
+      bAc.cols[0] = col('pick', 84, [[5, 0, { len: 1920 }], [4, 2, { len: 1920 }], [2, 0, { len: 1920 }], [0, 3, { len: 1920 }]]);
+      const pAcOmit = mk({ bpm: 100, human: 0, resonate: true }, [bAc]);
+      const pAcNeutral = mk({ bpm: 100, human: 0, resonate: true }, [bAc]);
+      pAcNeutral.acoustics = { bodyPreset: 'neutral', bodyWarmth: 50, topBrightness: 50, airResonance: 50, stringCoupling: 50 };
+      const rAcOmit = await render(pAcOmit, 0.35);
+      const rAcNeutral = await render(pAcNeutral, 0.35);
+      let neutralAcMaxDiff = 0;
+      for (let i = 0; i < Math.min(rAcOmit.L.length, rAcNeutral.L.length); i++) {
+        neutralAcMaxDiff = Math.max(
+          neutralAcMaxDiff,
+          Math.abs(rAcOmit.L[i] - rAcNeutral.L[i]),
+          Math.abs(rAcOmit.R[i] - rAcNeutral.R[i])
+        );
+      }
+
+      const presetStats = {};
+      for (const preset of ['om-fingerstyle', 'dreadnought', 'warm-studio']) {
+        const pPre = mk({ bpm: 100, human: 0, resonate: true }, [bAc]);
+        pPre.acoustics = { bodyPreset: preset };
+        const rPre = await render(pPre, 0.35);
+        const lowE = bandEnergy(rPre.M, 0.02, 0.32, 85, 165);
+        const hiE = bandEnergy(rPre.M, 0.02, 0.32, 2300, 7500);
+        const midE = bandEnergy(rPre.M, 0.02, 0.32, 320, 1200);
+        presetStats[preset] = {
+          lowDb: +(10 * Math.log10(lowE / Math.max(1e-14, midE))).toFixed(2),
+          hiDb: +(10 * Math.log10(hiE / Math.max(1e-14, midE))).toFixed(2),
+        };
+      }
+
+      // Multi-track activeTrack invariance with acoustics
+      const pMt = exampleDuo();
+      pMt.human = 0;
+      pMt.room = 0;
+      pMt.tracks[0].bars = pMt.tracks[0].bars.slice(0, 1);
+      pMt.tracks[1].bars = pMt.tracks[1].bars.slice(0, 1);
+      pMt.tracks[2].bars = pMt.tracks[2].bars.slice(0, 1);
+      pMt.tracks[1].acoustics = { bodyPreset: 'dreadnought', bodyWarmth: 70 };
+      selectTrack(pMt, 0);
+      const rMt0 = await render(pMt, 0.25);
+      selectTrack(pMt, 1);
+      const rMt1 = await render(pMt, 0.25);
+      selectTrack(pMt, 2);
+      const rMt2 = await render(pMt, 0.25);
+      let mtAcMaxDiff = 0;
+      for (let i = 0; i < Math.min(rMt0.L.length, rMt1.L.length, rMt2.L.length); i++) {
+        mtAcMaxDiff = Math.max(
+          mtAcMaxDiff,
+          Math.abs(rMt0.L[i] - rMt1.L[i]),
+          Math.abs(rMt0.R[i] - rMt1.R[i]),
+          Math.abs(rMt0.L[i] - rMt2.L[i]),
+          Math.abs(rMt0.R[i] - rMt2.R[i])
+        );
+      }
+
+      // Zone brightness monotonicity: tasto < normal < bridge
+      const zoneTilts = {};
+      for (const [label, zFx] of [['tasto', { zone: 'tasto' }], ['normal', {}], ['bridge', { zone: 'bridge' }]]) {
+        const bz = bar(4, 4);
+        bz.cols[0] = col('pick', 84, [[1, 3, { len: 1920, ...zFx }]]);
+        const rz = await render(mk({ bpm: 120, human: 0, resonate: false }, [bz]), 0.25);
+        const t = bandEnergy(rz.M, 0.02, 0.24, 2200, 7500) / Math.max(1e-14, bandEnergy(rz.M, 0.02, 0.24, 250, 1100));
+        zoneTilts[label] = +(10 * Math.log10(Math.max(1e-14, t))).toFixed(2);
+      }
+
+      // pluckPos brightness monotonicity: 90 < 50 < 10
+      const pluckPosTilts = {};
+      for (const posVal of [90, 50, 10]) {
+        const bp = bar(4, 4);
+        bp.cols[0] = col('pick', 84, [[1, 3, { len: 1920, pluckPos: posVal }]]);
+        const rp = await render(mk({ bpm: 120, human: 0, resonate: false }, [bp]), 0.25);
+        const t = bandEnergy(rp.M, 0.02, 0.24, 2200, 7500) / Math.max(1e-14, bandEnergy(rp.M, 0.02, 0.24, 250, 1100));
+        pluckPosTilts[posVal] = +(10 * Math.log10(Math.max(1e-14, t))).toFixed(2);
+      }
+
+      // releaseMs decay duration: 20 ms vs 280 ms (beat len=960 @ 120 BPM = 0.50s, hold:'damp')
+      const bRel20 = bar(4, 4), bRel280 = bar(4, 4);
+      bRel20.cols[0] = col('pick', 86, [[1, 3, { len: 960, hold: 'damp', releaseMs: 20 }]]);
+      bRel280.cols[0] = col('pick', 86, [[1, 3, { len: 960, hold: 'damp', releaseMs: 280 }]]);
+      const rRel20 = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRel20]), 0.4);
+      const rRel280 = await render(mk({ bpm: 120, human: 0, resonate: false }, [bRel280]), 0.4);
+      const rel20TailRms = rms(rRel20.M, 0.58, 0.72);
+      const rel280TailRms = rms(rRel280.M, 0.58, 0.72);
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -510,6 +614,7 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         strumRmsJumpDb, strumHfJumpDb, downS0Id: downS0Ev?.id || null, downS1Id: downS1Ev?.id || null,
         diagRms, steadyIds, steadyMaxCalJumpDb: +steadyMaxCalJumpDb.toFixed(2), seekDeadRelE2, seekStopE2,
         rhCentroids, rhHfTilts, rhPluckPoints, rhEdges, rhThumbHasFilter, rhNailOverride,
+        neutralSingleBitDiff, neutralAcMaxDiff, presetStats, mtAcMaxDiff, zoneTilts, pluckPosTilts, rel20TailRms, rel280TailRms,
       };
     });
 
@@ -590,6 +695,19 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.equal(res.rhNailOverride.aEdge, 0.75, 'Explicit fx.nail must override edge for a');
     assert(res.rhNailOverride.pPluck > res.rhNailOverride.aPluck + 0.05, `Explicit fx.nail must still honor rhFinger pluckPoint prior (p=${res.rhNailOverride.pPluck} vs a=${res.rhNailOverride.aPluck})`);
     assert.equal(res.rhNailOverride.pThumbFilter, false, 'Explicit fx.nail override on p should not force flesh thumbFilter');
+
+    console.log(`  [12] Issue #65: neutralSingleBitDiff=${res.neutralSingleBitDiff} | neutralAcDiff=${res.neutralAcMaxDiff.toExponential(2)} | mtAcDiff=${res.mtAcMaxDiff.toExponential(2)} | presets=${JSON.stringify(res.presetStats)} | zones=${JSON.stringify(res.zoneTilts)} | pluckPos=${JSON.stringify(res.pluckPosTilts)} | releaseMs(20=${res.rel20TailRms.toExponential(2)} vs 280=${res.rel280TailRms.toExponential(2)})`);
+    assert.strictEqual(res.neutralSingleBitDiff, 0, `Neutral acoustics single-source must be bit-identical to omitted acoustics (maxAbsDiff=${res.neutralSingleBitDiff})`);
+    assert(res.neutralAcMaxDiff < 1e-4, `Neutral acoustics chord+resonate must match omitted acoustics (maxAbsDiff=${res.neutralAcMaxDiff})`);
+    assert(res.mtAcMaxDiff < 5e-4, `Multi-track acoustics must be invariant to activeTrack (maxAbsDiff=${res.mtAcMaxDiff})`);
+    assert(res.presetStats.dreadnought.lowDb > res.presetStats['om-fingerstyle'].lowDb + 1.0, `Expected dreadnought lowDb > om-fingerstyle + 1 dB: ${JSON.stringify(res.presetStats)}`);
+    assert(res.presetStats['om-fingerstyle'].hiDb > res.presetStats['warm-studio'].hiDb + 1.5, `Expected om-fingerstyle hiDb > warm-studio + 1.5 dB: ${JSON.stringify(res.presetStats)}`);
+    assert(res.zoneTilts.tasto < res.zoneTilts.normal - 2.0, `Expected zone:tasto warmer than normal: ${JSON.stringify(res.zoneTilts)}`);
+    assert(res.zoneTilts.normal < res.zoneTilts.bridge - 3.0, `Expected zone:bridge brighter than normal: ${JSON.stringify(res.zoneTilts)}`);
+    assert(res.pluckPosTilts[90] < res.pluckPosTilts[50] - 0.8, `Expected pluckPos:90 < 50: ${JSON.stringify(res.pluckPosTilts)}`);
+    assert(res.pluckPosTilts[50] < res.pluckPosTilts[10] - 0.8, `Expected pluckPos:50 < 10: ${JSON.stringify(res.pluckPosTilts)}`);
+    assert(res.fleshVsNailDb >= 4.0, `Expected explicit nail=0 vs nail=100 HF contrast >= 4.0 dB, got ${res.fleshVsNailDb} dB`);
+    assert(res.rel280TailRms > res.rel20TailRms * 5 && res.rel280TailRms > 0.002, `Expected releaseMs:280 tail >> releaseMs:20 (280=${res.rel280TailRms}, 20=${res.rel20TailRms})`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

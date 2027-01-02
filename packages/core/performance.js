@@ -522,6 +522,8 @@ function performanceNotes(p,tm,from=0){
      }
     }else if(!fx.dead&&fx.zone==='bridge'){
      fx.wood228Ponticello=true
+    }else if(!fx.dead&&fx.zone==='tasto'){
+     fx.wood228Tasto=true
     }
     if(fx.snap&&!fx.dead&&!isChimeZone&&fx.pitch==null){
      fx.wood228SnapPizz=true
@@ -897,6 +899,8 @@ function _trackViewForPlayback(p,tr,ti,barCount){
   resonate:isPerc?false:p.resonate
  }
  if(capos)tv.capos=capos;else delete tv.capos
+ const normAc=typeof normalizeAcoustics==='function'?normalizeAcoustics(tr.acoustics):null
+ if(normAc)tv.acoustics=normAc;else delete tv.acoustics
  if(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length)tv.tuningCarry=tr.tuningCarry
  else delete tv.tuningCarry
  return tv

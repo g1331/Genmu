@@ -2167,6 +2167,35 @@ test('per-string right-hand fingering (fx.rhFinger 0..4: p/i/m/a/c) round-trips 
   assert.strictEqual(qNoOrDead.bars[0].cols[0].fx[4].rhFinger, undefined);
 });
 
+test('per-string Sul Tasto (fx.zone="tasto") round-trips losslessly alongside Sul Ponticello across 3 GP RTs', () => {
+  const p = make1Bar((proj, b) => {
+    b.cols[0] = {
+      mode: 'pick',
+      v: 82,
+      f: [5, 3, null, null, null, 0],
+      fx: {
+        0: { len: 960, zone: 'tasto' },
+        1: { len: 960, zone: 'bridge' },
+        5: { len: 960 },
+      },
+    };
+    b.cols[960] = {
+      mode: 'pick',
+      v: 80,
+      f: [7, null, null, null, null, null],
+      fx: { 0: { len: 960, zone: 'tasto', vib: true } },
+    };
+  });
+  const res = roundTrip(p, 3);
+  for (const rp of res.projects) {
+    assert.strictEqual(rp.bars[0].cols[0].fx[0].zone, 'tasto');
+    assert.strictEqual(rp.bars[0].cols[0].fx[1].zone, 'bridge');
+    assert.strictEqual(rp.bars[0].cols[0].fx[5].zone, undefined);
+    assert.strictEqual(rp.bars[0].cols[960].fx[0].zone, 'tasto');
+    assert.strictEqual(rp.bars[0].cols[960].fx[0].vib, true);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 10. Optional external 3rd-party GP fixture sanity check (opt-in via env var)
 // ---------------------------------------------------------------------------

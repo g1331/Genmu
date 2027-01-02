@@ -1380,7 +1380,7 @@ const PALETTE_GROUPS = [
    { id: 'clearTop',   sym: '留低', lbl: '短扫',  enLbl: 'ClrTop', tip: '短扫留低音 Clear Top', enTip: 'Clear Top (Bass Ring)' },
    { id: 'snap',       sym: '⊕',   lbl: '巴托克', enLbl: 'Snap',   tip: '巴托克提弦回打品丝 (Bartók Snap Pizzicato)', enTip: 'Bartók Snap Pizzicato (⊕)' },
    { id: 'nailClick',  sym: '‹',   lbl: '甲触',   enLbl: 'Nail',   tip: '拨弦前指甲预触弦咔哒声 (Pre-Pluck Nail Click)', enTip: 'Pre-Pluck Fingernail Plant Click (‹)' },
-   { id: 'zone',       sym: '⌖',   lbl: '弦区',   enLbl: 'Zone',   tip: '特殊拨弦区与短弦钟音（Shift+点击循环 桥边 Pont. / 夹后 / 枕后）', enTip: 'Special Pluck Zone (Shift+Click cycles Pont. / Behind Capo / Behind Nut)' },
+   { id: 'zone',       sym: '⌖',   lbl: '弦区',   enLbl: 'Zone',   tip: '特殊拨弦区与短弦钟音（右键/长按可选近指板 S.T. / 桥边 Pont. / 夹后 / 枕后）', enTip: 'Special Pluck Zone (Right-click / long-press for Sul Tasto / Pont. / Behind Capo / Behind Nut)' },
   ],
  },
  {
@@ -1517,6 +1517,7 @@ const VARIANT_SPECS = {
   zh: '拨弦区 / 短弦钟音', en: 'Pluck Zone / Chime',
   options: [
    { v: 'bridge', sym: 'Pont.', zh: '靠琴桥拨弦 (金属亮音)', en: 'Sul Ponticello (Near Bridge)', badge: '', enBadge: '' },
+   { v: 'tasto',  sym: 'S.T.',  zh: '近指板拨弦 (温润圆厚)', en: 'Sul Tasto (Over Fingerboard)', badge: '指', enBadge: 'ST' },
    { v: 'capo',   sym: '夹后',  zh: '变调夹后短弦钟音', en: 'Behind-Capo Chime', badge: '夹', enBadge: 'Cp' },
    { v: 'nut',    sym: '枕后',  zh: '琴枕后短弦钟音', en: 'Behind-Nut Chime', badge: '枕', enBadge: 'Nt' },
   ],
@@ -4661,12 +4662,13 @@ function applyTechniqueInternal(host, id, opts = {}){
   const c = b.cols?.[x], f = c?.f?.[s];
   if(f == null || c.fx?.[s]?.dead) return forceOff ? true : host.notify(isEn() ? 'Select a non-dead note for Pluck Zone' : '请先选中实音再切换拨弦区');
   const order = ['bridge', 'capo', 'nut'];
+  const validZones = ['tasto', 'bridge', 'capo', 'nut'];
   const curZ = c.fx?.[s]?.zone || null;
   let nextZ;
   if(forceOff){
    if(!curZ) return true;
    nextZ = null;
-  }else if(order.includes(variant)){
+  }else if(validZones.includes(variant)){
    nextZ = variant;
   }else if(shiftKey){
    const idx = curZ ? order.indexOf(curZ) : -1;
@@ -4703,6 +4705,7 @@ function applyTechniqueInternal(host, id, opts = {}){
   const en = isEn();
   const zMsg = !nextZ
    ? (en ? 'Pluck zone reset to normal' : '已恢复常规拨弦区')
+   : nextZ === 'tasto' ? (en ? 'Sul Tasto (over fingerboard)' : '已设为近指板拨弦 (S.T.)')
    : nextZ === 'bridge' ? (en ? 'Sul Ponticello (near bridge)' : '已设为桥边拨弦 (Pont.)')
    : nextZ === 'capo' ? (en ? 'Behind-Capo short-string chime' : '已设为夹后短弦钟音')
    : (en ? 'Behind-Nut headstock chime' : '已设为枕后短弦钟音');

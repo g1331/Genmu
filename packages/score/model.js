@@ -123,7 +123,95 @@ function formatCapoLabel(capos,opts={}){
 const HARMONIC_NODE_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const NH_FRET_SEMITONES={12:12,7:19,19:19,5:24,24:24,4:28,9:28,16:28,3:31}
 const VALID_STOPPED_HARM_DELTAS=new Set([12,19,24,28,31,34,36])
-const VALID_PLUCK_ZONES=['bridge','capo','nut']
+const VALID_PLUCK_ZONES=['tasto','bridge','capo','nut']
+const VALID_BODY_PRESETS=['neutral','om-fingerstyle','dreadnought','parlor','warm-studio']
+const ACOUSTICS_KEYS=['bodyWarmth','topBrightness','airResonance','stringCoupling']
+const ACOUSTICS_DEFAULT=50
+const BODY_PRESET_OFFSETS={
+ neutral:{bodyWarmth:0,topBrightness:0,airResonance:0,stringCoupling:0,cavDb:0,boxDb:0,spruceDb:0,denasalDb:0,glareDb:0,toneDb:0},
+ 'om-fingerstyle':{bodyWarmth:-4,topBrightness:10,airResonance:6,stringCoupling:16,cavDb:-.3,boxDb:-.9,spruceDb:1.1,denasalDb:.9,glareDb:.65,toneDb:.6},
+ dreadnought:{bodyWarmth:24,topBrightness:-6,airResonance:18,stringCoupling:12,cavDb:2.2,boxDb:-1.5,spruceDb:.6,denasalDb:-.4,glareDb:-.5,toneDb:-.4},
+ parlor:{bodyWarmth:-12,topBrightness:6,airResonance:-14,stringCoupling:-8,cavDb:-1.6,boxDb:.7,spruceDb:1.6,denasalDb:.6,glareDb:.25,toneDb:-.2},
+ 'warm-studio':{bodyWarmth:16,topBrightness:-18,airResonance:10,stringCoupling:6,cavDb:1.3,boxDb:-.6,spruceDb:1.2,denasalDb:-.8,glareDb:-1.6,toneDb:-1.4}
+}
+function normalizeAcoustics(raw){
+ if(raw==null||typeof raw!=='object'||Array.isArray(raw))return null
+ const out={}
+ let nonNeutral=false
+ if(typeof raw.bodyPreset==='string'&&VALID_BODY_PRESETS.includes(raw.bodyPreset)&&raw.bodyPreset!=='neutral'){
+  out.bodyPreset=raw.bodyPreset
+  nonNeutral=true
+ }
+ for(const k of ACOUSTICS_KEYS){
+  if(raw[k]==null)continue
+  const n=Number(raw[k])
+  if(!Number.isFinite(n))continue
+  const v=clamp(Math.round(n),0,100)
+  if(v!==ACOUSTICS_DEFAULT){out[k]=v;nonNeutral=true}
+ }
+ return nonNeutral?out:null
+}
+function acousticsValues(raw){
+ const pick=k=>{
+  const n=raw?.[k]
+  return typeof n==='number'&&Number.isFinite(n)?clamp(Math.round(n),0,100):ACOUSTICS_DEFAULT
+ }
+ const bodyPreset=(typeof raw?.bodyPreset==='string'&&VALID_BODY_PRESETS.includes(raw.bodyPreset))?raw.bodyPreset:'neutral'
+ return {
+  bodyPreset,
+  bodyWarmth:pick('bodyWarmth'),
+  topBrightness:pick('topBrightness'),
+  airResonance:pick('airResonance'),
+  stringCoupling:pick('stringCoupling')
+ }
+}
+function resolveEffectiveAcoustics(raw){
+ const norm=normalizeAcoustics(raw)
+ if(!norm){
+  return {
+   isNeutral:true,
+   bodyPreset:'neutral',
+   bodyWarmth:50,
+   topBrightness:50,
+   airResonance:50,
+   stringCoupling:50,
+   cavDb:0,
+   boxDb:0,
+   spruceDb:0,
+   denasalDb:0,
+   glareDb:0,
+   toneDb:0,
+   airScale:1,
+   couplingScale:1
+  }
+ }
+ const vals=acousticsValues(norm)
+ const preset=BODY_PRESET_OFFSETS[vals.bodyPreset]||BODY_PRESET_OFFSETS.neutral
+ const effWarmth=clamp(vals.bodyWarmth+preset.bodyWarmth,0,100)
+ const effBright=clamp(vals.topBrightness+preset.topBrightness,0,100)
+ const effAir=clamp(vals.airResonance+preset.airResonance,0,100)
+ const effCoupling=clamp(vals.stringCoupling+preset.stringCoupling,0,100)
+ const wDelta=(vals.bodyWarmth-50)/50
+ const bDelta=(vals.topBrightness-50)/50
+ const airScale=effAir<=50?(effAir/50):(1+.45*((effAir-50)/50))
+ const couplingScale=effCoupling<=50?(effCoupling/50):(1+.75*((effCoupling-50)/50))
+ return {
+  isNeutral:false,
+  bodyPreset:vals.bodyPreset,
+  bodyWarmth:effWarmth,
+  topBrightness:effBright,
+  airResonance:effAir,
+  stringCoupling:effCoupling,
+  cavDb:clamp(preset.cavDb+wDelta*2.6,-4.5,4.5),
+  boxDb:clamp(preset.boxDb+wDelta*-.9,-4.5,4.5),
+  spruceDb:clamp(preset.spruceDb+wDelta*1.1-bDelta*.35,-4.5,4.5),
+  denasalDb:clamp(preset.denasalDb+bDelta*.85,-4.5,4.5),
+  glareDb:clamp(preset.glareDb+bDelta*2.4,-4.5,4.5),
+  toneDb:clamp(preset.toneDb+bDelta*2.4,-4.5,4.5),
+  airScale,
+  couplingScale
+ }
+}
 const VALID_BAR_SFX_KINDS=['golpe','brush','scrape','choke']
 const RH_FINGER_LABELS=['p','i','m','a','c']
 function normalizeRhFinger(val){
@@ -765,6 +853,13 @@ if(typeof window!=='undefined'){
  window.RH_FINGER_LABELS=RH_FINGER_LABELS
  window.normalizeRhFinger=normalizeRhFinger
  window.formatRhFinger=formatRhFinger
+ window.VALID_PLUCK_ZONES=VALID_PLUCK_ZONES
+ window.VALID_BODY_PRESETS=VALID_BODY_PRESETS
+ window.ACOUSTICS_KEYS=ACOUSTICS_KEYS
+ window.ACOUSTICS_DEFAULT=ACOUSTICS_DEFAULT
+ window.normalizeAcoustics=normalizeAcoustics
+ window.acousticsValues=acousticsValues
+ window.resolveEffectiveAcoustics=resolveEffectiveAcoustics
 }
 if(typeof globalThis!=='undefined'){
  globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
@@ -793,6 +888,13 @@ if(typeof globalThis!=='undefined'){
  globalThis.RH_FINGER_LABELS=RH_FINGER_LABELS
  globalThis.normalizeRhFinger=normalizeRhFinger
  globalThis.formatRhFinger=formatRhFinger
+ globalThis.VALID_PLUCK_ZONES=VALID_PLUCK_ZONES
+ globalThis.VALID_BODY_PRESETS=VALID_BODY_PRESETS
+ globalThis.ACOUSTICS_KEYS=ACOUSTICS_KEYS
+ globalThis.ACOUSTICS_DEFAULT=ACOUSTICS_DEFAULT
+ globalThis.normalizeAcoustics=normalizeAcoustics
+ globalThis.acousticsValues=acousticsValues
+ globalThis.resolveEffectiveAcoustics=resolveEffectiveAcoustics
 }
 const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}
@@ -841,6 +943,8 @@ function makeTrack(kind='guitar',opts={}){
   bars:opts.bars!==undefined?opts.bars:[bar()]
  }
  if(trackCapos)tr.capos=trackCapos
+ const normAc=normalizeAcoustics(opts.acoustics)
+ if(normAc)tr.acoustics=normAc
  return tr
 }
 const _trackBasePitch=new WeakMap()
@@ -874,6 +978,9 @@ function _mirrorTrackToTop(p,tr){
  p.withBody=tr.kind==='percussion'?true:!!tr.withBody
  p.pmBass=!!tr.pmBass
  p.hitVolume=tr.hitVolume??74
+ const normAc=normalizeAcoustics(tr.acoustics)
+ if(normAc){tr.acoustics=normAc;p.acoustics={...normAc}}
+ else{delete tr.acoustics;delete p.acoustics}
  return p
 }
 function _syncMasterBarMeta(src,dst){
@@ -936,6 +1043,7 @@ function ensureMultiTrack(p){
    withBody:p.withBody??true,
    pmBass:p.pmBass??false,
    hitVolume:p.hitVolume??74,
+   ...(p.acoustics!=null?{acoustics:p.acoustics}:{}),
    color:TRACK_COLORS[0],
    bars
   })
@@ -969,6 +1077,9 @@ function ensureMultiTrack(p){
    bars:t?.bars!==undefined?t.bars:[bar()],
    ...(Array.isArray(t?.tuningCarry)&&t.tuningCarry.length?{tuningCarry:t.tuningCarry.map(e=>[...e])}:{})
   }
+  const trNormAc=t?.acoustics!==undefined?normalizeAcoustics(t.acoustics):(!isPerc&&fb?.acoustics!=null?normalizeAcoustics(fb.acoustics):null)
+  if(trNormAc)out.acoustics=trNormAc
+  else delete out.acoustics
   if(Array.isArray(t?.capos)&&t.capos.length===6){
    const arr=normalizeCapos(t.capos,0)
    if(isUniformCapo(arr)){out.capo=arr[0];delete out.capos}
@@ -1002,6 +1113,11 @@ function ensureMultiTrack(p){
   if(p.withBody!==undefined)tr.withBody=tr.kind==='percussion'?true:p.withBody
   if(p.pmBass!==undefined)tr.pmBass=p.pmBass
   if(p.hitVolume!==undefined)tr.hitVolume=p.hitVolume
+  if(p.acoustics!==undefined){
+   const topNormAc=normalizeAcoustics(p.acoustics)
+   if(topNormAc)tr.acoustics=topNormAc
+   else delete tr.acoustics
+  }
  }
  return _mirrorTrackToTop(p,tr)
 }
@@ -1042,6 +1158,11 @@ function syncActiveTrack(p){
  if(p.withBody!=null)tr.withBody=tr.kind==='percussion'?true:!!p.withBody
  if(p.pmBass!=null)tr.pmBass=!!p.pmBass
  if(p.hitVolume!=null)tr.hitVolume=p.hitVolume
+ if(p.acoustics!==undefined){
+  const syncNormAc=normalizeAcoustics(p.acoustics)
+  if(syncNormAc)tr.acoustics=syncNormAc
+  else delete tr.acoustics
+ }
  const master=tr.bars
  for(let i=0;i<p.tracks.length;i++){
   const other=p.tracks[i]
@@ -1102,6 +1223,7 @@ function addTrack(p,kind='guitar',opts={}){
   withBody:opts.withBody??(k==='percussion'),
   pmBass:opts.pmBass??false,
   hitVolume:opts.hitVolume??74,
+  ...(opts.acoustics!=null?{acoustics:opts.acoustics}:{}),
   color:opts.color??TRACK_COLORS[p.tracks.length%TRACK_COLORS.length],
   bars
  })

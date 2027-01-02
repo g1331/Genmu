@@ -548,5 +548,30 @@ test('per-string right-hand fingering <pluck>p/i/m/a/c</pluck> round-trips 3x cl
   assert.strictEqual(upperProj.bars[0].cols[0].fx[0].rhFinger, 4);
 });
 
+test('per-string Sul Tasto (fx.zone="tasto") round-trips 3x cleanly alongside Sul Ponticello in MusicXML 4.0', () => {
+  const p = core.blank();
+  p.bpm = p.base = 100;
+  p.bars = [core.bar(4, 4)];
+  p.bars[0].cols[0] = mkCol([
+    [0, 5, { len: 960, zone: 'tasto' }],
+    [1, 3, { len: 960, zone: 'bridge' }],
+    [5, 0, { len: 960 }],
+  ]);
+  p.bars[0].cols[960] = mkCol([[0, 7, { len: 960, zone: 'tasto', vib: true }]]);
+  core.syncActiveTrack(p);
+
+  const rt1 = roundTripMusicXML(p);
+  const rt2 = roundTripMusicXML(rt1.project);
+  const rt3 = roundTripMusicXML(rt2.project);
+  assert(rt1.xml.includes('弦区1:指,2:桥'), 'MusicXML must emit canonical 弦区1:指,2:桥 marker');
+  for (const [label, res] of [['RT1', rt1], ['RT2', rt2], ['RT3', rt3]]) {
+    assert.strictEqual(res.project.bars[0].cols[0].fx[0].zone, 'tasto', `${label} s0 tasto`);
+    assert.strictEqual(res.project.bars[0].cols[0].fx[1].zone, 'bridge', `${label} s1 bridge`);
+    assert.strictEqual(res.project.bars[0].cols[0].fx[5].zone, undefined, `${label} s5 normal`);
+    assert.strictEqual(res.project.bars[0].cols[960].fx[0].zone, 'tasto', `${label} beat2 tasto`);
+    assert.strictEqual(res.project.bars[0].cols[960].fx[0].vib, true, `${label} beat2 vib`);
+  }
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

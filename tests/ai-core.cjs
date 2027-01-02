@@ -1680,6 +1680,298 @@ test('Issue #64: rhFinger normalization, validate.js bounds, CLI/patch round-tri
   assert(evRing.end >= tmCap.time, `Explicit writtenRing fretted note must still ring to final (got ${evRing.end}s vs ${tmCap.time}s)`);
 });
 
+test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered readBars, sustain inspector, resetPerformance, and UNBOUNDED_SUSTAIN', () => {
+  const core = loadGenmuCore();
+
+  // 1) Model acoustics helpers & sparse normalization
+  assert.deepStrictEqual(core.VALID_BODY_PRESETS, ['neutral', 'om-fingerstyle', 'dreadnought', 'parlor', 'warm-studio']);
+  assert.deepStrictEqual(core.ACOUSTICS_KEYS, ['bodyWarmth', 'topBrightness', 'airResonance', 'stringCoupling']);
+  assert(core.VALID_PLUCK_ZONES.includes('tasto'), 'VALID_PLUCK_ZONES must include tasto');
+  assert.strictEqual(core.normalizeAcoustics(null), null);
+  assert.strictEqual(core.normalizeAcoustics({ bodyPreset: 'neutral', bodyWarmth: 50, topBrightness: 50, airResonance: 50, stringCoupling: 50 }), null);
+  assert.deepStrictEqual(
+    core.normalizeAcoustics({ bodyPreset: 'dreadnought', bodyWarmth: 62.4, topBrightness: 50, airResonance: 70 }),
+    { bodyPreset: 'dreadnought', bodyWarmth: 62, airResonance: 70 }
+  );
+  assert.deepStrictEqual(core.acousticsValues(null), {
+    bodyPreset: 'neutral',
+    bodyWarmth: 50,
+    topBrightness: 50,
+    airResonance: 50,
+    stringCoupling: 50,
+  });
+  const effNeutral = core.resolveEffectiveAcoustics(null);
+  assert.strictEqual(effNeutral.isNeutral, true);
+  assert.strictEqual(effNeutral.cavDb, 0);
+  assert.strictEqual(effNeutral.airScale, 1);
+  assert.strictEqual(effNeutral.couplingScale, 1);
+  const effDread = core.resolveEffectiveAcoustics({ bodyPreset: 'dreadnought', bodyWarmth: 75 });
+  assert.strictEqual(effDread.isNeutral, false);
+  assert(effDread.cavDb > 2.0 && effDread.cavDb <= 4.5, `Expected positive bounded cavDb for dreadnought, got ${effDread.cavDb}`);
+  assert(effDread.boxDb < -1.0, `Expected scooped boxDb for dreadnought, got ${effDread.boxDb}`);
+
+  // 2) validate.js accepts valid acoustics / pluckPos / releaseMs / zone:tasto, normalizes neutral, rejects bad values
+  const pVal = core.blank();
+  pVal.acoustics = { bodyPreset: 'neutral', bodyWarmth: 50 };
+  core.validate(pVal);
+  assert.strictEqual(pVal.acoustics, undefined, 'Neutral acoustics must be stripped to undefined');
+  assert.strictEqual(pVal.tracks[0].acoustics, undefined);
+
+  const pAc = core.blank();
+  pAc.acoustics = { bodyPreset: 'om-fingerstyle', topBrightness: 64 };
+  core.validate(pAc);
+  assert.deepStrictEqual(core.toHostPlain(pAc.acoustics), { bodyPreset: 'om-fingerstyle', topBrightness: 64 });
+  assert.deepStrictEqual(core.toHostPlain(pAc.tracks[0].acoustics), { bodyPreset: 'om-fingerstyle', topBrightness: 64 });
+
+  for (const badAc of [
+    { bodyPreset: 'jumbo' },
+    { bodyWarmth: 101 },
+    { topBrightness: -1 },
+    { unknownSlider: 50 },
+    ['dreadnought'],
+  ]) {
+    const pBad = core.blank();
+    pBad.acoustics = badAc;
+    assert.throws(() => core.validate(pBad), `Expected validate() to reject acoustics=${JSON.stringify(badAc)}`);
+  }
+
+  for (const badFx of [
+    { pluckPos: -1 },
+    { pluckPos: 101 },
+    { releaseMs: 7 },
+    { releaseMs: 351 },
+    { dead: true, zone: 'tasto' },
+  ]) {
+    const pBadFx = core.blank();
+    pBadFx.bars[0].cols[0] = { mode: 'pick', v: 80, f: [3, null, null, null, null, null], fx: { 0: { len: 960, ...badFx } } };
+    core.syncActiveTrack(pBadFx);
+    assert.throws(() => core.validate(pBadFx), `Expected validate() to reject fx=${JSON.stringify(badFx)}`);
+  }
+
+  // 3) patchBars: setAcoustics, zone:tasto, pluckPos, releaseMs, nail, hit.tone, autoPerc
+  let p = createBlankScore({ title: 'Layer Test', bpm: 80, bars: 4 });
+  const rSetup = patchBars(p, [
+    { op: 'setAcoustics', acoustics: { bodyPreset: 'warm-studio', bodyWarmth: 68, stringCoupling: 72 } },
+    {
+      op: 'set_note',
+      bar: 1,
+      tick: 0,
+      string: 0,
+      fret: 5,
+      len: 960,
+      rhFinger: 'a',
+      fx: {
+        finger: 1,
+        zone: 'tasto',
+        nail: 25,
+        pluckPos: 80,
+        releaseMs: 140,
+        hold: 'damp',
+        force: 88,
+        buzzMode: 'light',
+      },
+    },
+    {
+      op: 'set_note',
+      bar: 1,
+      tick: 960,
+      string: 1,
+      fret: 3,
+      len: 960,
+      fx: { finger: 2, writtenRing: true, hold: 'hold', nail: 90, strict: true },
+    },
+    {
+      op: 'set_note',
+      bar: 1,
+      tick: 1920,
+      string: 2,
+      fret: 5,
+      len: 960,
+      fx: { slide: -3, exit: true, hold: 'lift', travelMs: 110, motion: 'early' },
+    },
+    { op: 'set_note', bar: 2, tick: 0, string: 0, fret: 7, len: 960 },
+    { op: 'set_technique', bar: 2, tick: 0, string: 0, technique: 'zone', value: 'tasto' },
+    { op: 'set_beat', bar: 1, tick: 2880, len: 960, autoPerc: 40, notes: [{ s: 4, f: 0, fx: { len: 960, pluckPos: 20, releaseMs: 25 } }] },
+    { op: 'set_hit', bar: 1, tick: 0, kind: 'pm', velocity: 82, transient: 75, low: 65 },
+  ]);
+  assert.strictEqual(rSetup.ok, true, JSON.stringify(rSetup.errors));
+  p = rSetup.project;
+  assert.deepStrictEqual(p.tracks[0].acoustics, { bodyPreset: 'warm-studio', bodyWarmth: 68, stringCoupling: 72 });
+  assert.strictEqual(p.bars[1].cols[0].fx[0].zone, 'tasto');
+
+  // 4) readBars layer='all' vs 'score' vs 'performance' & sustain:true
+  const rbAll = readBars(p, { fromBar: 1, toBar: 2 });
+  assert.deepStrictEqual(rbAll.acoustics, { bodyPreset: 'warm-studio', bodyWarmth: 68, stringCoupling: 72 });
+  const n0All = rbAll.bars[0].beats[0].notes.find(n => n.s === 0);
+  assert.strictEqual(n0All.fx.zone, 'tasto');
+  assert.strictEqual(n0All.fx.nail, 25);
+  assert.strictEqual(n0All.fx.pluckPos, 80);
+  assert.strictEqual(n0All.fx.releaseMs, 140);
+  assert.strictEqual(rbAll.bars[0].beats[0].hits[0].tone.transient, 75);
+  assert.strictEqual(rbAll.bars[0].beats[3].autoPerc, 40);
+
+  const rbScore = readBars(p, { fromBar: 1, toBar: 2, layer: 'score' });
+  assert.strictEqual(rbScore.layer, 'score');
+  assert.strictEqual(rbScore.acoustics, undefined, 'score layer must omit acoustics');
+  const n0Score = rbScore.bars[0].beats[0].notes.find(n => n.s === 0);
+  assert.strictEqual(n0Score.fx.zone, 'tasto', 'score layer must keep zone');
+  assert.strictEqual(n0Score.fx.finger, 1, 'score layer must keep finger');
+  assert.strictEqual(n0Score.rhFinger, 'a', 'score layer must keep rhFinger');
+  for (const stripped of ['nail', 'pluckPos', 'releaseMs', 'force', 'travelMs', 'entryMs', 'motion', 'buzzMode', 'strict']) {
+    assert.strictEqual(n0Score.fx[stripped], undefined, `score layer must strip ${stripped}`);
+  }
+  assert.strictEqual(rbScore.bars[0].beats[0].hits[0].tone, undefined, 'score layer must omit hit.tone');
+  assert.strictEqual(rbScore.bars[0].beats[3].autoPerc, undefined, 'score layer must omit autoPerc');
+
+  const rbPerf = readBars(p, { fromBar: 1, toBar: 2, layer: 'performance', sustain: true });
+  assert.strictEqual(rbPerf.layer, 'performance');
+  assert.deepStrictEqual(rbPerf.acoustics.overrides, { bodyPreset: 'warm-studio', bodyWarmth: 68, stringCoupling: 72 });
+  assert.strictEqual(rbPerf.acoustics.resolved.bodyPreset, 'warm-studio');
+  assert.strictEqual(rbPerf.acoustics.resolved.bodyWarmth, 68);
+  assert.strictEqual(rbPerf.acoustics.effective.isNeutral, false);
+  const n0Perf = rbPerf.bars[0].beats[0].notes.find(n => n.s === 0);
+  assert.strictEqual(n0Perf.performance.nail, 25);
+  assert.strictEqual(n0Perf.performance.pluckPos, 80);
+  assert.strictEqual(n0Perf.performance.releaseMs, 140);
+  assert.strictEqual(n0Perf.performance.hold, 'damp');
+  assert(n0Perf.sustain && typeof n0Perf.sustain.sustainSec === 'number', 'sustain:true must attach sustain info');
+  assert.strictEqual(n0Perf.sustain.dampReason, 'damp');
+  assert(Math.abs(n0Perf.sustain.notatedEndSec - 0.75) < 0.02, `Expected 1 beat @ 80 BPM = 0.75s, got ${n0Perf.sustain.notatedEndSec}`);
+  const n4Perf = rbPerf.bars[0].beats[3].notes.find(n => n.s === 4);
+  assert.strictEqual(n4Perf.sustain.dampReason, 'songEnd');
+
+  // 5) resetPerformance: partial bar range preserves track acoustics; whole-track clears acoustics & preserves Score-Layer fields
+  const rPartialReset = patchBars(p, [{ op: 'resetPerformance', fromBar: 1, toBar: 1 }]);
+  assert.strictEqual(rPartialReset.ok, true, JSON.stringify(rPartialReset.errors));
+  assert.deepStrictEqual(rPartialReset.project.tracks[0].acoustics, { bodyPreset: 'warm-studio', bodyWarmth: 68, stringCoupling: 72 }, 'Partial range resetPerformance keeps acoustics by default');
+  const pReset0 = rPartialReset.project.bars[0].cols[0].fx[0];
+  assert.strictEqual(pReset0.zone, 'tasto');
+  assert.strictEqual(pReset0.finger, 1);
+  assert.strictEqual(pReset0.rhFinger, 3);
+  assert.strictEqual(pReset0.nail, undefined);
+  assert.strictEqual(pReset0.pluckPos, undefined);
+  assert.strictEqual(pReset0.releaseMs, undefined);
+  assert.strictEqual(pReset0.hold, undefined, 'resetPerformance strips hold:damp');
+  assert.strictEqual(pReset0.force, undefined);
+  assert.strictEqual(pReset0.buzzMode, undefined);
+  const pResetRing = rPartialReset.project.bars[0].cols[960].fx[1];
+  assert.strictEqual(pResetRing.hold, 'hold', 'resetPerformance preserves Score-Layer hold:hold');
+  assert.strictEqual(pResetRing.writtenRing, true);
+  assert.strictEqual(pResetRing.strict, undefined);
+  const pResetExit = rPartialReset.project.bars[0].cols[1920].fx[2];
+  assert.strictEqual(pResetExit.exit, true);
+  assert.strictEqual(pResetExit.hold, 'lift', 'resetPerformance preserves exit slide hold:lift');
+  assert.strictEqual(pResetExit.travelMs, undefined);
+  assert.strictEqual(pResetExit.motion, undefined);
+  assert.strictEqual(rPartialReset.project.bars[0].cols[2880].autoPerc, undefined);
+  assert.strictEqual(rPartialReset.project.bars[0].hits[0].length, 5, 'resetPerformance strips hit tone h[5]');
+
+  const rFullReset = patchBars(p, [{ op: 'resetPerformance' }]);
+  assert.strictEqual(rFullReset.ok, true, JSON.stringify(rFullReset.errors));
+  assert.strictEqual(rFullReset.project.tracks[0].acoustics, undefined, 'Whole-track resetPerformance clears acoustics');
+  assert.strictEqual(rFullReset.project.acoustics, undefined);
+
+  // setAcoustics null resets to neutral
+  const rClearAc = patchBars(p, [{ op: 'setAcoustics', acoustics: null }]);
+  assert.strictEqual(rClearAc.ok, true);
+  assert.strictEqual(rClearAc.project.tracks[0].acoustics, undefined);
+
+  // 6) UNBOUNDED_SUSTAIN warning in validateFingering
+  let pUnb = createBlankScore({ title: 'Unbounded Sustain', bpm: 80, bars: 4 });
+  pUnb = patchBars(pUnb, [
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 }, // open E2 rings unchecked across all 4 bars (12s!)
+    { op: 'set_note', bar: 1, tick: 0, string: 4, fret: 0, len: 960, fx: { writtenRing: true } }, // explicit letRing -> exempt
+    { op: 'set_note', bar: 1, tick: 0, string: 3, fret: 0, len: 960, fx: { hold: 'damp' } }, // explicitly damped -> exempt
+  ]).project;
+  const vUnb = validateFingering(pUnb);
+  const unbIssues = vUnb.issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN');
+  assert.strictEqual(unbIssues.length, 1, `Expected exactly 1 UNBOUNDED_SUSTAIN warning, got: ${JSON.stringify(unbIssues)}`);
+  assert.strictEqual(unbIssues[0].severity, 'warning');
+  assert.strictEqual(unbIssues[0].string, 5);
+  assert(unbIssues[0].sustainSec >= 6.0, `Expected sustainSec >= 6.0, got ${unbIssues[0].sustainSec}`);
+  assert.strictEqual(typeof unbIssues[0].onsetSec, 'number');
+  assert.strictEqual(typeof unbIssues[0].actualEndSec, 'number');
+
+  // < 4 bars must not emit UNBOUNDED_SUSTAIN
+  let pShort = createBlankScore({ title: 'Short 3 Bars', bpm: 60, bars: 3 });
+  pShort = patchBars(pShort, [{ op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 }]).project;
+  assert.strictEqual(validateFingering(pShort).issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN').length, 0);
+
+  // 7) Multi-track non-active trackIndex isolation for setAcoustics & resetPerformance (both opt & op.trackIndex)
+  let pMt = createBlankScore({ title: 'MultiTrack Acoustics', bpm: 100, bars: 2 });
+  pMt = patchBars(pMt, [
+    { op: 'setAcoustics', acoustics: { bodyPreset: 'parlor', bodyWarmth: 62 } },
+    { op: 'set_note', bar: 1, tick: 0, string: 0, fret: 5, len: 960, fx: { nail: 20, pluckPos: 80 } },
+    { op: 'set_track', action: 'add', kind: 'guitar', name: 'Companion', select: false },
+  ]).project;
+  assert.strictEqual(pMt.activeTrack, 0);
+  // Patch trackIndex: 1 via patchBars option — Track 0 acoustics & top-level mirror must remain untouched
+  const rMtSetOpt = patchBars(
+    pMt,
+    [
+      { op: 'setAcoustics', acoustics: { bodyPreset: 'dreadnought', topBrightness: 42 } },
+      { op: 'set_note', bar: 1, tick: 0, string: 1, fret: 3, len: 960, fx: { nail: 85, pluckPos: 15 } },
+    ],
+    { trackIndex: 1 }
+  );
+  assert.strictEqual(rMtSetOpt.ok, true, JSON.stringify(rMtSetOpt.errors));
+  assert.strictEqual(rMtSetOpt.project.activeTrack, 0);
+  assert.deepStrictEqual(rMtSetOpt.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOpt.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOpt.project.tracks[1].acoustics, { bodyPreset: 'dreadnought', topBrightness: 42 });
+
+  // Reset performance on trackIndex: 1 via patchBars option — Track 0 acoustics & fx untouched
+  const rMtResetOpt = patchBars(rMtSetOpt.project, [{ op: 'resetPerformance' }], { trackIndex: 1 });
+  assert.strictEqual(rMtResetOpt.ok, true, JSON.stringify(rMtResetOpt.errors));
+  assert.strictEqual(rMtResetOpt.project.activeTrack, 0);
+  assert.deepStrictEqual(rMtResetOpt.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtResetOpt.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.strictEqual(rMtResetOpt.project.tracks[0].bars[0].cols[0].fx[0].nail, 20);
+  assert.strictEqual(rMtResetOpt.project.tracks[1].acoustics, undefined);
+  assert.strictEqual(rMtResetOpt.project.tracks[1].bars[0].cols[0].fx[1].nail, undefined);
+
+  // Also test per-op trackIndex on non-active track directly without top-level trackIndex option
+  const rMtSetOp = patchBars(rMtResetOpt.project, [
+    { op: 'setAcoustics', trackIndex: 1, acoustics: { bodyPreset: 'warm-studio' } },
+  ]);
+  assert.strictEqual(rMtSetOp.ok, true, JSON.stringify(rMtSetOp.errors));
+  assert.deepStrictEqual(rMtSetOp.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOp.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtSetOp.project.tracks[1].acoustics, { bodyPreset: 'warm-studio' });
+
+  const rMtResetOp = patchBars(rMtSetOp.project, [{ op: 'resetPerformance', trackIndex: 1 }]);
+  assert.strictEqual(rMtResetOp.ok, true, JSON.stringify(rMtResetOp.errors));
+  assert.deepStrictEqual(rMtResetOp.project.tracks[0].acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.deepStrictEqual(rMtResetOp.project.acoustics, { bodyPreset: 'parlor', bodyWarmth: 62 });
+  assert.strictEqual(rMtResetOp.project.tracks[1].acoustics, undefined);
+
+  // 8) Mixed-meter UNBOUNDED_SUSTAIN counterexamples
+  // 8a) False-negative guard: [4/4, 2/4, 2/4, 4/4] @ 80 BPM: Bar 1 tick 0 -> Bar 4 tick 0 = 7680 ticks = 6.0s (3 full bars) -> MUST warn
+  let pMixedFn = createBlankScore({ title: 'MixedMeter FN', bpm: 80, bars: 4 });
+  pMixedFn = patchBars(pMixedFn, [
+    { op: 'set_bar_meta', bar: 2, timeSig: [2, 4] },
+    { op: 'set_bar_meta', bar: 3, timeSig: [2, 4] },
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 },
+    { op: 'set_note', bar: 4, tick: 0, string: 5, fret: 0, len: 960, fx: { hold: 'damp' } },
+  ]).project;
+  const vMixedFn = validateFingering(pMixedFn);
+  const mixedFnUnb = vMixedFn.issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN');
+  assert.strictEqual(mixedFnUnb.length, 1, `Expected UNBOUNDED_SUSTAIN on [4/4,2/4,2/4,4/4] 6.0s 3-bar sustain, got: ${JSON.stringify(mixedFnUnb)}`);
+  assert.strictEqual(mixedFnUnb[0].bar, 1);
+  assert.strictEqual(mixedFnUnb[0].string, 5);
+
+  // 8b) False-positive guard: [2/4, 4/4, 4/4, 4/4] @ 60 BPM: Bar 1 tick 0 -> Bar 3 tick 960 = 6720 ticks = 7.0s (< 3 full bars, ends before Bar 4) -> MUST NOT warn
+  let pMixedFp = createBlankScore({ title: 'MixedMeter FP', bpm: 60, bars: 4 });
+  pMixedFp = patchBars(pMixedFp, [
+    { op: 'set_bar_meta', bar: 1, timeSig: [2, 4] },
+    { op: 'set_note', bar: 1, tick: 0, string: 5, fret: 0, len: 960 },
+    { op: 'set_note', bar: 3, tick: 960, string: 5, fret: 0, len: 960, fx: { hold: 'damp' } },
+  ]).project;
+  const vMixedFp = validateFingering(pMixedFp);
+  const mixedFpUnb = vMixedFp.issues.filter(i => i.code === 'UNBOUNDED_SUSTAIN');
+  assert.strictEqual(mixedFpUnb.length, 0, `Must NOT emit UNBOUNDED_SUSTAIN before 3 actual bars on [2/4,4/4,4/4,4/4], got: ${JSON.stringify(mixedFpUnb)}`);
+});
+
 (async () => {
   try {
     const renderer = createRenderer();
@@ -1716,6 +2008,42 @@ test('Issue #64: rhFinger normalization, validate.js bounds, CLI/patch round-tri
     assert(outStr.includes('"transient":85'), `Expected hit tone in CLI read output:\n${outStr}`);
     passed++;
     console.log('  PASS  genmu-cli read human output includes autoPerc and hit tone');
+
+    // Issue #65 CLI --layer & --sustain tests
+    let pCli65 = createBlankScore({ bpm: 100, bars: 2 });
+    pCli65 = patchBars(pCli65, [
+      { op: 'setAcoustics', acoustics: { bodyPreset: 'parlor', topBrightness: 62 } },
+      { op: 'set_note', bar: 1, tick: 0, string: 0, fret: 5, len: 960, fx: { zone: 'tasto', nail: 20, pluckPos: 85, releaseMs: 120, hold: 'damp' } },
+    ]).project;
+    let outPerf = '';
+    const cPerf = await runCli(['read', 'dummy.genmu.json', '--layer', 'performance', '--sustain', '--json'], {
+      deps: { loadScoreFile: async () => pCli65 },
+      stdout: { write(s) { outPerf += s; } },
+      stderr: { write() {} },
+    });
+    assert.strictEqual(cPerf, 0);
+    const jPerf = JSON.parse(outPerf);
+    assert.strictEqual(jPerf.layer, 'performance');
+    assert.strictEqual(jPerf.acoustics.resolved.bodyPreset, 'parlor');
+    assert.strictEqual(jPerf.bars[0].beats[0].notes[0].sustain.dampReason, 'damp');
+    assert.strictEqual(jPerf.bars[0].beats[0].notes[0].performance.pluckPos, 85);
+
+    let outScore = '';
+    const cScore = await runCli(['read', 'dummy.genmu.json', '--layer', 'score', '--json'], {
+      deps: { loadScoreFile: async () => pCli65 },
+      stdout: { write(s) { outScore += s; } },
+      stderr: { write() {} },
+    });
+    assert.strictEqual(cScore, 0);
+    const jScore = JSON.parse(outScore);
+    assert.strictEqual(jScore.layer, 'score');
+    assert.strictEqual(jScore.acoustics, undefined);
+    assert.strictEqual(jScore.bars[0].beats[0].notes[0].fx.zone, 'tasto');
+    assert.strictEqual(jScore.bars[0].beats[0].notes[0].fx.nail, undefined);
+    assert.strictEqual(jScore.bars[0].beats[0].notes[0].fx.pluckPos, undefined);
+    assert.strictEqual(jScore.bars[0].beats[0].notes[0].fx.releaseMs, undefined);
+    passed++;
+    console.log('  PASS  genmu-cli read --layer score|performance and --sustain');
   } catch (err) {
     failed++;
     console.error('  FAIL  genmu-cli read human output for Issue #52');
