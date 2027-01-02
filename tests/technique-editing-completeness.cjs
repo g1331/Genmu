@@ -78,13 +78,55 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         if (!btn.classList.contains('has-variants')) throw new Error(`Button ${act} missing .has-variants`);
       }
 
-      // Alt+Click on `vibrato` opens #gtpVariantMenu -> index 1 is 'wide'
+      // Alt+Click on `vibrato` opens #gtpVariantMenu -> index 1 is 'wide', Shift+Click -> 'neck' -> 'off'
       const vibBtn = document.querySelector('#gtpPalette [data-gtp-act="vibrato"]');
       vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
       const menu = document.getElementById('gtpVariantMenu');
       const menuOpen = !!menu && !menu.hidden;
       menu?.querySelector('[data-var-idx="1"]')?.click();
-      checked.push({ act: 'vibrato', menuOpen, wide: !!project.bars[0].cols[0].fx?.[0]?.wideVib, badge: vibBtn.querySelector('.gtp-var-badge')?.textContent || '' });
+      const vibWideOk = !!project.bars[0].cols[0].fx?.[0]?.wideVib;
+      const vibWideBadge = vibBtn.querySelector('.gtp-var-badge')?.textContent || '';
+      // Shift+Click cycles wide -> neck -> off
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const vibShiftNeckOk = !!(project.bars[0].cols[0].neckVib && project.bars[0].cols[0].fx?.[0]?.neckVib && !project.bars[0].cols[0].fx?.[0]?.wideVib);
+      const vibNeckBadge = vibBtn.querySelector('.gtp-var-badge')?.textContent || '';
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const vibShiftOffOk = !project.bars[0].cols[0].neckVib && !project.bars[0].cols[0].fx?.[0]?.vib && !project.bars[0].cols[0].fx?.[0]?.neckVib;
+      // Programmatic backward compatibility for wideVib & neckVib
+      window.GTPEditor.applyTechnique(null, 'wideVib');
+      const progWideOk = !!project.bars[0].cols[0].fx?.[0]?.wideVib;
+      window.GTPEditor.applyTechnique(null, 'neckVib');
+      const progNeckOk = !!project.bars[0].cols[0].neckVib;
+      window.GTPEditor.applyTechnique(null, 'neckVib', { forceOff: true });
+      // Open string (f === 0) & natural harmonic (f === 12, NH): #gtpVariantMenu selects neck cleanly & Shift+Click toggles neck
+      const origF0 = project.bars[0].cols[0].f[0];
+      project.bars[0].cols[0].f[0] = 0;
+      project.bars[0].cols[0].fx[0] = {};
+      GTPEditor.syncPalette();
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, altKey: true }));
+      const openStdDisabled = !!document.querySelector('#gtpVariantMenu [data-var-idx="0"]')?.disabled;
+      const openWideDisabled = !!document.querySelector('#gtpVariantMenu [data-var-idx="1"]')?.disabled;
+      document.querySelector('#gtpVariantMenu [data-var-idx="2"]')?.click();
+      const openNeckMenuOk = !!(project.bars[0].cols[0].neckVib && project.bars[0].cols[0].fx?.[0]?.neckVib);
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const openNeckShiftOffOk = !project.bars[0].cols[0].neckVib;
+      // Natural harmonic (f = 12, harmonicType = 1, pitch = 76)
+      project.bars[0].cols[0].f[0] = 12;
+      project.bars[0].cols[0].fx[0] = { harmonicType: 1, touch: 12, pitch: 76 };
+      GTPEditor.syncPalette();
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const nhNeckShiftOnOk = !!(project.bars[0].cols[0].neckVib && project.bars[0].cols[0].fx?.[0]?.neckVib);
+      vibBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+      const nhNeckShiftOffOk = !project.bars[0].cols[0].neckVib;
+      // Restore fretted note for subsequent checks
+      project.bars[0].cols[0].f[0] = origF0;
+      project.bars[0].cols[0].fx[0] = {};
+      GTPEditor.syncPalette();
+      checked.push({
+        act: 'vibrato', menuOpen, wide: vibWideOk, badge: vibWideBadge,
+        vibShiftNeckOk, vibNeckBadge, vibShiftOffOk, progWideOk, progNeckOk,
+        openStdDisabled, openWideDisabled, openNeckMenuOk, openNeckShiftOffOk, nhNeckShiftOnOk, nhNeckShiftOffOk,
+      });
 
       // 360ms Long-Press (pointerdown -> wait 420ms) on `buzz` -> index 2 is 'grit'
       const buzzBtn = document.querySelector('#gtpPalette [data-gtp-act="buzz"]');
@@ -136,6 +178,17 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.equal(variantRes[0].menuOpen, true);
     assert.equal(variantRes[0].wide, true);
     assert.equal(variantRes[0].badge, '宽');
+    assert.equal(variantRes[0].vibShiftNeckOk, true, 'Shift+Click on vibrato must cycle wide -> neck');
+    assert.equal(variantRes[0].vibNeckBadge, '颈');
+    assert.equal(variantRes[0].vibShiftOffOk, true, 'Shift+Click on vibrato must cycle neck -> off');
+    assert.equal(variantRes[0].progWideOk, true, 'Programmatic applyTechnique(wideVib) must remain supported');
+    assert.equal(variantRes[0].progNeckOk, true, 'Programmatic applyTechnique(neckVib) must remain supported');
+    assert.equal(variantRes[0].openStdDisabled, true, 'Open string vibrato menu must disable std vibrato');
+    assert.equal(variantRes[0].openWideDisabled, true, 'Open string vibrato menu must disable wide vibrato');
+    assert.equal(variantRes[0].openNeckMenuOk, true, 'Open string vibrato menu must enable neck vibrato');
+    assert.equal(variantRes[0].openNeckShiftOffOk, true, 'Shift+Click on open string must toggle neck vibrato off');
+    assert.equal(variantRes[0].nhNeckShiftOnOk, true, 'Shift+Click on natural harmonic must enable neck vibrato');
+    assert.equal(variantRes[0].nhNeckShiftOffOk, true, 'Shift+Click on natural harmonic must toggle neck vibrato off');
     assert.equal(variantRes[1].buzzMenuOpen, true);
     assert.equal(variantRes[1].buzzMode, 'grit');
     assert(variantRes[2].accentVal >= 20, `Expected heavy accent >= 20, got ${variantRes[2].accentVal}`);

@@ -2375,7 +2375,7 @@ function parseMidiEvents(bytes) {
     console.log('[3/4] Browser UI (Shift-cycle A.H./T.H./Ras., Tamb, Trem, Peg Detune modal, Fretboard & SVG)');
     const uiRes = await page.evaluate(() => {
       const deskOv1360 = document.documentElement.scrollWidth - window.innerWidth;
-      window.GTPEditor.setGroupFolded('articulation', false);
+      window.GTPEditor.setGroupFolded('righthand', false);
 
       const missingActs = ['tambora', 'tremolo', 'bar:detune'].filter(id => !document.querySelector(`[data-gtp-act="${id}"]`));
 

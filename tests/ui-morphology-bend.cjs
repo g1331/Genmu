@@ -97,14 +97,23 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     await page.waitForTimeout(150);
 
     const palCheck = await page.evaluate(() => {
+      // Capture default folded state BEFORE unfolding
+      const defaultFoldedGroups = [...document.querySelectorAll('.gtp-pal-group.folded')].map(g => g.dataset.group);
+
+      // Verify legacy localStorage folded group IDs are ignored cleanly on remount/reload logic
+      localStorage.setItem('genmu_pal_folded_v1', JSON.stringify(['bar', 'articulation', 'harmonics', 'fingerstyle']));
+      const host = window.__gtpHost || null;
+      window.GTPEditor.mountPalette(document.getElementById('gtpPalette'), host);
+      const legacySanitizedFolded = window.GTPEditor.getFoldedGroups();
+      localStorage.removeItem('genmu_pal_folded_v1');
+
       document.querySelectorAll('.gtp-pal-group.folded .gtp-pal-ghead').forEach(b => b.click());
       const pal = document.getElementById('gtpPalette');
       const btns = [...pal.querySelectorAll('.gtp-pal-btn')];
       const allHaveSvg = btns.every(b => !!b.querySelector('svg.gtp-pal-ico'));
-      const pureGroups = ['duration', 'dynamics'];
-      const pureBtns = [...pal.querySelectorAll('#gtp-pal-grid-duration .gtp-pal-btn, #gtp-pal-grid-dynamics .gtp-pal-btn')];
+      const pureBtns = [...pal.querySelectorAll('#gtp-pal-grid-duration .gtp-pal-btn, #gtp-pal-grid-dynamics .gtp-pal-btn.dyn')];
       const pureHaveNoLbl = pureBtns.every(b => !b.querySelector('.lbl'));
-      const techBtns = btns.filter(b => !pureGroups.includes(b.closest('.gtp-pal-group')?.dataset.group));
+      const techBtns = btns.filter(b => b.closest('.gtp-pal-group')?.dataset.group !== 'duration' && !b.classList.contains('dyn'));
       const techAllLabeled = techBtns.length >= 50 && techBtns.every(b => {
         const l = b.querySelector('.lbl');
         return l && getComputedStyle(l).display !== 'none' && l.textContent.trim().length > 0;
@@ -119,23 +128,63 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         id: g.id,
         cols: getComputedStyle(g).gridTemplateColumns.trim().split(/\s+/).length,
       }));
-      const dynBtns = [...document.querySelectorAll('#gtp-pal-grid-dynamics .gtp-pal-btn')];
+      const dynBtns = [...document.querySelectorAll('#gtp-pal-grid-dynamics .gtp-pal-btn.dyn')];
       const allDynBravura = dynBtns.length === 8 && dynBtns.every(b => b.querySelector('svg path') && !b.querySelector('svg circle'));
+
+      // Verify Issue #70 Left-Hand / Right-Hand / Dynamics hierarchy & sub-categories
+      const actGroupSub = act => {
+        const b = pal.querySelector(`[data-gtp-act="${act}"]`);
+        return b ? { group: b.closest('.gtp-pal-group')?.dataset.group || null, sub: b.dataset.gtpSub || null } : null;
+      };
+      const hierarchy = {
+        ras: actGroupSub('ras'),
+        palmMute: actGroupSub('palmMute'),
+        nh: actGroupSub('nh'),
+        ah: actGroupSub('ah'),
+        th: actGroupSub('th'),
+        accent: actGroupSub('accent'),
+        staccato: actGroupSub('staccato'),
+        ghost: actGroupSub('ghost'),
+        clearFx: actGroupSub('clearFx'),
+        vibrato: actGroupSub('vibrato'),
+        wideVib: actGroupSub('wideVib'),
+        neckVib: actGroupSub('neckVib'),
+      };
+
+      // Verify .gtp-pal-subhead localized text in ZH & EN and visibility in expanded mode
+      const subheadsZh = [...pal.querySelectorAll('.gtp-pal-subhead')].map(el => ({
+        id: el.dataset.subhead,
+        text: el.textContent.trim(),
+        vis: getComputedStyle(el).display !== 'none',
+      }));
+      window.GenmuI18n?.setLang('en');
+      const groupTitlesEn = [...pal.querySelectorAll('.gtp-pal-ghead .gtp-pal-gtitle')].map(el => el.textContent.trim());
+      const subheadsEn = [...pal.querySelectorAll('.gtp-pal-subhead')].map(el => ({
+        id: el.dataset.subhead,
+        text: el.textContent.trim(),
+        vis: getComputedStyle(el).display !== 'none',
+      }));
+      const truncLblsEn = techBtns
+        .map(b => b.querySelector('.lbl'))
+        .filter(l => l && l.scrollWidth > l.clientWidth + 1.5)
+        .map(l => l.textContent.trim());
+      window.GenmuI18n?.setLang('zh');
 
       const palTitle = pal.querySelector('.gtp-pal-title');
       const titleNoEllipsis = !!(palTitle && palTitle.scrollWidth <= palTitle.clientWidth + 1);
       const colBtn = pal.querySelector('[data-gtp-collapse]');
-      // Collapse from labeled mode -> hides labels & mode button at 44px rail
+      // Collapse from labeled mode -> hides labels, subheads & mode button at 44px rail
       colBtn.click();
       const labeledRailW = Math.round(pal.getBoundingClientRect().width);
       const labeledRailNoLbl = techBtns.every(b => {
         const l = b.querySelector('.lbl');
         return !l || getComputedStyle(l).display === 'none';
       });
+      const labeledRailSubheadsHidden = [...pal.querySelectorAll('.gtp-pal-subhead')].every(el => getComputedStyle(el).display === 'none');
       const labeledRailModeHidden = getComputedStyle(pal.querySelector('[data-gtp-label-mode]')).display === 'none';
       colBtn.click();
 
-      // Toggle to compact icon-only mode & verify persistence + width + hidden labels + 4-col tech grids
+      // Toggle to compact icon-only mode & verify persistence + width + hidden labels/subheads + 4-col tech grids
       const modeBtn = pal.querySelector('[data-gtp-label-mode]');
       modeBtn.click();
       const iconOnlyClass = pal.classList.contains('icon-only');
@@ -146,7 +195,9 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         const l = b.querySelector('.lbl');
         return !l || getComputedStyle(l).display === 'none';
       });
-      const iconOnlyFsCols = getComputedStyle(document.getElementById('gtp-pal-grid-fingerstyle')).gridTemplateColumns.trim().split(/\s+/).length;
+      const iconOnlySubheadsHidden = [...pal.querySelectorAll('.gtp-pal-subhead')].every(el => getComputedStyle(el).display === 'none');
+      const iconOnlyRhCols = getComputedStyle(document.getElementById('gtp-pal-grid-righthand')).gridTemplateColumns.trim().split(/\s+/).length;
+      const iconOnlyLhCols = getComputedStyle(document.getElementById('gtp-pal-grid-lefthand')).gridTemplateColumns.trim().split(/\s+/).length;
 
       // Collapse from icon-only mode -> 44px rail
       colBtn.click();
@@ -159,19 +210,23 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const restoredLabeled = !pal.classList.contains('icon-only') && localStorage.getItem('genmu_pal_labels_v1') === 'labeled';
 
       return {
-        count: btns.length, allHaveSvg, pureHaveNoLbl, techAllLabeled, truncLbls,
-        allHaveAriaTitle, palW, grids, allDynBravura, titleNoEllipsis,
-        labeledRailW, labeledRailNoLbl, labeledRailModeHidden,
-        iconOnlyClass, iconOnlyStored, iconOnlyPalW, iconOnlyTitleFit, iconOnlyNoVisLbl, iconOnlyFsCols,
+        defaultFoldedGroups, legacySanitizedFolded,
+        count: btns.length, allHaveSvg, pureHaveNoLbl, techAllLabeled, truncLbls, truncLblsEn,
+        allHaveAriaTitle, palW, grids, allDynBravura, hierarchy, subheadsZh, groupTitlesEn, subheadsEn, titleNoEllipsis,
+        labeledRailW, labeledRailNoLbl, labeledRailSubheadsHidden, labeledRailModeHidden,
+        iconOnlyClass, iconOnlyStored, iconOnlyPalW, iconOnlyTitleFit, iconOnlyNoVisLbl, iconOnlySubheadsHidden, iconOnlyRhCols, iconOnlyLhCols,
         railW, railModeHidden, restoredLabeled,
       };
     });
+    assert.deepEqual(palCheck.defaultFoldedGroups, ['bar'], `Only 'bar' must be folded by default, got ${JSON.stringify(palCheck.defaultFoldedGroups)}`);
+    assert.deepEqual(palCheck.legacySanitizedFolded, ['bar'], `Legacy folded group IDs must be ignored cleanly, got ${JSON.stringify(palCheck.legacySanitizedFolded)}`);
     assert(palCheck.count >= 70, `Expected >=70 palette symbol buttons, got ${palCheck.count}`);
     assert.equal(palCheck.allHaveSvg, true, 'Every palette button must render an inline Bravura/fingerstyle SVG icon');
     assert.equal(palCheck.allDynBravura, true, 'All 8 dynamic buttons (ppp..fff) must render real Bravura SMuFL <path> glyphs');
-    assert.equal(palCheck.pureHaveNoLbl, true, 'Duration and dynamics groups must stay pure-symbol without .lbl spans');
-    assert.equal(palCheck.techAllLabeled, true, 'Fingerstyle, technique, and bar groups must display visible .lbl short labels by default');
-    assert.deepEqual(palCheck.truncLbls, [], `Palette .lbl texts must not truncate: ${palCheck.truncLbls.join(', ')}`);
+    assert.equal(palCheck.pureHaveNoLbl, true, 'Duration and dynamic velocity presets must stay pure-symbol without .lbl spans');
+    assert.equal(palCheck.techAllLabeled, true, 'Expression, Left-Hand, Right-Hand, and Bar groups must display visible .lbl short labels by default');
+    assert.deepEqual(palCheck.truncLbls, [], `ZH palette .lbl texts must not truncate: ${palCheck.truncLbls.join(', ')}`);
+    assert.deepEqual(palCheck.truncLblsEn, [], `EN palette .lbl texts must not truncate: ${palCheck.truncLblsEn.join(', ')}`);
     assert.equal(palCheck.allHaveAriaTitle, true, 'Every palette button must keep descriptive title & aria-label');
     assert.equal(palCheck.titleNoEllipsis, true, 'Palette header title must fit without ellipsis in hybrid labeled mode');
     assert(palCheck.palW <= 184, `Hybrid labeled palette should stay <=184px wide, got ${palCheck.palW}px`);
@@ -180,24 +235,58 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       'gtp-pal-grid-duration': 4,
       'gtp-pal-grid-dynamics': 4,
       'gtp-pal-grid-lefthand': 3,
-      'gtp-pal-grid-harmonics': 4,
-      'gtp-pal-grid-fingerstyle': 3,
-      'gtp-pal-grid-articulation': 3,
+      'gtp-pal-grid-righthand': 3,
       'gtp-pal-grid-bar': 3,
     }, `Unexpected per-group grid columns: ${JSON.stringify(gridMap)}`);
+    assert.deepEqual(palCheck.hierarchy.ras, { group: 'righthand', sub: 'rh-strums' }, 'ras must live under righthand / rh-strums');
+    assert.deepEqual(palCheck.hierarchy.palmMute, { group: 'righthand', sub: 'rh-pluck' }, 'palmMute must live under righthand / rh-pluck');
+    assert.deepEqual(palCheck.hierarchy.nh, { group: 'righthand', sub: 'rh-harmonics' }, 'nh must live under righthand / rh-harmonics');
+    assert.deepEqual(palCheck.hierarchy.ah, { group: 'righthand', sub: 'rh-harmonics' }, 'ah must live under righthand / rh-harmonics');
+    assert.deepEqual(palCheck.hierarchy.th, { group: 'righthand', sub: 'rh-harmonics' }, 'th must live under righthand / rh-harmonics');
+    assert.deepEqual(palCheck.hierarchy.accent, { group: 'dynamics', sub: 'expression' }, 'accent must live under dynamics / expression');
+    assert.deepEqual(palCheck.hierarchy.staccato, { group: 'dynamics', sub: 'expression' }, 'staccato must live under dynamics / expression');
+    assert.deepEqual(palCheck.hierarchy.ghost, { group: 'dynamics', sub: 'expression' }, 'ghost must live under dynamics / expression');
+    assert.deepEqual(palCheck.hierarchy.clearFx, { group: 'dynamics', sub: 'expression' }, 'clearFx must live under dynamics / expression');
+    assert.deepEqual(palCheck.hierarchy.vibrato, { group: 'lefthand', sub: 'lh-vib-bend' }, 'vibrato must live under lefthand / lh-vib-bend');
+    assert.equal(palCheck.hierarchy.wideVib, null, 'Redundant standalone wideVib palette button must be removed');
+    assert.equal(palCheck.hierarchy.neckVib, null, 'Redundant standalone neckVib palette button must be removed');
+    assert.deepEqual(palCheck.subheadsZh, [
+      { id: 'expression', text: '记谱表情', vis: true },
+      { id: 'lh-legato', text: '连音与滑音', vis: true },
+      { id: 'lh-vib-bend', text: '揉推与点弦', vis: true },
+      { id: 'lh-fret', text: '虚按与品丝', vis: true },
+      { id: 'rh-strums', text: '拨扫与轮指', vis: true },
+      { id: 'rh-pluck', text: '触弦与止音', vis: true },
+      { id: 'rh-harmonics', text: '泛音触点', vis: true },
+      { id: 'rh-body', text: '打板与琴箱', vis: true },
+    ], `Unexpected ZH sub-headings: ${JSON.stringify(palCheck.subheadsZh)}`);
+    assert.deepEqual(palCheck.groupTitlesEn, ['Duration', 'Dynamics & Marks', 'Left Hand', 'Right Hand', 'Bar & Structure']);
+    assert.deepEqual(palCheck.subheadsEn, [
+      { id: 'expression', text: 'Expression', vis: true },
+      { id: 'lh-legato', text: 'Legato & Slides', vis: true },
+      { id: 'lh-vib-bend', text: 'Vib, Bend & Tap', vis: true },
+      { id: 'lh-fret', text: 'Fret & Dead', vis: true },
+      { id: 'rh-strums', text: 'Strums & Rolls', vis: true },
+      { id: 'rh-pluck', text: 'Pluck & Stops', vis: true },
+      { id: 'rh-harmonics', text: 'Harmonics', vis: true },
+      { id: 'rh-body', text: 'Body & Perc', vis: true },
+    ], `Unexpected EN sub-headings: ${JSON.stringify(palCheck.subheadsEn)}`);
     assert.equal(palCheck.labeledRailW, 44, `Collapsed rail from labeled mode must be 44px, got ${palCheck.labeledRailW}px`);
     assert.equal(palCheck.labeledRailNoLbl, true, 'Collapsed rail from labeled mode must hide .lbl spans');
+    assert.equal(palCheck.labeledRailSubheadsHidden, true, 'Collapsed rail must hide .gtp-pal-subhead headers');
     assert.equal(palCheck.labeledRailModeHidden, true, 'Collapsed rail from labeled mode must hide mode button');
     assert.equal(palCheck.iconOnlyClass, true, 'Clicking mode toggle must activate icon-only mode');
     assert.equal(palCheck.iconOnlyStored, 'icons', 'Icon-only mode must persist to localStorage');
     assert(palCheck.iconOnlyPalW <= 172, `Icon-only compact palette must shrink to <=172px, got ${palCheck.iconOnlyPalW}px`);
     assert.equal(palCheck.iconOnlyTitleFit, true, 'Palette header title must fit without ellipsis in icon-only mode');
     assert.equal(palCheck.iconOnlyNoVisLbl, true, 'Icon-only mode must hide all .lbl text spans');
-    assert.equal(palCheck.iconOnlyFsCols, 4, 'Icon-only mode must restore 4-column fingerstyle grid');
+    assert.equal(palCheck.iconOnlySubheadsHidden, true, 'Icon-only mode must hide all .gtp-pal-subhead headers');
+    assert.equal(palCheck.iconOnlyRhCols, 4, 'Icon-only mode must restore 4-column right-hand grid');
+    assert.equal(palCheck.iconOnlyLhCols, 4, 'Icon-only mode must restore 4-column left-hand grid');
     assert.equal(palCheck.railW, 44, `Collapsed palette rail must be 44px wide, got ${palCheck.railW}px`);
     assert.equal(palCheck.railModeHidden, true, 'Collapsed 44px rail must hide mode toggle button');
     assert.equal(palCheck.restoredLabeled, true, 'Clicking mode toggle again must restore hybrid labeled mode');
-    console.log(`  PASS  [2/4] Left palette hybrid labels (${palCheck.palW}px default -> ${palCheck.iconOnlyPalW}px icon-only -> ${palCheck.railW}px rail, ${palCheck.count} keys, 0 truncations)`);
+    console.log(`  PASS  [2/4] Left palette LH/RH hierarchy & sub-categories (${palCheck.palW}px default -> ${palCheck.iconOnlyPalW}px icon-only -> ${palCheck.railW}px rail, ${palCheck.count} keys, 0 truncations)`);
 
     // -----------------------------------------------------------------------
     // 3. Three Slider Morphologies, Live Per-Track Meters & Duplicate Status-Bar Removed
