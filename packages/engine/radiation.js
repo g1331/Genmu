@@ -81,17 +81,28 @@ function planThumbContact(notes){
  const nodes=notes.filter(n=>n.s<4&&!n.chokeSuppressed&&!n.sweep&&(n.fx.natural||n.fx.octaveNode))
  let i=0,until=-1
  for(const e of notes){
-  if(e.s<3||e.s>=6||e.chokeSuppressed||!e.fx.voiced||e.sweep)continue
+  if(e.s>=6||e.chokeSuppressed||!e.fx.voiced||e.sweep)continue
   const f=e.fx,hz=440*2**((e.midiOpen+e.f-69)/12)
-  if(hz>=185)continue
+  const explicitThumb=f.rhFinger===0&&f.nail==null&&!e.mute&&!f.dead&&!f.tapH&&!f.handTap
+  if(!explicitThumb&&(e.s<3||hz>=185))continue
   while(i<nodes.length&&nodes[i].at<=e.at+.052){
    const h=nodes[i++]
    until=Math.max(until,Math.min(h.end,h.at+1.15))
+  }
+  if(explicitThumb&&(e.s<3||hz>=185)){
+   const soft=clamp(1-(f.edge??.28)-.0024*(e.velocity-76),0,1)
+   const width=.45+.80*soft
+   const amount=.62
+   const roll=clamp(hz*(4.6-.65*soft)+280,920,2150)
+   const dip=clamp(hz*2.12/(f.pluckPoint||.205),roll*1.35,4200)
+   f.thumbFilter={hz,roll,dip,depth:amount*width,tau:.010+.012*(1-soft),supporting:false}
+   continue
   }
   const soft=clamp(1-(f.edge??.32)-.0026*(e.velocity-76),0,1)
   const wound=clamp((188-hz)/100,.15,1)
   const supporting=until>e.at&&f.pulseBass
   let amount=(f.lowProjection?.89:.56)*(f.pulseBass?1:.59)*wound
+  if(explicitThumb)amount=Math.max(amount,.55*wound)
   if(supporting)amount*=1.135
   const width=.40+.83*soft
   const roll=clamp(hz*(6.5-.78*soft)+35,320,880)

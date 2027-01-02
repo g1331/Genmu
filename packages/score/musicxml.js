@@ -1136,6 +1136,10 @@
           if(fx.snap&&!fx.dead)tech.push('<snap-pizzicato/>')
           if(ni===0&&Array.isArray(b.sfx)&&b.sfx.some(se=>Math.round(se[0])===g.x&&se[1]==='golpe'))tech.push('<golpe/>')
           if(Number.isInteger(fx.finger)&&fx.finger>=0&&fx.finger<=4)tech.push('<fingering>'+(fx.finger===0?'T':Math.round(fx.finger))+'</fingering>')
+          if(Number.isInteger(fx.rhFinger)&&fx.rhFinger>=0&&fx.rhFinger<=4){
+           const rhLbl=typeof formatRhFinger==='function'?formatRhFinger(fx.rhFinger):['p','i','m','a','c'][fx.rhFinger]
+           if(rhLbl)tech.push('<pluck>'+rhLbl+'</pluck>')
+          }
          }
 
          nots.push('<technical>'+tech.join('')+'</technical>')

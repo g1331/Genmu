@@ -31,14 +31,14 @@ const VALID_TECHNIQUES = new Set([
   'dead', 'palmMute', 'buzz', 'nh', 'ah', 'th', 'letRing',
   'ras', 'down', 'up', 'arpeggioDown', 'arpeggioUp', 'tambora', 'tremolo',
   'am', 'amDown', 'amUp', 'ta', 'boardSlap', 'lightMute', 'catchBrush', 'clearTop',
-  'golpe', 'bodyBrush', 'scrape', 'choke', 'snap', 'nailClick', 'zone', 'autoPerc',
+  'golpe', 'bodyBrush', 'scrape', 'choke', 'snap', 'nailClick', 'zone', 'autoPerc', 'rhFinger',
 ]);
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FX_KEYS = new Set([
   'accent', 'ai', 'beforeTH', 'bend', 'buzzMode', 'capoShift', 'dead',
   'entry', 'entryMs', 'exit', 'finger', 'force', 'glideIn', 'grace',
   'harmonicType', 'hold', 'legato', 'len', 'link', 'motion',
-  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'rightTap', 'short',
+  'mute', 'nail', 'nailClick', 'naturalLength', 'neckVib', 'pitch', 'rhFinger', 'rightTap', 'short',
   'slide', 'slideLegato', 'snap', 'strict', 'tapH', 'thumbAdded', 'touch',
   'travelMs', 'tremolo', 'verifyNode', 'vib', 'wasNatural', 'wideVib', 'writtenRing', 'zone',
 ]);
@@ -132,6 +132,16 @@ function validateAutoPercInput(val) {
     return { ok: true, clear: val === 100, value: val };
   }
   return { ok: false, error: `Invalid autoPerc: ${JSON.stringify(val)}. Expected boolean or number in 0..100.` };
+}
+
+function parseRhFingerInput(val, core) {
+  if (val === null || val === '') return { ok: true, clear: true, value: null };
+  const norm = typeof core?.normalizeRhFinger === 'function' ? core.normalizeRhFinger(val) : null;
+  if (norm != null) return { ok: true, clear: false, value: norm };
+  return {
+    ok: false,
+    error: `Invalid rhFinger: ${JSON.stringify(val)}. Expected integer 0..4 or "p"|"i"|"m"|"a"|"c" (or null/"" to clear).`,
+  };
 }
 
 function validateRawP2Fx(rawFx) {
@@ -489,12 +499,19 @@ function readBars(project, { fromBar = 1, toBar, trackIndex } = {}) {
             midiExact = core.noteSoundingMidiAt(c.fx?.[s], f, onsetTuning[s] + beatCapos[s], settledTuning[s] + beatCapos[s]);
           }
           const midi = Math.round(midiExact);
+          const rhFingerVal = Number.isInteger(c.fx?.[s]?.rhFinger) && c.fx[s].rhFinger >= 0 && c.fx[s].rhFinger <= 4
+            ? c.fx[s].rhFinger
+            : null;
+          const rhFingerLbl = rhFingerVal != null && typeof core.formatRhFinger === 'function'
+            ? core.formatRhFinger(rhFingerVal)
+            : null;
           notes.push({
             s,
             f,
             midi,
             midiExact,
             note: midiToNoteName(midi),
+            ...(rhFingerLbl != null ? { rhFinger: rhFingerLbl } : {}),
             fx,
           });
         }
@@ -850,6 +867,28 @@ function patchBars(project, ops, { trackIndex } = {}) {
           } else if (!Number.isInteger(incomingFx.capoShift) || incomingFx.capoShift < -14 || incomingFx.capoShift > 14) {
             fail(idx, `Invalid fx.capoShift: ${incomingFx.capoShift}. Expected non-zero integer in -14..14.`);
             break;
+          }
+        }
+        if (incomingFx && hasOwn(incomingFx, 'rhFinger')) {
+          const rhChk = parseRhFingerInput(incomingFx.rhFinger, core);
+          if (!rhChk.ok) { fail(idx, rhChk.error); break; }
+          if (rhChk.clear) {
+            delete incomingFx.rhFinger;
+            delete curFx.rhFinger;
+          } else {
+            incomingFx.rhFinger = rhChk.value;
+          }
+        }
+        if (op.rhFinger !== undefined) {
+          const rhTopChk = parseRhFingerInput(op.rhFinger, core);
+          if (!rhTopChk.ok) { fail(idx, rhTopChk.error); break; }
+          if (rhTopChk.clear) {
+            if (incomingFx) delete incomingFx.rhFinger;
+            delete curFx.rhFinger;
+          } else if (incomingFx) {
+            incomingFx.rhFinger = rhTopChk.value;
+          } else {
+            curFx.rhFinger = rhTopChk.value;
           }
         }
         if (incomingFx && hasOwn(incomingFx, 'rightTap')) {
@@ -1515,7 +1554,15 @@ function patchBars(project, ops, { trackIndex } = {}) {
               badNote = `Invalid note fret: ${nf}. Expected 0..24.`;
               break;
             }
+            if (n?.rhFinger !== undefined) {
+              const rhTopChk = parseRhFingerInput(n.rhFinger, core);
+              if (!rhTopChk.ok) { badNote = rhTopChk.error; break; }
+            }
             if (n?.fx && typeof n.fx === 'object') {
+              if (Object.prototype.hasOwnProperty.call(n.fx, 'rhFinger')) {
+                const rhFxChk = parseRhFingerInput(n.fx.rhFinger, core);
+                if (!rhFxChk.ok) { badNote = rhFxChk.error; break; }
+              }
               const p2Err = validateRawP2Fx(n.fx);
               if (p2Err) { badNote = p2Err; break; }
               if (n.fx.tremolo != null && n.fx.tremolo !== 1 && n.fx.tremolo !== 2 && n.fx.tremolo !== 3) {
@@ -1674,6 +1721,16 @@ function patchBars(project, ops, { trackIndex } = {}) {
                   beatSlideErr = `Incompatible legato slide on string ${ns} at bar ${op.bar} tick ${tick}.`;
                   break;
                 }
+              }
+              if (Object.prototype.hasOwnProperty.call(fx, 'rhFinger')) {
+                const rhFxChk = parseRhFingerInput(fx.rhFinger, core);
+                if (rhFxChk.clear) delete fx.rhFinger;
+                else fx.rhFinger = rhFxChk.value;
+              }
+              if (n.rhFinger !== undefined) {
+                const rhTopChk = parseRhFingerInput(n.rhFinger, core);
+                if (rhTopChk.clear) delete fx.rhFinger;
+                else fx.rhFinger = rhTopChk.value;
               }
               if (fx.rightTap != null && typeof fx.rightTap !== 'boolean') {
                 beatSlideErr = `Invalid fx.rightTap: ${JSON.stringify(fx.rightTap)}. Expected boolean.`;
@@ -3300,6 +3357,34 @@ function patchBars(project, ops, { trackIndex } = {}) {
               const othersAtTick = (b.sfx || []).filter(se => se[0] === tick && se[1] !== canonKind);
               othersAtTick.push([tick, canonKind, vel, arg, durTicks]);
               core.replaceSfxAt(b, tick, othersAtTick, Math.min(480, b.len - tick));
+            }
+          }
+        } else if (tech === 'rhFinger') {
+          const c = b.cols[tick];
+          if (!c || !core.hasPitch(c)) {
+            techErr = `Technique "rhFinger" requires at least one note at bar ${op.bar} tick ${tick}.`;
+          } else {
+            const targets = s != null
+              ? [s]
+              : c.f.map((v, j) => (v != null && !c.fx?.[j]?.dead ? j : -1)).filter(j => j >= 0);
+            if (!targets.length || (s != null && (c.f[s] == null || c.fx?.[s]?.dead))) {
+              techErr = `No non-dead note on target string for "rhFinger" at bar ${op.bar} tick ${tick}.`;
+            } else if (!enabled || op.value === null || op.value === '') {
+              c.fx ??= {};
+              for (const j of targets) {
+                if (c.fx[j]) delete c.fx[j].rhFinger;
+              }
+            } else {
+              const rhChk = parseRhFingerInput(op.value, core);
+              if (!rhChk.ok) {
+                techErr = rhChk.error;
+              } else {
+                c.fx ??= {};
+                for (const j of targets) {
+                  c.fx[j] ??= {};
+                  c.fx[j].rhFinger = rhChk.value;
+                }
+              }
             }
           }
         } else if (tech === 'autoPerc') {

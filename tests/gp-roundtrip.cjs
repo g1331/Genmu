@@ -2107,6 +2107,66 @@ test('per-string fx.rightTap coexists with plain pluck, L.H. tap, tapH, and ring
   assert.deepStrictEqual(rt2.bars, rt3.bars, 'RT2 === RT3');
 });
 
+test('per-string right-hand fingering (fx.rhFinger 0..4: p/i/m/a/c) round-trips losslessly alongside left-hand finger across 3 GP RTs', () => {
+  const p = make1Bar((proj, b) => {
+    // Beat 0: all 5 RH fingers (p=0, i=1, m=2, a=3, c=4) + unset string 4, combined with LH fingers
+    b.cols[0] = {
+      mode: 'pick',
+      v: 82,
+      f: [3, 1, 0, 2, 3, 0],
+      fx: {
+        5: { len: 960, rhFinger: 0 },
+        4: { len: 960, finger: 3 }, // rhFinger intentionally omitted
+        3: { len: 960, finger: 2, rhFinger: 1 },
+        2: { len: 960, rhFinger: 2 },
+        1: { len: 960, finger: 1, rhFinger: 3 },
+        0: { len: 960, finger: 4, rhFinger: 4 },
+      },
+    };
+    b.cols[960] = {
+      mode: 'pick',
+      v: 80,
+      f: [null, 3, null, null, null, null],
+      fx: {
+        1: { len: 960, finger: 0, rhFinger: 0 }, // thumb over treble (LH T + RH p)
+      },
+    };
+  });
+
+  const res = roundTrip(p, 3);
+  const scNotes0 = res.score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes;
+  const rhByStr0 = new Map(scNotes0.map(n => [6 - n.string, n.rightHandFinger]));
+  assert.strictEqual(rhByStr0.get(5), a.model.Fingers.Thumb);
+  assert.strictEqual(rhByStr0.get(4), a.model.Fingers.Unknown);
+  assert.strictEqual(rhByStr0.get(3), a.model.Fingers.IndexFinger);
+  assert.strictEqual(rhByStr0.get(2), a.model.Fingers.MiddleFinger);
+  assert.strictEqual(rhByStr0.get(1), a.model.Fingers.AnnularFinger);
+  assert.strictEqual(rhByStr0.get(0), a.model.Fingers.LittleFinger);
+
+  for (const rp of res.projects) {
+    const c0 = rp.bars[0].cols[0];
+    const c1 = rp.bars[0].cols[960];
+    assert.strictEqual(c0.fx[5].rhFinger, 0);
+    assert.strictEqual(c0.fx[4].rhFinger, undefined);
+    assert.strictEqual(c0.fx[4].finger, 3);
+    assert.strictEqual(c0.fx[3].rhFinger, 1);
+    assert.strictEqual(c0.fx[3].finger, 2);
+    assert.strictEqual(c0.fx[2].rhFinger, 2);
+    assert.strictEqual(c0.fx[1].rhFinger, 3);
+    assert.strictEqual(c0.fx[1].finger, 1);
+    assert.strictEqual(c0.fx[0].rhFinger, 4);
+    assert.strictEqual(c0.fx[0].finger, 4);
+    assert.strictEqual(c1.fx[1].finger, 0);
+    assert.strictEqual(c1.fx[1].rhFinger, 0);
+  }
+
+  // Verify Fingers.NoOrDead (-1) stays undefined on import
+  const scMut = a.importer.ScoreLoader.loadScoreFromBytes(res.bytes, new a.Settings());
+  scMut.tracks[0].staves[0].bars[0].voices[0].beats[0].notes.find(n => 6 - n.string === 4).rightHandFinger = a.model.Fingers.NoOrDead;
+  const qNoOrDead = core.fromGPProject(scMut, { name: 'rh-no-or-dead' });
+  assert.strictEqual(qNoOrDead.bars[0].cols[0].fx[4].rhFinger, undefined);
+});
+
 // ---------------------------------------------------------------------------
 // 10. Optional external 3rd-party GP fixture sanity check (opt-in via env var)
 // ---------------------------------------------------------------------------

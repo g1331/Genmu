@@ -102,7 +102,7 @@ function planPlucks(events,p,from){
   const intentIdeal=clamp(((e.writtenVelocity??loud)-34)/66,0,1)
   const prevIntentIdeal=a?.fx?.prevIntentIdeal??intentIdeal
   const intentStep=intentIdeal-prevIntentIdeal,absIntentStep=Math.abs(intentStep)
-  const strokeBreak=!a||(!!a.sweep!==!!e.sweep)||(e.sweep&&a.sweep&&!!a.fx?.up!==!!f.up)||((f.accent||0)>=6)||((f.nail??null)!==(a.fx?.nail??null))
+  const strokeBreak=!a||(!!a.sweep!==!!e.sweep)||(e.sweep&&a.sweep&&!!a.fx?.up!==!!f.up)||((f.accent||0)>=6)||((f.nail??null)!==(a.fx?.nail??null))||((f.rhFinger??null)!==(a.fx?.rhFinger??null))
   // Release continuity lock on intentional expressive contrast (written velocity jump, strum direction
   // reversal, explicit accent, or nail/flesh change) while keeping steady humanized repeats cliff-free.
   const contScale=strokeBreak?clamp(.25-.80*Math.max(0,absIntentStep-.12),0,.25):clamp(1-Math.max(0,absIntentStep-.14)/.24,0,1)
@@ -117,7 +117,7 @@ function planPlucks(events,p,from){
    // Hysteresis across humanization velocity jitters on unchanged written gestures:
    // compare pre-humanization intent so identical written notes never flip across a >4.2 dB cliff.
    if(!strokeBreak&&lane.lastNote&&lane.lastNote.f===e.f&&Math.abs(intentIdeal-lane.lastNote.intentIdeal)<.11&&
-      !!lane.lastNote.sweep===!!e.sweep&&(lane.lastNote.nail??null)===(f.nail??null)&&lane.lastNote.hfDb!=null){
+      !!lane.lastNote.sweep===!!e.sweep&&(lane.lastNote.nail??null)===(f.nail??null)&&(lane.lastNote.rhFinger??null)===(f.rhFinger??null)&&lane.lastNote.hfDb!=null){
     anchorHfDb=lane.lastNote.hfDb
    }
   }
@@ -181,9 +181,19 @@ function planPlucks(events,p,from){
   if(low)f.lowProjection=true
   if(wood)f.wood228=true
   f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal;f.prevIntentIdeal=intentIdeal
-  if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null}
+  if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null,rhFinger:f.rhFinger??null}
   f.tilt=clamp((ideal-take.colour)*(low?5.5:7.4),-4.4,4.4)
-  if(wood){
+  const hasRhFinger=Number.isInteger(f.rhFinger)&&f.rhFinger>=0&&f.rhFinger<=4
+  if(hasRhFinger){
+   const rhPluckBase=[.205,.165,.145,.122,.110][f.rhFinger]
+   if(wood){
+    f.pluckPoint=clamp(rhPluckBase+.012*humanScale*handPos+.008*(1-ideal)+.004*humanScale*dice(),.095,.225)
+    f.variation=clamp((.65*touchBias+.35*dice())*humanScale,-1,1)
+   }else{
+    f.pluckPoint=clamp(rhPluckBase+.012*dice()+.008*(1-ideal),.09,.225)
+    f.variation=dice()
+   }
+  }else if(wood){
    const edgePos=(f.edge!=null?(f.edge-.5):0)*-.032
    f.pluckPoint=clamp(.155+.022*humanScale*handPos+.018*(1-ideal)+edgePos+.006*humanScale*dice(),.095,.215)
    f.variation=clamp((.65*touchBias+.35*dice())*humanScale,-1,1)

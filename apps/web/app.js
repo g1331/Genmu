@@ -606,6 +606,16 @@ function refresh(){
    btn.setAttribute('aria-pressed',String(on))
   })
  }
+ if($('rhFinger')){
+  const rfDisabled=c.f[pos.s]==null||!!effect.dead
+  const curRh=Number.isInteger(effect.rhFinger)&&effect.rhFinger>=0&&effect.rhFinger<=4?String(effect.rhFinger):''
+  $('rhFinger').querySelectorAll('button[data-rh-finger]').forEach(btn=>{
+   btn.disabled=rfDisabled
+   const on=!rfDisabled&&btn.dataset.rhFinger===curRh
+   btn.classList.toggle('on',on)
+   btn.setAttribute('aria-pressed',String(on))
+  })
+ }
  $('oneName').textContent=en?('Str '+(pos.s+1)+' · Note Vel'):((pos.s+1)+' 弦 · 单音力度')
  range('single',effect.force||0);$('singleV').value=effect.force||(en?'Auto':'自动')
  const written=editableBeatAt(b,pos.x),rest=!!written?.rest&&!hasPitch(c)
@@ -1423,6 +1433,17 @@ if($('lhFinger'))$('lhFinger').onclick=e=>{
   const n=Number(val)
   if(f.finger===n)delete f.finger
   else f.finger=n
+ })
+}
+if($('rhFinger'))$('rhFinger').onclick=e=>{
+ const btn=e.target.closest('button[data-rh-finger]')
+ if(!btn||btn.disabled)return
+ const val=btn.dataset.rhFinger
+ editFX(f=>{
+  if(val===''){delete f.rhFinger;return}
+  const n=Number(val)
+  if(f.rhFinger===n)delete f.rhFinger
+  else f.rhFinger=n
  })
 }
 if($('beatTextBtn'))$('beatTextBtn').onclick=()=>{if(window.GTPEditor?.openBeatTextDialog&&window.__gtpHost)window.GTPEditor.openBeatTextDialog(window.__gtpHost)}

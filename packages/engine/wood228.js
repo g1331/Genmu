@@ -211,7 +211,7 @@ function wood228VoiceChain(ctx,e,output,start){
  if((f.voiced||f.edge!=null)&&!f.wood228Ponticello){
   const shelfHz=s<=2?2250:1550
   const atkGain=clamp(5.4*edgeDelta+.50*tilt-.90*soft+.75*accentPush,-6.0,5.0)
-  const thumbRelax=(f.thumbFilter&&s>=3)?.55*Math.min(.9,f.thumbFilter.depth||0):0
+  const thumbRelax=(f.thumbFilter&&(s>=3||f.rhFinger===0))?.55*Math.min(.9,f.thumbFilter.depth||0):0
   const earlyLoss=Math.max(.1,.55+1.05*soft+.65*shortening+(e.f===0?-.35:0)-thumbRelax)
   const earlySusGain=clamp(3.4*edgeDelta+.32*tilt+.30*accentPush-earlyLoss,-6.2,3.4)
   const tau1=clamp(.068-.028*shortening-(s>=3?.012:0),.028,.078)
@@ -232,7 +232,7 @@ function wood228VoiceChain(ctx,e,output,start){
     pk.gain.setTargetAtTime(-.45,start+.16,.35)
    }
   }
-  if(f.thumbFilter&&s>=3){
+  if(f.thumbFilter&&(s>=3||f.rhFinger===0)){
    const tf=f.thumbFilter,depth=Math.min(.9,tf.depth||0)
    if(depth>.05){
     const th=add('highshelf',tf.roll,.7,-.55*depth)

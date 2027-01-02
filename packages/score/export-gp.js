@@ -1822,6 +1822,7 @@
                 else if (fx.accent > 5) note.accentuated = m.AccentuationType.Normal;
                 else if (fx.snap) note.accentuated = m.AccentuationType.Heavy;
                 if (Number.isInteger(fx.finger) && fx.finger >= 0 && fx.finger <= 4) note.leftHandFinger = fx.finger;
+                if (Number.isInteger(fx.rhFinger) && fx.rhFinger >= 0 && fx.rhFinger <= 4) note.rightHandFinger = fx.rhFinger;
 
                 // Harmonics (Natural, Artificial, Open-String Tap, Fretted Tap Artificial)
                 if (isTapHarm) {

@@ -3125,7 +3125,7 @@ function clearNoteAndBeatFx(host){
    'entry', 'entryMs', 'exit', 'slide', 'slideLegato', 'motion', 'travelMs', 'beforeSlide',
    'vib', 'wideVib', 'neckVib', 'dead', 'mute', 'buzzMode', 'pitch', 'harmonicType', 'touch', 'verifyNode',
    'beforeAH', 'beforeTH', 'tapH', 'rightTap', 'wasNatural', 'wasFrettedTH', 'capoShift', 'naturalLength', 'hold', 'link', 'legato', 'glideIn', 'bend',
-   'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone', 'finger',
+   'short', 'accent', 'grace', 'tremolo', 'snap', 'nailClick', 'zone', 'finger', 'rhFinger',
   ];
   const singleStrClear = c.f[s] != null;
   if(singleStrClear && c.rightTap){

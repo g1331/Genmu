@@ -482,6 +482,7 @@ function _importGuitarTrackData(score,g,staff,opts={}){
      if(c.neckVib)fx.neckVib=true
      if(n.isLetRing)fx.writtenRing=true
      if(Number.isInteger(n.leftHandFinger)&&n.leftHandFinger>=0&&n.leftHandFinger<=4)fx.finger=n.leftHandFinger
+     if(Number.isInteger(n.rightHandFinger)&&n.rightHandFinger>=0&&n.rightHandFinger<=4)fx.rhFinger=n.rightHandFinger
      if(realHpOrigin)fx.link=n.fret>realHpOrigin.fret?'hammer':'pull'
      if((n.isLeftHandTapped||(bt.tap&&!n.harmonicType))&&!fx.link)fx.link='tap'
      if(!fromGraceSlide&&isLegatoSlide(n.slideOrigin))fx.glideIn=true
