@@ -146,22 +146,70 @@ def load_quarantined_ids() -> set[str]:
     return set(re.findall(r"'([^']+)'", m.group(1)))
 
 
+RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
+
+
+def load_first_party_wood228_room() -> dict[str, list]:
+    """Load the Git-tracked first-party CC0 1.0 wood-studio room IR directly from assets/ir/."""
+    ir_dir = root / "assets" / "ir"
+    pcm_path = ir_dir / "room_wood228.pcm"
+    meta_path = ir_dir / "room_wood228.json"
+    if not pcm_path.is_file() or not meta_path.is_file():
+        raise FileNotFoundError(
+            "Missing first-party CC0 1.0 room IR in assets/ir/ "
+            '(run "python3 tools/gen-wood228-room-ir.py").'
+        )
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    pcm_bytes = pcm_path.read_bytes()
+    actual_sha = hashlib.sha256(pcm_bytes).hexdigest()
+    expected_sha = str(meta.get("sha256") or "").lower()
+    if len(pcm_bytes) != 182400 or meta.get("frames") != 45600 or meta.get("sampleRate") != 48000:
+        raise ValueError(
+            f"Invalid assets/ir/room_wood228.pcm dimensions (bytes={len(pcm_bytes)}, "
+            f"frames={meta.get('frames')}, sampleRate={meta.get('sampleRate')})"
+        )
+    if meta.get("license") != "CC0-1.0":
+        raise ValueError(f"assets/ir/room_wood228.json license must be CC0-1.0 (got {meta.get('license')!r})")
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"assets/ir/room_wood228.pcm SHA-256 mismatch (expected {expected_sha}, actual {actual_sha})"
+        )
+    if actual_sha == RETIRED_OPENAIR_ROOM_SHA256:
+        raise ValueError("Refusing to bundle retired OpenAIR room_wood228.pcm")
+    b64 = base64.b64encode(pcm_bytes).decode("ascii")
+    return {
+        "room_wood228": [
+            int(meta["sampleRate"]),
+            float(meta["peak"]),
+            int(meta["frames"]),
+            int(meta.get("cents", 0)),
+            b64,
+            str(meta["label"]),
+        ]
+    }
+
+
 def load_pruned_banks(spec: dict) -> dict[str, dict]:
     """Return {bank_name: {sample_id: [meta..., base64_audio, ...]}} for active banks.
 
-    Prefers native binary banks in `assets/banks-bin/` (Base64-encoding on the fly);
-    falls back to pruning local `assets/banks/*.json` if `assets/banks-bin/` is absent.
+    Always loads `wood228-room` directly from Git-tracked CC0 1.0 `assets/ir/room_wood228.pcm`
+    (never from legacy `assets/banks-bin/wood228-room/`). Prefers native binary banks in
+    `assets/banks-bin/` for the remaining banks, falling back to pruned `assets/banks/*.json`.
     """
     bank_names = [Path(rel).stem for rel in spec.get("banks", [])]
     banks_bin = root / "assets" / "banks-bin"
     meta_path = banks_bin / "banks-meta.json"
+    external_names = [name for name in bank_names if name != "wood228-room"]
 
     if meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         banks_map = meta.get("banks") or {}
-        if all(name in banks_map for name in bank_names):
+        if all(name in banks_map for name in external_names):
             result: dict[str, dict] = {}
             for name in bank_names:
+                if name == "wood228-room":
+                    result[name] = load_first_party_wood228_room()
+                    continue
                 entries = banks_map[name].get("entries") or {}
                 out_bank: dict[str, list] = {}
                 for k, rec in entries.items():
@@ -183,10 +231,13 @@ def load_pruned_banks(spec: dict) -> dict[str, dict]:
     missing: list[str] = []
     for rel in spec.get("banks", []):
         p = root / rel
+        name = p.stem
+        if name == "wood228-room":
+            result[name] = load_first_party_wood228_room()
+            continue
         if not p.exists():
             missing.append(rel)
             continue
-        name = p.stem
         raw = json.loads(p.read_text(encoding="utf-8-sig"))
         if name == "steel":
             raw = {k: raw[k] for k in sorted(raw) if k not in quarantined}

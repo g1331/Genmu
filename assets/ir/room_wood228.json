@@ -1,0 +1,29 @@
+{
+  "id": "room_wood228",
+  "sampleRate": 48000,
+  "peak": 0.09573057,
+  "frames": 45600,
+  "cents": 0,
+  "channels": 2,
+  "bytes": 182400,
+  "sha256": "c6eb6524de9e3eacfe22980601d14a92b7fcc17e7fd68842a6c9e118dcf19118",
+  "license": "CC0-1.0",
+  "label": "Genmu 3D Wood Studio Room IR (48kHz, RT60=0.66s, CC0 1.0)",
+  "generator": "tools/gen-wood228-room-ir.py",
+  "seed": 22807901,
+  "metrics": {
+    "l2L": 0.964756,
+    "l2R": 1.035244,
+    "meanL2": 1.0,
+    "rLR": 0.8057,
+    "t20": 0.6638,
+    "t30": 0.6657,
+    "windowDb": [
+      -8.71,
+      -2.64,
+      -5.5,
+      -14.07,
+      -36.64
+    ]
+  }
+}

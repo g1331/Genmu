@@ -177,6 +177,42 @@ for (const rel of spec.scores || []) {
 }
 check(fs.existsSync(path.join(ROOT, 'apps', 'web', 'shell.html')), 'Missing apps/web/shell.html');
 
+// 5b. First-party CC0 1.0 wood228-room impulse response integrity & retired OpenAIR blocklist
+const RETIRED_OPENAIR_ROOM_SHA256 = '467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9';
+const irPcmPath = path.join(ROOT, 'assets', 'ir', 'room_wood228.pcm');
+const irJsonPath = path.join(ROOT, 'assets', 'ir', 'room_wood228.json');
+const irLicensePath = path.join(ROOT, 'assets', 'ir', 'LICENSE');
+check(fs.existsSync(irPcmPath), 'Missing assets/ir/room_wood228.pcm');
+check(fs.existsSync(irJsonPath), 'Missing assets/ir/room_wood228.json');
+check(fs.existsSync(irLicensePath), 'Missing assets/ir/LICENSE');
+if (fs.existsSync(irPcmPath) && fs.existsSync(irJsonPath)) {
+  try {
+    const pcmBuf = fs.readFileSync(irPcmPath);
+    const irMeta = JSON.parse(readUtf8NoBom(irJsonPath));
+    const actualSha = sha256Buf(pcmBuf);
+    check(pcmBuf.length === 182400, `assets/ir/room_wood228.pcm must be 182400 bytes (got ${pcmBuf.length})`);
+    check(irMeta.sampleRate === 48000, `assets/ir/room_wood228.json sampleRate must be 48000 (got ${irMeta.sampleRate})`);
+    check(irMeta.frames === 45600, `assets/ir/room_wood228.json frames must be 45600 (got ${irMeta.frames})`);
+    check(irMeta.cents === 0, `assets/ir/room_wood228.json cents must be 0 (got ${irMeta.cents})`);
+    check(typeof irMeta.peak === 'number' && irMeta.peak > 0, `assets/ir/room_wood228.json peak must be > 0`);
+    check(irMeta.license === 'CC0-1.0', `assets/ir/room_wood228.json license must be "CC0-1.0" (got ${irMeta.license})`);
+    check(
+      typeof irMeta.label === 'string' && irMeta.label.includes('CC0 1.0') && !/openair/i.test(irMeta.label),
+      `assets/ir/room_wood228.json label must declare CC0 1.0 and not reference OpenAIR (got ${irMeta.label})`
+    );
+    check(
+      String(irMeta.sha256 || '').toLowerCase() === actualSha,
+      `assets/ir/room_wood228.pcm SHA-256 mismatch (json=${irMeta.sha256}, actual=${actualSha})`
+    );
+    check(
+      actualSha !== RETIRED_OPENAIR_ROOM_SHA256,
+      'assets/ir/room_wood228.pcm matches retired OpenAIR Spring Lane IR hash!'
+    );
+  } catch (e) {
+    check(false, `Failed validating assets/ir/room_wood228: ${e.message}`);
+  }
+}
+
 // 6. Binary string.wasm validation: WebAssembly.validate(), dual hash integrity, and 0 private path literals
 const wasmPath = path.join(ROOT, 'packages', 'physics', 'string.wasm');
 const wasmShaPath = path.join(ROOT, 'packages', 'physics', 'string.wasm.sha256');

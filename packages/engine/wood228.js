@@ -2,8 +2,8 @@
 // Unifies clean audited Meta Steel takes (Strings 1-5), native 7-layer bass.json
 // (String 6 down to Drop C2/C#2/D2 with zero pitch-shift), anti-nasal spruce
 // voicing with brief 0-14 ms steel attack sparkle, zero-compressor uncompressed
-// dynamics, full native AM/body-hit percussion, and a real 48 kHz OpenAIR wood
-// studio room IR dynamically controlled by each score's `room` parameter.
+// dynamics, full native AM/body-hit percussion, and a first-party CC0 1.0 48 kHz
+// 3D wood studio room IR dynamically controlled by each score's `room` parameter.
 
 const WOOD228_QUARANTINED=new Set([
  '0_0_3','0_10_1','0_10_2','0_11_1','0_11_2','0_11_3','0_12_1','0_12_3','0_13_1','0_13_3',
@@ -108,7 +108,7 @@ function wood228Bus(ctx,p,master=true,destination=ctx.destination,enableMeters=f
  tone.type='highshelf';tone.frequency.value=2800;tone.gain.value=effAc?clamp(wood228ToneDb(p.tone)+effAc.toneDb,-6.5,6.5):wood228ToneDb(p.tone)
  sum.connect(dcHp);dcHp.connect(tone)
 
- // Real 48 kHz OpenAIR natural wood studio room IR (RT60=0.66s, 240 Hz HPF, 6.2 kHz LPF, rLR=0.81).
+ // First-party CC0 1.0 48 kHz 3D wood studio room IR (RT60=0.66s, 240 Hz HPF, 6.2 kHz LPF, rLR~=0.82).
  // `conv.normalize=false` keeps unit-L2 IR calibration exact across live & offline rendering.
  const conv=ctx.createConvolver(),wet=ctx.createGain()
  conv.normalize=false

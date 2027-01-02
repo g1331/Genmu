@@ -4,7 +4,7 @@ Genmu (弦木) uses **layered licensing**:
 
 - **Original source code and documentation**: [MIT License](LICENSE) (`Copyright (c) 2026 Tenko`).
 - **Third-party software libraries**: governed by their respective open-source licenses (`MPL-2.0`, `MIT`, `Apache-2.0`, `BSD-3-Clause`, `SIL OFL-1.1`, `Unicode-3.0`, `ISC`, `Zlib`).
-- **Third-party acoustic audio samples and physics datasets**: strictly **CC0 1.0** or **CC BY 4.0** — **NOT** relicensed under MIT. See also [assets/banks/LICENSE](assets/banks/LICENSE) and [packages/physics/LICENSE](packages/physics/LICENSE).
+- **Third-party acoustic audio samples and physics datasets**: strictly **CC0 1.0** or **CC BY 4.0** — **NOT** relicensed under MIT. See also [assets/banks/LICENSE](assets/banks/LICENSE), [assets/ir/LICENSE](assets/ir/LICENSE), and [packages/physics/LICENSE](packages/physics/LICENSE).
 - No commercial VST sample libraries or third-party copyrighted sheet music are bundled in Genmu.
 
 ---
@@ -77,7 +77,7 @@ In addition to `MIT` and dual `MIT OR Apache-2.0` crates (such as `serde`, `serd
 
 All audio samples and GuitarSet-derived acoustic datasets below are **excluded from the root MIT License** and remain governed by **CC0 1.0** or **CC BY 4.0**. Downstream users must not relicense CC BY 4.0 materials under MIT.
 
-> **Active v0.2.0 Soundbank Pack (`genmu-banks-v0.2.0.tar.gz`)**: To keep the main Git repository lightweight, active `wood228` binary samples (`steel`, `bass`, `body`, `contact`, `hammer`, `microphone-and-mutes` `mu_*` subset, `wood228-harmonics`, `wood228-room`) are distributed as a SHA-256 verified GitHub Release archive fetched via `npm run fetch-banks`. Legacy archived banks (`natural`, `artificial`, `treble`, `contact227`) remain documented below for provenance completeness.
+> **Active Soundbank Pack (`genmu-banks-v0.2.0.tar.gz`) & First-Party Room IR (`assets/ir/`)**: To keep the main Git repository lightweight, active third-party `wood228` binary samples (`steel`, `bass`, `body`, `contact`, `hammer`, `microphone-and-mutes` `mu_*` subset, `wood228-harmonics`) are distributed as a SHA-256 verified GitHub Release archive fetched via `npm run fetch-banks`. The `wood228-room` impulse response (`room_wood228`) is always built directly from the Git-tracked first-party **CC0 1.0** `assets/ir/room_wood228.pcm` (ignoring any legacy `wood228-room` file inside v0.2.0 archive caches). Legacy archived banks (`natural`, `artificial`, `treble`, `contact227`) remain documented below for provenance completeness.
 
 ### Meta Open Sound — Steel Guitar (`steel`, `bass`; legacy: `natural`, `artificial`)
 - **License**: CC0 1.0 Universal (Public Domain Dedication) — https://creativecommons.org/publicdomain/zero/1.0/
@@ -118,13 +118,10 @@ All audio samples and GuitarSet-derived acoustic datasets below are **excluded f
   - `wood228-harmonics`: Note-segmented, pitch-calibrated, onset/bell-RMS audited, MMSE-LSA denoised, and encoded to 48 kHz Ogg/Opus.
 - **No Endorsement**: The AG-PT-set authors and University of Trento CIMIL do not endorse this software.
 
-### OpenAIR Library — Spring Lane Building Impulse Response (`wood228-room`)
-- **License (as archived)**: Creative Commons Attribution 4.0 International (`CC BY 4.0`) — https://creativecommons.org/licenses/by/4.0/
-- **Attribution**: Gavin Davies et al. / University of York, AudioLab (OpenAIR — Open Acoustic Impulse Response Library)
-- **Source**: https://www.openair.hosted.york.ac.uk/ (Spring Lane Building impulse response dataset)
-- **Modifications**: High-passed at 240 Hz, resonant room modes smoothed, reshaped to 0.66 s RT60 natural acoustic wood studio decay, and truncated to 0.95 s at 48 kHz stereo 16-bit PCM.
-- **No Endorsement**: The original capture authors and University of York AudioLab do not endorse this software.
-- **Compliance Verification & CC0 Replacement Note**: Because historical OpenAIR (`openairlib.net`) archive releases carried mixed CC BY / CC BY-SA metadata on certain Spring Lane packages, upstream dataset metadata verification and planned replacement with an unambiguously CC0-licensed wood-room impulse response is tracked for `v0.2.x` (see [ROADMAP.md](ROADMAP.md)).
+### Genmu 3D Wood Studio Room Impulse Response (`wood228-room`, `assets/ir/room_wood228.pcm`)
+- **License**: **CC0 1.0 Universal (Public Domain Dedication)** — https://creativecommons.org/publicdomain/zero/1.0/ (see [assets/ir/LICENSE](assets/ir/LICENSE))
+- **Provenance**: First-party reproducible physical 3D asymmetric hardwood-studio room impulse response deterministically synthesized by `tools/gen-wood228-room-ir.py` (3D image-source early reflections + 16-channel prime-delay Hadamard FDN with wood/air damping + 240 Hz HPF / 6.2 kHz LPF voicing, 48 kHz stereo 16-bit PCM, 45,600 frames = 0.95 s, `RT60 ≈ 0.66 s`, unit stereo L2 calibration).
+- **Retirement of Legacy OpenAIR Room IR**: The earlier `v0.2.0`–`v0.2.4` OpenAIR Spring Lane-derived `room_wood228.pcm` has been completely retired and replaced in all active standalone HTML, PWA/Tauri split-asset, and repacked soundbank builds; zero bytes of OpenAIR data enter active distributions.
 
 ---
 
