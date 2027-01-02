@@ -378,6 +378,7 @@ jobs:
           node tools/nightly-channel.cjs upload-draft \
             --repo "$GH_REPO" \
             --release-id "$RELEASE_ID" \
+            --tag "$NIGHTLY_TAG" \
             --dir release-staging
 
           node tools/nightly-channel.cjs publish-draft \

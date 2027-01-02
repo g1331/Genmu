@@ -18,6 +18,7 @@ const {
   FEED_ASSET_NAME,
   FEED_TAG,
   FEED_TITLE,
+  classifyDraftReleaseState,
   compareNightlyTuples,
   computeNightlyPlan,
   detectNewerNightlyFeedTarget,
@@ -26,6 +27,7 @@ const {
   parseNightlyTag,
   selectNightliesToPrune,
   selectPreviousTag,
+  snapshotExistingFeedManifest,
   validateNightlyManifest,
 } = require('../tools/nightly-channel.cjs');
 
@@ -526,6 +528,104 @@ try {
   ]);
   assert.ok(!prunedTags.includes(FEED_TAG), 'must never prune nightly feed release');
   assert.ok(!prunedTags.includes('v0.2.4'), 'must never prune stable release');
+
+  // 7g. classifyDraftReleaseState: draft vs already-published vs non-prerelease / wrong-tag rejection
+  assert.deepEqual(
+    classifyDraftReleaseState(
+      { id: 701, tag_name: 'v0.2.5-nightly.20270102.10', draft: true, prerelease: true },
+      { expectedTag: 'v0.2.5-nightly.20270102.10' }
+    ),
+    { alreadyPublished: false }
+  );
+  assert.deepEqual(
+    classifyDraftReleaseState(
+      { id: 702, tag_name: 'v0.2.5-nightly.20270102.10', draft: false, prerelease: true },
+      { expectedTag: 'v0.2.5-nightly.20270102.10' }
+    ),
+    { alreadyPublished: true }
+  );
+  assert.deepEqual(
+    classifyDraftReleaseState({ id: 703, tag_name: 'v0.2.5-nightly.20270102.10', draft: true, prerelease: true }),
+    { alreadyPublished: false }
+  );
+  assert.throws(() => classifyDraftReleaseState(null), /not found/);
+  assert.throws(
+    () =>
+      classifyDraftReleaseState(
+        { id: 704, tag_name: 'v0.2.5-nightly.20270102.10', draft: true, prerelease: false },
+        { expectedTag: 'v0.2.5-nightly.20270102.10' }
+      ),
+    /not a Nightly pre-release/
+  );
+  assert.throws(
+    () =>
+      classifyDraftReleaseState({ id: 705, tag_name: FEED_TAG, draft: false, prerelease: true }),
+    /not a valid immutable Nightly tag/
+  );
+  assert.throws(
+    () =>
+      classifyDraftReleaseState({ id: 706, tag_name: 'v0.2.4', draft: false, prerelease: true }),
+    /not a valid immutable Nightly tag/
+  );
+  assert.throws(
+    () =>
+      classifyDraftReleaseState(
+        { id: 707, tag_name: 'v0.2.5-nightly.20270102.10', draft: true, prerelease: true },
+        { expectedTag: 'v0.2.5-nightly.20270102.11' }
+      ),
+    /Release tag mismatch/
+  );
+
+  // 7h. snapshotExistingFeedManifest: missing asset, valid asset, corrupt JSON, empty response & transport error
+  let downloadCalls = 0;
+  assert.deepEqual(
+    snapshotExistingFeedManifest(null, () => {
+      downloadCalls++;
+      return '{}';
+    }),
+    { raw: null, parsed: null }
+  );
+  assert.deepEqual(
+    snapshotExistingFeedManifest({ id: 800, tag_name: FEED_TAG, assets: [{ name: 'other.txt' }] }, () => {
+      downloadCalls++;
+      return '{}';
+    }),
+    { raw: null, parsed: null }
+  );
+  assert.equal(downloadCalls, 0, 'must not call downloadFn when latest.json asset is absent');
+
+  const validFeedSnap = snapshotExistingFeedManifest(
+    { id: 801, tag_name: FEED_TAG, assets: [{ id: 1, name: FEED_ASSET_NAME }] },
+    () => latestManifestRaw
+  );
+  assert.equal(validFeedSnap.raw, latestManifestRaw);
+  assert.deepEqual(validFeedSnap.parsed, validM);
+
+  const corruptFeedSnap = snapshotExistingFeedManifest(
+    { id: 802, tag_name: FEED_TAG, assets: [{ id: 2, name: FEED_ASSET_NAME }] },
+    () => '{corrupt json'
+  );
+  assert.equal(corruptFeedSnap.raw, '{corrupt json');
+  assert.equal(corruptFeedSnap.parsed, null);
+
+  assert.throws(
+    () =>
+      snapshotExistingFeedManifest(
+        { id: 803, tag_name: FEED_TAG, assets: [{ id: 3, name: FEED_ASSET_NAME }] },
+        () => ''
+      ),
+    /Failed to snapshot existing nightly feed latest\.json/
+  );
+  assert.throws(
+    () =>
+      snapshotExistingFeedManifest(
+        { id: 804, tag_name: FEED_TAG, assets: [{ id: 4, name: FEED_ASSET_NAME }] },
+        () => {
+          throw new Error('HTTP 502 Bad Gateway');
+        }
+      ),
+    /HTTP 502 Bad Gateway/
+  );
 
   console.log('tests/updater-manifest.cjs PASSED!');
 } finally {

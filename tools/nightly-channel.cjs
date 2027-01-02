@@ -412,6 +412,47 @@ function selectNightliesToPrune(releases, opts = {}) {
   return { kept, toPrune, protectedTags: Array.from(protectedSet).sort() };
 }
 
+function classifyDraftReleaseState(rel, { expectedTag } = {}) {
+  if (!rel) {
+    throw new Error('Nightly release not found');
+  }
+  if (!rel.prerelease) {
+    throw new Error(`Release "${rel.tag_name || rel.id}" is not a Nightly pre-release`);
+  }
+  if (!parseNightlyTag(rel.tag_name)) {
+    throw new Error(`Release tag "${rel.tag_name}" is not a valid immutable Nightly tag`);
+  }
+  const expected = String(expectedTag || '').trim();
+  if (expected && rel.tag_name !== expected) {
+    throw new Error(`Release tag mismatch: expected ${expected}, got ${rel.tag_name}`);
+  }
+  return { alreadyPublished: !rel.draft };
+}
+
+function snapshotExistingFeedManifest(existingFeed, downloadFn) {
+  const hasAsset = Boolean(
+    existingFeed &&
+      Array.isArray(existingFeed.assets) &&
+      existingFeed.assets.some((a) => a && a.name === FEED_ASSET_NAME)
+  );
+  if (!hasAsset) {
+    return { raw: null, parsed: null };
+  }
+  const raw = downloadFn(existingFeed, FEED_ASSET_NAME);
+  if (!raw) {
+    throw new Error(
+      'Failed to snapshot existing nightly feed latest.json before sync; aborting to preserve monotonic feed safety.'
+    );
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (_) {
+    parsed = null;
+  }
+  return { raw, parsed };
+}
+
 // ---- GitHub API helpers (CLI subcommands only) ----
 
 function ghExec(args, opts = {}) {
@@ -725,6 +766,15 @@ async function runUploadDraft(opts) {
   const releaseId = requireOpt(opts, 'release-id');
   const dir = requireOpt(opts, 'dir');
 
+  const rel = getReleaseById(repo, releaseId);
+  const { alreadyPublished } = classifyDraftReleaseState(rel, { expectedTag: opts.tag });
+  if (alreadyPublished) {
+    console.log(
+      `Immutable Nightly release ${rel.tag_name} (id=${releaseId}) is already published; skipping asset upload to preserve immutability.`
+    );
+    return;
+  }
+
   if (!fs.existsSync(dir)) {
     throw new Error(`Staging directory does not exist: ${dir}`);
   }
@@ -751,9 +801,7 @@ async function runPublishDraft(opts) {
   const version = requireOpt(opts, 'version');
 
   const rel = getReleaseById(repo, releaseId);
-  if (!rel) {
-    throw new Error(`Draft release ${releaseId} not found`);
-  }
+  const { alreadyPublished } = classifyDraftReleaseState(rel, { expectedTag: tag });
   const assetNames = new Set((rel.assets || []).map((a) => a.name));
   const requiredAssets = [
     FEED_ASSET_NAME,
@@ -779,6 +827,13 @@ async function runPublishDraft(opts) {
     expectedTag: tag,
     repo,
   });
+
+  if (alreadyPublished) {
+    console.log(
+      `Immutable Nightly release ${tag} (id=${releaseId}) is already published and verified; skipping PATCH.`
+    );
+    return;
+  }
 
   ghJson(['api', '-X', 'PATCH', `repos/${repo}/releases/${releaseId}`], {
     draft: false,
@@ -828,15 +883,11 @@ async function runSyncNightlyFeed(opts) {
   const prevFeedName = existingFeed ? String(existingFeed.name || FEED_TITLE) : FEED_TITLE;
 
   if (existingFeed) {
-    try {
-      prevFeedManifestRaw = downloadReleaseAssetText(repo, existingFeed, FEED_ASSET_NAME);
-      if (prevFeedManifestRaw) {
-        prevFeedManifest = JSON.parse(prevFeedManifestRaw);
-      }
-    } catch (_) {
-      prevFeedManifestRaw = null;
-      prevFeedManifest = null;
-    }
+    const snap = snapshotExistingFeedManifest(existingFeed, (rel, name) =>
+      downloadReleaseAssetText(repo, rel, name)
+    );
+    prevFeedManifestRaw = snap.raw;
+    prevFeedManifest = snap.parsed;
 
     const mono = detectNewerNightlyFeedTarget(prevFeedManifest, sourceTag);
     if (mono.isNewer) {
@@ -1030,6 +1081,7 @@ module.exports = {
   NIGHTLY_TAG_RE,
   REQUIRED_MANIFEST_PLATFORMS,
   canonicalJson,
+  classifyDraftReleaseState,
   compareNightlyTuples,
   computeNightlyPlan,
   detectNewerNightlyFeedTarget,
@@ -1040,5 +1092,6 @@ module.exports = {
   parseNightlyTag,
   selectNightliesToPrune,
   selectPreviousTag,
+  snapshotExistingFeedManifest,
   validateNightlyManifest,
 };
