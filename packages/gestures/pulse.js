@@ -1,8 +1,11 @@
 
 
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+
 // One score-relative pulse drives both hands, not a random walk per MIDI note.
 // Adjacent beats share momentum. Rests, explicit changes and the end are anchors.
-function pulseMap(p,tm){
+export function pulseMap(p,tm){
  const depth=clamp(p.human/60*(p.timeFeel??64)/64,0,1.75)
  const grid=[],points=new Map()
  let anchor=true,lastTick=-Infinity,lastTempo=p.base
@@ -56,7 +59,7 @@ function pulseMap(p,tm){
  }
  return points
 }
-function moveGestures(p,tm,events,from){
+export function moveGestures(p,tm,events,from){
  const map=pulseMap(p,tm)
  for(const e of events){
   let m=map.get(e.beat)

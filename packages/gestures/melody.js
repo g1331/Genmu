@@ -1,6 +1,6 @@
 // Estimate voices in score time. A moving line can run below a repeated
 // high pedal. Neither fret number nor string number establishes its role.
-function melodyPlan(p,tm){
+export function melodyPlan(p,tm){
  const result=new Map(),amount=(p.melody??55)/100
  if(!amount)return result
  let phrase=[]

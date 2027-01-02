@@ -1,4 +1,10 @@
-function validate(p){
+import { decodeScoreText } from './import-gp.js';
+import {
+ VALID_BODY_PRESETS, ACOUSTICS_KEYS, normalizeAcoustics, isUniformCapo,
+ normalizeTrackInstrument, ensureMultiTrack, toneDefaults, VALID_BAR_SFX_KINDS, ensureBarIds,
+} from './model.js';
+
+export function validate(p){
  const decode=s=>typeof decodeScoreText==='function'?decodeScoreText(s):s
  const num=(v,a,b)=>Number.isFinite(v)&&v>=a&&v<=b,check=x=>{if(!x)throw Error('工程格式或数值有误，未替换当前曲谱。')}
  const FORBIDDEN_KEYS=new Set(['__proto__','constructor','prototype'])

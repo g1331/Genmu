@@ -1,7 +1,12 @@
 // Gesture in string coordinates. A right-hand fan is a moving wrist plus
 // staggered finger extensions. Intersections are resolved per string, so a
 // bass can be released while a higher string is still under the fingers.
-function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
+import { clamp } from '../shared/utils.js';
+import { hasAnyTapH, isStringRightTap, std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { hitEvent } from '../engine/strike.js';
+
+export function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
  const hasTapH=typeof hasAnyTapH==='function'?hasAnyTapH(c):!!c.tapH
  if(!c.roll||order.length<2||hasTapH||c.am||c.slap||c.tambora||c.mode==='mute')return null
  const strings=order.filter(s=>c.f[s]!=null&&!c.fx?.[s]?.dead&&!c.fx?.[s]?.mute&&!c.fx?.[s]?.link&&!c.fx?.[s]?.glideIn&&!c.fx?.[s]?.slide&&!(typeof isStringRightTap==='function'&&isStringRightTap(c,s)))
@@ -56,7 +61,7 @@ function makeFan(c,order,beat,firstAt,from,next,amount,tickSec,previousAt){
  }
  return {start,len,contacts,individual,harmonic,count}
 }
-function fingerFan(events,first,c,order,beat,from,next,amount,plan){
+export function fingerFan(events,first,c,order,beat,from,next,amount,plan){
  if(!plan)return
  const graceByStr=new Map()
  for(const ge of events.slice(first))if(ge.s<6&&ge.fx?.graceNote)graceByStr.set(ge.s,ge)
@@ -122,11 +127,12 @@ function fingerFan(events,first,c,order,beat,from,next,amount,plan){
  }
 }
 
-function contactLayer(events,beat,at,id,gain,tune,len,low,high,hit=false){
+export function contactLayer(events,beat,at,id,gain,tune,len,low,high,hit=false){
  if(gain<=0)return
  events.push({beat,at,id,s:6,gain,detune:tune,delay:0,end:at+len,fx:{texture:true,low,high,hit}})
 }
-function strokeSound(events,first,c,order,beat,t,from,amount,rub,pResonates=true,p){
+export function strokeSound(events,first,c,order,beat,t,from,amount,rub,pResonates=true,p){
+ const bank=getBank()
  const notes=events.slice(first).filter(e=>e.s<6)
  if(!notes.length)return
  const a=notes[0],up=c.mode==='up',n=notes.length,dead=notes.every(e=>e.fx.dead)

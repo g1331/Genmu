@@ -20,6 +20,7 @@ def stamp():
         root / "instrument.json",
         root / "tools" / "dev-client.html",
         root / "tools" / "build.py",
+        root / "tools" / "build.mjs",
         root / "assets" / "banks-manifest.json",
         root / "assets" / "banks-bin" / "banks-meta.json",
     ]

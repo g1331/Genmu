@@ -1,9 +1,9 @@
-function pitchedMute(c,s){
+export function pitchedMute(c,s){
  if(c?.f?.[s]==null||c.fx?.[s]?.dead)return false
  return c.mode==='mute'||!!c.fx?.[s]?.mute
 }
-function hasMute(c){return c?.f.some((f,s)=>pitchedMute(c,s))}
-function palmPluck(e,ctx,src,env,start,dur,onset){
+export function hasMute(c){return c?.f.some((f,s)=>pitchedMute(c,s))}
+export function palmPluck(e,ctx,src,env,start,dur,onset){
  const fx=e.fx,pressure=fx.pressure,bright=fx.pickEdge
  const hz=440*2**((e.midiOpen+e.f-69)/12)
  // Contact does not erase the initial pick. Upper modes lose energy faster than the lowest mode.

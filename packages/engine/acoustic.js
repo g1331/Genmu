@@ -1,6 +1,12 @@
 // The hand rests on the string. A pitched palm mute has its own recording,
 // separate from a stopped X, a slap or a palm strike on the soundboard.
-function palmTake(e,prev,resolver=null){
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+
+export function palmTake(e,prev,resolver=null){
+ const bank=getBank()
  const f=e.fx,s=e.s,base=clamp(e.f+(e.f?e.capo:0),0,20)
  const k='mu_'+s+'_'+base+'_'
  const r=random((Math.round(e.beat*5519)+s*3593+e.f*719+39)>>>0)
@@ -23,7 +29,7 @@ function palmTake(e,prev,resolver=null){
 }
 // Pressure acts over an area. A partial whose wavelength is short compared
 // with the contact loses more energy before the fundamental is stopped.
-function softPalm(ctx,src,env,e,start,dur,onset){
+export function softPalm(ctx,src,env,e,start,dur,onset){
  const f=e.fx,edge=f.pickEdge,p=f.pressure
  const hz=440*2**((e.midiOpen+e.f-69)/12)
  const lp=ctx.createBiquadFilter(),tip=ctx.createBiquadFilter()
@@ -40,7 +46,8 @@ function softPalm(ctx,src,env,e,start,dur,onset){
  env.gain.setValueAtTime(e.gain,start+hold)
  env.gain.exponentialRampToValueAtTime(e.gain*Math.exp(-Math.max(-3.8,14*(p-.59))*(dur-hold)),start+dur)
 }
-function micTake(e,prev,prevShort,seed,otherOrigin,resolver=null){
+export function micTake(e,prev,prevShort,seed,otherOrigin,resolver=null){
+ const bank=getBank()
  const s=e.s,f=e.fx,note=e.midiOpen+e.f
  if(note<51||note>76||f.link||f.leftVoice)return
  const isOk=cid=>resolver?resolver.isSelectable(bank,cid):Boolean(bank[cid])
@@ -91,7 +98,7 @@ function micTake(e,prev,prevShort,seed,otherOrigin,resolver=null){
 // One pressure input drives short soundboard modes and two sets of early
 // reflections. Both survive the instant at which the finger stops the string.
 // A single shared impulse keeps this path identical in playback and export.
-function airPath(ctx,output,room){
+export function airPath(ctx,output,room){
  const src=ctx.createGain(),mix=ctx.createGain(),conv=ctx.createConvolver(),sr=ctx.sampleRate
  const ir=ctx.createBuffer(2,Math.ceil(sr*.33),sr)
  const rand=random(14482)

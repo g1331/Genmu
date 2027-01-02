@@ -1,7 +1,9 @@
 // Broad, compliant palm at the rim. The pressure pulse is spread in time.
 // The fastest contact excites the wood and skin, then the air and back continue
 // to move after pressure has started to relax. The shared modes run in parallel.
-function palmContact(data,sr,raw,wood,edge,layer,rand){
+import { clamp } from '../shared/utils.js';
+
+export function palmContact(data,sr,raw,wood,edge,layer,rand){
  const force=[.68,1,1.22][layer],jitter=rand()-.5,skin=rand()-.5,disp=rand()-.5
  const duration=(.0042+.0018*jitter)/force,follow=duration*1.18+.0012*rand()
  const size=Math.round(.016*sr),pulse=new Float32Array(size)

@@ -198,6 +198,9 @@ try {
   // 6. Isolated temp workspace stamping + full tools/lint.cjs verification
   const origRepoPkgVer = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
   copyTreeForLint(REPO_ROOT, tmpRepoDir);
+  if (fs.existsSync(path.join(REPO_ROOT, 'node_modules'))) {
+    fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(tmpRepoDir, 'node_modules'), 'junction');
+  }
 
   // --print-only must compute version without mutating files
   const printed = execFileSync(
@@ -221,7 +224,7 @@ try {
   // Stamp isolated copy
   const stampRes = stampNightlyVersion({ root: tmpRepoDir, version: nightlyVer });
   assert.equal(stampRes.version, nightlyVer);
-  assert.ok(stampRes.stamped.length >= 13, `Expected >= 13 stamped files, got ${stampRes.stamped.length}`);
+  assert.ok(stampRes.stamped.length >= 14, `Expected >= 14 stamped files, got ${stampRes.stamped.length}`);
 
   // Verify every stamped file carries the exact nightly version
   assert.equal(JSON.parse(fs.readFileSync(path.join(tmpRepoDir, 'package.json'), 'utf8')).version, nightlyVer);
@@ -258,6 +261,8 @@ try {
   assert.ok(tmpAppJs.includes(`dialog('使用弦木 ${nightlyVer}',`));
   const tmpCmdKit = fs.readFileSync(path.join(tmpRepoDir, 'apps', 'web', 'command-kit.js'), 'utf8');
   assert.ok(tmpCmdKit.includes(`'Genmu ${nightlyVer}' : '弦木 ${nightlyVer}'`));
+  const tmpSharedVer = fs.readFileSync(path.join(tmpRepoDir, 'packages', 'shared', 'version.js'), 'utf8');
+  assert.ok(tmpSharedVer.includes(`GENMU_VERSION = '${nightlyVer}'`), 'packages/shared/version.js must be stamped');
 
   // Run the real tools/lint.cjs inside the stamped isolated workspace copy
   const lintOut = execFileSync(process.execPath, [path.join(tmpRepoDir, 'tools', 'lint.cjs')], {

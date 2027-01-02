@@ -1,3 +1,13 @@
+import { pitch, clamp } from '../shared/utils.js';
+import { editorSession } from '../shared/session.js';
+import {
+ std, bar, column, normalizeBarSfx, NH_FRET_SEMITONES, hasExplicitPerStringRightTap,
+ reconcileTrackHarmonics, blank, syncActiveTrack, makeTrack, TRACK_COLORS, _mirrorTrackToTop,
+} from './model.js';
+import { isPercussionTrack, companionTracks, companionHit } from './percussion.js';
+import { parseGpBeatText } from './gp-markers.js';
+import { validate } from './validate.js';
+
 const _SCORE_NAMED_ENTITIES={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '}
 function decodeScoreText(s){
  if(s==null)return ''
@@ -713,7 +723,7 @@ function _importPercussionTrackData(g,staff,isBody=false){
  return {bars,hitCount,sfxCount}
 }
 function fromGP(score,staff,name,usePercussion=false){
- const a=alphaTab,midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
+ const a=editorSession.getAlphaTab(),midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
  g.generate()
  const data=_importGuitarTrackData(score,g,staff,{mergeScrollCapo:true,inlineBody:true,inlineCompanions:usePercussion})
  if(!data.notes&&!data.sfxCount)throw Error('这条轨道没有可演奏的吉他音符，请换一轨。')
@@ -744,7 +754,7 @@ function fromGPProject(score,opts={}){
   :all.slice()
  if(!includePercussion)selected=selected.filter(item=>item.kind!=='percussion')
  if(!selected.length)throw Error('所选轨道为空，请至少选择一条六弦吉他或打击乐轨道。')
- const a=alphaTab,midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
+ const a=editorSession.getAlphaTab(),midi=new a.midi.MidiFile(),g=new a.midi.MidiFileGenerator(score,new a.Settings(),new a.midi.AlphaSynthMidiFileHandler(midi))
  g.generate()
  const guitarEntries=selected.filter(item=>item.kind==='guitar')
  const percEntries=selected.filter(item=>item.kind==='percussion')
@@ -840,3 +850,8 @@ function fromGPProject(score,opts={}){
  syncActiveTrack(p)
  return validate(p)
 }
+
+export {
+ decodeScoreText, gpTracks, isBodyTrackName, _normGpHitKind, bodyTracks, gpAllTracks,
+ octaveHarmonic, staffSpan, continuationStaves, fromGP, fromGPProject,
+};

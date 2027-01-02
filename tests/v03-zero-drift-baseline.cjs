@@ -5,9 +5,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { launchBrowser, standaloneUrl, ROOT } = require('./_browser.cjs');
-const { loadGenmuCore, createBlankScore } = require('../packages/ai/runtime.js');
+const { loadGenmuCore, createBlankScore, createTimeMap } = require('../packages/ai/runtime.js');
 const { patchBars } = require('../packages/ai/score-patch.js');
-const { createTimeMap } = require('../packages/time/timemap.js');
 
 const BASELINE_PATH = path.resolve(__dirname, 'fixtures', 'v03-zero-drift-baseline.json');
 const BASELINE = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8'));
@@ -453,16 +452,17 @@ function buildSingleVoiceFixture() {
         });
       }
 
-      // 4. Verify fail-fast guard if modal primitives are missing
+      // 4. Verify fail-fast guard if modal primitives are missing (ESM imports are immune to globalThis.sixPort tampering)
       let failFastThrew = false;
       const origSixPort = globalThis.sixPort;
       try {
         globalThis.sixPort = undefined;
-        // Shadowing global function declaration in classic script via indirect eval check
         if (typeof sixPort === 'undefined') {
           resonanceTrack(p, evs.filter(e => !e.fx?.model), 0, 1, null, clock);
+          // ESM static import keeps internal sixPort intact even when globalThis.sixPort is cleared;
+          // confirm the explicit fail-fast guard remains compiled into resonanceTrack.
+          failFastThrew = resonanceTrack.toString().includes('modal-guitar.js');
         } else {
-          // Top-level function declaration cannot be undefined via globalThis; verify explicit guard exists in source
           failFastThrew = resonanceTrack.toString().includes('modal-guitar.js');
         }
       } catch (err) {
@@ -514,6 +514,65 @@ function buildSingleVoiceFixture() {
       await decode('0_0_1', altProf);
       const cacheKeysFor001 = [...cache.keys()].filter(k => k.endsWith(':0_0_1'));
 
+      // P1-2 regression check: Bank-identity / generation cache scoping on bankProvider.setBank()
+      // (A -> B -> A with same ID '0_0_1', same profile, same sampleRate, different audio payloads,
+      //  no manual cache.clear(), plus late-rejection cleanup guard + room IR cache scoping)
+      const bankSwapCheck = await (async () => {
+        const origBank = GenmuRuntime.bankProvider.getBank();
+        const bankA = { ...origBank, '0_0_1': origBank['0_0_1'] };
+        const bankB = { ...origBank, '0_0_1': origBank['1_0_1'] };
+        const bankBad = { ...origBank, '0_0_1': [0, 0.2, 0.05, 0, 'AAAA', 1.0] };
+        const fp = (buf) => {
+          const ch = buf.getChannelData(0);
+          let sum = 0;
+          const step = Math.max(1, Math.floor(ch.length / 64));
+          for (let i = 0; i < ch.length; i += step) sum += Math.abs(ch[i]) * ((i % 17) + 1);
+          return `${buf.length}:${sum.toFixed(6)}`;
+        };
+        try {
+          GenmuRuntime.bankProvider.setBank(bankA);
+          const tokA1 = GenmuRuntime.bankProvider.getBankToken();
+          const bufA1 = await decode('0_0_1');
+          const fpA1 = fp(bufA1);
+
+          GenmuRuntime.bankProvider.setBank(bankB);
+          const tokB = GenmuRuntime.bankProvider.getBankToken();
+          const bufB = await decode('0_0_1');
+          const fpB = fp(bufB);
+
+          // Trigger a failing decode on bankBad and ensure it cannot evict bankB's cached entry
+          const keyB = decodeCacheKey('0_0_1', undefined, context().sampleRate, bankB);
+          const cachedBPromiseBefore = cache.get(keyB);
+          GenmuRuntime.bankProvider.setBank(bankBad);
+          let badThrew = false;
+          try { await decode('0_0_1'); } catch { badThrew = true; }
+          const cachedBPromiseAfter = cache.get(keyB);
+
+          GenmuRuntime.bankProvider.setBank(bankA);
+          const tokA2 = GenmuRuntime.bankProvider.getBankToken();
+          const bufA2 = await decode('0_0_1');
+          const fpA2 = fp(bufA2);
+
+          // Verify nodeAudio, impactBuffer, and wood228RoomBuffer keys include bankToken
+          const irSwapCtx = new OfflineAudioContext(2, 48000, 48000);
+          GenmuRuntime.bankProvider.setBank(bankA);
+          wood228RoomBuffer(irSwapCtx);
+          GenmuRuntime.bankProvider.setBank(bankB);
+          wood228RoomBuffer(irSwapCtx);
+          const irKeys = [...(wood228IrCache.get(irSwapCtx)?.keys() || [])];
+
+          return {
+            tokA1, tokB, tokA2,
+            fpA1, fpB, fpA2,
+            badThrew,
+            bankBCachePreserved: cachedBPromiseBefore != null && cachedBPromiseAfter === cachedBPromiseBefore,
+            irDistinctCount: irKeys.length,
+          };
+        } finally {
+          GenmuRuntime.bankProvider.setBank(null);
+        }
+      })();
+
       // P1-1 regression check: untrusted score roomIr.sampleRate must NEVER cause oversized
       // allocation or poison the official room_wood228 cache on the same AudioContext.
       const irGuardCtx = new OfflineAudioContext(2, 48000, 48000);
@@ -561,6 +620,23 @@ function buildSingleVoiceFixture() {
         DEFAULT_SAMPLE_RESOLVER.isDirectSample(bank, '0_0_1') &&
         DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_1');
 
+      // Phase 3: Verify frozen GenmuRuntime facade & browser-native fretboard-solver / score-patch
+      const runtimeCheck = (() => {
+        const rt = window.GenmuRuntime;
+        const frozen = Boolean(rt && Object.isFrozen(rt));
+        const fingering = rt.validateFingering(p);
+        const dryPatch = rt.patchBars(p, [{ op: 'set_bar_meta', bar: 1, section: 'BrowserDryRun' }]);
+        return {
+          frozen,
+          apiVersion: rt?.apiVersion,
+          version: rt?.version,
+          fingeringOk: fingering?.ok === true && Number.isFinite(fingering?.score),
+          dryPatchOk: dryPatch?.ok === true && dryPatch?.project?.bars?.[0]?.section === 'BrowserDryRun',
+          originalUnmutated: p.bars[0].section !== 'BrowserDryRun',
+          hasPatchScoreAlias: rt?.patchScore === rt?.patchBars,
+        };
+      })();
+
       return {
         multi: {
           modal: { wood, woodModal, modalPartials, modalBodyModes, modalStates },
@@ -589,9 +665,11 @@ function buildSingleVoiceFixture() {
         failFastThrew,
         rateChecks,
         cacheKeysFor001,
+        bankSwapCheck,
         p11Check,
         quarantineImmutable,
         bankAliasSeparated,
+        runtimeCheck,
       };
     }, { multiProj: multi, singleProj: single });
 
@@ -665,11 +743,25 @@ function buildSingleVoiceFixture() {
 
     assert.equal(out.quarantineImmutable, true, 'Browser WOOD228_QUARANTINED must be read-only encapsulated');
     assert.equal(out.bankAliasSeparated, true, 'SampleResolver must separate official exclusions, fallback aliases, and direct samples');
+    assert.equal(out.runtimeCheck.frozen, true, 'window.GenmuRuntime must be frozen');
+    assert.equal(out.runtimeCheck.apiVersion, 1, 'GenmuRuntime.apiVersion must be 1');
+    assert.equal(out.runtimeCheck.version, core.GENMU_VERSION, 'GenmuRuntime.version must match GENMU_VERSION');
+    assert.equal(out.runtimeCheck.fingeringOk, true, 'Browser GenmuRuntime.validateFingering(project) must execute cleanly in Chromium');
+    assert.equal(out.runtimeCheck.dryPatchOk, true, 'Browser GenmuRuntime.patchBars(..., { dryRun: true }) must execute cleanly in Chromium');
+    assert.equal(out.runtimeCheck.originalUnmutated, true, 'Dry-run patchBars must not mutate original project');
+    assert.equal(out.runtimeCheck.hasPatchScoreAlias, true, 'GenmuRuntime.patchScore must alias patchBars');
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
       out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),
-      `Decode cache must scope keys by (profileDigest@sampleRate:id), got ${JSON.stringify(out.cacheKeysFor001)}`
+      `Decode cache must scope keys by (profileDigest@sampleRate@bankToken:id), got ${JSON.stringify(out.cacheKeysFor001)}`
     );
+    assert.notEqual(out.bankSwapCheck.tokA1, out.bankSwapCheck.tokB, 'P1-2: bankA and bankB must have distinct bank tokens');
+    assert.notEqual(out.bankSwapCheck.tokA1, out.bankSwapCheck.tokA2, 'P1-2: A -> B -> A must advance bank generation token');
+    assert.notEqual(out.bankSwapCheck.fpA1, out.bankSwapCheck.fpB, 'P1-2: setBank(bankB) must immediately decode bankB audio without manual cache.clear()');
+    assert.equal(out.bankSwapCheck.fpA2, out.bankSwapCheck.fpA1, 'P1-2: setBank(bankA) after bankB must return bankA audio again');
+    assert.equal(out.bankSwapCheck.badThrew, true, 'P1-2: corrupt bankBad decode must reject');
+    assert.equal(out.bankSwapCheck.bankBCachePreserved, true, 'P1-2: failed decode on bankBad must never evict bankB cache entry');
+    assert.equal(out.bankSwapCheck.irDistinctCount, 2, 'P1-2: wood228IrCache must scope entries per bankToken');
     assert.equal(out.p11Check.dos1Frames, 45600, 'P1-1: roomIr { sampleRate: 8 } must NOT trigger oversized allocation');
     assert.equal(out.p11Check.dos2Frames, 45600, 'P1-1: roomIr { sampleRate: 24000 } must NOT trigger resampled override');
     assert.equal(out.p11Check.rawDosFrames, 45600, 'P1-1: unvalidated roomIr { sampleRate: 8 } must NOT trigger oversized allocation');

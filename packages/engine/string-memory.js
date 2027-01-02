@@ -1,6 +1,10 @@
 // Project the last few periods of the previous *recording* on its vibrating
 // modes. Carry only what survives fingertip damping, never a second full voice.
-function stringMemory(e,buf){
+import { clamp } from '../shared/utils.js';
+import { decode } from '../audio/decode.js';
+import { sourceStart, takeEnergy } from './pluck.js';
+
+export function stringMemory(e,buf){
  const f=e.fx,q=f.repluck,x=buf.getChannelData(0),sr=buf.sampleRate
  const offset=sourceStart(buf,q.lead,q.rate),step=q.rate*sr/24000
  const at=(offset+q.rate*(q.elapsed-q.catchTime))*sr
@@ -22,12 +26,12 @@ function stringMemory(e,buf){
  }
  return modes
 }
-async function loadString(e){
+export async function loadString(e){
  const [buf,prior]=await Promise.all([decode(e.id),decode(e.fx.repluck.id)])
  e.fx.memory=stringMemory(e,prior)
  return buf
 }
-function releaseMemory(ctx,e,node,start,dur,gain){
+export function releaseMemory(ctx,e,node,start,dur,gain){
  const f=e.fx
  if(!f.memory)return
  const sr=24000,n=Math.min(Math.floor(.138*sr),Math.floor(dur*sr))
@@ -45,7 +49,7 @@ function releaseMemory(ctx,e,node,start,dur,gain){
  const src=ctx.createBufferSource()
  src.buffer=buf;src.connect(node);src.start(start)
 }
-function pluckColour(ctx,e,output,start){
+export function pluckColour(ctx,e,output,start){
  const f=e.fx,hz=440*2**((e.midiOpen+e.f-69)/12)
  const top=ctx.createBiquadFilter(),mid=ctx.createBiquadFilter()
  top.type='highshelf';top.frequency.value=f.lowProjection?945:1760

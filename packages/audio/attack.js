@@ -1,7 +1,7 @@
 // Resolve the musical onset per recording instead of using the first non-zero
 // sample. A recording can include a quiet touch well before the release.
 const pickStarts=new WeakMap()
-function measuredAttack(buf){
+export function measuredAttack(buf){
  if(pickStarts.has(buf))return pickStarts.get(buf)
  const x=buf.getChannelData(0),sr=buf.sampleRate,n=Math.min(x.length,Math.floor(sr*.132)),width=Math.ceil(sr*.0025)
  let e=0,pk=0,at=0

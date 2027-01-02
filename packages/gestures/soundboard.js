@@ -1,15 +1,18 @@
 // The crossed rectangle is a flat hand hitting the fretboard end and
 // soundboard together. A following dead brush is a separate, lighter action.
-function isDeadStroke(c){
+import { clamp } from '../shared/utils.js';
+import { contactLayer } from './roll.js';
+
+export function isDeadStroke(c){
  return !!(c&&!c.am&&!c.tapH&&!c.thumb&&c.f.some(f=>f!=null)&&
   c.f.every((f,s)=>f==null||c.fx?.[s]?.dead||c.mode==='mute'))
 }
-function boardStroke(c){
+export function boardStroke(c){
  return !!(c?.boardSlap&&c.slap&&isDeadStroke(c))
 }
-function isBrush(c){return c.mode==='up'||c.mode==='down'}
-function quickReturn(ticks,seconds){return ticks>0&&ticks<=360&&seconds<=.48}
-function returnScale(prev,c,ticks,seconds,p,nailReturn=false){
+export function isBrush(c){return c.mode==='up'||c.mode==='down'}
+export function quickReturn(ticks,seconds){return ticks>0&&ticks<=360&&seconds<=.48}
+export function returnScale(prev,c,ticks,seconds,p,nailReturn=false){
  if(!isDeadStroke(c)||!isBrush(c)||c.slap||c.returnStyle==='normal')return 1
  let explicit=c.returnStyle==='light'
  let afterHit=(prev?.slap&&isDeadStroke(prev))||prev?.am
@@ -24,7 +27,7 @@ function returnScale(prev,c,ticks,seconds,p,nailReturn=false){
  if(nailReturn)scale+=(1-scale)*clamp((c.v-80)/14,0,1)
  return clamp(scale*(p.backMute??50)/50,0,1)
 }
-function jointStrike(events,notes,at,beat,t,level,human){
+export function jointStrike(events,notes,at,beat,t,level,human){
  let seed=Math.round(t/120)+Math.round(t/3840)*7,idx=Math.abs((seed*5+Math.floor(seed/8))%6)
  let angle=human*Math.sin(t*.043+idx),power=(level/82)**1.12*(1+angle*.054)
  let j=[1,5,2,4,1,5][idx],k=[0,2,6,4,2,0][idx]
@@ -39,7 +42,7 @@ function jointStrike(events,notes,at,beat,t,level,human){
   e.fx.brush=0
  }
 }
-function quietReturn(events,notes,at,beat,t,level,human,scale){
+export function quietReturn(events,notes,at,beat,t,level,human,scale){
  // The departing hand barely touches the adjacent strings. No second panel
  // strike or synthetic open-string harmonic. A fast recovery spans less time.
  let idx=(Math.round(t/240)+Math.floor(t/3840))%5,angle=human*Math.sin(.07*t)

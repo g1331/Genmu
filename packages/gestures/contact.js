@@ -1,7 +1,11 @@
 // One-sided normal contact at a fret, approximated by the first three modes.
 // The pickup/mic waveform is only a proxy for transverse amplitude, not a
 // direct measurement of string height. Ratios below are dimensionless.
-function contactWindows(e,level){
+import { clamp } from '../shared/utils.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { readAt } from '../engine/slide.js';
+
+export function contactWindows(e,level){
  const f=e.fx,s=e.s,mode=f.buzzMode||'off'
  if(!(level>0)||s>=6||e.mute||f.pitch!=null||f.dead||f.tapH||f.fullStop||f.glance||f.blocked||f.caught||f.bend||mode==='off')return []
  const dur=e.end-e.at,manual=mode!=='auto',amount=level*.01
@@ -34,7 +38,8 @@ function contactWindows(e,level){
  }
  return segments
 }
-function fretPulse(ctx,e,buf,offset){
+export function fretPulse(ctx,e,buf,offset){
+ const bank=getBank()
  const sr=ctx.sampleRate,x=buf.getChannelData(0),windows=contactWindows(e,e.buzz)
  if(!windows.length)return
  let depth=Math.max(.004,bank[e.id][2]),pieces=[]
@@ -89,7 +94,7 @@ function fretPulse(ctx,e,buf,offset){
  }
  return pieces.length?pieces:null
 }
-function attachFretContact(ctx,env,pan,e,buf,start,offset){
+export function attachFretContact(ctx,env,pan,e,buf,start,offset){
  let pieces=fretPulse(ctx,e,buf,offset)
  if(!pieces){env.connect(pan);return}
  const coupling=ctx.createGain()

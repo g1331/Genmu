@@ -1,7 +1,7 @@
-'use strict';
+// Standalone modal body resonance Worker entry (bundled independently by esbuild
+// with packages/engine/resonance-core.js). Zero DOM/window dependencies.
+import { createResonanceCore } from '../engine/resonance-core.js';
 
-// Standalone modal body resonance Worker entry (paired at build time with
-// packages/engine/resonance-core.js). Zero DOM/window dependencies.
 const sessions = new Map();
 
 self.onmessage = ev => {

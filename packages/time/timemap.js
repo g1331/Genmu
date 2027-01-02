@@ -1,7 +1,6 @@
-'use strict';
 // Pure zero-DOM bidirectional score TimeMap (tick <-> seconds + bar/beat lookup).
 // Keeps exact floating-point arithmetic parity with legacy timing(p).
-function createTimeMap(p,opts={}){
+export function createTimeMap(p,opts={}){
  const barList=Array.isArray(p?.bars)&&p.bars.length
   ?p.bars
   :(Array.isArray(p?.tracks)&&p.tracks[p.activeTrack||0]?.bars)||[]
@@ -85,10 +84,4 @@ function createTimeMap(p,opts={}){
   return locate(t)
  }
  return {time,totalTicks,bars,pieces,at:tickToSec,tickToSec,secToTick,locate,locateSec}
-}
-if(typeof globalThis!=='undefined'){
- globalThis.createTimeMap=createTimeMap
-}
-if(typeof module!=='undefined'&&module.exports){
- module.exports={createTimeMap}
 }

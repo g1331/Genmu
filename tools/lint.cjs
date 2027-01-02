@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
+const esbuild = require('esbuild');
 
 const ROOT = path.resolve(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -37,31 +38,51 @@ check(
   `instrument.json scores[] must be empty for open-source distribution (found ${spec.scores?.length})`
 );
 
-// 2. Check every bundled JS script exists, parses cleanly, and concatenates cleanly
-const chunks = [];
+// 2. Check every bundled JS script exists and parses cleanly:
+//    - ESM modules under packages/* via esbuild.transformSync
+//    - Classic scripts under apps/web/* via vm.Script (individually & concatenated)
+const webChunks = [];
+let esmChecked = 0;
+let webChecked = 0;
 for (const rel of spec.scripts || []) {
   const full = path.join(ROOT, rel);
   check(fs.existsSync(full), `Missing script in instrument.json: ${rel}`);
   if (!fs.existsSync(full)) continue;
-  const src = readUtf8NoBom(full).replace('/*STRING_WORKER*/', '""');
-  try {
-    new vm.Script(src, { filename: rel });
-  } catch (e) {
-    check(false, `JS syntax error in ${rel}: ${e.message}`);
+  const src = readUtf8NoBom(full);
+  if (rel.startsWith('packages/')) {
+    try {
+      esbuild.transformSync(src, { loader: 'js', sourcefile: rel });
+      esmChecked++;
+    } catch (e) {
+      check(false, `ESM syntax error in ${rel}: ${e.message}`);
+    }
+  } else {
+    try {
+      new vm.Script(src, { filename: rel });
+      webChecked++;
+    } catch (e) {
+      check(false, `JS syntax error in ${rel}: ${e.message}`);
+    }
+    webChunks.push(src);
   }
-  chunks.push(src);
 }
 try {
-  new vm.Script(chunks.join('\n'), { filename: 'bundle-concat.js' });
+  new vm.Script(webChunks.join('\n'), { filename: 'apps-web-concat.js' });
 } catch (e) {
-  check(false, `Concatenated bundle syntax/collision error: ${e.message}`);
+  check(false, `Concatenated apps/web bundle syntax/collision error: ${e.message}`);
 }
 
-// 3. Check standalone JS/CJS modules across packages/ai, packages/mcp, packages/physics, tools, tests
+// 3. Check standalone JS/CJS/MJS modules across packages/*, apps/web/boot, tools, tests
 const EXTRA_JS_DIRS = [
+  'packages',
   'packages/shared',
+  'packages/score',
   'packages/time',
   'packages/instrument',
+  'packages/core',
+  'packages/audio',
+  'packages/engine',
+  'packages/gestures',
   'packages/workers',
   'packages/ai',
   'packages/mcp',
@@ -71,25 +92,42 @@ const EXTRA_JS_DIRS = [
   'tests',
   path.join('tests', 'lib'),
 ];
+const seenExtra = new Set();
 let extraJsChecked = 0;
 for (const dir of EXTRA_JS_DIRS) {
   const fullDir = path.join(ROOT, dir);
   if (!fs.existsSync(fullDir)) continue;
   for (const ent of fs.readdirSync(fullDir, { withFileTypes: true })) {
     if (!ent.isFile()) continue;
-    if (!ent.name.endsWith('.cjs') && !ent.name.endsWith('.js')) continue;
+    if (!ent.name.endsWith('.cjs') && !ent.name.endsWith('.js') && !ent.name.endsWith('.mjs')) continue;
     const rel = path.join(dir, ent.name).replace(/\\/g, '/');
+    if (seenExtra.has(rel)) continue;
+    seenExtra.add(rel);
     const full = path.join(fullDir, ent.name);
-    const src = readUtf8NoBom(full)
-      .replace(/^#!.*\r?\n/, '')
-      .replace('/*STRING_WORKER*/', '""');
+    const src = readUtf8NoBom(full).replace(/^#!.*\r?\n/, '');
+    const isEsm = ent.name.endsWith('.mjs') || (rel.startsWith('packages/') && !ent.name.endsWith('.cjs'));
     try {
-      new vm.Script(src, { filename: rel });
+      if (isEsm) {
+        esbuild.transformSync(src, { loader: 'js', sourcefile: rel });
+      } else {
+        new vm.Script(src, { filename: rel });
+      }
       extraJsChecked++;
     } catch (e) {
       check(false, `Syntax error in ${rel}: ${e.message}`);
     }
   }
+}
+
+// 3a. Full esbuild graph & Worker metafile check (browser-entry, node-entry, and all 3 standalone Workers)
+try {
+  execFileSync(process.execPath, [path.join(ROOT, 'tools', 'build.mjs'), '--check'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+} catch (e) {
+  check(false, `esbuild graph verification failed: ${e.stderr || e.message}`);
 }
 
 // 3b. Pure Zero-DOM architectural seam check:
@@ -356,23 +394,17 @@ for (const { full, rel } of zeroDomTargets) {
   pureZeroDomChecked++;
 }
 
-// 3c. Authoritative OfficialWood228Profile JSON <-> JS mechanical parity assertion
+// 3c. Authoritative OfficialWood228Profile JSON check & retired classic-script duplicate guard
 const officialJsonPath = path.join(ROOT, 'packages', 'instrument', 'official-wood228.json');
-const officialJsPath = path.join(ROOT, 'packages', 'instrument', 'official-wood228-data.js');
+const retiredOfficialJsPath = path.join(ROOT, 'packages', 'instrument', 'official-wood228-data.js');
 check(fs.existsSync(officialJsonPath), 'Missing packages/instrument/official-wood228.json');
-check(fs.existsSync(officialJsPath), 'Missing packages/instrument/official-wood228-data.js');
-if (fs.existsSync(officialJsonPath) && fs.existsSync(officialJsPath)) {
+check(
+  !fs.existsSync(retiredOfficialJsPath),
+  'Retired classic-script duplicate packages/instrument/official-wood228-data.js must not exist (use direct JSON import)'
+);
+if (fs.existsSync(officialJsonPath)) {
   try {
     const jsonData = JSON.parse(readUtf8NoBom(officialJsonPath));
-    const sandbox = { module: { exports: {} } };
-    vm.runInNewContext(readUtf8NoBom(officialJsPath), sandbox, {
-      filename: 'packages/instrument/official-wood228-data.js',
-    });
-    const jsData = sandbox.module.exports;
-    check(
-      jsData && typeof jsData === 'object' && JSON.stringify(jsData) === JSON.stringify(jsonData),
-      'packages/instrument/official-wood228-data.js drifted from packages/instrument/official-wood228.json'
-    );
     check(
       Array.isArray(jsonData.quarantined) && jsonData.quarantined.length === 192,
       `official-wood228.json quarantined must have 192 entries (got ${jsonData.quarantined?.length})`
@@ -398,8 +430,23 @@ if (fs.existsSync(officialJsonPath) && fs.existsSync(officialJsPath)) {
       `official-wood228.json strings must have 6 entries (got ${jsonData.strings?.length})`
     );
   } catch (e) {
-    check(false, `Failed verifying OfficialWood228Profile JSON/JS parity: ${e.message}`);
+    check(false, `Failed verifying OfficialWood228Profile JSON: ${e.message}`);
   }
+}
+
+// 3e. Retire vm.runInContext & fake-DOM shims in packages/ai/runtime.js
+const aiRuntimePath = path.join(ROOT, 'packages', 'ai', 'runtime.js');
+if (fs.existsSync(aiRuntimePath)) {
+  const runtimeRaw = readUtf8NoBom(aiRuntimePath);
+  const runtimeStripped = stripJsCommentsAndStrings(runtimeRaw);
+  check(
+    !/require\s*\(\s*['"](?:node:)?vm['"]\s*\)/.test(runtimeRaw),
+    'packages/ai/runtime.js must not import node:vm / vm'
+  );
+  check(
+    !/\b(?:runInContext|createContext|fakeDocument)\b/.test(runtimeStripped),
+    'packages/ai/runtime.js must not use vm.runInContext, vm.createContext, or fakeDocument shims'
+  );
 }
 
 // 3d. Forbid Function.prototype.toString() Worker source serialization in packages/engine/ and packages/workers/
@@ -411,6 +458,32 @@ for (const dir of WORKER_SERIALIZATION_DIRS) {
     for (let i = 0; i < lines.length; i++) {
       if (/\bcreateResonanceCore\s*\.\s*toString\s*\(/.test(lines[i]) || /\bFunction\s*\.\s*prototype\s*\.\s*toString\b/.test(lines[i])) {
         check(false, `Forbidden function-source Worker serialization in ${rel}:${i + 1}`);
+      }
+    }
+  }
+}
+
+// 3f. Forbid host globalThis mutations inside pure packages (packages/browser-entry.js is the SOLE browser global installer)
+const NO_GLOBALTHIS_MUTATION_DIRS = [
+  'packages/shared',
+  'packages/score',
+  'packages/time',
+  'packages/instrument',
+  'packages/core',
+  'packages/engine',
+  'packages/gestures',
+  'packages/physics',
+];
+for (const dir of NO_GLOBALTHIS_MUTATION_DIRS) {
+  for (const { full, rel } of walkJsFiles(path.join(ROOT, dir), dir)) {
+    const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(full));
+    const lines = cleaned.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (
+        /\bglobalThis\s*(?:\.\s*[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])\s*(?:=(?!=)|\+=|-=|\*=|\/=|&&=|\|\|=|\?\?=)/.test(lines[i]) ||
+        /\bObject\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*globalThis\b/.test(lines[i])
+      ) {
+        check(false, `Forbidden host globalThis mutation in ${rel}:${i + 1}`);
       }
     }
   }
@@ -586,13 +659,24 @@ if (fs.existsSync(wasmPath)) {
   }
 }
 
-// 7. 5-way version consistency check: package.json, instrument.json, desktop, mcp, cli
+// 7. Version consistency check: package.json, instrument.json, packages/shared/version.js, desktop, mcp, cli
 const expectedVer = String(pkg.version || '').trim();
 check(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(expectedVer), `Invalid semver in package.json: ${expectedVer}`);
 check(
   spec.version === expectedVer,
   `Version mismatch: instrument.json (${spec.version}) !== package.json (${expectedVer})`
 );
+
+const sharedVerPath = path.join(ROOT, 'packages', 'shared', 'version.js');
+check(fs.existsSync(sharedVerPath), 'Missing packages/shared/version.js');
+if (fs.existsSync(sharedVerPath)) {
+  const sharedVerText = readUtf8NoBom(sharedVerPath);
+  const m = sharedVerText.match(/export\s+const\s+GENMU_VERSION\s*=\s*['"]([^'"]+)['"]/);
+  check(
+    Boolean(m && m[1] === expectedVer),
+    `Version mismatch: packages/shared/version.js (${m ? m[1] : 'missing'}) !== package.json (${expectedVer})`
+  );
+}
 
 const desktopPkgPath = path.join(ROOT, 'desktop', 'package.json');
 if (fs.existsSync(desktopPkgPath)) {
@@ -722,7 +806,7 @@ if (failures) {
   process.exit(1);
 }
 console.log(
-  `Lint PASSED (v${expectedVer}, ${(spec.scripts || []).length} app scripts, ${extraJsChecked} standalone JS/CJS, ` +
+  `Lint PASSED (v${expectedVer}, ${esmChecked} ESM core + ${webChecked} web scripts, ${extraJsChecked} standalone JS/CJS/MJS, ` +
     `${(spec.styles || []).length} stylesheets, ${listedBanks.length} banks [${banksMode}], ` +
-    `string.wasm valid & clean, ${hygieneScanned} tracked text files hygiene-checked, 0 embedded scores).`
+    `esbuild 5-target graph valid, string.wasm valid & clean, ${hygieneScanned} tracked text files hygiene-checked, 0 embedded scores).`
 );

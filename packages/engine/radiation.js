@@ -1,6 +1,8 @@
 // Contact inference uses the resolved note lengths. Only a touch node with
 // no explicit hold or release is eligible. Never cancel a written tie.
-function planNodeContact(p,events){
+import { clamp } from '../shared/utils.js';
+
+export function planNodeContact(p,events){
  const lane=[],ringing=new Set(),following=new Map(),next=[]
  // An adjacent node can also be touched with the right hand. A return
  // to the same stopped position is evidence that the left hand stayed.
@@ -77,7 +79,7 @@ function planNodeContact(p,events){
 // periodic tail. Estimate the contact width from pad, velocity and the
 // current position on the speaking length. The filter follows the string,
 // not the absolute pitch of any particular accompaniment.
-function planThumbContact(notes){
+export function planThumbContact(notes){
  const nodes=notes.filter(n=>n.s<4&&!n.chokeSuppressed&&!n.sweep&&(n.fx.natural||n.fx.octaveNode))
  let i=0,until=-1
  for(const e of notes){
@@ -111,7 +113,7 @@ function planThumbContact(notes){
   f.thumbFilter={hz,roll,dip,depth:amount*width,tau:.009+.012*(1-soft),supporting}
  }
 }
-function thumbResponse(ctx,e,output,t){
+export function thumbResponse(ctx,e,output,t){
  const {hz,roll,dip,depth,tau,supporting}=e.fx.thumbFilter
  const loss=ctx.createBiquadFilter(),notch=ctx.createBiquadFilter()
  let head=loss
@@ -141,7 +143,7 @@ function thumbResponse(ctx,e,output,t){
  }else notch.connect(output)
  return head
 }
-function radiateNode(ctx,v,env,e,t){
+export function radiateNode(ctx,v,env,e,t){
  const f=e.fx,hz=440*2**((f.pitch-69)/12)
  const touch=ctx.createBiquadFilter()
  touch.type='highshelf';touch.frequency.value=3250
@@ -160,7 +162,7 @@ function radiateNode(ctx,v,env,e,t){
  }
  v.connect(touch);touch.connect(halo);halo.connect(env)
 }
-function nodeEnvelope(e,param,start,dur){
+export function nodeEnvelope(e,param,start,dur){
  const f=e.fx,at=start+.036
  const decay=f.wood228Harm?(f.writtenRing||f.hold==='hold'?.12:.22):(f.octaveNode?.07+.48*f.nodeBite:f.writtenRing||f.hold==='hold'?.52:.82)
  const level=dt=>e.gain*Math.max(.045,Math.exp(-decay*(dt-.036)))

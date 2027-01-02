@@ -3,6 +3,21 @@ function icon(k){return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="'+(['
 document.querySelectorAll('[data-i]').forEach(b=>{b.insertAdjacentHTML('afterbegin',icon(b.dataset.i));if(!b.textContent)b.setAttribute('aria-label',b.title)})
 for(let name in shapes)$('chord').add(new Option(name,name))
 let project=example(),tm=timing(project),pos={i:0,x:0,s:5},step=480,write=false,loop=false,dirty=false,undo=[],redo=[],defaultMode='pick',defaultV=76,flashTimer,toastTimer
+if(typeof editorSession!=='undefined'&&editorSession?.bind){
+ editorSession.bind({
+  getProject:()=>project,
+  setProject:v=>{project=v},
+  getTiming:()=>tm,
+  setTiming:v=>{tm=v},
+  getPos:()=>pos,
+  setPos:v=>{pos=v},
+  getStep:()=>step,
+  setStep:v=>{step=v},
+  getEl:id=>$(id),
+  reconnectMeters:()=>typeof reconnectMeters==='function'?reconnectMeters():undefined,
+  getAlphaTab:()=>typeof alphaTab!=='undefined'?alphaTab:globalThis.alphaTab
+ })
+}
 const current=()=>project.bars[pos.i],getCol=()=>current().cols[pos.x]||column(defaultMode,defaultV),nowAt=()=>tm.at(tm.bars[pos.i].tick+pos.x)
 function notify(s){$('toast').textContent=window.GenmuI18n?.t?GenmuI18n.t(s):s;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').textContent='',4200)}
 function dialog(title,html,ok,action){
@@ -731,7 +746,12 @@ function move(dx,ds){
  selectCell(i,x,clamp(s+ds,0,maxS))
 }
 let running=false,serial=0,zero=0,paused=null,timer=0,markers=[],previewSerial=0,previous=-1
-const PLAYBACK_CLOCK_WORKER_B64=/*PLAYBACK_CLOCK_WORKER_B64*/''
+if(typeof editorSession!=='undefined'&&editorSession?.bind){
+ editorSession.bind({
+  getRunning:()=>running,
+  setRunning:v=>{running=Boolean(v)}
+ })
+}
 let playbackClockWorker=null,playbackClockCb=null,activePlaybackTick=null,activePlaybackResync=null,needsUiResync=false
 let pendingDisconnects=[],pendingDisconnectTimer=0
 let _clockLastElapsed=-1,_clockLastTotal='',_clockLastPermille=-1

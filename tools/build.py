@@ -59,86 +59,6 @@ def source(path: str) -> str:
     return (root / path).read_text(encoding="utf-8-sig")
 
 
-def parse_wasm_hashes(text: str) -> tuple[str | None, str | None]:
-    cpp_sha = None
-    wasm_sha = None
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if len(lines) == 1 and "=" not in lines[0]:
-        return lines[0].lower(), None
-    for ln in lines:
-        if "=" not in ln:
-            continue
-        k, v = ln.split("=", 1)
-        k = k.strip().lower()
-        v = v.strip().lower()
-        if k in ("string.cpp", "cpp", "src"):
-            cpp_sha = v
-        elif k in ("string.wasm", "wasm", "bin"):
-            wasm_sha = v
-    return cpp_sha, wasm_sha
-
-
-def string_worker() -> str:
-    # Freeze the release module separately from experimental renders.
-    path = "packages/physics/"
-    cpp = path + "string.cpp"
-    cpp_sha = hashlib.sha256(source(cpp).encode("utf-8")).hexdigest()
-    target = root / ".cache" / ("first-string-" + cpp_sha + ".wasm")
-    prebuilt = root / path / "string.wasm"
-    prebuilt_sha = root / path / "string.wasm.sha256"
-
-    wasm_bytes: bytes | None = None
-    if target.exists():
-        wasm_bytes = target.read_bytes()
-    elif prebuilt.exists() and prebuilt_sha.exists():
-        exp_cpp, exp_wasm = parse_wasm_hashes(prebuilt_sha.read_text(encoding="utf-8"))
-        if exp_cpp == cpp_sha:
-            cand = prebuilt.read_bytes()
-            actual_wasm = hashlib.sha256(cand).hexdigest()
-            if exp_wasm is None or exp_wasm == actual_wasm:
-                wasm_bytes = cand
-            else:
-                raise ValueError(
-                    f"Prebuilt {path}string.wasm SHA-256 mismatch "
-                    f"(expected {exp_wasm}, actual {actual_wasm})"
-                )
-
-    if wasm_bytes is None:
-        target.parent.mkdir(exist_ok=True)
-        zig = os.getenv("ZIG") or (".cache/zig/ziglang/zig.exe" if os.name == "nt" else "zig")
-        subprocess.run(
-            [
-                zig,
-                "build-exe",
-                cpp,
-                "-target",
-                "wasm32-freestanding",
-                "-O",
-                "ReleaseFast",
-                "-fno-entry",
-                "-rdynamic",
-                "-fstrip",
-                "-femit-bin=" + str(target),
-                "--global-cache-dir",
-                ".cache/global",
-                "--cache-dir",
-                ".cache/local",
-            ],
-            cwd=root,
-            check=True,
-        )
-        wasm_bytes = target.read_bytes()
-
-    script = [
-        "const module={exports:{}};",
-        'const binary="' + base64.b64encode(wasm_bytes).decode("ascii") + '";',
-    ]
-    for name, file in [("micResponse", "radiation"), ("bodyModes", "body"), ("profile", "profile")]:
-        script.append("const " + name + "=" + source(path + file + ".json").strip() + ";")
-    script.extend(source(path + file + ".js") for file in ["player", "continuous", "note-body", "smooth", "worker"])
-    return json.dumps("\n".join(script), ensure_ascii=False).replace("</script", "<\\/script")
-
-
 def load_quarantined_ids() -> set[str]:
     data = json.loads(source("packages/instrument/official-wood228.json"))
     raw_ids = data.get("quarantined")
@@ -147,20 +67,34 @@ def load_quarantined_ids() -> set[str]:
     return set(raw_ids)
 
 
-def resonance_worker_b64() -> str:
-    assembled = (
-        "'use strict';\n"
-        + source("packages/engine/resonance-core.js").rstrip()
-        + "\n"
-        + source("packages/workers/resonance.worker.js").lstrip()
-    )
-    return base64.b64encode(assembled.encode("utf-8")).decode("ascii")
-
-
-def playback_clock_worker_b64() -> str:
-    return base64.b64encode(
-        source("packages/workers/playback-clock.worker.js").encode("utf-8")
-    ).decode("ascii")
+def compile_standalone_js(loader: str, dev: bool = False) -> str:
+    """Compile ESM packages/* + standalone Workers + classic apps/web/*.js via tools/build.mjs."""
+    cache_dir = root / "dist" / ".build-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    loader_file = cache_dir / f"standalone-loader-{os.getpid()}.js"
+    out_js = cache_dir / f"standalone-app-{os.getpid()}.js"
+    try:
+        loader_file.write_text(loader, encoding="utf-8")
+        cmd = [
+            "node",
+            str(root / "tools" / "build.mjs"),
+            "--target=browser-standalone",
+            "--out-file",
+            str(out_js),
+            "--scores-loader-file",
+            str(loader_file),
+        ]
+        if dev:
+            cmd.append("--dev")
+        subprocess.run(cmd, cwd=root, check=True, stdout=subprocess.PIPE)
+        return out_js.read_text(encoding="utf-8")
+    finally:
+        for tmp_path in (loader_file, out_js):
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
 
 
 RETIRED_OPENAIR_ROOM_SHA256 = "467344445e9d3f8003f2e7e9adaf1dcaf495407d09560cf8b25d296b2f3de0d9"
@@ -276,24 +210,6 @@ def load_pruned_banks(spec: dict) -> dict[str, dict]:
 def build(dev: bool = False) -> None:
     spec = json.loads(source("instrument.json"))
     v = spec["version"]
-    code = "\n".join(source(f) for f in spec["scripts"])
-    if code.count("/*STRING_WORKER*/") != 1:
-        raise ValueError("Invalid worker marker")
-    code = code.replace("/*STRING_WORKER*/", string_worker())
-    if code.count("/*RESONANCE_WORKER_B64*/''") != 1:
-        raise ValueError("Invalid resonance worker marker")
-    code = code.replace("/*RESONANCE_WORKER_B64*/''", json.dumps(resonance_worker_b64()))
-    if code.count("/*PLAYBACK_CLOCK_WORKER_B64*/''") != 1:
-        raise ValueError("Invalid playback clock worker marker")
-    code = code.replace("/*PLAYBACK_CLOCK_WORKER_B64*/''", json.dumps(playback_clock_worker_b64()))
-    code += f"\nconst GENMU_BUILD_VERSION = {json.dumps(v)};"
-
-    banks_dict = load_pruned_banks(spec)
-    merged_bank: dict = {}
-    for b in banks_dict.values():
-        merged_bank.update(b)
-    bank_json = json.dumps(merged_bank, ensure_ascii=False, separators=(",", ":"))
-    bank_expr = STEEL_ALIAS_IIFE_HEAD + bank_json + ")"
 
     embedded = [base64.b64encode((root / song).read_bytes()).decode("ascii") for song in spec.get("scores", [])]
     if embedded:
@@ -310,6 +226,15 @@ def build(dev: bool = False) -> None:
             "const song=validate(clone(window.__fixtures[i]));song.pmLevel=toneDefaults.pmLevel;return song}"
             "return i===1&&typeof exampleDuo==='function'?exampleDuo():example()} let project=example(),tm="
         )
+
+    code = compile_standalone_js(loader, dev=dev)
+
+    banks_dict = load_pruned_banks(spec)
+    merged_bank: dict = {}
+    for b in banks_dict.values():
+        merged_bank.update(b)
+    bank_json = json.dumps(merged_bank, ensure_ascii=False, separators=(",", ":"))
+    bank_expr = STEEL_ALIAS_IIFE_HEAD + bank_json + ")"
 
     app = source("apps/web/shell.html")
     if spec.get("styles"):
@@ -342,10 +267,9 @@ def build(dev: bool = False) -> None:
     )
     for marker, value in [
         ("/*APP*/", code),
-        ("/*ALPHATAB*/", parser.replace("</script", "<\\/script")),
+        ("/*ALPHATAB*/", re.sub(r"</script", r"<\\/script", parser, flags=re.IGNORECASE)),
         ("/*OGG_FALLBACK*/", ogg_fallback),
         ("/*BANK*/", bank_expr),
-        ("let project=example(),tm=", loader),
     ]:
         if app.count(marker) != 1:
             raise ValueError("Invalid app marker " + marker)

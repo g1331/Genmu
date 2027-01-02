@@ -1,11 +1,13 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const PACKAGES_DIR = path.resolve(REPO_ROOT, 'packages');
+const NODE_CORE_BUNDLE = path.join(REPO_ROOT, 'dist', 'node', 'genmu-core.cjs');
+const NODE_ENTRY_PATH = path.join(PACKAGES_DIR, 'node-entry.js');
+
 const MAX_SCORE_FILE_BYTES = 30 * 1024 * 1024; // 30 MB safety cap
 const MAX_ZIP_ENTRIES = 64;
 const MAX_ZIP_UNCOMPRESSED_BYTES = 32 * 1024 * 1024; // 32 MB total uncompressed cap
@@ -17,6 +19,7 @@ const NOTE_SEMITONES = {
   a: 9, 'a#': 10, bb: 10, b: 11,
 };
 
+let _cachedBundleModule = null;
 let _cachedCore = null;
 
 function midiToNoteName(midi) {
@@ -74,309 +77,92 @@ function toHostProject(p) {
   return plain;
 }
 
-function loadGenmuCore() {
-  if (_cachedCore) return _cachedCore;
-
-  const alphaTab = require('@coderline/alphatab');
-  const manifestPath = path.join(REPO_ROOT, 'instrument.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-
-  // Load all non-UI pure-JS engine/score modules in exact manifest order.
-  const scriptPaths = (manifest.scripts || []).filter(
-    rel => rel.startsWith('packages/') && rel.endsWith('.js')
-  );
-
-  // Minimal DOM/browser shims for isolated Node vm execution.
-  const noopEl = {
-    value: '',
-    textContent: '',
-    innerHTML: '',
-    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
-    setAttribute() {},
-    getAttribute() { return null; },
-    append() {},
-    replaceChildren() {},
-    addEventListener() {},
-    removeEventListener() {},
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-  };
-  const fakeDocument = {
-    getElementById() { return null; },
-    createElement() { return { ...noopEl }; },
-    createElementNS() { return { ...noopEl }; },
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    body: { ...noopEl },
-    head: { ...noopEl },
-  };
-
-  const sandbox = {
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    URL,
-    Blob: typeof Blob !== 'undefined' ? Blob : class FakeBlob {
-      constructor(parts, opts) { this.parts = parts; this.type = opts?.type || ''; }
-    },
-    TextDecoder,
-    TextEncoder,
-    atob: typeof atob === 'function' ? atob : s => Buffer.from(s, 'base64').toString('binary'),
-    btoa: typeof btoa === 'function' ? btoa : s => Buffer.from(s, 'binary').toString('base64'),
-    document: fakeDocument,
-    alphaTab,
-    bank: createHeadlessBankProxy(),
-    step: 480,
-  };
-
-  const ctx = vm.createContext(sandbox);
-  ctx.window = ctx;
-  ctx.self = ctx;
-  ctx.globalThis = ctx;
-
-  for (const rel of scriptPaths) {
-    if (typeof rel !== 'string' || rel.includes('\0')) {
-      throw new Error(`Invalid script path in instrument.json: ${String(rel)}`);
-    }
-    const abs = path.resolve(REPO_ROOT, rel);
-    const relToPkg = path.relative(PACKAGES_DIR, abs);
-    if (
-      relToPkg === '' ||
-      relToPkg === '..' ||
-      relToPkg.startsWith(`..${path.sep}`) ||
-      relToPkg.startsWith('../') ||
-      path.isAbsolute(relToPkg) ||
-      !abs.endsWith('.js')
-    ) {
-      throw new Error(`Refused to load script outside packages/: ${rel}`);
-    }
-    let code = fs.readFileSync(abs, 'utf8');
-    // Strip UTF-8 BOM if present
-    if (code.charCodeAt(0) === 0xFEFF) code = code.slice(1);
-    if (rel === 'packages/audio/first-string.js') {
-      code = code.replace('/*STRING_WORKER*/', '""');
-    }
-    vm.runInContext(code, ctx, { filename: rel });
-  }
-
-  // Add barSummary helper wrapping inspectRhythm(b) cleanly
-  vm.runInContext(`
-    function barSummary(b) {
-      const r = inspectRhythm(b);
-      const missing = r.missing || 0;
-      const over = r.over || 0;
-      const collisions = r.collisions || [];
-      const empty = r.beats.length === 0;
-      let status = 'ok';
-      let deltaTicks = 0;
-      if (over > 1) {
-        status = 'overflow';
-        deltaTicks = Math.round(over);
-      } else if (missing > 1) {
-        status = empty ? 'empty' : 'underflow';
-        deltaTicks = -Math.round(missing);
-      } else if (collisions.length > 0) {
-        status = 'collision';
-        deltaTicks = 0;
+function latestSourceMtimeMs(dirPath) {
+  let latest = 0;
+  if (!fs.existsSync(dirPath)) return latest;
+  const stack = [dirPath];
+  while (stack.length) {
+    const cur = stack.pop();
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name === 'mcp' || ent.name === 'workers') continue;
+        stack.push(full);
+      } else if (ent.isFile() && (ent.name.endsWith('.js') || ent.name.endsWith('.json'))) {
+        const mtime = fs.statSync(full).mtimeMs;
+        if (mtime > latest) latest = mtime;
       }
-      return {
-        ...r,
-        empty,
-        ok: status === 'ok',
-        status,
-        deltaTicks,
-      };
     }
-  `, ctx, { filename: 'genmu-ai-bar-summary.js' });
-
-  const exported = vm.runInContext(`({
-    blank,
-    bar,
-    column,
-    example,
-    exampleDuo,
-    validate,
-    ensureMultiTrack,
-    activeTrackOf,
-    selectTrack,
-    syncActiveTrack,
-    addTrack,
-    removeTrack,
-    ensureBarCount,
-    spliceMasterBars,
-    insertMasterBar,
-    deleteMasterBar,
-    clearTrackBarContent,
-    replaceTrackBarContent,
-    sliceProject,
-    makeTrack,
-    effectiveCapoAt,
-    baseCaposOf,
-    normalizeCapos,
-    isUniformCapo,
-    caposEqual,
-    formatCapoLabel,
-    capoSpecFromArray,
-    HARMONIC_NODE_SEMITONES,
-    NH_FRET_SEMITONES,
-    VALID_PLUCK_ZONES,
-    VALID_BODY_PRESETS,
-    ACOUSTICS_KEYS,
-    ACOUSTICS_DEFAULT,
-    normalizeAcoustics,
-    acousticsValues,
-    resolveEffectiveAcoustics,
-    VALID_BAR_SFX_KINDS,
-    RH_FINGER_LABELS,
-    normalizeRhFinger,
-    formatRhFinger,
-    HIT_TONE_KEYS,
-    HIT_TONE_DEFAULT,
-    normalizeHitTone,
-    hitToneValues,
-    columnAutoPercLevel,
-    BEHIND_NUT_CHIME_MIDI,
-    shortStringChimeMidi,
-    normalizeBarSfx,
-    reconcileP2NoteFx,
-    migrateColumnMuteForChimes,
-    clearColumnChimesForMute,
-    hasSfxAt,
-    replaceSfxAt,
-    stoppedHarmonic,
-    harmonicNodeOffset,
-    harmonicSemitonesAboveOpen,
-    noteSoundingMidiAt,
-    harmonicsCanSlide,
-    hasExplicitPerStringRightTap,
-    isStringRightTap,
-    columnRightTapStrings,
-    hasAnyRightTap,
-    isWholeColumnRightTap,
-    migrateColumnRightTap,
-    hasExplicitPerStringTapH,
-    isStringTapH,
-    hasAnyTapH,
-    baseTuningOf,
-    buildTuningTimeline,
-    effectiveTuningAt,
-    snapshotSettledHarmonics,
-    reconcileSettledHarmonics,
-    reconcileTrackHarmonics,
-    formatTuningChangeLabel,
-    tuningLabel,
-    CAPO_PRESETS,
-    TUNINGS,
-    TRACK_COLORS,
-    std,
-    STD_TUNING,
-    uClamp,
-    uClone,
-    uEsc,
-    toneDefaults,
-    shapes,
-    shape,
-    clone,
-    clamp,
-    nextBarId,
-    ensureBarIds,
-    createTimeMap,
-    timing,
-    random,
-    inspectRhythm,
-    barSummary,
-    rhythmEvents,
-    writtenBeat,
-    writeBeat,
-    beatAt,
-    noteTimeChanged,
-    barSplice,
-    carryColumn,
-    applyTimeMap,
-    inferredValue,
-    hasPitch,
-    scoreBeats,
-    stringNote,
-    nearby,
-    linkType,
-    dropLink,
-    unlinkCell,
-    pitch,
-    gpTracks,
-    gpAllTracks,
-    bodyTracks,
-    percussionTracks,
-    companionTracks,
-    companionHit,
-    fromGP,
-    fromGPProject,
-    parseGpBeatText,
-    formatGpBeatText,
-    octaveHarmonic,
-    decodeScoreText,
-    exportMusicXML,
-    exportGP,
-    exportGPBytes,
-    inspectGpExportWarnings,
-    arrangeAll,
-    performanceNotes,
-    performanceNotesAll,
-    normalizePlaybackEngine,
-    isWood228,
-    OFFICIAL_WOOD228_DATA,
-    OFFICIAL_WOOD228_PROFILE,
-    WOOD228_QUARANTINED,
-    WOOD228_STEEL_CAL,
-    WOOD228_HARM_CAL,
-    WOOD228_CONTACT_CAL,
-    compileInstrumentProfile,
-    registerInstrumentProfile,
-    getActiveInstrumentProfile,
-    getInstrumentCacheDigest,
-    DEFAULT_SAMPLE_RESOLVER,
-    createSampleResolver,
-    getSampleResolver,
-    createResonanceCore,
-    isDeadStroke,
-    boardStroke,
-    pitchedMute,
-    hasMute,
-    alphaTab,
-  })`, ctx, { filename: 'genmu-ai-exports.js' });
-
-  // Convert VM-realm static values and project factories to Node main-realm
-  // plain Objects/Arrays so `instanceof Array` and `assert.deepStrictEqual` work seamlessly.
-  exported.std = toHostPlain(exported.std);
-  exported.TUNINGS = toHostPlain(exported.TUNINGS);
-  exported.CAPO_PRESETS = toHostPlain(exported.CAPO_PRESETS);
-  exported.TRACK_COLORS = toHostPlain(exported.TRACK_COLORS);
-  exported.RH_FINGER_LABELS = toHostPlain(exported.RH_FINGER_LABELS);
-  exported.VALID_PLUCK_ZONES = toHostPlain(exported.VALID_PLUCK_ZONES);
-  exported.VALID_BODY_PRESETS = toHostPlain(exported.VALID_BODY_PRESETS);
-  exported.ACOUSTICS_KEYS = toHostPlain(exported.ACOUSTICS_KEYS);
-  exported.toneDefaults = toHostPlain(exported.toneDefaults);
-  exported.shapes = toHostPlain(exported.shapes);
-  exported.clone = toHostPlain;
-
-  for (const fnName of ['bar', 'column', 'normalizeAcoustics', 'acousticsValues', 'resolveEffectiveAcoustics']) {
-    const orig = exported[fnName];
-    exported[fnName] = (...args) => toHostPlain(orig(...args));
   }
-  for (const fnName of ['blank', 'example', 'exampleDuo', 'fromGP', 'fromGPProject']) {
-    const orig = exported[fnName];
-    exported[fnName] = (...args) => toHostProject(orig(...args));
+  return latest;
+}
+
+function tryLoadEsbuild() {
+  try {
+    return require('esbuild');
+  } catch (_) {
+    return null;
+  }
+}
+
+function ensureNodeCoreBundle() {
+  const esbuild = tryLoadEsbuild();
+  const bundleExists = fs.existsSync(NODE_CORE_BUNDLE);
+
+  if (esbuild && fs.existsSync(NODE_ENTRY_PATH)) {
+    let needsBuild = !bundleExists;
+    if (!needsBuild) {
+      const bundleMtime = fs.statSync(NODE_CORE_BUNDLE).mtimeMs;
+      const srcMtime = latestSourceMtimeMs(PACKAGES_DIR);
+      if (srcMtime > bundleMtime) needsBuild = true;
+    }
+    if (needsBuild) {
+      fs.mkdirSync(path.dirname(NODE_CORE_BUNDLE), { recursive: true });
+      esbuild.buildSync({
+        entryPoints: [NODE_ENTRY_PATH],
+        outfile: NODE_CORE_BUNDLE,
+        bundle: true,
+        format: 'cjs',
+        platform: 'node',
+        target: ['node20'],
+        minify: false,
+        define: {
+          __GENMU_RESONANCE_WORKER_B64__: '""',
+          __GENMU_PLAYBACK_CLOCK_WORKER_B64__: '""',
+          __GENMU_FIRST_STRING_WORKER_B64__: '""',
+        },
+      });
+      delete require.cache[require.resolve(NODE_CORE_BUNDLE)];
+      _cachedBundleModule = null;
+    }
+  } else if (!bundleExists) {
+    throw new Error(
+      `Missing compiled Node core bundle at ${NODE_CORE_BUNDLE} and esbuild is not installed. ` +
+      'Run "npm run build:node" or reinstall dependencies.'
+    );
   }
 
-  exported.midiToNoteName = midiToNoteName;
-  exported.noteNameToMidi = noteNameToMidi;
-  exported.toHostPlain = toHostPlain;
-  exported.toHostProject = toHostProject;
-  exported._context = ctx;
+  if (!_cachedBundleModule) {
+    _cachedBundleModule = require(NODE_CORE_BUNDLE);
+  }
+  return _cachedBundleModule;
+}
 
-  _cachedCore = exported;
-  return _cachedCore;
+function loadGenmuCore(opts = null) {
+  if (!opts && _cachedCore) return _cachedCore;
+
+  const bundle = ensureNodeCoreBundle();
+  const alphaTab = opts?.alphaTab !== undefined ? opts.alphaTab : require('@coderline/alphatab');
+  const bank = opts?.bank !== undefined ? opts.bank : createHeadlessBankProxy();
+  const step = opts?.step !== undefined ? opts.step : 480;
+
+  const core = bundle.createGenmuCore({ alphaTab, bank, step });
+  if (!opts) _cachedCore = core;
+  return core;
+}
+
+function createTimeMap(project, opts) {
+  return loadGenmuCore().createTimeMap(project, opts);
 }
 
 function normalizeTuningKey(str) {
@@ -425,7 +211,6 @@ function resolveTuning(input, core = loadGenmuCore()) {
   }
   if (typeof input === 'string') {
     const trimmed = input.trim();
-    // Exact preset key match
     if (Object.prototype.hasOwnProperty.call(core.TUNINGS, trimmed)) {
       return [...core.TUNINGS[trimmed]];
     }
@@ -436,12 +221,10 @@ function resolveTuning(input, core = loadGenmuCore()) {
     for (const [name, arr] of Object.entries(core.TUNINGS)) {
       if (normalizeTuningKey(name) === norm) return [...arr];
     }
-    // Parse explicit 6 note names with octaves (low-to-high or high-to-low)
     const tokens = trimmed.split(/[\s,]+/).filter(Boolean);
     if (tokens.length === 6) {
       const parsed = tokens.map(noteNameToMidi);
       if (parsed.every(n => n != null && n >= 15 && n <= 95)) {
-        // If given low-to-high (e.g. "E2 A2 D3 G3 B3 E4"), reverse to Genmu order (string 0 = high E)
         return parsed[0] < parsed[5] ? parsed.reverse() : parsed;
       }
     }
@@ -501,7 +284,6 @@ function inspectZipArchive(
   }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-  // Locate End of Central Directory (PK\x05\x06) scanning backwards within max 65535-byte comment window
   const minPos = Math.max(0, bytes.length - 22 - 65535);
   let eocd = -1;
   for (let i = bytes.length - 22; i >= minPos; i--) {
@@ -664,7 +446,6 @@ function saveScoreFile(project, filePath) {
     try {
       fs.renameSync(tmpPath, absPath);
     } catch (renameErr) {
-      // Windows antivirus / indexer can briefly lock target files during rename
       if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EACCES' || renameErr.code === 'EBUSY')) {
         fs.copyFileSync(tmpPath, absPath);
         fs.unlinkSync(tmpPath);
@@ -741,6 +522,7 @@ function createBlankScore({
 
 module.exports = {
   loadGenmuCore,
+  createTimeMap,
   loadScoreFile,
   saveScoreFile,
   createBlankScore,

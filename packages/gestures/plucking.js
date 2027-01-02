@@ -1,7 +1,14 @@
 
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { isStringRightTap, isStringTapH } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { DEFAULT_SAMPLE_RESOLVER } from '../instrument/sample-resolver.js';
+import { WOOD228_QUARANTINED } from '../instrument/instrument-profile.js';
+
 // Phrase, pulse, then individual finger. Work in notated time before scheduling.
 // Use only musical boundaries, not track names or absolute measure numbers.
-function pluckPlan(p,tm){
+export function pluckPlan(p,tm){
  const plan=new Map(),events=[],lanes=Array.from({length:6},()=>[])
  const depth=clamp(p.human/60*(p.phrase??68)/68,0,1.5)
  if(!depth)return plan
@@ -65,7 +72,8 @@ function pluckPlan(p,tm){
  }
  return plan
 }
-function pluckTake(s,f,target,level,previous,hand,wood=false,resolver=null){
+export function pluckTake(s,f,target,level,previous,hand,wood=false,resolver=null){
+ const bank=getBank()
  // On dropped strings, use the nearest same-string recording before transposing.
  // On repeated notes choose among actual performances without cycling in a fixed order.
  const res=resolver||(typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER:null)

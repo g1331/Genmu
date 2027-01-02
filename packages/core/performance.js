@@ -1,3 +1,36 @@
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import {
+ buildTuningTimeline, std, effectiveCapoAt, toneDefaults, hasAnyTapH,
+ columnRightTapStrings, hasExplicitPerStringRightTap, isStringTapH, columnAutoPercLevel,
+ isStringRightTap, harmonicSemitonesAboveOpen, shortStringChimeMidi, stoppedHarmonic,
+ normalizeCapos, isUniformCapo, normalizeAcoustics, syncActiveTrack,
+} from '../score/model.js';
+import { octaveHarmonic } from '../score/import-gp.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { WOOD228_STEEL_CAL } from '../instrument/instrument-profile.js';
+import { getSampleResolver } from '../instrument/sample-resolver.js';
+import { firstStringEngine } from '../audio/first-string.js';
+import { melodyPlan } from '../gestures/melody.js';
+import { alternatingHand, clippedStroke } from '../gestures/hands.js';
+import { pluckPlan, pluckTake } from '../gestures/plucking.js';
+import { contactLayer, makeFan, fingerFan, strokeSound } from '../gestures/roll.js';
+import { boardStroke, isDeadStroke, quickReturn, returnScale, jointStrike, quietReturn } from '../gestures/soundboard.js';
+import { pinchedChord } from '../gestures/pinch.js';
+import { expression, resolveFingers } from '../gestures/fretting.js';
+import { moveGestures } from '../gestures/pulse.js';
+import { hitEvent } from '../engine/strike.js';
+import { travel, slideJoins, connectSlides, collectSlides } from '../engine/slide.js';
+import {
+ isWood228, wood228PickHarmonic, wood228PickCleanString, wood228PolishStrokes, normalizePlaybackEngine,
+} from '../engine/wood228.js';
+import { strikeNodes } from '../engine/harmonics.js';
+import { planPlucks } from '../engine/pluck.js';
+import { planNodeContact, planThumbContact } from '../engine/radiation.js';
+import { melodyTakes } from '../engine/takes.js';
+import { planTreble } from '../engine/treble.js';
+import { resonanceTrack } from '../engine/coupling.js';
+
 function steelPitchComp(cents,scale=.79){
  const shift=Math.round(cents/100)*100
  return shift+clamp(cents-shift,-30,30)*scale
@@ -11,6 +44,7 @@ function buildTrackTuningTimeline(p,tm){
  return {hasChanges:false,openMidiAtTick:s=>base[s],openMidiAtSec:s=>base[s],pegDetuneForEvent:()=>null}
 }
 function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human,resolver=null){
+ const bank=getBank()
  const isOk=cid=>resolver?resolver.isSelectable(bank,cid):Boolean(typeof bank!=='undefined'&&bank[cid])
  if(typeof bank!=='undefined'&&bank.rh_0_2_2){
   const prefL=velocity<78?1:velocity<98?2:3
@@ -54,6 +88,7 @@ function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human,resolver=nu
  return null
 }
 function performanceNotes(p,tm,from=0){
+ const bank=getBank()
  const tuningTl=buildTrackTuningTimeline(p,tm)
  const sampleResolver=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const selPol=sampleResolver?.profile?.selectionPolicy
@@ -896,7 +931,7 @@ function performanceNotes(p,tm,from=0){
  planThumbContact(events)
  if(p.resonate!==false){
   const extCoup=Array.isArray(p._extCouplingEvents)&&p._extCouplingEvents.length?p._extCouplingEvents:null
-  if((events.length||extCoup)&&typeof window!=='undefined'){
+  if(events.length||extCoup){
    const resInput=extCoup?events.concat(extCoup):events
    const resEnd=tm.time+Math.max(.42,Number(p._renderTailSec)||0)
    events.push(...resonanceTrack(p,resInput,from,resEnd,null,tm))
@@ -1040,3 +1075,8 @@ function performanceNotesAll(p,tm,from=0){
 function arrangeAll(p,tm,from=0){
  return _collectTrackEvents(p,tm,from,true)
 }
+
+export {
+ steelPitchComp, steelNominalRms, buildTrackTuningTimeline, pickHarmonicBankFallback,
+ performanceNotes, performanceNotesAll, arrangeAll,
+};

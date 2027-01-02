@@ -1,4 +1,6 @@
-'use strict';
+import { STD_TUNING, clamp, pitch, clone } from '../shared/utils.js';
+import { writeBeat } from './rhythm.js';
+
 const std=STD_TUNING,toneDefaults={melody:55,tone:62,human:60,room:37,rub:43,amLevel:52,tapForce:76,buzz:36,backMute:50,flow:72,leadAccent:62,pmLevel:33,phrase:68,mutePressure:46,thumbLead:58,timeFeel:64}
 const TUNINGS={
  'Standard':[64,59,55,50,45,40],
@@ -21,7 +23,6 @@ const CAPO_PRESETS=[
  {id:'spider_dadgad',name:'DADGAD 蜘蛛夹 (2–4弦 2品)',enName:'DADGAD Spider (2-4 @2)',desc:'2–4 弦夹 2 品，外侧 1、5、6 弦开放共鸣',capos:[0,2,2,2,0,0]},
  {id:'spider_open_a',name:'开放和声蜘蛛夹 (2–5弦 2品)',enName:'Open Spider (2-5 @2)',desc:'2–5 弦夹 2 品，1 弦与 6 弦双 E 开放共鸣',capos:[0,2,2,2,2,0]}
 ]
-if(typeof globalThis!=='undefined'){globalThis.TUNINGS=TUNINGS;globalThis.TRACK_COLORS=TRACK_COLORS;globalThis.CAPO_PRESETS=CAPO_PRESETS}
 function normalizeCapos(val,fallback=0){
  if(Array.isArray(val)&&val.length===6){
   return val.map(v=>clamp(Math.round(+v||0),0,14))
@@ -657,8 +658,15 @@ function snapshotSettledHarmonics(tr,strings=null){
  const strSet=Array.isArray(strings)?new Set(strings):null
  const tl=buildTuningTimeline(tr)
  const snap=new Map()
+ let runningCapo=baseCaposOf(tr)
  for(let bi=0;bi<bars.length;bi++){
   const b=bars[bi]
+  if(b?.capo!=null)runningCapo=normalizeCapos(b.capo,runningCapo)
+  const barCapo=runningCapo
+  const hasCapoChanges=Array.isArray(b?.capoChanges)&&b.capoChanges.length>0
+  if(hasCapoChanges){
+   for(const [,cs] of b.capoChanges)runningCapo=normalizeCapos(cs,runningCapo)
+  }
   if(!b?.cols)continue
   const barStart=tl.barStarts[bi]||0
   for(const [xk,col] of Object.entries(b.cols)){
@@ -670,7 +678,14 @@ function snapshotSettledHarmonics(tr,strings=null){
     if(strSet&&!strSet.has(s))continue
     const fx=col.fx[s]
     if(fx&&fx.pitch!=null){
-     if(!capos)capos=effectiveCapoAt(tr,bi,cx)
+     if(!capos){
+      if(hasCapoChanges){
+       capos=barCapo
+       for(const [tx,cs] of b.capoChanges){
+        if(tx<=cx)capos=normalizeCapos(cs,capos)
+       }
+      }else capos=barCapo
+     }
      const shift=Number.isFinite(fx.capoShift)?Math.round(fx.capoShift):0
      snap.set(fx,{s,oldSettled:Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)+shift})
     }
@@ -685,8 +700,15 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
  const tl=buildTuningTimeline(tr)
  const hasSnap=snap instanceof Map
  const includeNewStructured=!!opts?.includeNewStructured
+ let runningCapo=baseCaposOf(tr)
  for(let bi=0;bi<bars.length;bi++){
   const b=bars[bi]
+  if(b?.capo!=null)runningCapo=normalizeCapos(b.capo,runningCapo)
+  const barCapo=runningCapo
+  const hasCapoChanges=Array.isArray(b?.capoChanges)&&b.capoChanges.length>0
+  if(hasCapoChanges){
+   for(const [,cs] of b.capoChanges)runningCapo=normalizeCapos(cs,runningCapo)
+  }
   if(!b?.cols)continue
   const barStart=tl.barStarts[bi]||0
   for(const [xk,col] of Object.entries(b.cols)){
@@ -703,7 +725,14 @@ function reconcileTrackHarmonics(tr,snap=null,strings=null,opts=null){
     if(hasSnap&&!snap.has(fx)){
      if(!includeNewStructured||!isStructured)continue
     }
-    if(!capos)capos=effectiveCapoAt(tr,bi,cx)
+    if(!capos){
+     if(hasCapoChanges){
+      capos=barCapo
+      for(const [tx,cs] of b.capoChanges){
+       if(tx<=cx)capos=normalizeCapos(cs,capos)
+      }
+     }else capos=barCapo
+    }
     const shift=Number.isFinite(fx.capoShift)?Math.round(fx.capoShift):0
     const newSettledOpen=Math.round(tl.openMidiAtTick(s,absTick,{settled:true}))+(capos[s]||0)+shift
     if(hasSnap&&snap.has(fx)&&newSettledOpen===snap.get(fx).oldSettled)continue
@@ -819,46 +848,6 @@ function hasAnyTapH(c){
  if(!c||!Array.isArray(c.f))return false
  for(let s=0;s<6;s++)if(isStringTapH(c,s))return true
  return false
-}
-if(typeof globalThis!=='undefined'){
- globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
- globalThis.NH_FRET_SEMITONES=NH_FRET_SEMITONES
- globalThis.stoppedHarmonic=stoppedHarmonic
- globalThis.harmonicNodeOffset=harmonicNodeOffset
- globalThis.harmonicSemitonesAboveOpen=harmonicSemitonesAboveOpen
- globalThis.noteSoundingMidiAt=noteSoundingMidiAt
- globalThis.harmonicsCanSlide=harmonicsCanSlide
- globalThis.baseTuningOf=baseTuningOf
- globalThis.buildTuningTimeline=buildTuningTimeline
- globalThis.reconcileTrackHarmonics=reconcileTrackHarmonics
- globalThis.effectiveTuningAt=effectiveTuningAt
- globalThis.snapshotSettledHarmonics=snapshotSettledHarmonics
- globalThis.reconcileSettledHarmonics=reconcileSettledHarmonics
- globalThis.formatTuningChangeLabel=formatTuningChangeLabel
- globalThis.hasExplicitPerStringRightTap=hasExplicitPerStringRightTap
- globalThis.isStringRightTap=isStringRightTap
- globalThis.columnRightTapStrings=columnRightTapStrings
- globalThis.hasAnyRightTap=hasAnyRightTap
- globalThis.isWholeColumnRightTap=isWholeColumnRightTap
- globalThis.migrateColumnRightTap=migrateColumnRightTap
- globalThis.hasExplicitPerStringTapH=hasExplicitPerStringTapH
- globalThis.isStringTapH=isStringTapH
- globalThis.hasAnyTapH=hasAnyTapH
- globalThis.HIT_TONE_KEYS=HIT_TONE_KEYS
- globalThis.HIT_TONE_DEFAULT=HIT_TONE_DEFAULT
- globalThis.normalizeHitTone=normalizeHitTone
- globalThis.hitToneValues=hitToneValues
- globalThis.columnAutoPercLevel=columnAutoPercLevel
- globalThis.RH_FINGER_LABELS=RH_FINGER_LABELS
- globalThis.normalizeRhFinger=normalizeRhFinger
- globalThis.formatRhFinger=formatRhFinger
- globalThis.VALID_PLUCK_ZONES=VALID_PLUCK_ZONES
- globalThis.VALID_BODY_PRESETS=VALID_BODY_PRESETS
- globalThis.ACOUSTICS_KEYS=ACOUSTICS_KEYS
- globalThis.ACOUSTICS_DEFAULT=ACOUSTICS_DEFAULT
- globalThis.normalizeAcoustics=normalizeAcoustics
- globalThis.acousticsValues=acousticsValues
- globalThis.resolveEffectiveAcoustics=resolveEffectiveAcoustics
 }
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}
 const shape=name=>[...shapes[name]].reverse().map(v=>v==='x'?null:+v)
@@ -1789,3 +1778,25 @@ function exampleDuo(opts={}){
  selectTrack(p,0)
  return p
 }
+
+export {
+ std, toneDefaults, TUNINGS, TRACK_COLORS, CAPO_PRESETS,
+ normalizeCapos, isUniformCapo, caposEqual, baseCaposOf, effectiveCapoAt, capoSpecFromArray, formatCapoLabel,
+ HARMONIC_NODE_SEMITONES, NH_FRET_SEMITONES, VALID_STOPPED_HARM_DELTAS, VALID_PLUCK_ZONES,
+ VALID_BODY_PRESETS, ACOUSTICS_KEYS, ACOUSTICS_DEFAULT, BODY_PRESET_OFFSETS,
+ normalizeAcoustics, acousticsValues, resolveEffectiveAcoustics,
+ VALID_BAR_SFX_KINDS, RH_FINGER_LABELS, normalizeRhFinger, formatRhFinger,
+ HIT_TONE_KEYS, HIT_TONE_DEFAULT, normalizeHitTone, hitToneValues, columnAutoPercLevel,
+ BEHIND_NUT_CHIME_MIDI, shortStringChimeMidi, normalizeBarSfx, reconcileP2NoteFx,
+ migrateColumnMuteForChimes, clearColumnChimesForMute, stoppedHarmonic, harmonicNodeOffset,
+ harmonicSemitonesAboveOpen, noteSoundingMidiAt, harmonicsCanSlide,
+ baseTuningOf, buildTuningTimeline, _evalTuningStateAt, effectiveTuningAt,
+ snapshotSettledHarmonics, reconcileTrackHarmonics, reconcileSettledHarmonics, formatTuningChangeLabel,
+ hasExplicitPerStringRightTap, isStringRightTap, columnRightTapStrings, hasAnyRightTap,
+ isWholeColumnRightTap, migrateColumnRightTap, hasExplicitPerStringTapH, isStringTapH, hasAnyTapH,
+ shapes, shape, tuningLabel, ALLOWED_TRACK_INSTRUMENT_KEYS, normalizeTrackInstrument,
+ nextBarId, ensureBarIds, bar, column, makeTrack, _trackBasePitch, _mirrorTrackToTop, _syncMasterBarMeta,
+ activeTrackOf, ensureMultiTrack, syncActiveTrack, selectTrack, addTrack, removeTrack,
+ cloneMasterBarLayout, clearTrackBarContent, replaceTrackBarContent, ensureBarCount,
+ spliceMasterBars, insertMasterBar, deleteMasterBar, sliceProject, blank, example, exampleDuo,
+};

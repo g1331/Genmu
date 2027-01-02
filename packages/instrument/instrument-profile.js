@@ -1,6 +1,9 @@
 // Authoritative declarative instrument profile compiler & registry (pure zero-DOM).
-// Compiles OFFICIAL_WOOD228_DATA into an immutable OfficialWood228Profile and exposes
-// read-only backward-compatible globals for the wood228 audio engine.
+// Imports official-wood228.json directly via esbuild JSON bundling, compiles it
+// into an immutable OfficialWood228Profile, and exposes read-only views for the engine.
+import OFFICIAL_WOOD228_DATA from './official-wood228.json';
+
+export { OFFICIAL_WOOD228_DATA };
 
 function deepFreezeProfileValue(value) {
  if (!value || typeof value !== 'object') return value
@@ -14,7 +17,7 @@ function deepFreezeProfileValue(value) {
  return Object.freeze(value)
 }
 
-const TRUSTED_BUNDLED_ROOM_IRS = Object.freeze({
+export const TRUSTED_BUNDLED_ROOM_IRS = Object.freeze({
  room_wood228: Object.freeze({
   id: 'room_wood228',
   sampleRate: 48000,
@@ -70,7 +73,7 @@ function canonicalProfileJson(value) {
  return '{' + parts.join(',') + '}'
 }
 
-function createReadOnlyIdSet(iterable) {
+export function createReadOnlyIdSet(iterable) {
  const inner = new Set()
  if (iterable && typeof iterable[Symbol.iterator] === 'function') {
   for (const item of iterable) {
@@ -201,7 +204,7 @@ function sanitizeStrings(rawStrings, baseStrings) {
  return deepFreezeProfileValue(out)
 }
 
-function compileInstrumentProfile(rawData, baseProfile = null) {
+export function compileInstrumentProfile(rawData, baseProfile = null) {
  const base = baseProfile || null
  const src = rawData && typeof rawData === 'object' ? rawData : {}
 
@@ -325,21 +328,19 @@ function compileInstrumentProfile(rawData, baseProfile = null) {
  })
 }
 
-const OFFICIAL_WOOD228_PROFILE = compileInstrumentProfile(
- typeof OFFICIAL_WOOD228_DATA !== 'undefined' ? OFFICIAL_WOOD228_DATA : {}
-)
+export const OFFICIAL_WOOD228_PROFILE = compileInstrumentProfile(OFFICIAL_WOOD228_DATA)
 
 // Read-only backward-compatible global views backed by the immutable OfficialWood228Profile.
-const WOOD228_QUARANTINED = OFFICIAL_WOOD228_PROFILE.officialExcluded
-const WOOD228_STEEL_CAL = OFFICIAL_WOOD228_PROFILE.steelCal
-const WOOD228_HARM_CAL = OFFICIAL_WOOD228_PROFILE.harmCal
-const WOOD228_CONTACT_CAL = OFFICIAL_WOOD228_PROFILE.contactCal
+export const WOOD228_QUARANTINED = OFFICIAL_WOOD228_PROFILE.officialExcluded
+export const WOOD228_STEEL_CAL = OFFICIAL_WOOD228_PROFILE.steelCal
+export const WOOD228_HARM_CAL = OFFICIAL_WOOD228_PROFILE.harmCal
+export const WOOD228_CONTACT_CAL = OFFICIAL_WOOD228_PROFILE.contactCal
 
 const _compiledCustomProfiles = new WeakMap()
 const _registeredProfiles = new Map()
 _registeredProfiles.set(OFFICIAL_WOOD228_PROFILE.id, OFFICIAL_WOOD228_PROFILE)
 
-function registerInstrumentProfile(rawOrCompiled) {
+export function registerInstrumentProfile(rawOrCompiled) {
  if (!rawOrCompiled || typeof rawOrCompiled !== 'object') return null
  const compiled = rawOrCompiled.officialExcluded && Object.isFrozen(rawOrCompiled)
   ? rawOrCompiled
@@ -348,7 +349,7 @@ function registerInstrumentProfile(rawOrCompiled) {
  return compiled
 }
 
-function getActiveInstrumentProfile(trackOrProject) {
+export function getActiveInstrumentProfile(trackOrProject) {
  if (!trackOrProject || typeof trackOrProject !== 'object') return OFFICIAL_WOOD228_PROFILE
  if (trackOrProject.officialExcluded && trackOrProject.selectionPolicy && Object.isFrozen(trackOrProject)) {
   return trackOrProject
@@ -395,7 +396,7 @@ function getActiveInstrumentProfile(trackOrProject) {
  return compiled
 }
 
-function getInstrumentCacheDigest(trackOrProject) {
+export function getInstrumentCacheDigest(trackOrProject) {
  if (typeof trackOrProject === 'string') {
   return trackOrProject.trim() || OFFICIAL_WOOD228_PROFILE.cacheDigest
  }
@@ -412,18 +413,3 @@ function getInstrumentCacheDigest(trackOrProject) {
  return getActiveInstrumentProfile(trackOrProject).cacheDigest
 }
 
-if (typeof module !== 'undefined' && module.exports) {
- module.exports = {
-  OFFICIAL_WOOD228_PROFILE,
-  TRUSTED_BUNDLED_ROOM_IRS,
-  WOOD228_QUARANTINED,
-  WOOD228_STEEL_CAL,
-  WOOD228_HARM_CAL,
-  WOOD228_CONTACT_CAL,
-  createReadOnlyIdSet,
-  compileInstrumentProfile,
-  registerInstrumentProfile,
-  getActiveInstrumentProfile,
-  getInstrumentCacheDigest
- }
-}

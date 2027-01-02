@@ -41,8 +41,10 @@
     "assets/banks/LICENSE",
     "assets/banks-manifest.json",
     "assets/ir/",
+    "dist/node/genmu-core.cjs",
     "packages/",
     "tools/build-updater-manifest.cjs",
+    "tools/build.mjs",
     "tools/build.py",
     "tools/build_app.py",
     "tools/dev.py",
@@ -58,6 +60,8 @@
     "dev": "node tools/run-py.cjs -u tools/dev.py",
     "build": "node tools/run-py.cjs tools/build.py",
     "build:app": "node tools/run-py.cjs tools/build_app.py",
+    "build:node": "node tools/build.mjs --target=node",
+    "prepack": "node tools/build.mjs --target=node",
     "standalone": "node tools/run-py.cjs tools/build.py",
     "fetch-banks": "node tools/fetch-banks.cjs",
     "pack-banks": "node tools/run-py.cjs tools/pack-banks.py",
@@ -77,6 +81,7 @@
     "ogg-opus-decoder": "1.6.16"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "playwright-core": "1.66.0"
   }
 }

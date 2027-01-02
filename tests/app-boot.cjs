@@ -50,9 +50,11 @@ function startServer() {
   assert.ok(fs.existsSync(path.join(APP_DIR, 'THIRD_PARTY_NOTICES.md')), 'dist/app/THIRD_PARTY_NOTICES.md missing');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'resonance-worker.js')), 'dist/app/assets/resonance-worker.js missing');
   assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'playback-clock-worker.js')), 'dist/app/assets/playback-clock-worker.js missing');
+  assert.ok(fs.existsSync(path.join(APP_DIR, 'assets', 'first-string-worker.js')), 'dist/app/assets/first-string-worker.js missing');
   const swText = fs.readFileSync(path.join(APP_DIR, 'sw.js'), 'utf8');
   assert.ok(swText.includes('./assets/resonance-worker.js'), 'dist/app/sw.js must precache resonance-worker.js');
   assert.ok(swText.includes('./assets/playback-clock-worker.js'), 'dist/app/sw.js must precache playback-clock-worker.js');
+  assert.ok(swText.includes('./assets/first-string-worker.js'), 'dist/app/sw.js must precache first-string-worker.js');
   const banksManifest = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'banks', 'manifest.json'), 'utf8'));
   assert.ok(
     Array.isArray(banksManifest.banks) &&
@@ -144,6 +146,19 @@ function startServer() {
         window.validate = origValidate;
       }
 
+      const runtimeAppCheck = (() => {
+        const rt = window.GenmuRuntime;
+        const proj = rt.example();
+        const fing = rt.validateFingering(proj);
+        const dry = rt.patchBars(proj, [{ op: 'set_bar_meta', bar: 1, section: 'PwaDryRun' }]);
+        return {
+          frozen: Boolean(rt && Object.isFrozen(rt)),
+          apiVersion: rt?.apiVersion,
+          fingeringOk: fing?.ok === true,
+          dryPatchOk: dry?.ok === true && dry?.project?.bars?.[0]?.section === 'PwaDryRun' && proj.bars[0].section !== 'PwaDryRun',
+        };
+      })();
+
       return {
         bankKeys: Object.keys(window.bank || {}).length,
         hasCoreSamples: Boolean(
@@ -172,6 +187,7 @@ function startServer() {
         goodIntegrityOk,
         badIntegrityRejected,
         failClosedThrew,
+        runtimeAppCheck,
       };
     });
     console.log('PWA SPLIT-ASSET BOOT:', { bootMs, ...info });
@@ -199,6 +215,10 @@ function startServer() {
     assert.equal(info.goodIntegrityOk, true, 'verifyBankIntegrity must accept matching SHA-256');
     assert.equal(info.badIntegrityRejected, true, 'verifyBankIntegrity must reject mismatched SHA-256');
     assert.equal(info.failClosedThrew, true, 'Desktop file-open validation must fail closed when window.validate is unavailable');
+    assert.equal(info.runtimeAppCheck.frozen, true, 'dist/app/ window.GenmuRuntime must be frozen');
+    assert.equal(info.runtimeAppCheck.apiVersion, 1, 'dist/app/ GenmuRuntime.apiVersion must be 1');
+    assert.equal(info.runtimeAppCheck.fingeringOk, true, 'dist/app/ GenmuRuntime.validateFingering() must work in browser');
+    assert.equal(info.runtimeAppCheck.dryPatchOk, true, 'dist/app/ GenmuRuntime.patchBars() dry-run must work in browser');
     assert.deepEqual(errors, [], 'Unexpected errors: ' + errors.join('; '));
 
     // P1-3 Regression Test: Stale Generation-A Service Worker holding old banks/steel.json

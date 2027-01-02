@@ -13,7 +13,8 @@
  window.__GENMU_SCORES__=window.__GENMU_SCORES__||[];
  window.__GENMU_WORKER_URLS__=(bootConfig&&bootConfig.workers)||{
   resonance:'./assets/resonance-worker.js',
-  playbackClock:'./assets/playback-clock-worker.js'
+  playbackClock:'./assets/playback-clock-worker.js',
+  firstString:'./assets/first-string-worker.js'
  };
 
  function fillSteelAliases(b){

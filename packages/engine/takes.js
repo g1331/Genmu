@@ -1,6 +1,18 @@
 // Choose the sounding length and the physical string independently. When a
 // player tunes high E down to C, F, F# and G should not all use the F take.
-function melodyTakes(events,p){
+import { clamp } from '../shared/utils.js';
+import { random } from '../score/clock.js';
+import { std } from '../score/model.js';
+import { getBank } from '../instrument/bank-provider.js';
+import { getSampleResolver } from '../instrument/sample-resolver.js';
+import { context, decode } from '../audio/decode.js';
+import { measuredAttack } from '../audio/attack.js';
+import { isWood228 } from './wood228.js';
+import { palmTake, micTake } from './acoustic.js';
+import { readAt, rmsWindow } from './slide.js';
+
+export function melodyTakes(events,p){
+ const bank=getBank()
  const wood=!!p&&typeof isWood228==='function'&&isWood228(p)
  const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const isOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid])
@@ -84,7 +96,8 @@ function melodyTakes(events,p){
 }
 // The closed length changes the pitch of the harmonic. Add the measured
 // release of a touched string and keep the fretted take for its long modes.
-async function stoppedNode(e){
+export async function stoppedNode(e){
+ const bank=getBank()
  const [ring,touch]=await Promise.all([decode(e.id),decode(e.fx.touchSource)])
  const sr=ring.sampleRate,x=ring.getChannelData(0),a=touch.getChannelData(0)
  const len=Math.min(x.length,Math.ceil((e.end-e.at+.35)*sr*2**(e.detune/1200)))
@@ -106,7 +119,7 @@ async function stoppedNode(e){
 }
 // An impact is taken from an actual change of stopped length. Match it
 // to the target's steady recording in phase, never starting a second pick.
-function matchHammer(e,rec,hit,signal,rate,sr){
+export function matchHammer(e,rec,hit,signal,rate,sr){
  const a=e.fx.leftVoice,src=hit.getChannelData(0),u=a.hitRate
  const hz=440*2**((e.midiOpen+e.f-69)/12)
  const length=Math.min(signal.length,Math.round(sr*Math.min(.24*rate,.285/u)))
@@ -135,7 +148,7 @@ function matchHammer(e,rec,hit,signal,rate,sr){
 }
 // A pull-off sends the string sideways at the departing fret. The short
 // delay is a fraction of the new period determined by the released length.
-function fingerRelease(e,data,rate,sr){
+export function fingerRelease(e,data,rate,sr){
  const a=e.fx.leftVoice,hz=440*2**((e.midiOpen+e.f-69)/12)
  const pluck=clamp(1-2**(-a.gap/12),.046,.43)
  const offset=clamp(sr*rate*pluck/hz,1,160)

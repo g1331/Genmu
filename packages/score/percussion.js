@@ -1,19 +1,22 @@
+import { clamp } from '../shared/utils.js';
+import { bodyTracks } from './import-gp.js';
+
 // 100% Pure Acoustic Guitar Percussion Mapping:
 // Maps every GP drum/percussion/body-hit track strictly to real acoustic guitar
 // body/string percussion (PM palm-heel kick, 5x5 body/tap strikes, fretboard slap).
-function isPercussionTrack(track,staff){
+export function isPercussionTrack(track,staff){
  if(staff?.isPercussion)return true
  const name=(track?.name||'').trim()
  return /^(?:drum(?:s|kit| set)?|percussion|body[ _-]*(?:hit|tap|perc)|打击乐器?|打击|敲击|拍箱|琴箱击打|cajon)$/i.test(name)&&(!staff||staff.tuning.length!==6)
 }
-function percussionTracks(score){
+export function percussionTracks(score){
  return score.tracks.flatMap(t=>t.staves.filter(s=>isPercussionTrack(t,s)))
 }
-function companionTracks(score){
+export function companionTracks(score){
  if(bodyTracks(score).length)return []
  return score.tracks.filter(t=>!t.playbackInfo?.isMute).flatMap(t=>t.staves.filter(s=>isPercussionTrack(t,s)))
 }
-function companionHit(audioNote,dyn,time){
+export function companionHit(audioNote,dyn,time){
  if(!Number.isFinite(audioNote)||audioNote<20||audioNote>100)return null
  // [type, spot(0..4), contact(0..4), velocityOffset]
  // spots: 0=lower bout, 1=near bridge, 2=soundhole edge, 3=upper bout, 4=side/rib

@@ -1,24 +1,33 @@
 // Relative response by contact point and striking surface. Voiced by ear, not measured IRs.
-const spots=[
+import { editorSession } from '../shared/session.js';
+import { random } from '../score/clock.js';
+import { normalizeHitTone } from '../score/model.js';
+import { bankProvider } from '../instrument/bank-provider.js';
+import { OFFICIAL_WOOD228_PROFILE, getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
+import { context, decode } from '../audio/decode.js';
+import { kick30 } from '../gestures/hands.js';
+import { palmContact } from './palm.js';
+
+export const spots=[
  {name:'下琴腹',desc:'面板靠近琴尾，低频饱满',a:[1,.86,.66,.48,.24,.19,.11],decay:1.12,bass:1,top:.60},
  {name:'琴桥旁',desc:'琴桥下方，起音结实，带弦的余振',a:[.71,.95,.8,.64,.4,.23,.15],decay:1,bass:.75,top:.88},
  {name:'音孔边',desc:'音孔外沿，空腔共鸣明显',a:[.83,.39,.42,.69,.45,.35,.25],decay:.92,bass:.47,top:1.07},
  {name:'上琴肩',desc:'靠近琴颈的面板，声音短而集中',a:[.27,.37,.55,.84,.59,.48,.31],decay:.72,bass:.26,top:1.19},
  {name:'侧板',desc:'琴腰侧面，木质敲击声清脆',a:[.12,.18,.3,.39,.94,.77,.5],decay:.61,bass:.11,top:1.43}
 ]
-const hands=[
+export const hands=[
  {name:'掌根',low:1.15,detail:.37,snap:.13,cut:1350,attack:.0028,damp:.76},
  {name:'指腹',low:.83,detail:.78,snap:.16,cut:2550,attack:.0016,damp:.9},
  {name:'指尖',low:.43,detail:.98,snap:.34,cut:4800,attack:.0008,damp:1},
  {name:'指甲',low:.13,detail:.67,snap:1.07,cut:12600,attack:.00018,damp:1.07},
  {name:'指关节',low:.6,detail:1.1,snap:.53,cut:5900,attack:.00044,damp:1.16}
 ]
-function hitInfo(h){
+export function hitInfo(h){
  let tap=h[2]==='tap',pm=h[2]==='pm'
  let tone=typeof normalizeHitTone==='function'?normalizeHitTone(h[5]):null
  return {spot:h[3]??(pm?2:tap?3:0),hand:h[4]??(pm?0:tap?2:1),v:h[1],tone}
 }
-function hitEvent(h,j,beat,human,from){
+export function hitEvent(h,j,beat,human,from){
  let {spot,hand,v,tone}=hitInfo(h),slap=h[2]==='slap',variant=(j*5)%16
  const hitPol=typeof OFFICIAL_WOOD228_PROFILE!=='undefined'?OFFICIAL_WOOD228_PROFILE.selectionPolicy?.hit:null
  const softMax=hitPol?.softMax??55,firmMin=hitPol?.firmMin??93
@@ -30,12 +39,13 @@ function hitEvent(h,j,beat,human,from){
  const detuneBreath=j===0?0:(Math.max(11,human*20)*Math.sin(j*4.33+spot*.37))
  return {id,beat,at,end:at+.37,gain:(slap?.22:.38)*Math.pow(v/68,1.24)*(1+gainBreath),delay:0,detune:detuneBreath,s:6,fx}
 }
-const impacts=new Map()
-async function impactBuffer(id,profileOrProject){
+export const impacts=new Map()
+export async function impactBuffer(id,profileOrProject){
  let ctx=context(),sr=ctx.sampleRate
- const scope=profileOrProject!==undefined?profileOrProject:(typeof project!=='undefined'?project:null)
- const digest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(scope):'wood228@1'
- const cacheKey=digest+'@'+sr+':'+id
+ const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
+ const digest=getInstrumentCacheDigest(scope)
+ const bankToken=bankProvider.getBankToken()
+ const cacheKey=digest+'@'+sr+'@'+bankToken+':'+id
  if(impacts.has(cacheKey))return impacts.get(cacheKey)
  let [,loc,contact,j,layer]=id.split('_').map(Number),spot=spots[loc],hand=hands[contact]
  let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(k=>decode(k,profileOrProject)))
@@ -112,7 +122,7 @@ async function impactBuffer(id,profileOrProject){
 
 // The lower bout gives under the heel. Drive the air and plate during
 // compression, then unload the plate with a smaller opposing impulse.
-function lowerBout(x,sr,raw,layer,rng){
+export function lowerBout(x,sr,raw,layer,rng){
  const strength=[.8,1,1.22][layer],flex=rng()-.5,skinMix=rng()-.5,disp=rng()-.5
  const dt=(.005+.0018*flex)/strength,rebound=1.3+.12*disp
  const modes=[[87+4.5*flex,.86,12.7*(1+.08*disp)],[169+6*flex,.20,26*(1+.08*skinMix)],[214+6*disp,.14,31],[338+9*disp,.083,34],[488+14*skinMix,.057,53]]

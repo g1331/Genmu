@@ -1,7 +1,7 @@
 // A small modal companion to the sampled strings, shared across the entire phrase.
 // Each mode carries displacement and velocity. An orthogonal rotation exchanges
 // energy between the collective bridge velocity and the plate, in both directions.
-function createResonanceCore(cfg){
+export function createResonanceCore(cfg){
  const clampFn=(n,l,h)=>Math.max(l,Math.min(h,n))
  const randomFn=seed=>()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
  const speedAtFn=(u,style)=>{

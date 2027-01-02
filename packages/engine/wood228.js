@@ -8,6 +8,18 @@
 // Official wood228 quarantine set, calibration tables, body EQ, string defaults, and
 // selection policy live declaratively in packages/instrument/official-wood228.json
 // (compiled by packages/instrument/instrument-profile.js & resolved via sample-resolver.js).
+import { clamp } from '../shared/utils.js';
+import { std, normalizeAcoustics, resolveEffectiveAcoustics, stoppedHarmonic, baseCaposOf } from '../score/model.js';
+import { octaveHarmonic } from '../score/import-gp.js';
+import { bankProvider, getBank } from '../instrument/bank-provider.js';
+import {
+ getActiveInstrumentProfile, getInstrumentCacheDigest, OFFICIAL_WOOD228_PROFILE,
+ WOOD228_QUARANTINED, WOOD228_HARM_CAL, WOOD228_STEEL_CAL, WOOD228_CONTACT_CAL,
+} from '../instrument/instrument-profile.js';
+import { getSampleResolver, DEFAULT_SAMPLE_RESOLVER, setEventResolver } from '../instrument/sample-resolver.js';
+import { measuredAttack } from '../audio/attack.js';
+import { steelNominalRms, steelPitchComp } from '../core/performance.js';
+import { takeEnergy } from './pluck.js';
 
 const RETIRED_PLAYBACK_ENGINES=new Set(['e16','six','hybrid','live227'])
 function normalizePlaybackEngine(engine){
@@ -36,6 +48,8 @@ const WOOD228_TRUSTED_IR_ASSETS=Object.freeze({
 })
 function wood228RoomBuffer(ctx,profileOrProject){
  if(!ctx)return null
+ const activeBank=bankProvider.getBank()
+ const bank=activeBank||{}
  const prof=typeof getActiveInstrumentProfile==='function'?getActiveInstrumentProfile(profileOrProject):null
  const reqIrId=prof?.roomIr?.id
  const irId=(typeof reqIrId==='string'&&Object.prototype.hasOwnProperty.call(WOOD228_TRUSTED_IR_ASSETS,reqIrId))
@@ -46,7 +60,8 @@ function wood228RoomBuffer(ctx,profileOrProject){
  const rawTargetRate=Number(ctx.sampleRate)
  const targetRate=(Number.isFinite(rawTargetRate)&&rawTargetRate>=WOOD228_IR_MIN_RATE&&rawTargetRate<=WOOD228_IR_MAX_RATE)?rawTargetRate:srcRate
  const cacheDigest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(prof||profileOrProject):'wood228@1'
- const cacheKey=cacheDigest+'@'+targetRate+':'+irId
+ const bankToken=bankProvider.getBankToken(activeBank)
+ const cacheKey=cacheDigest+'@'+targetRate+'@'+bankToken+':'+irId
  let ctxMap=wood228IrCache.get(ctx)
  if(ctxMap&&ctxMap.has(cacheKey))return ctxMap.get(cacheKey)
  const rec=bank[irId]
@@ -282,6 +297,7 @@ function wood228PluckPosToPoint(pos){
 }
 
 function wood228VoiceChain(ctx,e,output,start){
+ const bank=getBank()
  const s=e.s,f=e.fx
  let head=output
  const add=(type,freq,q,gain)=>{
@@ -439,6 +455,7 @@ function wood228VoiceChain(ctx,e,output,start){
 // and Tapped Harmonics (tapH). Eliminates synthetic comb-filter `node:*`, muffled `nh_*`/`ah_*`,
 // and harsh `stoppedNode` high-passed noise paste.
 function wood228PickHarmonic(s,f,fx,c,p,last,t,human,velocity,layer,order,mute,handNote){
+ const bank=getBank()
  if(!bank.rh_0_2_2||mute)return null
  const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const isHarmOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid]&&!(typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(cid)))
@@ -718,6 +735,7 @@ function wood228TastoChain(ctx,e,dst){
 // into the nickel fret crown (+8 cent impact tension kick, bright 2.6-6 kHz bronze-on-fret clang, full
 // uncompressed sustaining string body, zero muddy cardboard thud or horizontal brush scrape).
 function wood228RightTapVoice(ctx,v,env,e,start,dur){
+ const bank=getBank()
  const s=e.s,isTapHComp=e.fx.wood228RightTap==='tapH'
  const vel=clamp((e.velocity||86)/92,.65,1.25)
  const baseDetune=e.path?0:e.detune,pitchKick=(isTapHComp?8.2:7.8)*vel
@@ -790,6 +808,7 @@ function wood228TamboraVoice(ctx,v,env,e,start,dur){
 // `steel.json` on S1-S5). Used across all wood228 non-plain string techniques (L.H. tap, H/P,
 // slides, bends, AM, rasgueado, rightTap, tapH companions) so ZERO quarantined takes are used.
 function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,prevId=null,prev2Id=null,resolver=null){
+ const bank=getBank()
  const res=resolver||(typeof DEFAULT_SAMPLE_RESOLVER!=='undefined'?DEFAULT_SAMPLE_RESOLVER:null)
  const isOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid]&&!WOOD228_QUARANTINED.has(cid))
  const pol=res?.profile?.selectionPolicy
@@ -905,6 +924,7 @@ function wood228PickCleanString(s,note,open,seed,preferFirm=false,velocity=null,
 
 const wood228Cleaned=new WeakSet()
 function wood228CleanEvent(e,prevId=null,opts=null){
+ const bank=getBank()
  if(!e||!(e.s<6)||wood228Cleaned.has(e))return false
  const f=e.fx
  if(f.model||f.dead||f.pitch!=null||f.wood228Harm||f.palmSample||f.directTake||f.airTake||f.voiced)return false
@@ -1018,6 +1038,7 @@ function wood228TapStringVoice(ctx,v,env,e,start,dur){
 //   1-3. Upgrade `xx` dead-note strums to onset-aligned real `mu_*`, normalize `brush`/`back`,
 //        replace synthetic `node:*` (`fx.caught`), and de-ring `fx.blocked`.
 function wood228PolishStrokes(events,p){
+ const bank=getBank()
  if(!isWood228(p))return events
  const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const BRIGHT_SLAPS=['slap5','slap1','slap2','slap6']
@@ -1488,3 +1509,14 @@ function wood228PolishStrokes(events,p){
  }
  return events
 }
+
+export {
+ RETIRED_PLAYBACK_ENGINES, normalizePlaybackEngine, isWood228,
+ wood228IrCache, WOOD228_IR_CACHE_MAX_PER_CTX, WOOD228_IR_MIN_RATE, WOOD228_IR_MAX_RATE,
+ WOOD228_IR_MAX_SEC, WOOD228_TRUSTED_IR_ASSETS,
+ wood228RoomBuffer, wood228WetGain, wood228ToneDb, resolveProjectBusAcoustics, wood228Bus,
+ wood228NeutralEdge, wood228PluckPosToPoint, wood228VoiceChain, wood228PickHarmonic,
+ wood228HarmonicChain, wood228DeadVoice, wood228SnapPizzVoice, wood228PonticelloChain,
+ wood228TastoChain, wood228RightTapVoice, wood228TamboraVoice, wood228PickCleanString,
+ wood228Cleaned, wood228CleanEvent, wood228TapStringVoice, wood228PolishStrokes,
+};
