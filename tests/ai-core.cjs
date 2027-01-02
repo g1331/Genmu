@@ -2400,6 +2400,52 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
     assert(/Diagnostics:\s+brightness=\+/.test(diffOut) && /transient=/.test(diffOut) && /ringover=0/.test(diffOut), `Expected Diagnostics line in genmu-cli diff output:\n${diffOut}`);
     passed++;
     console.log('  PASS  genmu-cli diff human output surfaces brightness/transient/ringover summary');
+
+    // (E) Phase 4: Shared packages/edit anchors & diagnostics + barId patch addressing
+    const editCore = loadGenmuCore();
+    const editProj = createBlankScore({ title: 'Edit Seam Test', bpm: 112, bars: 3 });
+    const bar2Id = editProj.bars[1].id;
+    assert(typeof bar2Id === 'string' && bar2Id.length > 0, 'Expected stable barId on bar 2');
+
+    const ancByNum = editCore.resolveBarAnchor(editProj, 2);
+    const ancById = editCore.resolveBarAnchor(editProj, bar2Id);
+    assert.strictEqual(ancByNum.barIndex, 1);
+    assert.strictEqual(ancById.barIndex, 1);
+    assert.strictEqual(ancById.barId, bar2Id);
+    assert(editCore.resolveBarAnchor(editProj, { bar: 1, barId: bar2Id }).error, 'Conflicting bar and barId must error');
+
+    const canonAnc = editCore.createAnchor({ trackIndex: 0, bar: 2, barId: bar2Id, tick: 480, string: 0 });
+    assert.deepStrictEqual(canonAnc, { trackIndex: 0, bar: 2, barId: bar2Id, tick: 480, string: 0 });
+
+    const barIdOps = [
+      { op: 'set_note', barId: bar2Id, tick: 0, string: 0, fret: 5, duration: 960 },
+      { op: 'set_technique', barId: bar2Id, tick: 0, string: 0, technique: 'vibrato', value: true },
+      { op: 'set_bar_meta', barId: bar2Id, section: 'BridgeById' },
+      { op: 'set_acoustics', acoustics: { bodyPreset: 'om-fingerstyle', bodyWarmth: 62 } },
+    ];
+    const barIdRes = patchBars(editProj, barIdOps);
+    assert.strictEqual(barIdRes.ok, true, `barId patchBars failed: ${JSON.stringify(barIdRes.errors)}`);
+    assert.strictEqual(barIdRes.project.bars[1].section, 'BridgeById');
+    assert.strictEqual(barIdRes.project.bars[1].cols[0].f[0], 5);
+    assert.strictEqual(barIdRes.project.bars[1].cols[0].fx[0].vib, true);
+    assert.strictEqual(barIdRes.project.tracks[0].acoustics.bodyPreset, 'om-fingerstyle');
+
+    const proposal = editCore.summarizePatchProposal(editProj, barIdRes, barIdOps);
+    assert.strictEqual(proposal.ok, true);
+    assert.strictEqual(proposal.applied, 4);
+    assert.deepStrictEqual(proposal.touchedBars.bars, [2]);
+    assert.deepStrictEqual(proposal.touchedBars.barIds, [bar2Id]);
+    const comfortDiag = editCore.createDiagnostic({
+      severity: 'comfort',
+      code: 'WIDE_STRETCH',
+      message: 'Stretch exceeds 4 frets',
+      anchor: { barId: bar2Id, tick: 0, string: 0 },
+    }, barIdRes.project);
+    assert.strictEqual(comfortDiag.severity, 'comfort');
+    assert.strictEqual(comfortDiag.anchor.bar, 2);
+    assert.strictEqual(comfortDiag.anchor.barId, bar2Id);
+    passed++;
+    console.log('  PASS  Phase 4 packages/edit anchors/diagnostics & barId-addressed patchBars');
   } catch (err) {
     failed++;
     console.error('  FAIL  Issue #66 diffAudio diagnostics & CLI summary');

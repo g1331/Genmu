@@ -57,29 +57,6 @@ function buildTiming(p){
 // ============================================================================
 // Scoped Styles (Drop Overlay & Speed Trainer Badge)
 // ============================================================================
-let _pkStyleInjected = false;
-function ensureStyles(){
- if(_pkStyleInjected || typeof document === 'undefined') return;
- if(document.getElementById('practice-kit-style')){ _pkStyleInjected = true; return; }
- _pkStyleInjected = true;
- const st = document.createElement('style');
- st.id = 'practice-kit-style';
- st.textContent = `
-:where(#genmuDropOverlay){position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(10,12,15,.56);opacity:0;pointer-events:none;transition:opacity .12s ease}
-:where(#genmuDropOverlay.visible){opacity:1;pointer-events:auto}
-:where(#genmuDropOverlay .dropCard){display:flex;flex-direction:column;align-items:center;gap:8px;padding:24px 32px;border-radius:8px;border:1.5px dashed var(--ui-accent,var(--gold,#ffbe6d));background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);box-shadow:0 16px 40px rgba(0,0,0,.44);text-align:center;max-width:min(480px,90vw)}
-:where(#genmuDropOverlay .dropIcon){font-size:28px;line-height:1;color:var(--ui-accent,var(--gold,#ffbe6d))}
-:where(#genmuDropOverlay .dropTitle){font-size:15.5px;font-weight:600;letter-spacing:.2px}
-:where(#genmuDropOverlay .dropSub){font-size:12px;color:var(--ui-text-secondary,#98a3ad);font-family:var(--mono,Consolas,monospace)}
-[data-ui-theme="light"] :where(#genmuDropOverlay){background:rgba(15,23,42,.38)}
-[data-ui-theme="light"] :where(#genmuDropOverlay .dropCard){background:#ffffff;color:#1b2026;border-color:#c97416}
-[data-ui-theme="light"] :where(#genmuDropOverlay .dropSub){color:#5c6672}
-:where(.pk-speed-badge){display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 7px;border-radius:4px;font:600 11px var(--mono,Consolas,monospace);background:rgba(245,166,66,.14);border:1px solid rgba(245,166,66,.46);color:var(--ui-accent,var(--gold,#ffbe6d));white-space:nowrap}
-:where(.pk-speed-badge:empty){display:none}
-[data-ui-theme="light"] :where(.pk-speed-badge){background:rgba(201,116,22,.11);border-color:rgba(201,116,22,.42);color:#9a5208}
-`;
- document.head.append(st);
-}
 
 // ============================================================================
 // 1. Sample-Accurate Web Audio Acoustic Rosewood Metronome & 1-Bar Count-In
@@ -374,7 +351,6 @@ function formatBadge(){
 function updateBadge(el){
  const node = el || _badgeEl || (typeof document !== 'undefined' ? document.getElementById('speedTrainerBadge') : null);
  if(!node) return;
- ensureStyles();
  node.classList.add('pk-speed-badge');
  const txt = formatBadge();
  node.textContent = txt;
@@ -919,7 +895,6 @@ function hasDraggedFiles(dt){
 function bindDropZone(onFile, opts = {}){
  if(typeof window === 'undefined' || typeof document === 'undefined') return () => {};
  if(_unbindDrop){ _unbindDrop(); _unbindDrop = null; }
- ensureStyles();
 
  const customLabel = opts.label || '';
  const resolveLabel = () => customLabel || (pkIsEn() ? 'Drop score file to import' : '松开导入曲谱文件');

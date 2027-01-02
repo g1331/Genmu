@@ -483,10 +483,9 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
         typeof validate === 'function' &&
         typeof timing === 'function' &&
         typeof arrangeAll === 'function' &&
-        typeof bus === 'function' &&
-        typeof eventAudio === 'function' &&
-        typeof voice === 'function' &&
-        typeof wav === 'function'
+        typeof GenmuRuntime === 'object' &&
+        typeof GenmuRuntime.renderOfflineBuffer === 'function' &&
+        typeof GenmuRuntime.wav === 'function'
       ));
       if (!ready) {
         throw new Error(
@@ -646,177 +645,30 @@ function createRenderer({ htmlPath, browserChannel } = {}) {
           musicalEventCount++;
         }
 
-        // Stable sort by score time (= ctxTime - zero) so batched scheduling always advances
-        // monotonically in OfflineAudioContext local time and preserves resonanceTrack cursor order.
-        seq.sort((a, b) => (a.at || 0) - (b.at || 0));
-
         const totalFrames = Math.ceil((segDur + opts.padTailSec + 0.08) * sr);
-        const renderedDuration = totalFrames / sr;
-        const ctx = new OfflineAudioContext(2, totalFrames, sr);
-        const b = bus(ctx, p);
         const zero = leadIn - startSec;
-        if (typeof phraseGain === 'function') {
-          phraseGain(p, tm, b, zero, startSec);
-        }
 
-        // Group each voice onto a lazy end-time-bucketed unity GainNode proxy connected to `b`.
-        // Once OfflineAudioContext advances past a bucket's expiry quantum (strictly after every
-        // voice's stop + release + IIR decay), disconnecting the bucket's proxy nodes removes
-        // finished BiquadFilter/Gain/Panner subgraphs from the active render graph immediately
-        // instead of waiting for V8 GC, keeping long-song rendering O(1) per second while
-        // preserving 100% continuous sustain, coupling resonance, and room IR tails.
-        const maxSuspendQuanta = Math.max(0, Math.floor((totalFrames - 128) / 128));
-        const useBatched =
-          opts.batchSec > 0 &&
-          maxSuspendQuanta > 0 &&
-          (opts.explicitBatchSec ||
-            renderedDuration > opts.singlePassMaxDurationSec ||
-            seq.length > opts.singlePassMaxEvents);
-        const stepQuanta = useBatched ? Math.max(1, Math.floor((opts.batchSec * sr + 1e-6) / 128)) : 0;
-        const quantaToSec = (q) => (q * 128) / sr;
-        const buckets = new Map();
-
-        function getBucketBus(expireQuanta) {
-          let entry = buckets.get(expireQuanta);
-          if (entry) return entry.proxy;
-          const nodes = [];
-          const wrapped = new Map();
-          const wrap = (dest) => {
-            if (!dest) return dest;
-            let g = wrapped.get(dest);
-            if (!g) {
-              g = ctx.createGain();
-              g.connect(dest);
-              wrapped.set(dest, g);
-              nodes.push(g);
-            }
-            return g;
-          };
-          const proxy = Object.create(b);
-          for (const prop of ['input', 'stringInput', 'hits', 'roomSend', 'rawInput', 'air']) {
-            if (b[prop]) {
-              Object.defineProperty(proxy, prop, {
-                configurable: true,
-                enumerable: true,
-                get() {
-                  return wrap(b[prop]);
-                },
-              });
-            }
-          }
-          if (typeof b.hitInput === 'function') {
-            proxy.hitInput = (ti, initialGain) => wrap(b.hitInput(ti, initialGain));
-          }
-          buckets.set(expireQuanta, { proxy, nodes });
-          return proxy;
-        }
-
-        function pruneBuckets(nowQuanta) {
-          for (const [expQ, entry] of buckets) {
-            if (expQ <= nowQuanta) {
-              for (let k = 0; k < entry.nodes.length; k++) {
-                try { entry.nodes[k].disconnect(); } catch { /* ignore */ }
-              }
-              buckets.delete(expQ);
-            }
-          }
-        }
-
-        function hasPrunableBucket() {
-          for (const expQ of buckets.keys()) {
-            if (expQ <= maxSuspendQuanta) return true;
-          }
-          return false;
-        }
-
-        let index = 0;
-        async function scheduleUntil(untilCtxSec, bucketStepQuanta) {
-          const startIdx = index;
-          while (index < seq.length && (zero + seq[index].at) < untilCtxSec) {
-            index++;
-          }
-          if (index <= startIdx) return;
-          const chunk = seq.slice(startIdx, index);
-          const buffers = new Array(chunk.length);
-          const asyncJobs = [];
-          for (let j = 0; j < chunk.length; j++) {
-            const e = chunk[j];
-            if (!(e.fx && e.fx.model)) {
-              asyncJobs.push(Promise.resolve(eventAudio(e)).then((buf) => {
-                buffers[j] = buf;
-              }));
-            }
-          }
-          const asyncAll = asyncJobs.length ? Promise.all(asyncJobs) : null;
-          if (asyncAll) asyncAll.catch(() => {});
-
-          // Strictly sequential evaluation for resonanceTrack model chunks (cursor === i invariant)
-          for (let j = 0; j < chunk.length; j++) {
-            const e = chunk[j];
-            if (e.fx && e.fx.model) {
-              buffers[j] = await eventAudio(e);
-            }
-          }
-          if (asyncAll) await asyncAll;
-
-          for (let j = 0; j < chunk.length; j++) {
-            const e = chunk[j];
-            const buf = buffers[j];
-            if (bucketStepQuanta > 0) {
-              const fx = e.fx || {};
-              const endSec = (fx.model || fx.physicalString)
-                ? zero + e.at + (buf ? buf.duration : 1.5) + 0.1
-                : zero + Math.max(e.end || e.at, e.at + 0.05) + (fx.pitch != null ? 0.40 : 0.25);
-              const endQuanta = Math.ceil((endSec * sr) / 128);
-              const expireQuanta = Math.ceil(endQuanta / bucketStepQuanta) * bucketStepQuanta;
-              voice(ctx, getBucketBus(expireQuanta), e, buf, zero);
-            } else {
-              voice(ctx, b, e, buf, zero);
-            }
-          }
-        }
-
-        // Batched OfflineAudioContext.suspend/resume scheduling (extending packages/audio/export.js
-        // with end-time-bucketed sub-bus pruning) keeps active node count O(1) on 100+ bar scores
-        // while preserving continuous string sustain, sympathetic body resonance, and room IR tails.
-        const lookaheadSec = opts.lookaheadSec;
-
-        let rendered;
-        if (!useBatched || stepQuanta <= 0 || stepQuanta > maxSuspendQuanta) {
-          await scheduleUntil(Infinity, 0);
-          rendered = await ctx.startRendering();
-        } else {
-          await scheduleUntil(quantaToSec(stepQuanta) + lookaheadSec, stepQuanta);
-          if (index >= seq.length && !hasPrunableBucket()) {
-            rendered = await ctx.startRendering();
-          } else {
-            let pending = ctx.suspend(quantaToSec(stepQuanta));
-            const resultPromise = ctx.startRendering();
-            resultPromise.catch(() => {});
-            let tQuanta = stepQuanta;
-            while (pending) {
-              await pending;
-              pending = null;
-              pruneBuckets(tQuanta);
-              const upcomingQuanta = tQuanta + stepQuanta;
-              if (upcomingQuanta <= maxSuspendQuanta) {
-                await scheduleUntil(quantaToSec(upcomingQuanta) + lookaheadSec, stepQuanta);
-                if (index < seq.length || hasPrunableBucket()) {
-                  pending = ctx.suspend(quantaToSec(upcomingQuanta));
-                  tQuanta = upcomingQuanta;
-                }
-              } else {
-                await scheduleUntil(Infinity, 0);
-              }
-              await ctx.resume();
-            }
-            rendered = await resultPromise;
-          }
-        }
+        let rendered = await GenmuRuntime.renderOfflineBuffer(p, {
+          sampleRate: sr,
+          tailSec: opts.padTailSec,
+          batchSec: opts.batchSec,
+          explicitBatchSec: opts.explicitBatchSec,
+          singlePassMaxDurationSec: opts.singlePassMaxDurationSec,
+          singlePassMaxEvents: opts.singlePassMaxEvents,
+          lookaheadSec: opts.lookaheadSec,
+          maxDurationSec: opts.maxRenderDurationSec,
+          tm,
+          notes: seq,
+          startSec,
+          durationSec: segDur,
+          totalFrames,
+          zero,
+          allowEmpty: true,
+        });
 
         const outSampleRate = rendered.sampleRate;
         const outDurationSec = rendered.length / rendered.sampleRate;
-        const wavBlob = wav(rendered);
+        const wavBlob = GenmuRuntime.wav(rendered);
         rendered = null;
 
         const blobToBase64 = (blob) => new Promise((resolve, reject) => {

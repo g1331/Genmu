@@ -620,12 +620,21 @@ function buildSingleVoiceFixture() {
         DEFAULT_SAMPLE_RESOLVER.isDirectSample(bank, '0_0_1') &&
         DEFAULT_SAMPLE_RESOLVER.isSelectable(bank, '0_0_1');
 
-      // Phase 3: Verify frozen GenmuRuntime facade & browser-native fretboard-solver / score-patch
+      // Phase 3 & 4: Verify frozen GenmuRuntime facade, packages/edit parity, byte-identical
+      // browser vs Node patchBars, and unified renderOfflineBuffer tail preservation & running decoupling
+      const phase4ParityOps = [
+        { op: 'set_note', bar: 1, tick: 480, string: 0, fret: 7, duration: 480, velocity: 88 },
+        { op: 'set_technique', barId: p.bars[0].id, tick: 480, string: 0, technique: 'vibrato', value: true },
+        { op: 'set_bar_meta', barId: p.bars[1].id, section: 'Phase4Parity' },
+        { op: 'set_acoustics', acoustics: { bodyPreset: 'warm-studio', bodyWarmth: 64, topBrightness: 56 } },
+      ];
       const runtimeCheck = (() => {
         const rt = window.GenmuRuntime;
         const frozen = Boolean(rt && Object.isFrozen(rt));
         const fingering = rt.validateFingering(p);
         const dryPatch = rt.patchBars(p, [{ op: 'set_bar_meta', bar: 1, section: 'BrowserDryRun' }]);
+        const parityPatch = rt.patchBars(p, phase4ParityOps);
+        const proposal = rt.summarizePatchProposal(p, parityPatch, phase4ParityOps);
         return {
           frozen,
           apiVersion: rt?.apiVersion,
@@ -634,6 +643,71 @@ function buildSingleVoiceFixture() {
           dryPatchOk: dryPatch?.ok === true && dryPatch?.project?.bars?.[0]?.section === 'BrowserDryRun',
           originalUnmutated: p.bars[0].section !== 'BrowserDryRun',
           hasPatchScoreAlias: rt?.patchScore === rt?.patchBars,
+          hasEditHelpers: typeof rt?.createAnchor === 'function' && typeof rt?.resolveBarAnchor === 'function' && typeof rt?.summarizePatchProposal === 'function',
+          hasRenderOfflineBuffer: typeof rt?.renderOfflineBuffer === 'function',
+          parityOk: parityPatch?.ok === true,
+          parityJson: parityPatch?.ok ? JSON.stringify(parityPatch.project) : null,
+          proposalTouchedBars: proposal?.touchedBars?.bars || [],
+        };
+      })();
+
+      // Phase 4: Verify renderOfflineBuffer preserves <= 350 ms release tails under tight batchSec=0.25
+      // AND decouples offline model rendering from live playback's running flag.
+      const offlineSchedulerCheck = await (async () => {
+        const pTail = validate(clone(singleProj));
+        pTail.bpm = 120;
+        pTail.room = 0;
+        pTail.resonate = false;
+        pTail.bars[0].cols[0] = {
+          mode: 'pick',
+          v: 92,
+          f: [0, null, null, null, null, null],
+          fx: { 0: { len: 240, hold: 'lift', releaseMs: 350 } },
+        };
+        const unbatched = await window.GenmuRuntime.renderOfflineBuffer(pTail, {
+          sampleRate: 48000,
+          tailSec: 0.6,
+          batchSec: 0,
+          zero: 0.02,
+        });
+        const batched = await window.GenmuRuntime.renderOfflineBuffer(pTail, {
+          sampleRate: 48000,
+          tailSec: 0.6,
+          batchSec: 0.25,
+          explicitBatchSec: true,
+          zero: 0.02,
+        });
+        // Check late release tail window [0.24s, 0.46s] (note dur ~0.125s + 0.350s release = ~0.495s)
+        const i0 = Math.floor(0.24 * 48000);
+        const i1 = Math.min(unbatched.length, Math.floor(0.46 * 48000));
+        const uL = unbatched.getChannelData(0), bL = batched.getChannelData(0);
+        let uSq = 0, bSq = 0, maxDiff = 0;
+        for (let i = i0; i < i1; i++) {
+          uSq += uL[i] * uL[i];
+          bSq += bL[i] * bL[i];
+          maxDiff = Math.max(maxDiff, Math.abs(uL[i] - bL[i]));
+        }
+        // Verify offline render works deterministically even when editorSession.isRunning() === true
+        const prevRunning = window.GenmuRuntime.editorSession.isRunning();
+        let runningDecoupledOk = false;
+        try {
+          window.GenmuRuntime.editorSession.setRunning(true);
+          const whileRunning = await window.GenmuRuntime.renderOfflineBuffer(p, {
+            sampleRate: 48000,
+            tailSec: 0.3,
+            batchSec: 0.5,
+            explicitBatchSec: true,
+            zero: 0.02,
+          });
+          runningDecoupledOk = whileRunning.length > 0 && window.GenmuRuntime.audioSession.offlineRendering === false;
+        } finally {
+          window.GenmuRuntime.editorSession.setRunning(prevRunning);
+        }
+        return {
+          unbatchedTailRms: Math.sqrt(uSq / Math.max(1, i1 - i0)),
+          batchedTailRms: Math.sqrt(bSq / Math.max(1, i1 - i0)),
+          tailMaxAbsDiff: maxDiff,
+          runningDecoupledOk,
         };
       })();
 
@@ -670,6 +744,7 @@ function buildSingleVoiceFixture() {
         quarantineImmutable,
         bankAliasSeparated,
         runtimeCheck,
+        offlineSchedulerCheck,
       };
     }, { multiProj: multi, singleProj: single });
 
@@ -750,6 +825,37 @@ function buildSingleVoiceFixture() {
     assert.equal(out.runtimeCheck.dryPatchOk, true, 'Browser GenmuRuntime.patchBars(..., { dryRun: true }) must execute cleanly in Chromium');
     assert.equal(out.runtimeCheck.originalUnmutated, true, 'Dry-run patchBars must not mutate original project');
     assert.equal(out.runtimeCheck.hasPatchScoreAlias, true, 'GenmuRuntime.patchScore must alias patchBars');
+    assert.equal(out.runtimeCheck.hasEditHelpers, true, 'GenmuRuntime must expose packages/edit anchor & diagnostic helpers');
+    assert.equal(out.runtimeCheck.hasRenderOfflineBuffer, true, 'GenmuRuntime must expose unified renderOfflineBuffer');
+    assert.equal(out.runtimeCheck.parityOk, true, 'Browser multi-op patchBars must succeed');
+    assert.deepEqual(out.runtimeCheck.proposalTouchedBars, [1, 2], 'summarizePatchProposal must report touched bars [1, 2]');
+
+    // Phase 4: Byte-identical serialized .genmu.json parity between Browser GenmuRuntime.patchBars and Node patchBars!
+    const nodeParityOps = [
+      { op: 'set_note', bar: 1, tick: 480, string: 0, fret: 7, duration: 480, velocity: 88 },
+      { op: 'set_technique', barId: multi.bars[0].id, tick: 480, string: 0, technique: 'vibrato', value: true },
+      { op: 'set_bar_meta', barId: multi.bars[1].id, section: 'Phase4Parity' },
+      { op: 'set_acoustics', acoustics: { bodyPreset: 'warm-studio', bodyWarmth: 64, topBrightness: 56 } },
+    ];
+    const nodeParityRes = patchBars(multi, nodeParityOps);
+    assert.equal(nodeParityRes.ok, true, 'Node multi-op patchBars must succeed');
+    assert.equal(
+      out.runtimeCheck.parityJson,
+      JSON.stringify(nodeParityRes.project),
+      'Browser GenmuRuntime.patchBars vs Node patchBars must produce byte-identical .genmu.json!'
+    );
+
+    // Phase 4: Unified renderOfflineBuffer tail preservation (<= 350 ms) & running-flag decoupling
+    assert(out.offlineSchedulerCheck.unbatchedTailRms > 0.001, `Expected audible 350 ms release tail (got ${out.offlineSchedulerCheck.unbatchedTailRms})`);
+    assert(
+      out.offlineSchedulerCheck.batchedTailRms > out.offlineSchedulerCheck.unbatchedTailRms * 0.99,
+      `Batched renderOfflineBuffer pruned 350 ms voice release tail prematurely (${out.offlineSchedulerCheck.batchedTailRms} vs ${out.offlineSchedulerCheck.unbatchedTailRms})`
+    );
+    assert(
+      out.offlineSchedulerCheck.tailMaxAbsDiff < 1e-5,
+      `Batched vs unbatched 350 ms release tail maxAbsDiff=${out.offlineSchedulerCheck.tailMaxAbsDiff}`
+    );
+    assert.equal(out.offlineSchedulerCheck.runningDecoupledOk, true, 'renderOfflineBuffer must stay decoupled from live playback running flag');
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
       out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),

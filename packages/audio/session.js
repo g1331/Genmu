@@ -10,6 +10,7 @@ export function createAudioSession() {
  let voiceImpl = null;
  let decodeFn = null;
  let voiceFn = null;
+ let offlineDepth = 0;
 
  const session = {
   audio: null,
@@ -17,6 +18,23 @@ export function createAudioSession() {
   active: [],
   cache: new Map(),
   previewMuted: false,
+  get offlineRendering() {
+   return offlineDepth > 0;
+  },
+  enterOfflineRender() {
+   offlineDepth++;
+  },
+  leaveOfflineRender() {
+   if (offlineDepth > 0) offlineDepth--;
+  },
+  async runOfflineRender(fn) {
+   offlineDepth++;
+   try {
+    return await fn();
+   } finally {
+    offlineDepth--;
+   }
+  },
 
   setDecodeImpl(fn) {
    decodeImpl = fn;

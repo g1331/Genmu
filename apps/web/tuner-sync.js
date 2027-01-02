@@ -24,7 +24,6 @@ const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A'
 const STD_TUNING = global.STD_TUNING || [64, 59, 55, 50, 45, 40];
 
 let _defaultHost = null;
-let _stylesInjected = false;
 
 const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
 const uEsc = global.uEsc || (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
@@ -242,98 +241,6 @@ function playFallbackPluck(freq){
 // ----------------------------------------------------------------------------
 // Scoped Styles
 // ----------------------------------------------------------------------------
-function ensureStyles(){
- if(_stylesInjected || typeof document === 'undefined') return;
- if(document.getElementById('studio-tools-style')){ _stylesInjected = true; return; }
- _stylesInjected = true;
- const st = document.createElement('style');
- st.id = 'studio-tools-style';
- st.textContent = `
-/* Modal Backdrop & Shell */
-.st-backdrop{position:fixed;inset:0;z-index:9200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(10,12,15,.56)}
-html[data-ui-theme="light"] .st-backdrop{background:rgba(15,23,42,.38)}
-.st-modal{position:relative;display:flex;flex-direction:column;width:min(660px,96vw);max-height:92vh;overflow:hidden;border-radius:8px;border:1px solid var(--ui-border-strong,#434b55);background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);box-shadow:0 16px 40px rgba(0,0,0,.46)}
-.st-modal.st-wide{width:min(1120px,96vw)}
-.st-head{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--ui-border,#323840);background:var(--ui-panel-alt,#181c20)}
-.st-head h3{margin:0;font-size:15px;font-weight:650;letter-spacing:.15px}
-.st-sub{font-size:12px;color:var(--ui-text-secondary,#98a3ad);font-family:var(--mono,Consolas,monospace)}
-.st-close{margin-left:auto;width:28px;height:28px;padding:0;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--ui-text-secondary,#98a3ad);font-size:18px;line-height:1;cursor:pointer}
-.st-close:hover{background:var(--ui-hover,rgba(255,255,255,.08));color:var(--ui-text,#fff)}
-.st-body{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:12px}
-
-/* Tuner */
-.st-tuner-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between;padding:8px 10px;border-radius:6px;background:var(--ui-panel-alt,#181c20);border:1px solid var(--ui-border,#323840)}
-.st-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:4px;border:1px solid var(--ui-border,#323840);background:var(--ui-elevated,#252a30);color:var(--ui-text,#eef1f4);font-size:12px;cursor:pointer;transition:background-color .1s ease,border-color .1s ease,color .1s ease}
-.st-pill.on{border-color:var(--ui-accent-border,rgba(245,166,66,.5));background:var(--ui-accent-soft,rgba(245,166,66,.16));color:var(--ui-accent,#f5a642)}
-.st-pill.sig{border-color:rgba(16,185,129,.48);background:rgba(16,185,129,.14);color:#10b981}
-.st-meter-card{display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 14px 12px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-canvas,#14171a)}
-.st-meter-card.in-tune{border-color:var(--ui-signal,#10b981);background:rgba(16,185,129,.06);box-shadow:none}
-.st-readout-row{display:flex;align-items:baseline;justify-content:center;gap:14px;flex-wrap:wrap}
-.st-note-big{font:700 42px/1 var(--mono,Consolas,monospace);letter-spacing:-1px;color:var(--ui-text,#eef1f4);min-width:88px;text-align:center}
-.st-meter-card.in-tune .st-note-big{color:#10b981}
-.st-freq-col{display:flex;flex-direction:column;gap:3px;min-width:126px}
-.st-hz{font:600 13.5px var(--mono,Consolas,monospace);color:var(--ui-text-secondary,#98a3ad)}
-.st-cents-num{font:700 14.5px var(--mono,Consolas,monospace);color:var(--ui-accent,#f5a642)}
-.st-meter-card.in-tune .st-cents-num{color:#10b981}
-.st-hint-badge{font-size:12px;font-weight:600;padding:2px 8px;border-radius:4px;background:var(--ui-elevated,#252a30);color:var(--ui-text-secondary,#98a3ad)}
-.st-meter-card.in-tune .st-hint-badge{background:rgba(16,185,129,.16);color:#10b981}
-.st-gauge-wrap{width:100%;max-width:520px}
-.st-gauge-svg{width:100%;height:76px;display:block}
-.st-mic-bar{display:flex;align-items:center;gap:10px;width:100%;max-width:520px}
-.st-lvl-track{flex:1;height:5px;border-radius:3px;background:var(--ui-elevated,#252a30);overflow:hidden}
-.st-lvl-fill{height:100%;width:0%;background:var(--ui-signal,#10b981);transition:width 60ms linear}
-.st-pegs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px}
-.st-peg{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 6px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-elevated,#252a30);color:var(--ui-text,#eef1f4);cursor:pointer;height:auto;transition:border-color .1s ease,background-color .1s ease}
-.st-peg:hover{border-color:var(--ui-accent,#f5a642);background:var(--ui-elevated-hover,#2e343c)}
-.st-peg:active{transform:translateY(0.5px)}
-.st-peg.active{border-color:var(--ui-accent,#f5a642);background:var(--ui-accent-soft,rgba(245,166,66,.16))}
-.st-peg.locked{box-shadow:0 0 0 2px var(--ui-accent,#f5a642)}
-.st-peg.tuned{border-color:#10b981;background:rgba(16,185,129,.14)}
-.st-peg-str{font-size:11px;color:var(--ui-text-secondary,#98a3ad)}
-.st-peg-note{font:700 17px/1.1 var(--mono,Consolas,monospace)}
-.st-peg-hz{font:500 10.5px var(--mono,Consolas,monospace);color:var(--ui-text-muted,#7b8691)}
-.st-err{padding:8px 11px;border-radius:6px;border:1px solid var(--ui-danger-border,rgba(248,113,113,.45));background:var(--ui-danger-soft,rgba(248,113,113,.14));color:var(--ui-danger,#f87171);font-size:12.5px}
-
-/* Audio Sync Dock Bar */
-.st-sync-bar{border:1px solid var(--ui-border,#323840);border-radius:6px;background:var(--ui-panel,#1c2024);color:var(--ui-text,#eef1f4);font-size:12.5px;overflow:hidden}
-.st-sync-head{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--ui-panel-alt,#181c20);cursor:pointer;user-select:none}
-.st-sync-head strong{font-size:12.5px;font-weight:600}
-.st-sync-status{font-size:11.5px;color:var(--ui-text-secondary,#98a3ad);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-family:var(--mono,Consolas,monospace)}
-.st-sync-body{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:8px 10px;border-top:1px solid var(--ui-border,#323840)}
-.st-sync-bar.collapsed .st-sync-body{display:none}
-.st-sync-group{display:inline-flex;align-items:center;gap:4px}
-.st-sync-btn{height:27px;padding:0 8px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-elevated,#252a30);color:var(--ui-text,#eef1f4);font-size:12px;cursor:pointer}
-.st-sync-btn:hover{border-color:var(--ui-border-strong,#434b55);background:var(--ui-elevated-hover,#2e343c)}
-.st-sync-btn.on{border-color:var(--ui-accent-border,rgba(245,166,66,.5));background:var(--ui-accent-soft,rgba(245,166,66,.16));color:var(--ui-accent,#f5a642);font-weight:600}
-.st-sync-btn.danger:hover{border-color:var(--ui-danger-border,rgba(248,113,113,.5));color:var(--ui-danger,#f87171)}
-.st-sync-offset{min-width:66px;text-align:center;font:600 12px var(--mono,Consolas,monospace);color:var(--ui-accent,#f5a642);cursor:pointer;padding:2px 6px;border-radius:4px;background:var(--ui-input,#101316);border:1px solid var(--ui-border,#323840)}
-.st-sync-seg{display:inline-flex;padding:2px;border-radius:6px;background:var(--ui-input,#101316);border:1px solid var(--ui-border,#323840);gap:2px}
-.st-sync-seg button{height:23px;padding:0 8px;border-radius:4px;border:none;background:transparent;color:var(--ui-text-secondary,#98a3ad);font-size:11.5px;cursor:pointer}
-.st-sync-seg button.on{background:var(--ui-accent,#f5a642);color:var(--ui-accent-ink,#24190d);font-weight:600}
-.st-sync-vol{width:76px}
-
-/* Creator Studio */
-.st-creator-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
-.st-creator-stage{position:relative;border-radius:6px;overflow:hidden;border:1px solid var(--ui-border-strong,#434b55);background:#0d1014;display:flex;align-items:center;justify-content:center}
-.st-creator-stage canvas{width:100%;height:auto;display:block;max-height:60vh;object-fit:contain}
-.st-rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;animation:stPulse 1s infinite}
-@keyframes stPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.82)}}
-.st-btn-rec{background:#dc2626!important;color:#fff!important;border-color:#ef4444!important;font-weight:600}
-.st-btn-rec:hover{background:#ef4444!important}
-.st-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ui-text-secondary,#98a3ad);cursor:pointer;user-select:none}
-
-/* Music-Stand Read-Lock Floating Touch HUD */
-#stStandHud{position:fixed;left:50%;bottom:54px;transform:translateX(-50%);z-index:9100;display:none;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;border:1px solid var(--ui-border-strong,#434b55);background:var(--ui-panel,#1c2024);box-shadow:0 12px 32px rgba(0,0,0,.44);max-width:96vw}
-html[data-ui-theme="light"] #stStandHud{background:#ffffff}
-body.standLocked #stStandHud{display:flex}
-#stStandHud button{min-width:50px;height:44px;padding:0 14px;border-radius:6px;border:1px solid var(--ui-border,#323840);background:var(--ui-elevated,#252a30);color:var(--ui-text,#eef1f4);font-size:13.5px;font-weight:600;touch-action:manipulation;cursor:pointer}
-#stStandHud button.primary{background:var(--ui-accent,#f5a642);color:var(--ui-accent-ink,#24190d);border-color:transparent;min-width:78px}
-#stStandHud button.on{border-color:var(--ui-accent,#f5a642);background:var(--ui-accent-soft,rgba(245,166,66,.2));color:var(--ui-accent,#f5a642)}
-#stStandHud .st-stand-tag{font-size:11.5px;color:var(--ui-text-secondary,#98a3ad);padding:0 4px;white-space:nowrap}
-@media(max-width:640px){.st-pegs{grid-template-columns:repeat(3,minmax(0,1fr))}#stStandHud{gap:6px;padding:7px 9px}#stStandHud button{height:40px;padding:0 10px;font-size:13px}#stStandHud .st-stand-tag{display:none}}
-`;
- document.head.append(st);
-}
 
 // ============================================================================
 // 1. Score-Aware Chromatic & Target-Tuning Guitar Tuner
@@ -432,7 +339,6 @@ let _activeTunerClose = null;
 function openTuner(rawHost){
  if(typeof document === 'undefined') return null;
  if(_activeTunerClose){ _activeTunerClose(); _activeTunerClose = null; }
- ensureStyles();
 
  const host = normalizeHost(rawHost);
  const proj = host.getProject();
@@ -1182,7 +1088,6 @@ function refreshSyncBars(){
 
 function mountBar(el, rawHost){
  if(!el || typeof document === 'undefined') return null;
- ensureStyles();
  if(rawHost) _syncState.host = rawHost;
  const host = normalizeHost(rawHost || _syncState.host);
  const enNow = () => typeof GenmuI18n !== 'undefined' && GenmuI18n?.getLang?.() === 'en';
@@ -1476,7 +1381,6 @@ function pickRecorderMime(){
 function openCreatorStudio(rawHost){
  if(typeof document === 'undefined') return null;
  if(_activeCreatorClose && !_activeCreatorClose()) return null;
- ensureStyles();
 
  const host = normalizeHost(rawHost);
  const proj = host.getProject();
@@ -2238,7 +2142,6 @@ function turnScorePage(dir){
 
 function ensureStandHud(){
  if(typeof document === 'undefined') return null;
- ensureStyles();
  if(_standHudEl && _standHudEl.isConnected) return _standHudEl;
 
  const hud = document.createElement('div');
@@ -2337,7 +2240,6 @@ function bindPedal(host){
 
 function toggleLock(force){
  if(typeof document === 'undefined') return false;
- ensureStyles();
  bindPedal();
  const locked = typeof force === 'boolean'
   ? document.body.classList.toggle('standLocked', force)

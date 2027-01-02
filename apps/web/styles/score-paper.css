@@ -1,0 +1,525 @@
+/* Layer 4: Center Score Stage, A4/Spread/Flow Paper Viewport & Legacy Grid/Reader Compatibility */
+
+/* Center Score Stage (#scoreStage) */
+.desk {
+  background: var(--ui-canvas);
+}
+
+.panel.score,
+#scoreStage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ui-panel);
+  overflow: visible;
+}
+
+.tools,
+.scoreToolbar {
+  background: var(--ui-panel-alt);
+  border-bottom: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  flex-wrap: nowrap;
+  overflow: visible;
+}
+
+.scoreToolbar {
+  min-height: 40px;
+  padding: 4px 10px;
+}
+
+.tools .menu summary {
+  height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+  gap: 4px;
+}
+
+.tools .menu > div button {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+#barMetaMenu #symbols {
+  display: inline-flex;
+  color: var(--ui-text);
+  padding: 0 9px;
+}
+
+#barMetaMenu #printScore {
+  background: transparent;
+  border-color: transparent;
+}
+
+#barMetaMenu #printScore:hover {
+  background: var(--ui-hover);
+}
+
+#barMetaMenu > div {
+  right: 0;
+  left: auto;
+}
+
+#followPlayBtn {
+  white-space: nowrap;
+}
+
+#followPlayBtn.follow-detached {
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+
+#reFollowPill {
+  position: absolute;
+  right: 20px;
+  bottom: 16px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-accent-border);
+  background: var(--ui-panel-alt);
+  color: var(--ui-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 140ms ease, border-color 140ms ease;
+}
+
+#reFollowPill:hover {
+  background: var(--ui-accent);
+  color: var(--ui-accent-ink);
+  border-color: var(--ui-accent);
+  transform: translateY(-1px);
+}
+
+#reFollowPill svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #reFollowPill {
+    transition: none;
+  }
+  #reFollowPill:hover {
+    transform: none;
+  }
+}
+
+#barCheck {
+  color: var(--ui-signal);
+}
+
+#barCheck.problem {
+  color: var(--ui-danger);
+  background: var(--ui-danger-soft);
+}
+
+#barCheck.hasIssues {
+  color: var(--ui-danger);
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.probNavBtn {
+  height: 19px;
+  min-width: 19px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  background: rgba(239, 68, 68, 0.1);
+  color: var(--ui-danger);
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.probNavBtn:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fff;
+}
+
+.probJumpList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.probJumpRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font-size: 13px;
+}
+
+.probJumpRow:hover {
+  border-color: var(--ui-danger);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.probJumpRow span {
+  color: var(--ui-danger);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.gpWarnLead {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+}
+
+.gpWarnList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.gpWarnItem {
+  border-radius: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+}
+
+.gpWarnItem.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.gpWarnItem.is-info {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.gpWarnItem.is-ok {
+  border-color: rgba(34, 197, 94, 0.38);
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.gpWarnHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+
+.gpWarnTag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.22);
+  color: var(--ui-accent);
+  flex: none;
+}
+
+.gpWarnItem.is-info .gpWarnTag {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+
+.gpWarnItem.is-ok .gpWarnTag {
+  background: rgba(34, 197, 94, 0.2);
+  color: #22c55e;
+}
+
+.gpWarnItem p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ui-text-secondary);
+}
+
+#neck button:hover span,
+#neck button.lit span,
+#neck button.open:hover span,
+#neck button.open.lit span {
+  color: #24190d;
+  background: #f5a642;
+  box-shadow: 0 0 15px #f3983555;
+}
+
+#neck button.behindCapo {
+  background: rgba(12, 8, 6, 0.34);
+  cursor: not-allowed;
+}
+
+#neck button.behindCapo:hover {
+  background: rgba(220, 38, 38, 0.14);
+}
+
+/* --------------------------------------------------------------------------
+   8. Score Paper Viewport: Page View (.scorePage) & Flow View (.scoreFlow)
+   -------------------------------------------------------------------------- */
+.scoreViewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--paper-surround);
+  padding: 12px 14px 28px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-scrollbar) transparent;
+  overscroll-behavior: contain;
+  transition: background-color 0.18s ease;
+}
+
+.scorePages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  min-width: 0;
+  width: 100%;
+}
+
+.scoreSpread {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, var(--spread-page-width, 920px)));
+  justify-content: center;
+  align-items: start;
+  gap: 18px 20px;
+  width: 100%;
+}
+
+.scoreSpread .scorePage {
+  width: 100%;
+  max-width: 100%;
+}
+
+@media (max-width: 960px) {
+  .scoreSpread {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.scorePage {
+  position: relative;
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+  border: 1px solid var(--paper-border);
+  border-radius: 3px;
+  box-shadow: var(--paper-shadow);
+  width: var(--page-css-width, min(100%, 920px));
+  max-width: var(--page-max-width, 100%);
+  overflow: visible;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.scoreFlow {
+  position: relative;
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+  border: 1px solid var(--paper-border);
+  border-radius: 6px;
+  box-shadow: var(--paper-shadow);
+  width: var(--flow-css-width, 100%);
+  max-width: var(--flow-max-width, 100%);
+  margin: 0 auto;
+  padding: 6px 4px 16px;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.scoreFlow .scSysWrap + .scSysWrap {
+  border-top: 1px dashed var(--paper-border);
+}
+
+.scSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.scSvg path,
+.scSvg circle,
+.scSvg ellipse,
+.scSvg polygon,
+.scSvg line,
+.scSvg text,
+.scSvg rect:not(.scBeatTarget):not(.scBarHeaderHit):not(.scVelHit) {
+  pointer-events: none;
+}
+
+.scFretText {
+  font-family: Consolas, "JetBrains Mono", "Cascadia Mono", monospace;
+  paint-order: stroke;
+  stroke: var(--paper-halo);
+  stroke-width: 4.8px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.scArcLabel {
+  font-family: Consolas, "Segoe UI", sans-serif;
+  paint-order: stroke;
+  stroke: var(--paper-halo);
+  stroke-width: 3.2px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.scBeatTarget {
+  cursor: pointer;
+  fill: transparent;
+  transition: fill 0.08s ease;
+}
+
+.scBeatTarget:hover {
+  fill: var(--paper-hover);
+}
+
+.scBarHeaderHit {
+  cursor: pointer;
+  fill: transparent;
+}
+
+.scBarHeaderHit:hover {
+  fill: var(--paper-hover);
+}
+
+.scCursorRect {
+  fill: var(--paper-cursor-bg);
+  stroke: var(--paper-cursor);
+  stroke-width: 1.8;
+  pointer-events: none;
+}
+
+.scSelBand {
+  fill: var(--paper-sel-bg);
+  stroke: var(--paper-cursor);
+  stroke-opacity: 0.35;
+  stroke-width: 0.9;
+  pointer-events: none;
+}
+
+.scPlayheadBand {
+  fill: var(--paper-playhead-bg);
+  pointer-events: none;
+}
+
+.scPlayheadLine {
+  stroke: var(--paper-playhead);
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.scVelHit {
+  cursor: ns-resize;
+  fill: transparent;
+}
+
+.scVelHit:hover ~ .scVelBar,
+.scVelCol:hover .scVelBar {
+  fill: var(--paper-vel-active);
+}
+
+.scEmptyBanner {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--paper-muted);
+  font-size: 14px;
+}
+
+/* Legacy #sheet / #grid & #reader Paper Compatibility */
+#sheet {
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+}
+
+#grid .col {
+  border-left-color: var(--paper-staff-light);
+}
+
+#grid .col.beat {
+  border-left-color: var(--paper-staff);
+}
+
+#grid .col.start,
+#grid .col:last-child,
+#grid .col[data-i]:nth-last-child(2) {
+  border-color: var(--paper-barline);
+}
+
+#grid .col.active {
+  background: var(--paper-sel-bg);
+}
+
+#grid .col.playing {
+  background: var(--paper-playhead-bg);
+  box-shadow: inset 2px 0 var(--paper-playhead);
+}
+
+#grid .col button:before {
+  background: var(--paper-staff);
+}
+
+#grid .col button span {
+  background: var(--paper-bg);
+  color: var(--paper-ink);
+}
+
+#grid .col button.focus span {
+  background: var(--paper-cursor);
+  color: #ffffff;
+}
+
+#grid .col .count {
+  color: var(--paper-muted);
+}
+
+#grid .col .art {
+  color: var(--paper-accent);
+}
+
+#grid .col.label {
+  color: var(--paper-muted);
+}
+
+#reader {
+  background: var(--paper-bg);
+  border-color: var(--ui-border);
+}
+
+.bookTop {
+  background: var(--ui-panel-alt);
+  border-bottom-color: var(--ui-border);
+  color: var(--ui-text);
+}
+
+.bookTop button {
+  color: var(--ui-signal);
+}
+

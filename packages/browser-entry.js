@@ -60,6 +60,8 @@ import {
 } from './ai/helpers.js';
 import { createFretboardSolver } from './ai/fretboard-solver-core.js';
 import { createScorePatch } from './ai/score-patch-core.js';
+import * as editAnchors from './edit/anchors.js';
+import * as editDiagnostics from './edit/diagnostics.js';
 
 const PLAYBACK_CLOCK_WORKER_B64 = typeof __GENMU_PLAYBACK_CLOCK_WORKER_B64__ !== 'undefined'
  ? __GENMU_PLAYBACK_CLOCK_WORKER_B64__
@@ -246,6 +248,7 @@ const GenmuRuntime = Object.freeze({
  decode: audioDecode.decode,
  context: audioDecode.context,
  wav: audioExport.wav,
+ renderOfflineBuffer: audioExport.renderOfflineBuffer,
  renderWav: audioExport.renderWav,
  getActiveInstrumentProfile: instrumentProfile.getActiveInstrumentProfile,
  getInstrumentCacheDigest: instrumentProfile.getInstrumentCacheDigest,
@@ -263,6 +266,17 @@ const GenmuRuntime = Object.freeze({
  readBars: scorePatch.readBars,
  patchBars: scorePatch.patchBars,
  patchScore: scorePatch.patchBars,
+ createAnchor: editAnchors.createAnchor,
+ resolveBarAnchor: editAnchors.resolveBarAnchor,
+ normalizeBarRange: editAnchors.normalizeBarRange,
+ collectTouchedBars: editAnchors.collectTouchedBars,
+ anchorKey: editAnchors.anchorKey,
+ anchorsEqual: editAnchors.anchorsEqual,
+ DIAGNOSTIC_SEVERITIES: editDiagnostics.DIAGNOSTIC_SEVERITIES,
+ createDiagnostic: editDiagnostics.createDiagnostic,
+ normalizeDiagnostic: editDiagnostics.normalizeDiagnostic,
+ summarizeDiagnostics: editDiagnostics.summarizeDiagnostics,
+ summarizePatchProposal: editDiagnostics.summarizePatchProposal,
  midiToNoteName,
  noteNameToMidi,
  resolveTuning: (input) => resolveTuning(input, solverCore),

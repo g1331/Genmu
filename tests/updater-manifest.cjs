@@ -255,7 +255,7 @@ try {
   );
   assert.ok(fs.readFileSync(path.join(tmpRepoDir, 'packages', 'mcp', 'server.cjs'), 'utf8').includes(`version: '${nightlyVer}'`));
   assert.ok(fs.readFileSync(path.join(tmpRepoDir, 'tools', 'genmu-cli.cjs'), 'utf8').includes(`CLI_VERSION = '${nightlyVer}'`));
-  assert.ok(fs.readFileSync(path.join(tmpRepoDir, 'apps', 'web', 'workspace-v2.js'), 'utf8').includes(`UPD_APP_VERSION = '${nightlyVer}'`));
+  assert.ok(fs.readFileSync(path.join(tmpRepoDir, 'apps', 'web', 'workspace', 'storage-updater.js'), 'utf8').includes(`UPD_APP_VERSION = '${nightlyVer}'`));
   const tmpAppJs = fs.readFileSync(path.join(tmpRepoDir, 'apps', 'web', 'app.js'), 'utf8');
   assert.ok(tmpAppJs.includes(`dialog('Using Genmu ${nightlyVer}',`));
   assert.ok(tmpAppJs.includes(`dialog('使用弦木 ${nightlyVer}',`));

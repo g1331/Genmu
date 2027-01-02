@@ -258,7 +258,7 @@ export function decodeCacheKey(id,profileOrProject,sampleRate,bankObj){
 function decodeImpl(id,profileOrProject){
  audioSession.notifyDecode(id,profileOrProject)
  if(typeof id==='object'){
-  if(typeof id.createAsync==='function'&&editorSession.isRunning()){
+  if(typeof id.createAsync==='function'&&editorSession.isRunning()&&!audioSession.offlineRendering){
    return id.createAsync()
   }
   return Promise.resolve(id.create())
