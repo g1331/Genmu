@@ -17,10 +17,10 @@
 //                                   MIDI exporter returning `Blob('audio/midi')`.
 // ============================================================================
 
-const STD_TUNING = [64, 59, 55, 50, 45, 40];
+const STD_TUNING = global.STD_TUNING || [64, 59, 55, 50, 45, 40];
 
-function uClamp(n, lo, hi){ return Math.max(lo, Math.min(hi, n)); }
-function uClone(x){ return JSON.parse(JSON.stringify(x)); }
+const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
+const uClone = global.uClone || (x => JSON.parse(JSON.stringify(x)));
 
 function buildTiming(p){
  if(typeof timing === 'function') return timing(p);

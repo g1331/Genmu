@@ -1239,10 +1239,6 @@
   return new Blob([exportMusicXML(project)],{type:'application/vnd.recordare.musicxml+xml;charset=utf-8'})
  }
 
- if(typeof window!=='undefined'){
-  window.exportMusicXML=exportMusicXML
-  window.exportMusicXMLBlob=exportMusicXMLBlob
- }
  if(typeof globalThis!=='undefined'){
   globalThis.exportMusicXML=exportMusicXML
   globalThis.exportMusicXMLBlob=exportMusicXMLBlob

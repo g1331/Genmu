@@ -94,7 +94,7 @@ function resolveFingers(p,events,cuts,final,chokes=[]){
  // contact than an isolated change of fret. Even two frets can span 4 cm.
  const isWood=(typeof isWood228==='function'&&isWood228(p))
  const gripCovered=new Set()
- if(p.firstString==='six'||p.firstString==='hybrid'||p.firstString==='live227'||isWood){
+ if(isWood){
   const lane=[]
   for(const t of boundaries){
    if(rests.has(t)||chokeSet.has(t))lane.fill(null)

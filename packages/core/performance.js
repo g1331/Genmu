@@ -706,7 +706,7 @@ function performanceNotes(p,tm,from=0){
      fx.travelMs??=Math.round(1000*Math.min(nominal*(fx.motion==='pickup'?.68:.91),.224))
      gain*=.90
     }
-    if(fx.slide&&fx.motion!=='steady'&&!fx.exit)fx.motion??=Math.abs(fx.slide)>3&&!(s===0&&p.firstString==='live227')?'late':'auto'
+    if(fx.slide&&fx.motion!=='steady'&&!fx.exit)fx.motion??=Math.abs(fx.slide)>3?'late':'auto'
     if(c.clearTop&&s===5)gain*=1.39
     if(c.clearTop&&s===4)gain*=1.32
     if(fx.am&&s>=4&&fx.writtenRing)gain*=.74
@@ -726,13 +726,6 @@ function performanceNotes(p,tm,from=0){
     if(nailReturn&&fx.dead)event.nailReturn=true
     event.roleDb=voices.get(c)?.[s]??0
     last[s]=event
-    // Keep the sampler's automatic attenuation separate from written
-    // dynamics. Only verified left-hand links can recover it later.
-    if(p.firstString==='live227'&&s===0&&fx.link&&!mute&&!fx.glideIn&&
-       fx.pitch==null&&fx.force==null&&!fx.accent){
-     const restore=Math.min(1.38,((velocity+velocityPad)/velocity)**1.37)
-     event.linkRecovery=restore/((fx.legato?.88:1)*.80)
-    }
     const tremMarks=(fx.tremolo===1||fx.tremolo===2||fx.tremolo===3)?fx.tremolo:0
     const tremSubTicks=tremMarks===1?480:tremMarks===2?240:tremMarks===3?120:0
     const rawTremSpan=tremMarks?(fx.len>0?fx.len:(b.rhythm?.find(r=>r.x===+key)?.len||480)):0
@@ -889,12 +882,7 @@ function performanceNotes(p,tm,from=0){
  planPlucks(events,p,from)
  planNodeContact(p,events)
  planThumbContact(events)
- const six=p.firstString==='hybrid'||p.firstString==='six'||p.firstString==='live227'
- if(six)for(const e of events)if(e.s<6){
-  e.sixBody=true
-  e.modal=p.firstString==='six'&&modalPluck(e)
- }
- if(p.resonate!==false||p.firstString==='six'){
+ if(p.resonate!==false){
   const extCoup=Array.isArray(p._extCouplingEvents)&&p._extCouplingEvents.length?p._extCouplingEvents:null
   if((events.length||extCoup)&&typeof window!=='undefined'){
    const resInput=extCoup?events.concat(extCoup):events
@@ -913,47 +901,7 @@ function performanceNotes(p,tm,from=0){
  }
  const played=melodyTakes(planTreble(collected,p),p)
  if(typeof wood228PolishStrokes==='function'&&typeof isWood228==='function'&&isWood228(p))wood228PolishStrokes(played,p)
- if(six)shapeFastLinks(played)
- if(p.firstString==='live227')firstLane(played)
- return p.firstString==='six'&&typeof window!=='undefined'?played.filter(e=>!e.modal):played
-}
-
-// Accents belong to the hand starting a figure. A left-hand change
-// carries less energy, and the quick return pick needs less travel.
-function shapeFastLinks(events){
- const notes=events.filter(e=>e.s<4)
- const bass=new Map(events.filter(e=>e.s>=4&&e.s<6).map(e=>[e.beat,e]))
- const eligible=e=>e&&!e.mute&&!e.sweep&&!e.path&&!e.fx.dead&&!e.fx.force&&
-  !e.fx.am&&!e.fx.tapH&&!e.fx.natural&&!e.fx.octaveNode&&!e.fx.bend&&!e.fx.handTap
- const adjacent=(a,b)=>eligible(a)&&eligible(b)&&b.beat-a.beat>.045&&b.beat-a.beat<.32
- const links=[]
- for(let i=1;i<notes.length;i++){
-  const a=notes[i-1],b=notes[i]
-  if(b.fx.leftVoice&&a.s===b.s&&adjacent(a,b))links.push(i)
- }
- for(let k=0;k<links.length;k++){
-  const i=links[k],a=notes[i-1],b=notes[i],c=notes[i+1]
-  if(![links[k-1],links[k+1]].some(j=>j!=null&&Math.abs(j-i)<=5&&Math.abs(notes[j].beat-b.beat)<1.05))continue
-  const weight=clamp((.32-(b.beat-a.beat))/.18,0,1)
-  // A fresh finger entering on a new string can travel farther than
-  // a quick reposition on the same string between two linked pairs.
-  const before=notes[i-2]
-  const inside=adjacent(before,a)&&before.s===a.s
-  if(!a.fx.leftVoice&&!a.fx.accent)a.roleDb+=(inside?2.9:3.9)*weight
-  const pedal=bass.get(a.beat)
-  if(eligible(pedal)&&!pedal.fx.accent&&!pedal.fx.writtenRing&&pedal.fx.hold!=='hold'&&pedal.fx.len<=240)
-   pedal.roleDb-=7*weight
-  b.fx.fastContact=weight
-  const loss=b.fx.link==='pull'?3.65+.8*clamp(b.fx.leftVoice.gap-1,0,2):3.6
-  if(!b.fx.accent)b.roleDb-=weight*(a.fx.leftVoice?3.6:loss+1.25)
-  if(adjacent(b,c)&&c.s===b.s&&!c.fx.link&&c.f===a.f&&links[k+1]!==i+2&&!c.fx.accent){
-   // A written soft return has already shed energy.
-   const softer=clamp((a.velocity-c.velocity)/16,0,1)
-   c.roleDb-=(inside?1.5:4.8-3.5*softer)*weight
-   c.fx.fastContact=.65*weight
-   if(c.fx.nail==null&&c.fx.edge!=null)c.fx.edge*=1-.28*weight
-  }
- }
+ return played
 }
 
 function _trackViewForPlayback(p,tr,ti,barCount){
@@ -972,13 +920,15 @@ function _trackViewForPlayback(p,tr,ti,barCount){
   bars,
   tuning:Array.isArray(tr.tuning)&&tr.tuning.length===6?tr.tuning:[...std],
   capo,
-  firstString:tr.firstString??'wood228',
+  firstString:typeof normalizePlaybackEngine==='function'?normalizePlaybackEngine(tr.firstString):(tr.firstString??'wood228'),
   withBody:isPerc?true:!!tr.withBody,
   pmBass:!!tr.pmBass,
   hitVolume:tr.hitVolume??74,
   resonate:isPerc?false:p.resonate
  }
  if(capos)tv.capos=capos;else delete tv.capos
+ if(tr.instrument&&typeof tr.instrument==='object')tv.instrument=tr.instrument
+ else delete tv.instrument
  const normAc=typeof normalizeAcoustics==='function'?normalizeAcoustics(tr.acoustics):null
  if(normAc)tv.acoustics=normAc;else delete tv.acoustics
  if(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length)tv.tuningCarry=tr.tuningCarry

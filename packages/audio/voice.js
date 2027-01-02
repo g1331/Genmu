@@ -46,7 +46,6 @@ function voice(ctx,b,e,buf,zero){
  if(e.chokeSuppressed||(e.nailReturn&&e.gain===0))return ()=>{}
  let moving=false
  let start=zero+e.at,dur=Math.max(.002,e.end-e.at),v=ctx.createBufferSource(),env=ctx.createGain(),pan=ctx.createStereoPanner(),fx=e.fx
- buf=sustainedTake(ctx,e,buf,dur)
  const baseDetune=e.path?0:e.detune
  const plateCarry=(diagLayer!=='raw_sample'&&fx.body&&fx.plateCarry>.02)?clamp(Number(fx.plateCarry)||0,0,.85):0
  const plateSign=fx.plateSign||1
@@ -151,9 +150,9 @@ function voice(ctx,b,e,buf,zero){
   e={...e,gain:e.gain*clamp(nominal/power,.55,1.4)**weight}
  }
  const rawDiag=diagLayer==='raw_sample'
- let dry=rawDiag?env:(useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced&&(!e.live?.head||e.live.running||fx.vib)?pluckColour(ctx,e,env,start):env))
+ let dry=rawDiag?env:(useWood?wood228VoiceChain(ctx,e,env,start):(fx.voiced?pluckColour(ctx,e,env,start):env))
  if(!rawDiag&&!useWood&&fx.thumbFilter)dry=thumbResponse(ctx,e,dry,start)
- if(!rawDiag&&!useWood&&fx.topString&&(!e.live?.head||e.live.running||fx.vib))dry=topResponse(ctx,e,dry,start,dur)
+ if(!rawDiag&&!useWood&&fx.topString)dry=topResponse(ctx,e,dry,start,dur)
  if(!rawDiag&&fx.wood228Ponticello&&typeof wood228PonticelloChain==='function')dry=wood228PonticelloChain(ctx,e,dry)
  if(!rawDiag&&fx.wood228Tasto&&fx.pluckPos==null&&typeof wood228TastoChain==='function')dry=wood228TastoChain(ctx,e,dry)
  if(fx.pulseBass&&!fx.voiced&&e.s>=3&&!e.path){
@@ -240,7 +239,7 @@ function voice(ctx,b,e,buf,zero){
  let hard=!!e.damp
  if(hard){
   const isSingleWoodHarm=b.isWood228&&(fx.wood228Harm==='nh'||fx.wood228Harm==='ah')
-  let taper=Math.min(dur*.4,e.live&&e.damp==='lift'?.043:fx.catchTime??(isSingleWoodHarm?(e.damp==='link'?.032:e.damp==='lift'?.052:.044):(b.isWood228&&fx.wood228Harm?(e.damp==='link'?.014:e.damp==='lift'?.040:.026):(e.damp==='link'?.004:e.damp==='lift'?.021:e.damp==='damp'?.013:.008))))
+  let taper=Math.min(dur*.4,fx.catchTime??(isSingleWoodHarm?(e.damp==='link'?.032:e.damp==='lift'?.052:.044):(b.isWood228&&fx.wood228Harm?(e.damp==='link'?.014:e.damp==='lift'?.040:.026):(e.damp==='link'?.004:e.damp==='lift'?.021:e.damp==='damp'?.013:.008))))
   dur-=taper;release=taper
  }
  if(fx.releaseMs!=null&&Number.isFinite(fx.releaseMs)){
@@ -459,8 +458,8 @@ function voice(ctx,b,e,buf,zero){
    const early=takeEnergy(buf,.04*rate,rate,.09)
    const late=takeEnergy(buf,t*rate,rate,.08)
    const loss=20*Math.log10(early/Math.max(.0001,late))
-   const support=clamp(.8*(loss-10*t),0,e.sixBody?3:8)
-   sustainDb=support;sustainAt=e.sixBody?Math.min(t,.32):t
+   const support=clamp(.8*(loss-10*t),0,8)
+   sustainDb=support;sustainAt=t
    const sustain=e.gain*10**(support/20)
    env.gain.setValueAtTime(e.gain,start+.105)
    env.gain.exponentialRampToValueAtTime(sustain,start+sustainAt)
@@ -490,9 +489,6 @@ function voice(ctx,b,e,buf,zero){
     env.gain.exponentialRampToValueAtTime(.000001,start+dur+release)
    }
   }
- }else if(e.live&&hard&&e.damp==='lift'){
-  env.gain.setTargetAtTime(0,start+dur,release*.22)
-  env.gain.setValueAtTime(0,start+dur+release)
  }else if(fx.catchTime&&hard){
   const t=start+dur
   env.gain.setTargetAtTime(0,t,release*.24)
@@ -568,21 +564,8 @@ function voice(ctx,b,e,buf,zero){
   const baseOnset=(WOOD228_HARM_CAL[e.id]&&!isTap&&fx.wood228Harm!=='roll')?WOOD228_HARM_CAL[e.id][0]:bank[e.id][0]
   offset=Math.max(0,(baseOnset*.001-lead)*2**(e.detune/1200))
  }
- if(e.sixBody&&b.roomSend&&e.s<3&&!e.mute&&!e.sweep&&!fx.tapH&&(fx.airTake||fx.natural||fx.octaveNode||(e.live&&(continuous227&8)))){
-  // Send the released string into the same room as the rest of the guitar.
-  // This return survives a same-string stop, while the direct signal ends.
-  send=ctx.createGain()
-  send.gain.value=e.live?(fx.leftVoice?.35:.16):fx.octaveNode?1.65:fx.natural?1.24:.95
-  route.connect(send);send.connect(b.roomSend)
- }
  if(b.air&&(fx.directTake||fx.palmSample||fx.touchSource||fx.tapH||fx.adjacentStrings||fx.wire||fx.thumb))route.connect(b.air)
  let target=pan
- // The sustained microphone segment already includes the short-string response.
- if(e.sixBody&&(!e.live||e.path||fx.leftVoice))target=sixRadiation(ctx,e,pan,start,dur)
- if(e.live&&(continuous227&4))target=movingResponse(ctx,e,target,start)
- if(e.sixBody&&dur>.34&&(fx.airTake||fx.natural||fx.octaveNode)&&
-    !moving&&!e.mute&&!fx.leftVoice&&!fx.tapH&&!e.sweep&&!fx.bend&&!fx.vib)
-  target=passiveTail(ctx,target,buf,start,dur,offset,2**(e.detune/1200),sustainDb,sustainAt)
  if(!rawDiag&&fx.strokeStress){
   const push=ctx.createGain(),strength=fx.strokeStress
   const presence=fx.palmSpace&&e.s<3?.205:.147

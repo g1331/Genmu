@@ -47,6 +47,10 @@ function validate(p){
  check(p&&typeof p==='object'&&(p.format==='genmu1'||p.format==='genmu2'))
  check(typeof p.title==='string'&&p.title.length<=200&&num(p.bpm,20,400)&&num(p.base,1,500)&&['tone','room','human'].every(k=>num(p[k],0,100)))
  if(p.scoreId!=null)check(typeof p.scoreId==='string'&&p.scoreId.length>0&&p.scoreId.length<=128&&!/[\x00-\x1f<>:"/\\|?*]/.test(p.scoreId))
+ if(p.instruments!==undefined&&p.instruments!==null){
+  check(typeof p.instruments==='object'&&!Array.isArray(p.instruments))
+  checkNoBadKeys(p.instruments)
+ }
  p.title=decode(p.title)
  check(p.title.length<=200)
  validateCaposField(p)
@@ -82,6 +86,7 @@ function validate(p){
  if(p.firstString!=null)check(['wood228','classic','e16','six','hybrid','live227'].includes(p.firstString))
  function validateBar(b){
   check(b&&typeof b==='object'&&!Array.isArray(b)&&num(b.n,1,64)&&num(b.d,1,128)&&num(b.len,1,245760)&&typeof b.name==='string'&&Array.isArray(b.tempo)&&b.tempo.length<=128&&b.tempo.every(e=>Array.isArray(e)&&e.length>=2&&num(e[0],0,b.len)&&num(e[1],1,1000)))
+  if(b.id!=null)check(typeof b.id==='string'&&b.id.length>0&&b.id.length<=64)
   b.name=decode(b.name)
   if(b.section!=null){
    check(typeof b.section==='string')
@@ -318,6 +323,13 @@ function validate(p){
   if(tr.pmBass!=null)check(typeof tr.pmBass==='boolean')
   if(tr.hitVolume!=null)check(num(tr.hitVolume,0,100))
   if(tr.firstString!=null)check(['wood228','classic','e16','six','hybrid','live227'].includes(tr.firstString))
+  if(tr.instrument!==undefined&&tr.instrument!==null){
+   check(typeof tr.instrument==='object'&&!Array.isArray(tr.instrument))
+   checkNoBadKeys(tr.instrument)
+   if(tr.instrument.id!=null)check(typeof tr.instrument.id==='string'&&tr.instrument.id.length<=128)
+   if(tr.instrument.hash!=null)check(typeof tr.instrument.hash==='string'&&tr.instrument.hash.length<=128)
+   if(tr.instrument.name!=null)check(typeof tr.instrument.name==='string'&&tr.instrument.name.length<=200)
+  }
   validateAcousticsField(tr)
   if(tr.color!=null)check(typeof tr.color==='string'&&/^#[0-9a-fA-F]{3,8}$/.test(tr.color))
   check(Array.isArray(tr.bars)&&tr.bars.length>0&&tr.bars.length<=5000)
@@ -325,6 +337,7 @@ function validate(p){
  }
  validateCaposField(p)
  validateAcousticsField(p)
+ if(typeof ensureBarIds==='function')ensureBarIds(p)
  check(Array.isArray(p.tuning)&&p.tuning.length===6&&p.tuning.every(n=>Number.isInteger(n)&&num(n,15,95))&&num(p.capo,0,30))
  check(Array.isArray(p.bars)&&p.bars.length>0&&p.bars.length<=5000)
  return p

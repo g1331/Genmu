@@ -1,5 +1,5 @@
 'use strict';
-const $=id=>document.getElementById(id), clamp=(n,l,h)=>Math.max(l,Math.min(h,n)),std=[64,59,55,50,45,40],toneDefaults={melody:55,tone:62,human:60,room:37,rub:43,amLevel:52,tapForce:76,buzz:36,backMute:50,flow:72,leadAccent:62,pmLevel:33,phrase:68,mutePressure:46,thumbLead:58,timeFeel:64}
+const std=STD_TUNING,toneDefaults={melody:55,tone:62,human:60,room:37,rub:43,amLevel:52,tapForce:76,buzz:36,backMute:50,flow:72,leadAccent:62,pmLevel:33,phrase:68,mutePressure:46,thumbLead:58,timeFeel:64}
 const TUNINGS={
  'Standard':[64,59,55,50,45,40],
  'Drop D':[64,59,55,50,45,38],
@@ -21,8 +21,7 @@ const CAPO_PRESETS=[
  {id:'spider_dadgad',name:'DADGAD 蜘蛛夹 (2–4弦 2品)',enName:'DADGAD Spider (2-4 @2)',desc:'2–4 弦夹 2 品，外侧 1、5、6 弦开放共鸣',capos:[0,2,2,2,0,0]},
  {id:'spider_open_a',name:'开放和声蜘蛛夹 (2–5弦 2品)',enName:'Open Spider (2-5 @2)',desc:'2–5 弦夹 2 品，1 弦与 6 弦双 E 开放共鸣',capos:[0,2,2,2,2,0]}
 ]
-if(typeof window!=='undefined'){window.TUNINGS=TUNINGS;window.TRACK_COLORS=TRACK_COLORS;window.CAPO_PRESETS=CAPO_PRESETS}
-if(typeof globalThis!=='undefined'){globalThis.CAPO_PRESETS=CAPO_PRESETS}
+if(typeof globalThis!=='undefined'){globalThis.TUNINGS=TUNINGS;globalThis.TRACK_COLORS=TRACK_COLORS;globalThis.CAPO_PRESETS=CAPO_PRESETS}
 function normalizeCapos(val,fallback=0){
  if(Array.isArray(val)&&val.length===6){
   return val.map(v=>clamp(Math.round(+v||0),0,14))
@@ -821,52 +820,17 @@ function hasAnyTapH(c){
  for(let s=0;s<6;s++)if(isStringTapH(c,s))return true
  return false
 }
-if(typeof window!=='undefined'){
- window.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
- window.NH_FRET_SEMITONES=NH_FRET_SEMITONES
- window.stoppedHarmonic=stoppedHarmonic
- window.harmonicNodeOffset=harmonicNodeOffset
- window.harmonicSemitonesAboveOpen=harmonicSemitonesAboveOpen
- window.noteSoundingMidiAt=noteSoundingMidiAt
- window.harmonicsCanSlide=harmonicsCanSlide
- window.baseTuningOf=baseTuningOf
- window.buildTuningTimeline=buildTuningTimeline
- window.reconcileTrackHarmonics=reconcileTrackHarmonics
- window.effectiveTuningAt=effectiveTuningAt
- window.snapshotSettledHarmonics=snapshotSettledHarmonics
- window.reconcileSettledHarmonics=reconcileSettledHarmonics
- window.formatTuningChangeLabel=formatTuningChangeLabel
- window.hasExplicitPerStringRightTap=hasExplicitPerStringRightTap
- window.isStringRightTap=isStringRightTap
- window.columnRightTapStrings=columnRightTapStrings
- window.hasAnyRightTap=hasAnyRightTap
- window.isWholeColumnRightTap=isWholeColumnRightTap
- window.migrateColumnRightTap=migrateColumnRightTap
- window.hasExplicitPerStringTapH=hasExplicitPerStringTapH
- window.isStringTapH=isStringTapH
- window.hasAnyTapH=hasAnyTapH
- window.HIT_TONE_KEYS=HIT_TONE_KEYS
- window.HIT_TONE_DEFAULT=HIT_TONE_DEFAULT
- window.normalizeHitTone=normalizeHitTone
- window.hitToneValues=hitToneValues
- window.columnAutoPercLevel=columnAutoPercLevel
- window.RH_FINGER_LABELS=RH_FINGER_LABELS
- window.normalizeRhFinger=normalizeRhFinger
- window.formatRhFinger=formatRhFinger
- window.VALID_PLUCK_ZONES=VALID_PLUCK_ZONES
- window.VALID_BODY_PRESETS=VALID_BODY_PRESETS
- window.ACOUSTICS_KEYS=ACOUSTICS_KEYS
- window.ACOUSTICS_DEFAULT=ACOUSTICS_DEFAULT
- window.normalizeAcoustics=normalizeAcoustics
- window.acousticsValues=acousticsValues
- window.resolveEffectiveAcoustics=resolveEffectiveAcoustics
-}
 if(typeof globalThis!=='undefined'){
  globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
+ globalThis.NH_FRET_SEMITONES=NH_FRET_SEMITONES
  globalThis.stoppedHarmonic=stoppedHarmonic
+ globalThis.harmonicNodeOffset=harmonicNodeOffset
+ globalThis.harmonicSemitonesAboveOpen=harmonicSemitonesAboveOpen
+ globalThis.noteSoundingMidiAt=noteSoundingMidiAt
  globalThis.harmonicsCanSlide=harmonicsCanSlide
  globalThis.baseTuningOf=baseTuningOf
  globalThis.buildTuningTimeline=buildTuningTimeline
+ globalThis.reconcileTrackHarmonics=reconcileTrackHarmonics
  globalThis.effectiveTuningAt=effectiveTuningAt
  globalThis.snapshotSettledHarmonics=snapshotSettledHarmonics
  globalThis.reconcileSettledHarmonics=reconcileSettledHarmonics
@@ -896,7 +860,6 @@ if(typeof globalThis!=='undefined'){
  globalThis.acousticsValues=acousticsValues
  globalThis.resolveEffectiveAcoustics=resolveEffectiveAcoustics
 }
-const clone=x=>JSON.parse(JSON.stringify(x)),pitch=n=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'][((n%12)+12)%12],pad=n=>String(n).padStart(2,'0')
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}
 const shape=name=>[...shapes[name]].reverse().map(v=>v==='x'?null:+v)
 function tuningLabel(t){
@@ -905,15 +868,97 @@ function tuningLabel(t){
  for(const [name,arr] of Object.entries(TUNINGS))if(arr.join(',')===key)return name
  return t.map(pitch).reverse().join(' ')
 }
-function _modelIsEn(){
- return typeof GenmuI18n!=='undefined'&&typeof GenmuI18n.getLang==='function'&&GenmuI18n.getLang()==='en'
+function normalizeTrackInstrument(raw){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return null
+ const out={}
+ if(typeof raw.id==='string'&&raw.id.length)out.id=raw.id
+ if(typeof raw.hash==='string'&&raw.hash.length)out.hash=raw.hash
+ if(typeof raw.name==='string'&&raw.name.length)out.name=raw.name
+ for(const k of Object.keys(raw)){
+  if(k==='id'||k==='hash'||k==='name'||k==='__proto__'||k==='constructor'||k==='prototype')continue
+  if(raw[k]!==undefined)out[k]=clone(raw[k])
+ }
+ return Object.keys(out).length?out:null
 }
-function bar(n=4,d=4){return {n,d,len:n*3840/d,cols:{},name:'',tempo:[]}}
+function _isValidBarId(id){
+ return typeof id==='string'&&id.length>0&&id.length<=64
+}
+function nextBarId(barsOrProject){
+ let maxNum=0
+ const scan=list=>{
+  if(!Array.isArray(list))return
+  for(const b of list){
+   if(!_isValidBarId(b?.id))continue
+   const m=/^b(\d+)$/.exec(b.id)
+   if(m){
+    const n=Number(m[1])
+    if(n>maxNum)maxNum=n
+   }
+  }
+ }
+ if(Array.isArray(barsOrProject)){
+  scan(barsOrProject)
+ }else if(barsOrProject&&typeof barsOrProject==='object'){
+  scan(barsOrProject.bars)
+  if(Array.isArray(barsOrProject.tracks)){
+   for(const tr of barsOrProject.tracks)scan(tr?.bars)
+  }
+ }
+ return 'b'+(maxNum+1)
+}
+function ensureBarIds(p){
+ if(!p||typeof p!=='object')return p
+ const master=Array.isArray(p.tracks)&&p.tracks.length
+  ?(p.tracks[Number.isInteger(p.activeTrack)?clamp(p.activeTrack,0,p.tracks.length-1):0]?.bars||p.bars)
+  :p.bars
+ if(!Array.isArray(master))return p
+ let maxNum=0
+ const scanMax=list=>{
+  if(!Array.isArray(list))return
+  for(const b of list){
+   if(!_isValidBarId(b?.id))continue
+   const m=/^b(\d+)$/.exec(b.id)
+   if(m){
+    const n=Number(m[1])
+    if(n>maxNum)maxNum=n
+   }
+  }
+ }
+ scanMax(master)
+ if(Array.isArray(p.tracks))for(const tr of p.tracks)scanMax(tr?.bars)
+ const used=new Set()
+ for(let i=0;i<master.length;i++){
+  const b=master[i]
+  if(!b||typeof b!=='object')continue
+  if(_isValidBarId(b.id)&&!used.has(b.id)){
+   used.add(b.id)
+  }else{
+   let cand='b'+(++maxNum)
+   while(used.has(cand))cand='b'+(++maxNum)
+   b.id=cand
+   used.add(cand)
+  }
+ }
+ if(Array.isArray(p.tracks)){
+  for(const tr of p.tracks){
+   if(!Array.isArray(tr?.bars)||tr.bars===master)continue
+   for(let i=0;i<Math.min(master.length,tr.bars.length);i++){
+    if(tr.bars[i]&&master[i])tr.bars[i].id=master[i].id
+   }
+  }
+ }
+ return p
+}
+function bar(n=4,d=4,id=null){
+ const b={n,d,len:n*3840/d,cols:{},name:'',tempo:[]}
+ if(_isValidBarId(id))b.id=id
+ return b
+}
 function column(mode='pick',v=76){return {mode,v,f:Array(6).fill(null)}}
 let _trackSeq=0
 function makeTrack(kind='guitar',opts={}){
  const k=kind==='percussion'?'percussion':'guitar'
- const en=_modelIsEn()
+ const en=opts.lang==='en'
  const seq=++_trackSeq
  let trackCapo=opts.capo??0,trackCapos
  if(Array.isArray(opts.capos)&&opts.capos.length===6){
@@ -945,6 +990,8 @@ function makeTrack(kind='guitar',opts={}){
  if(trackCapos)tr.capos=trackCapos
  const normAc=normalizeAcoustics(opts.acoustics)
  if(normAc)tr.acoustics=normAc
+ const normInst=normalizeTrackInstrument(opts.instrument)
+ if(normInst)tr.instrument=normInst
  return tr
 }
 const _trackBasePitch=new WeakMap()
@@ -984,6 +1031,7 @@ function _mirrorTrackToTop(p,tr){
  return p
 }
 function _syncMasterBarMeta(src,dst){
+ if(_isValidBarId(src?.id))dst.id=src.id
  dst.n=src.n
  dst.d=src.d
  dst.len=src.len
@@ -1022,10 +1070,10 @@ function activeTrackOf(p){
  const idx=Number.isInteger(p.activeTrack)?clamp(p.activeTrack,0,p.tracks.length-1):0
  return p.tracks[idx]
 }
-function ensureMultiTrack(p){
+function ensureMultiTrack(p,opts={}){
  if(!p||typeof p!=='object')return p
  p.format='genmu2'
- const en=_modelIsEn()
+ const en=opts?.lang==='en'
  if(!Array.isArray(p.tracks)||!p.tracks.length){
   const bars=p.bars!==undefined?p.bars:[bar()]
   const tuning=p.tuning!==undefined?p.tuning:[...std]
@@ -1044,6 +1092,7 @@ function ensureMultiTrack(p){
    pmBass:p.pmBass??false,
    hitVolume:p.hitVolume??74,
    ...(p.acoustics!=null?{acoustics:p.acoustics}:{}),
+   ...(p.instrument!=null?{instrument:p.instrument}:{}),
    color:TRACK_COLORS[0],
    bars
   })
@@ -1052,6 +1101,7 @@ function ensureMultiTrack(p){
   tr.tuning=tuning
   p.tracks=[tr]
   p.activeTrack=0
+  ensureBarIds(p)
   return _mirrorTrackToTop(p,tr)
  }
  p.activeTrack=Number.isInteger(p.activeTrack)?clamp(p.activeTrack,0,p.tracks.length-1):0
@@ -1077,6 +1127,9 @@ function ensureMultiTrack(p){
    bars:t?.bars!==undefined?t.bars:[bar()],
    ...(Array.isArray(t?.tuningCarry)&&t.tuningCarry.length?{tuningCarry:t.tuningCarry.map(e=>[...e])}:{})
   }
+  const trNormInst=t?.instrument!==undefined?normalizeTrackInstrument(t.instrument):null
+  if(trNormInst)out.instrument=trNormInst
+  else if(t?.instrument===null)delete out.instrument
   const trNormAc=t?.acoustics!==undefined?normalizeAcoustics(t.acoustics):(!isPerc&&fb?.acoustics!=null?normalizeAcoustics(fb.acoustics):null)
   if(trNormAc)out.acoustics=trNormAc
   else delete out.acoustics
@@ -1119,6 +1172,7 @@ function ensureMultiTrack(p){
    else delete tr.acoustics
   }
  }
+ ensureBarIds(p)
  return _mirrorTrackToTop(p,tr)
 }
 function syncActiveTrack(p){
@@ -1164,6 +1218,7 @@ function syncActiveTrack(p){
   else delete tr.acoustics
  }
  const master=tr.bars
+ ensureBarIds(p)
  for(let i=0;i<p.tracks.length;i++){
   const other=p.tracks[i]
   if(other===tr)continue
@@ -1201,13 +1256,13 @@ function addTrack(p,kind='guitar',opts={}){
  const k=kind==='percussion'?'percussion':'guitar'
  let idNum=p.tracks.length+1
  while(p.tracks.some(t=>t.id==='tr_'+idNum))idNum++
- const en=_modelIsEn()
+ const en=opts?.lang==='en'
  const sameCount=p.tracks.filter(t=>t.kind===k).length
  const defaultName=k==='percussion'
   ?(sameCount?((en?'Body Percussion ':'琴体打击乐 ')+(sameCount+1)):(en?'Body Percussion':'琴体打击乐'))
   :((en?'Acoustic Guitar ':'原声吉他 ')+(sameCount+1))
  const bars=Array.isArray(opts.bars)&&opts.bars.length===master.length
-  ?opts.bars
+  ?opts.bars.map((ob,idx)=>_syncMasterBarMeta(master[idx],ob))
   :master.map(sb=>_syncMasterBarMeta(sb,bar(sb.n,sb.d)))
  const tr=makeTrack(k,{
   id:opts.id??('tr_'+idNum),
@@ -1224,6 +1279,7 @@ function addTrack(p,kind='guitar',opts={}){
   pmBass:opts.pmBass??false,
   hitVolume:opts.hitVolume??74,
   ...(opts.acoustics!=null?{acoustics:opts.acoustics}:{}),
+  ...(opts.instrument!=null?{instrument:opts.instrument}:{}),
   color:opts.color??TRACK_COLORS[p.tracks.length%TRACK_COLORS.length],
   bars
  })
@@ -1315,8 +1371,11 @@ function ensureBarCount(p,targetCount,refBar=null){
  const master=p.tracks[p.activeTrack].bars
  while(master.length<goal){
   const ref=refBar||master.at(-1)||bar()
+  const newId=nextBarId(p)
   for(const tr of p.tracks){
-   tr.bars.push(cloneMasterBarLayout(ref,false))
+   const nb=cloneMasterBarLayout(ref,false)
+   nb.id=newId
+   tr.bars.push(nb)
   }
  }
  _mirrorTrackToTop(p,p.tracks[p.activeTrack])
@@ -1348,6 +1407,7 @@ function spliceMasterBars(p,at,deleteCount=0,insertActiveBars=[],opts={}){
   if(!tr.bars.length)tr.bars.push(bar())
   if(hadPitchChanges)reconcileTrackHarmonics(tr,harmSnap,null,{includeNewStructured:true})
  }
+ ensureBarIds(p)
  _mirrorTrackToTop(p,p.tracks[activeIdx])
  return true
 }
@@ -1359,12 +1419,14 @@ function insertMasterBar(p,at,copy=false){
  const pos=clamp(Math.round(at),0,len)
  const refIdx=clamp(pos>0?pos-1:0,0,len-1)
  const refBar=p.tracks[p.activeTrack].bars[refIdx]
+ const freshBarId=nextBarId(p)
  for(const tr of p.tracks){
   const src=tr.bars[refIdx]
   const hadPitchChanges=tr.bars.some(b=>b?.tuningChanges?.length||b?.capo!=null||b?.capoChanges?.length)||(Array.isArray(tr.tuningCarry)&&tr.tuningCarry.length>0)
   const harmSnap=hadPitchChanges?snapshotSettledHarmonics(tr):null
   const srcTl=copy&&src&&hadPitchChanges?buildTuningTimeline(tr):null
   const nb=copy&&src?clone(src):cloneMasterBarLayout(refBar,false)
+  nb.id=freshBarId
   if(srcTl&&harmSnap&&nb?.cols){
    const srcStart=srcTl.barStarts[refIdx]||0
    for(const [xk,col] of Object.entries(nb.cols)){
@@ -1431,11 +1493,13 @@ function sliceProject(p,lo,hi){
  }
  return _mirrorTrackToTop(copy,copy.tracks[copy.activeTrack])
 }
-function blank(){
- return ensureMultiTrack({format:'genmu2',title:_modelIsEn()?'Untitled':'未命名曲谱',bpm:86,base:86,tuning:[...std],capo:0,resonate:true,withBody:true,pmBass:false,hitVolume:74,bars:[bar()],...toneDefaults})
+function blank(opts={}){
+ const en=opts?.lang==='en'
+ return ensureMultiTrack({format:'genmu2',title:opts?.title??(en?'Untitled':'未命名曲谱'),bpm:86,base:86,tuning:[...std],capo:0,resonate:true,withBody:true,pmBass:false,hitVolume:74,bars:[bar()],...toneDefaults},opts)
 }
-function example(){
- let p=blank();p.title=_modelIsEn()?'Twilight Breeze':'暮色里的风';p.bpm=p.base=88;p.bars=[]
+function example(opts={}){
+ const en=opts?.lang==='en'
+ let p=blank(opts);p.title=en?'Twilight Breeze':'暮色里的风';p.bpm=p.base=88;p.bars=[]
  for(let [i,name] of ['Cmaj7','G/B','Am7','Fmaj7','Cadd9','G','Am7','Fmaj7','Dm7','G7','C'].entries()){
   let b=bar(),f=shape(name),bass=f.findLastIndex(v=>v!==null);b.name=name;p.bars.push(b)
   if(i<4||i===8){
@@ -1472,13 +1536,13 @@ function example(){
  p.bars[7].hits=[[0,62],[960,56,'tap'],[1920,54]]
  return syncActiveTrack(p)
 }
-function exampleDuo(){
+function exampleDuo(opts={}){
  // 100% original royalty-free multi-track showcase (Key of C major, 86 BPM):
  // Track 0: Lead Fingerstyle Guitar (Capo 0, pan -20) — singable pentatonic/add9 melody with H-on & slides
  // Track 1: Companion Shimmer Guitar (Capo 5 exact C-key voicings, pan +24) — airy breathing swells
  // Track 2: Pure Acoustic Guitar Body Percussion (gentle PM kick + backbeat slap, pan 0)
- const p=blank()
- const en=_modelIsEn()
+ const p=blank(opts)
+ const en=opts?.lang==='en'
  p.title=en?'Morning Light · Duo':'双吉他与琴箱 · 晨光'
  p.bpm=p.base=86
 

@@ -251,11 +251,6 @@ function bindInspector(){
   $('foldBoard').setAttribute('aria-expanded',String(!closed))
   if(!closed)paintNeck()
  }
- if(!$('scoreViewport'))$('velocityLane').onclick=()=>{
-  const hidden=$('grid').classList.toggle('withoutVelocity')
-  $('velocityLane').setAttribute('aria-pressed',String(!hidden))
-  paintLinks()
- }
  const smallWindow=matchMedia('(max-width:1090px)')
  function fitColumns(){
   barsInView=smallWindow.matches?1:2

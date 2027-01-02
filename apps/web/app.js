@@ -427,71 +427,12 @@ function drawPages(){
  $('prev').disabled=!first;$('next').disabled=last>=total
 }
 function drawGrid(){
- if(typeof window.__v2Redraw==='function'){window.__v2Redraw();refresh();return}
- let grid=$('grid'),count=0;grid.replaceChildren()
- let label=document.createElement('div');label.className='col label';label.innerHTML='<span>TAB</span>'+project.tuning.map((n,s)=>'<span>'+(s===0&&n===64?'e':pitch(n))+'</span>').join('');label.append(document.createElement('span'))
- let velLabel=document.createElement('span');velLabel.className='velocityLabel';velLabel.textContent='力度'
- label.append(velLabel);grid.append(label)
- for(let i=page();i<Math.min(page()+barsInView,project.bars.length);i++){
-  let b=project.bars[i],unit=3840/b.d,barCapos=activeBarCapos(i)
-  const issues=inspectRhythm(b)
-  for(let x of columns(i)){
-   let c=b.cols[x],el=document.createElement('div');el.className='col'+(!x?' start':x%unit===0?' beat':'')
-   if(issues.gaps.some(([a,z])=>a<=x&&x<z))el.classList.add('unfilled')
-   if(issues.collisions.some(([a,z])=>a<=x&&x<z)||issues.beats.some(r=>!r.secondary&&r.x===x&&r.x+r.len>b.len+1))el.classList.add('conflict')
-   el.id='c'+i+'_'+x;el.dataset.i=i;el.dataset.x=x;count++
-   let label=x%unit===0?x/unit+1:x%unit===unit/2?'&':'·'
-   let head=document.createElement('button');head.className='count';head.textContent=label;head.onclick=()=>jump(i,x);el.append(head)
-   for(let s=0;s<6;s++){
-    let cell=document.createElement('button'),v=document.createElement('span')
-    if(c?.fx?.[s]?.pitch!=null)cell.className='harm'
-    if(c?.fx?.[s]?.dead&&boardStroke(c))v.className='boxHit'
-    else if(c?.fx?.[s]?.dead&&c?.returnStyle==='light')v.className='softX'
-    const sc=barCapos[s]||0,absG=isAbsoluteFretMode()&&sc>0
-    v.textContent=c?.fx?.[s]?.dead?'×':c?.fx?.[s]?.touch!=null?(absG?c.fx[s].touch+sc:c.fx[s].touch):(c?.f[s]!=null?(absG&&c.f[s]>0?c.f[s]+sc:c.f[s]):'')
-    if(pitchedMute(c,s))v.classList.add('palmNote');cell.append(v)
-    cell.title=(i+1)+' 小节 · '+(s+1)+' 弦'+(c?.f[s]!=null?' · '+c.f[s]+' 品':'')
-    if(octaveHarmonic(c?.fx?.[s],project.tuning[s]+(barCapos[s]||0),c?.f[s]))cell.title+=(c.fx[s].tapH?' · 拍泛音，右手拍 ':' · 人工泛音，右手轻触 ')+(c.f[s]+12)+' 品'
-    if(c?.fx?.[s]?.verifyNode)cell.title+=' · 触点和导入音高不匹配，请核对原谱'
-    if(pitchedMute(c,s))cell.title+=' · 掌侧闷弦'
-    cell.setAttribute('aria-label',cell.title);cell.onclick=()=>{selectCell(i,x,s);if(c?.f[s]!=null){
-      const n=stringNote(i,x,s),r=nearby(n,1),previous=nearby(n,-1)
-      if(['hammer','pull'].includes(n.fx.link)&&previous)hearConnection(previous,n)
-      else if(!n.fx.exit&&r&&linkType(n,r))hearConnection(n,r)
-      else previewNote(s,c.f[s],c)
-     }}
-    cell.oncontextmenu=e=>{e.preventDefault();selectCell(i,x,s);put(null)}
-    el.append(cell)
-   }
-   let a=document.createElement('button');a.className='art';a.textContent=({pick:'',down:'↓',up:'↑',mute:'闷'})[c?.mode]||'';if(c?.thumb)a.textContent='TA';else if(c?.am)a.textContent=c.f.every((f,s)=>f==null||c.fx?.[s]?.dead||c.mode==='mute')?'AM×':c.mode==='up'?'AM↑':c.mode==='down'?'AM↓':'AM';else if(c?.tapH)a.textContent='T.H.';else if(boardStroke(c))a.textContent='板拍';else if(c?.returnStyle==='light'&&isDeadStroke(c))a.textContent=c.mode==='down'?'轻↓':'轻↑';else if(c?.slap)a.textContent='拍';else if(Object.values(c?.fx||{}).some(f=>f.slide)){let f=Object.values(c.fx).filter(v=>v.slide);a.textContent=f.every(v=>v.exit)?'滑出':f.every(v=>v.slideLegato)?'连滑':f.every(v=>!v.slideLegato)?'滑拨':'滑';a.title='选中起点可编辑滑音落点'}else if(Object.values(c?.fx||{}).some(f=>f.link))a.textContent=[...new Set(Object.values(c.fx).map(f=>({pull:'P',hammer:'H',tap:'T'})[f.link]).filter(Boolean))].join('/')
-   if(!c?.tapH&&Object.values(c?.fx||{}).some(f=>f.harmonicType===2))a.textContent='A.H.'
-   if(Object.values(c?.fx||{}).some(f=>f.verifyNode))a.textContent='◇?'
-   if(c?.roll){a.classList.add('fan');a.textContent='轮'+(c.roll===3?'³':'²')+(c.mode==='up'?'↑':'↓')}
-   if(hasMute(c)&&!c.am&&!c.slap){
-    if(c.mode!=='mute')a.textContent+='闷'
-    a.title='掌侧轻压琴桥附近的弦，保留音高'
-   }
-   if(c?.catchBrush)a.textContent='扫收'
-   if(typeof hasAnyRightTap==='function'?hasAnyRightTap(c):!!c?.rightTap)a.textContent='RHT'
-   if(project.withBody&&b.hits?.some(h=>h[0]===x)){let dot=document.createElement('b');let k=b.hits.find(h=>h[0]===x)[2]||'body';if(k==='body'&&project.pmBass&&b.hits.find(h=>h[0]===x)[3]==null)k='pm';dot.textContent=({pm:'PM',body:'●',tap:'○',slap:'×'})[k];a.append(dot);a.title=({pm:'掌根敲音孔上方',body:'拍琴箱',tap:'敲面板',slap:'拍弦'})[k]}
-   a.onclick=()=>{selectCell(i,x,pos.s);audition(getCol(),true)}
-   el.append(a,velocityCell(i,x,c));grid.append(el)
-  }
- }
- let widths=Array.from(grid.querySelectorAll('.col[data-i]'),el=>{
-  let c=project.bars[+el.dataset.i].cols[el.dataset.x],fx=Object.values(c?.fx||{})
-  return 'minmax('+(fx.some(f=>f.slide||f.link||f.glideIn)?35:barsInView===4?20:25)+'px,1fr)'
- })
- grid.style.gridTemplateColumns='29px '+widths.join(' ')
- paintLinks()
+ if(typeof window.__v2Redraw==='function')window.__v2Redraw()
  refresh()
 }
 function refresh(){
- followPart();bookFollow()
- let c=getCol(),b=current(),el=$('c'+pos.i+'_'+pos.x)
- document.querySelectorAll('#grid .active,#grid .focus').forEach(n=>n.classList.remove('focus','active'))
- el?.classList.add('active');el?.children[pos.s+1].classList.add('focus')
- if(el){let box=$('sheet'),rect=el.getBoundingClientRect(),area=box.getBoundingClientRect();if(rect.left<area.left||rect.right>area.right)box.scrollLeft+=rect.left-area.left-area.width*.45}
+ followPart()
+ let c=getCol(),b=current()
  const en=window.GenmuI18n?.getLang?.()==='en'
  $('meter').textContent=b.n+'/'+b.d;$('location').textContent=en?('Bar '+(pos.i+1)+' · String '+(pos.s+1)):('第 '+(pos.i+1)+' 小节 · '+(pos.s+1)+' 弦')
  let hit=b.hits?.find(h=>h[0]===pos.x);$('hit').value=hit?hit[2]||'body':''
@@ -691,7 +632,7 @@ function redraw(){
  syncNeckCapo()
  range('hitVolume',project.hitVolume??74);$('hitVolume').disabled=!project.withBody;$('body').classList.toggle('on',!!project.withBody)
  for(let k in toneDefaults)range(k,project[k])
- setupParts();drawPages();drawGrid();updateTone();drawBook()
+ setupParts();drawPages();drawGrid();updateTone()
 }
 function snapshot(){return JSON.stringify([project,pos])}
 function checkpoint(){
@@ -718,7 +659,7 @@ function change(fn,editBeat=true){
 }
 function selectCell(i,x,s,keepPreview=false){
  if(region&&(i<region.lo||i>=region.hi))setRegion(null)
- if(!keepPreview||running)halt(true);let old=page();pos={i,x,s};if(typeof window.__v2Redraw==='function'){refresh()}else if(old!==page()||!$('c'+i+'_'+x)){drawPages();drawGrid()}else refresh()
+ if(!keepPreview||running)halt(true);pos={i,x,s};refresh()
 }
 function jump(i,x){
  let was=running,limit=resumeLimit;selectCell(i,x,pos.s);if(was)start(nowAt(),i<limit&&i>=partStart?limit:0,partStart)
@@ -1059,16 +1000,12 @@ function showAt(t,force=false){
  const resync=force||needsUiResync
  if(resync)needsUiResync=false
  if(resync||l!==previous){
-  previous=l;let {i,x}=markers[l],old=page()
+  previous=l;let {i,x}=markers[l]
   pos={i,x,s:pos.s}
   if(running&&!force){
    if(typeof window.__v2Follow==='function'){
     window.__v2Follow(i,x,false)
-   }else if(page()!==old||!$('c'+i+'_'+x)){
-    drawPages()
-    drawGrid()
    }
-   if(document.body.classList.contains('reading')&&typeof bookFollow==='function')bookFollow()
    const b=current(),en=window.GenmuI18n?.getLang?.()==='en'
    const mText=b.n+'/'+b.d
    if($('meter').textContent!==mText)$('meter').textContent=mText
@@ -1081,16 +1018,9 @@ function showAt(t,force=false){
     if(counterEl.textContent!==cText)counterEl.textContent=cText
    }
   }else{
-   if(typeof window.__v2Follow==='function'){
-    if(running)window.__v2Follow(i,x,force)
-    refresh()
-   }else if(page()!==old||!$('c'+i+'_'+x)){
-    drawPages()
-    drawGrid()
-   }else refresh()
+   if(typeof window.__v2Follow==='function'&&running)window.__v2Follow(i,x,force)
+   refresh()
   }
-  document.querySelector('.playing')?.classList.remove('playing')
-  if(running)$('c'+i+'_'+x)?.classList.add('playing')
  }
  clock(t,force)
 }
@@ -2163,4 +2093,4 @@ document.addEventListener('genmu:langchange',()=>{
 window.addEventListener('genmu:viewchange',()=>{syncNeckCapo();refresh()})
 $('vol').oninput();replace(project)
 
-bindNotation();bindBook()
+bindNotation()

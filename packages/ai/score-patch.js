@@ -3854,8 +3854,11 @@ function patchBars(project, ops, { trackIndex } = {}) {
 
         for (let k = 0; k < count; k++) {
           const insertPos = afterBar + k;
+          const freshBarId = typeof core.nextBarId === 'function' ? core.nextBarId(next) : null;
           for (let ti = 0; ti < next.tracks.length; ti++) {
             const nb = core.clone(templates[ti]);
+            if (freshBarId) nb.id = freshBarId;
+            else delete nb.id;
             if (customSig) {
               nb.n = customSig[0];
               nb.d = customSig[1];

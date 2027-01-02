@@ -20,7 +20,6 @@
 
   function getAlphaTab() {
     if (typeof alphaTab !== 'undefined' && alphaTab) return alphaTab;
-    if (typeof window !== 'undefined' && window.alphaTab) return window.alphaTab;
     if (typeof globalThis !== 'undefined' && globalThis.alphaTab) return globalThis.alphaTab;
     if (typeof require === 'function') {
       try { return require('@coderline/alphatab'); } catch (_) {}
@@ -2093,13 +2092,6 @@
     };
   }
 
-  if (typeof window !== 'undefined') {
-    window.fitGpBend = fitGpBend;
-    window.inspectGpExportWarnings = inspectGpExportWarnings;
-    window.exportGP = exportGP;
-    window.exportGPBytes = exportGPBytes;
-    window.exportGPBlob = exportGPBlob;
-  }
   if (typeof globalThis !== 'undefined') {
     globalThis.fitGpBend = fitGpBend;
     globalThis.inspectGpExportWarnings = inspectGpExportWarnings;

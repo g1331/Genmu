@@ -36,13 +36,9 @@ let _defaultHost = null;
 let _stylesInjected = false;
 const _customCommands = [];
 
-function uClamp(n, lo, hi){ return Math.max(lo, Math.min(hi, n)); }
-function uClone(x){ return JSON.parse(JSON.stringify(x)); }
-function uEsc(s){
- return String(s ?? '')
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
+const uClamp = global.uClamp || ((n, lo, hi) => Math.max(lo, Math.min(hi, n)));
+const uClone = global.uClone || (x => JSON.parse(JSON.stringify(x)));
+const uEsc = global.uEsc || (s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 function safeFilename(name){
  return String(name || 'genmu').replace(/[\\/:*?"<>|]/g, '_').trim() || 'genmu';
 }

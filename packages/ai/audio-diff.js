@@ -1,6 +1,7 @@
 'use strict';
 
 const { readWav, resampleLinear } = require('./render-offline.js');
+const { createTimeMap } = require('../time/timemap.js');
 
 const ANALYSIS_SR = 24000;
 const FAST_WIN = 1024;
@@ -1261,57 +1262,38 @@ function estimateAlignmentOffset(fastRef, fastSynth, maxLagMs = 450) {
 }
 
 /**
- * Pure-Node equivalent of Genmu's packages/score/clock.js timing(p) for bar/beat mapping.
+ * Delegates to packages/time/timemap.js createTimeMap(project) for exact bar/beat mapping.
  */
 function buildBarGrid({ project, fromBar = 1, toBar, bpm, durationSec, anchorSec = 0 }) {
   const grid = [];
   if (project && typeof project === 'object') {
-    const bars = Array.isArray(project.bars) && project.bars.length
-      ? project.bars
-      : (Array.isArray(project.tracks) && project.tracks[project.activeTrack || 0]?.bars) || [];
-    if (bars.length > 0) {
-      const projBpm = Number.isFinite(project.bpm) && project.bpm > 0 ? project.bpm : 100;
-      const projBase = Number.isFinite(project.base) && project.base > 0 ? project.base : projBpm;
-      let time = 0;
-      let rate = 60 / (projBpm * 960);
-      const barTimes = [];
-      for (const b of bars) {
-        const bStart = time;
-        const bLen = Number.isFinite(b.len) && b.len > 0 ? b.len : ((b.n || 4) * 3840) / (b.d || 4);
-        let last = 0;
-        for (const [x, v] of (b.tempo || [])) {
-          time += (x - last) * rate;
-          last = x;
-          rate = (60 * projBase) / (v * projBpm * 960);
-        }
-        time += (bLen - last) * rate;
-        barTimes.push({
-          n: b.n || 4,
-          d: b.d || 4,
-          len: bLen,
-          startSec: bStart,
-          endSec: time,
-        });
-      }
-      const fromIdx = clamp((Number.isFinite(fromBar) ? Math.floor(fromBar) : 1) - 1, 0, barTimes.length - 1);
+    const tm = createTimeMap(project);
+    if (tm.bars.length > 0) {
+      const fromIdx = clamp((Number.isFinite(fromBar) ? Math.floor(fromBar) : 1) - 1, 0, tm.bars.length - 1);
       const toIdx = clamp(
-        (Number.isFinite(toBar) ? Math.floor(toBar) : barTimes.length) - 1,
+        (Number.isFinite(toBar) ? Math.floor(toBar) : tm.bars.length) - 1,
         fromIdx,
-        barTimes.length - 1
+        tm.bars.length - 1
       );
-      const segStart = barTimes[fromIdx].startSec;
+      const segStart = tm.bars[fromIdx].time;
       for (let i = fromIdx; i <= toIdx; i++) {
-        const bt = barTimes[i];
-        const relStart = bt.startSec - segStart + anchorSec;
-        const relEnd = bt.endSec - segStart + anchorSec;
+        const bt = tm.bars[i];
+        const relStart = bt.time - segStart + anchorSec;
+        const relEnd = bt.endTime - segStart + anchorSec;
         const beatsPerBar = bt.len / 960; // quarter-note beats (matching 960 ticks/beat)
         grid.push({
           bar: i + 1,
+          barId: bt.id ?? null,
           startSec: relStart,
           endSec: relEnd,
           beatsPerBar,
         });
       }
+      grid._tm = tm;
+      grid._fromIdx = fromIdx;
+      grid._toIdx = toIdx;
+      grid._segStartSec = segStart;
+      grid._anchorSec = anchorSec;
       return grid;
     }
   }
@@ -1339,6 +1321,18 @@ function buildBarGrid({ project, fromBar = 1, toBar, bpm, durationSec, anchorSec
 
 function locateBarBeat(timeSec, barGrid) {
   if (!barGrid || !barGrid.length) return {};
+  if (barGrid._tm) {
+    const absSec = timeSec - barGrid._anchorSec + barGrid._segStartSec;
+    const loc = barGrid._tm.locateSec(absSec);
+    const clampedIdx = clamp(loc.barIndex, barGrid._fromIdx, barGrid._toIdx);
+    const entry = barGrid[clampedIdx - barGrid._fromIdx];
+    if (clampedIdx === loc.barIndex) {
+      const beat = round(clamp(loc.quarterBeat, 1, 1 + Math.max(0, entry.beatsPerBar - 0.01)), 2);
+      return { bar: entry.bar, beat };
+    }
+    const frac = entry.endSec > entry.startSec ? clamp((timeSec - entry.startSec) / (entry.endSec - entry.startSec), 0, 0.999) : 0;
+    return { bar: entry.bar, beat: round(1 + frac * entry.beatsPerBar, 2) };
+  }
   for (let i = 0; i < barGrid.length; i++) {
     const b = barGrid[i];
     if (timeSec < b.endSec || i === barGrid.length - 1) {

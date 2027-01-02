@@ -135,8 +135,8 @@ function collectSlides(notes){
 // Build one mono voice. The original attack is used only once. Wrist travel
 // selects fret contacts, then a phase-aligned steady portion from that physical
 // string and fret supplies the changing spectrum after the hand arrives.
-const eventKey=e=>e.live?.head||e.fx.touchSource||e.path||e.fx.repluck||e.fx.leftVoice?e:e.id
-const eventAudio=e=>e.live?.head?picked227(e):e.fx.touchSource?stoppedNode(e):e.path?slideRecording(e):e.fx.leftVoice?leftRecording(e):e.fx.repluck?loadString(e):decode(e.id)
+const eventKey=e=>e.fx.touchSource||e.path||e.fx.repluck||e.fx.leftVoice?e:e.id
+const eventAudio=e=>e.fx.touchSource?stoppedNode(e):e.path?slideRecording(e):e.fx.leftVoice?leftRecording(e):e.fx.repluck?loadString(e):decode(e.id)
 const readAt=(x,t)=>{let a=Math.floor(t),v=x[a]||0;return v+((x[a+1]||0)-v)*(t-a)}
 function rmsWindow(a,at,len){
  let sum=0
@@ -177,10 +177,6 @@ async function slideRecording(e){
    const last=ix===Math.abs(p.step)-1
    const softness=Math.max(.04,1/Math.max(1,Math.abs(p.step)))
    let u=clamp(k.u+(last?.19:0)*softness+Math.sin((ix+7)*32.79+e.beat*4+s)*.022*softness,.012,.993)
-   if(e.live&&!e.fx.entry&&p.motion.style==='auto'&&Math.abs(p.step)>1){
-    const free=(ix+.26)/Math.abs(p.step)
-    u=last?clamp(u+.055,.01,.983):.25*u+.75*free
-   }
    const at=p.begin+u*dur
    stages.push({fret,target,targetMidi,at,last,direction,step:Math.abs(p.step),speed:k.speed,exit:i===e.path.length-1&&e.fx.exit})
   }
@@ -217,7 +213,6 @@ async function slideRecording(e){
  let ripple=0,smooth=0,drag=0,click=0,clickV=0
  const depth=bank[e.id][2],edge=e.s>=2?1:.65
  const damp=1-Math.exp(-1/(sr*(s>=3?.00068:.00112)))
- const fingers=e.live&&(continuous227&2)
  let current,hold=0,amount=0,shiver=0,slideTone=0
  for(let i=0;i<y.length;i++){
   const t=i/sr
@@ -228,9 +223,9 @@ async function slideRecording(e){
    let desired=Math.pow(2,(stage.fret-e.f)/12)*startRate
    amount=desired
    const velocity=clamp(stage.speed,.25,1.55)
-   amp*=stage.exit?.60:1-(fingers?.047:s<3?.029:.036)*velocity
+   amp*=stage.exit?.60:1-(s<3?.029:.036)*velocity
    drag=clamp(.20+.19*velocity+.15*noise(),.16,.63)
-   const press=depth*(.25+.37*noise())*edge*velocity*(fingers?.33:1)
+   const press=depth*(.25+.37*noise())*edge*velocity
    click+=press*(direct?.26:1);clickV+=press*(noise()-.5)*(direct?.28:1)
   }
   // On a fretted steel string, the contact changes the vibrating length
@@ -238,7 +233,6 @@ async function slideRecording(e){
   if(current){
    let age=t-hold
    const overshoot=(.0013+.0012*current.direction)*Math.exp(-age*168)
-    +(fingers&&current.last?.0027*Math.exp(-age*24)*Math.sin(age*68):0)
    rate+=(amount*(1+overshoot)-rate)*damp
   }
   // A moving fingertip damps high modes even between two fret crowns.
@@ -254,10 +248,10 @@ async function slideRecording(e){
   let touch=depth*edge*drag*(ripple-smooth)*1.95+click*.42
   const leaving=j<stages.length?clamp(1-(stages[j].at-t)/.005,0,1):0
   slideTone+=(v-slideTone)*(s<3?.23:.31)
-  const soften=(fingers?.43:s<3?.66:.28)*shiver
+  const soften=(s<3?.66:.28)*shiver
   const source=(lp*(.74*drag)+v*(1-.74*drag))*(1-soften)+slideTone*soften
-  y[i]=source*amp*(1-.46*drag-.08*leaving-.12*shiver)+touch*(fingers?.45:direct?.19:s<3?.72:1)
-  drag*=fingers?.996:.994
+  y[i]=source*amp*(1-.46*drag-.08*leaving-.12*shiver)+touch*(direct?.19:s<3?.72:1)
+  drag*=.994
  }
  // Match the landing to a quiet window, never to the pick transient.
  for(let [k,st] of stages.entries()){
@@ -283,8 +277,8 @@ async function slideRecording(e){
    if(c>best){off=x;best=c}
   }
   const before=rmsWindow(y,from,window),after=rmsWindow(a,sampleStart+off,direct?Math.floor(window*targetRate):window)
-  const scale=clamp((fingers?before+.087*Math.min(before*6,depth):direct?before*.82+depth*.19:before*.63+depth*(s<3?.30:.24))/after,.14,Math.min(3,depth/Math.max(.002,str[2])*1.35))
-  const cross=Math.min(span*.57,sr*((fingers?.082:direct?.023:.013)+.006*Math.min(st.step/5,1)))
+  const scale=clamp((direct?before*.82+depth*.19:before*.63+depth*(s<3?.30:.24))/after,.14,Math.min(3,depth/Math.max(.002,str[2])*1.35))
+  const cross=Math.min(span*.57,sr*((direct?.023:.013)+.006*Math.min(st.step/5,1)))
   let idx=sampleStart+off
   for(let t=0;t<span;t++){
    let age=t/sr,blend=Math.min(1,t/cross)
@@ -293,14 +287,6 @@ async function slideRecording(e){
    let mix=ease*(k+1===stages.length?(direct?1:.95):.68)
    if(k+1<stages.length)mix*=Math.min(1,(span-t)/fade)
    let tail=readAt(a,idx)*scale
-   if(fingers){
-    // At the last crown, tangential pressure settles over several
-    // periods. Modulate the read increment, never seek or re-pluck.
-    const damping=st.direction<0?1.18:2.27
-    const length=clamp(st.step/4,.2,1.3)
-    settle+=length*.004*Math.sin(45*age)*Math.exp(-age*14)
-    tail*=Math.exp(-damping*length*Math.min(age,.65)*.27)
-   }
    y[from+t]=y[from+t]*(1-mix)+tail*mix
    idx+=targetRate*(1+settle)
   }

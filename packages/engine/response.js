@@ -23,9 +23,6 @@ function directResponse(ctx,e,output,t,dur){
   // Open treble strings terminate at the nut. Unlike a stopped note,
   // there is no fingertip behind the fret absorbing upper modes.
   const open=e.f===0&&!held
-  // Origin 25 has a late, rising 13th partial. Follow its transposition
-  // rather than cutting the presence band across all recordings.
-  if(e.sixBody&&f.micOrigin===25)shape('peaking',hz*13.09,26,0,-16,.095)
   // Doubling the same pitch also doubles the upper-mode emphasis of
   // the individual string responses. Keep the attack, ease the sustain.
   if(f.unison)shape('highshelf',Math.max(1150,hz*4),.7,0,-6,.063)

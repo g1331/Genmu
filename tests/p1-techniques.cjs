@@ -221,8 +221,10 @@ function parseMidiEvents(bytes) {
         core.validate(pe);
         const evs = core.arrangeAll(pe, core.timing(pe), 0);
         assert(evs.length > 0, `firstString=${eng} must schedule rolled +7 A.H. without throwing`);
-        if (eng === 'wood228') assert(evs.some(e => e.s === 0 && e.id.startsWith('rh_')), 'wood228 must select rh_* for rolled +7 A.H.');
-        if (eng === 'six' || eng === 'hybrid' || eng === 'live227') assert(evs.some(e => e.s < 6 && e.sixBody), `firstString=${eng} must enter sixBody path`);
+        if (eng === 'wood228' || eng === 'e16' || eng === 'six' || eng === 'hybrid' || eng === 'live227') {
+          assert(evs.some(e => e.s === 0 && e.id.startsWith('rh_')), `firstString=${eng} must normalize to wood228 and select rh_* for rolled +7 A.H.`);
+          assert.equal(pe.firstString, eng, `Playback normalization must not mutate saved firstString=${eng}`);
+        }
       }
       const pLegH = createBlankScore({ title: 'LegH', bars: 1, bpm: 100 });
       pLegH.firstString = 'classic'; pLegH.tracks[0].firstString = 'classic';

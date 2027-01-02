@@ -59,6 +59,8 @@ try {
 
 // 3. Check standalone JS/CJS modules across packages/ai, packages/mcp, packages/physics, tools, tests
 const EXTRA_JS_DIRS = [
+  'packages/shared',
+  'packages/time',
   'packages/ai',
   'packages/mcp',
   'packages/physics',
@@ -84,6 +86,34 @@ for (const dir of EXTRA_JS_DIRS) {
     } catch (e) {
       check(false, `Syntax error in ${rel}: ${e.message}`);
     }
+  }
+}
+
+// 3b. Pure Zero-DOM architectural seam check:
+//     packages/shared/, packages/score/, and packages/time/ must never reference `document` or `window`.
+const PURE_ZERO_DOM_DIRS = ['packages/shared', 'packages/score', 'packages/time'];
+function stripJsCommentsAndStrings(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, '""');
+}
+let pureZeroDomChecked = 0;
+for (const dir of PURE_ZERO_DOM_DIRS) {
+  const fullDir = path.join(ROOT, dir);
+  if (!fs.existsSync(fullDir)) continue;
+  for (const ent of fs.readdirSync(fullDir, { withFileTypes: true })) {
+    if (!ent.isFile() || (!ent.name.endsWith('.js') && !ent.name.endsWith('.cjs') && !ent.name.endsWith('.mjs'))) continue;
+    const rel = `${dir}/${ent.name}`;
+    const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(path.join(fullDir, ent.name)));
+    const lines = cleaned.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /\b(document|window)\b/.exec(lines[i]);
+      if (m) {
+        check(false, `Forbidden DOM/browser global "${m[1]}" in pure package ${rel}:${i + 1}`);
+      }
+    }
+    pureZeroDomChecked++;
   }
 }
 
