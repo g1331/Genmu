@@ -1007,6 +1007,231 @@ if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
     assert.equal(otaCheck.installCalls, 1, 'Clicking Download & Install must invoke Rust download_and_install_update');
     assert.equal(otaCheck.pillAfterSkip, false, 'Clicking Skip This Version must hide the status bar pill');
 
+    // 7b2. Dual-Channel Stable / Nightly Switcher UI (ZH/EN copy, persistence, cross-channel return, Nightly badge, overflow @ 1440px & 390px)
+    const runChannelUiAudit = async () => page.evaluate(async () => {
+      const origTauri = window.__TAURI__;
+      const origLang = window.GenmuI18n?.getLang?.() || 'zh';
+      const checkCalls = [];
+      let mockMode = 'stable_build';
+      try {
+        try {
+          localStorage.removeItem('genmu_updater_channel_v1');
+          localStorage.removeItem('genmu_updater_mirror_v1');
+          localStorage.removeItem('genmu_skip_update_ver_v1');
+        } catch (_) {}
+
+        window.__TAURI__ = {
+          core: {
+            async invoke(cmd, args) {
+              if (cmd === 'get_updater_info') {
+                if (mockMode === 'nightly_build') {
+                  return {
+                    version: '0.2.5-nightly.20270102.1',
+                    currentChannel: 'nightly',
+                    platform: 'windows',
+                    arch: 'x86_64',
+                    installKind: 'nsis',
+                    canAutoUpdate: true,
+                    defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                    nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                    releasePageUrl: 'https://github.com/g1331/Genmu/releases',
+                  };
+                }
+                return {
+                  version: '0.2.4',
+                  currentChannel: 'stable',
+                  platform: 'windows',
+                  arch: 'x86_64',
+                  installKind: 'nsis',
+                  canAutoUpdate: true,
+                  defaultEndpoint: 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                  nightlyEndpoint: 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                  releasePageUrl: 'https://github.com/g1331/Genmu/releases',
+                };
+              }
+              if (cmd === 'check_for_update') {
+                checkCalls.push({ channel: args?.channel || null, customEndpoint: args?.customEndpoint || null });
+                const ch = args?.channel || (mockMode === 'nightly_build' ? 'nightly' : 'stable');
+                if (mockMode === 'stable_build' && ch === 'stable') {
+                  return {
+                    status: 'up_to_date',
+                    currentVersion: '0.2.4',
+                    channel: 'stable',
+                    isChannelSwitch: false,
+                    version: null,
+                    date: null,
+                    notes: null,
+                    installKind: 'nsis',
+                    canAutoUpdate: true,
+                    releaseUrl: 'https://github.com/g1331/Genmu/releases',
+                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                  };
+                }
+                if (mockMode === 'stable_build' && ch === 'nightly') {
+                  return {
+                    status: 'available',
+                    currentVersion: '0.2.4',
+                    channel: 'nightly',
+                    isChannelSwitch: true,
+                    version: '0.2.5-nightly.20270102.1',
+                    date: '2027-01-02T18:00:00Z',
+                    notes: 'Nightly build notes',
+                    installKind: 'nsis',
+                    canAutoUpdate: true,
+                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/nightly',
+                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                  };
+                }
+                if (mockMode === 'nightly_build' && ch === 'nightly') {
+                  return {
+                    status: 'up_to_date',
+                    currentVersion: '0.2.5-nightly.20270102.1',
+                    channel: 'nightly',
+                    isChannelSwitch: false,
+                    version: null,
+                    date: null,
+                    notes: null,
+                    installKind: 'nsis',
+                    canAutoUpdate: true,
+                    releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/nightly',
+                    endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/download/nightly/nightly.json',
+                  };
+                }
+                return {
+                  status: 'available',
+                  currentVersion: '0.2.5-nightly.20270102.1',
+                  channel: 'stable',
+                  isChannelSwitch: true,
+                  version: '0.2.4',
+                  date: '2027-01-01T00:00:00Z',
+                  notes: 'Stable release',
+                  installKind: 'nsis',
+                  canAutoUpdate: true,
+                  releaseUrl: 'https://github.com/g1331/Genmu/releases/tag/v0.2.4',
+                  endpointUsed: args?.customEndpoint || 'https://github.com/g1331/Genmu/releases/latest/download/latest.json',
+                };
+              }
+              return null;
+            },
+          },
+        };
+
+        // Case A: Stable build in ZH -> switch to Nightly -> check EN copy & persistence
+        window.GenmuI18n?.setLang?.('zh');
+        window.GenmuUpdater.openDialog({ autoCheck: true });
+        await new Promise(r => setTimeout(r, 80));
+        const dlg1 = document.getElementById('genmuUpdateDialog');
+        const zhSegLabels = [...dlg1.querySelectorAll('.updSegBtn')].map(b => b.textContent.trim());
+        const stableDefaultActive = dlg1.querySelector('[data-upd-channel="stable"]')?.getAttribute('aria-checked');
+        const stableHasNightlyBadge = !!dlg1.querySelector('.updNightlyBadge');
+        const stableOv = dlg1.scrollWidth <= dlg1.clientWidth + 1;
+
+        // Click Nightly channel button
+        dlg1.querySelector('[data-upd-channel="nightly"]')?.click();
+        await new Promise(r => setTimeout(r, 80));
+        const savedAfterNightly = localStorage.getItem('genmu_updater_channel_v1');
+        const zhSwitchTitle = dlg1.querySelector('.updStatusTitle strong')?.textContent?.trim() || '';
+        const zhSwitchBtn = dlg1.querySelector('#updInstallBtn')?.textContent?.trim() || '';
+        const nightlySwitchOv = dlg1.scrollWidth <= dlg1.clientWidth + 1;
+        dlg1.close();
+
+        // Re-open in English to verify EN labels & persisted channel
+        window.GenmuI18n?.setLang?.('en');
+        window.GenmuUpdater.openDialog({ autoCheck: true });
+        await new Promise(r => setTimeout(r, 80));
+        const dlg2 = document.getElementById('genmuUpdateDialog');
+        const enSegLabels = [...dlg2.querySelectorAll('.updSegBtn')].map(b => b.textContent.trim());
+        const persistedNightlyActive = dlg2.querySelector('[data-upd-channel="nightly"]')?.getAttribute('aria-checked');
+        const enSwitchToNightlyTitle = dlg2.querySelector('.updStatusTitle strong')?.textContent?.trim() || '';
+        const enSwitchBtn = dlg2.querySelector('#updInstallBtn')?.textContent?.trim() || '';
+        dlg2.close();
+
+        // Case B: Running Nightly build with empty localStorage -> defaults to Nightly, shows Nightly badge, switches back to Stable
+        mockMode = 'nightly_build';
+        localStorage.removeItem('genmu_updater_channel_v1');
+        window.GenmuUpdater.openDialog({ autoCheck: true });
+        await new Promise(r => setTimeout(r, 80));
+        const dlg3 = document.getElementById('genmuUpdateDialog');
+        const nightlyDefaultActive = dlg3.querySelector('[data-upd-channel="nightly"]')?.getAttribute('aria-checked');
+        const nightlyBadgeText = dlg3.querySelector('.updNightlyBadge')?.textContent?.trim() || '';
+        dlg3.querySelector('[data-upd-channel="stable"]')?.click();
+        await new Promise(r => setTimeout(r, 80));
+        const enSwitchToStableTitle = dlg3.querySelector('.updStatusTitle strong')?.textContent?.trim() || '';
+        const enReturnBtn = dlg3.querySelector('#updInstallBtn')?.textContent?.trim() || '';
+        const savedAfterStable = localStorage.getItem('genmu_updater_channel_v1');
+        const returnOv = dlg3.scrollWidth <= dlg3.clientWidth + 1;
+        dlg3.close();
+
+        return {
+          zhSegLabels,
+          enSegLabels,
+          stableDefaultActive,
+          stableHasNightlyBadge,
+          stableOv,
+          savedAfterNightly,
+          zhSwitchTitle,
+          zhSwitchBtn,
+          nightlySwitchOv,
+          persistedNightlyActive,
+          enSwitchToNightlyTitle,
+          enSwitchBtn,
+          nightlyDefaultActive,
+          nightlyBadgeText,
+          enSwitchToStableTitle,
+          enReturnBtn,
+          savedAfterStable,
+          returnOv,
+          checkCalls,
+        };
+      } finally {
+        try {
+          localStorage.removeItem('genmu_updater_channel_v1');
+          localStorage.removeItem('genmu_updater_mirror_v1');
+          localStorage.removeItem('genmu_skip_update_ver_v1');
+        } catch (_) {}
+        window.GenmuI18n?.setLang?.(origLang);
+        if (origTauri === undefined) delete window.__TAURI__;
+        else window.__TAURI__ = origTauri;
+        document.getElementById('genmuUpdateDialog')?.close?.();
+      }
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(60);
+    const chDesk = await runChannelUiAudit();
+    console.log('OTA CHANNEL CHECK (1440px):', JSON.stringify(chDesk));
+    assert.deepEqual(chDesk.zhSegLabels, ['正式版', '夜间版'], 'ZH channel toggle labels must be 正式版 / 夜间版');
+    assert.deepEqual(chDesk.enSegLabels, ['Stable', 'Nightly'], 'EN channel toggle labels must be Stable / Nightly');
+    assert.equal(chDesk.stableDefaultActive, 'true', 'Stable build must default to Stable channel');
+    assert.equal(chDesk.stableHasNightlyBadge, false, 'Stable build must not show Nightly badge');
+    assert.equal(chDesk.savedAfterNightly, 'nightly', 'Clicking Nightly must persist channel in localStorage');
+    assert.ok(chDesk.zhSwitchTitle.includes('切换至夜间版') && chDesk.zhSwitchTitle.includes('0.2.5-nightly.20270102.1'));
+    assert.equal(chDesk.zhSwitchBtn, '切换并安装');
+    assert.equal(chDesk.persistedNightlyActive, 'true', 'Re-opening dialog must restore persisted Nightly channel');
+    assert.ok(chDesk.enSwitchToNightlyTitle.includes('Switch to Nightly') && chDesk.enSwitchToNightlyTitle.includes('0.2.5-nightly.20270102.1'));
+    assert.equal(chDesk.enSwitchBtn, 'Switch & Install');
+    assert.equal(chDesk.nightlyDefaultActive, 'true', 'Nightly build with empty localStorage must default to Nightly');
+    assert.equal(chDesk.nightlyBadgeText, 'Nightly', 'Nightly build must show Nightly badge');
+    assert.ok(chDesk.enSwitchToStableTitle.includes('Switch to Stable') && chDesk.enSwitchToStableTitle.includes('0.2.4'));
+    assert.equal(chDesk.enReturnBtn, 'Switch & Install');
+    assert.equal(chDesk.savedAfterStable, 'stable', 'Returning to Stable must persist stable in localStorage');
+    assert.equal(chDesk.stableOv && chDesk.nightlySwitchOv && chDesk.returnOv, true, 'Channel dialog must have 0 horizontal overflow at 1440px');
+    assert.deepEqual(chDesk.checkCalls.map(c => c.channel), ['stable', 'nightly', 'nightly', 'nightly', 'stable']);
+
+    // Verify zero horizontal overflow in Light theme + Mobile 390px viewport too
+    await page.click('#viewMenu summary');
+    await page.click('#uiThemeBtn'); // dark -> light
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(80);
+    const chMob = await runChannelUiAudit();
+    assert.equal(chMob.stableOv && chMob.nightlySwitchOv && chMob.returnOv, true, 'Channel dialog must have 0 horizontal overflow at 390px in Light theme');
+    // Restore dark theme & desktop viewport
+    await page.setViewportSize({ width: 1360, height: 840 });
+    await page.click('#viewMenu summary');
+    await page.click('#uiThemeBtn'); // light -> system
+    await page.click('#viewMenu summary');
+    await page.click('#uiThemeBtn'); // system -> dark
+
     // 7c. Export Save-As & Directory Picker (Desktop Bridge + Web File System Access API + Cancel)
     const exportPickerCheck = await page.evaluate(async () => {
       const origDesktop = window.GenmuDesktop;
