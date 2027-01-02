@@ -449,6 +449,19 @@ function formatHumanOutput(cmd, data) {
       lines.push(
         `Audio Diff: overall=${m.overallScore ?? '?'}/100 | pitchF1=${Number(m.pitchF1 ?? 0).toFixed(3)} | onsetF1=${Number(m.onsetF1 ?? 0).toFixed(3)} | spectralCos=${Number(m.spectralCosine ?? 0).toFixed(3)}`
       );
+      if (
+        m.brightnessDeltaDb !== undefined ||
+        m.transientSharpnessDeltaDb !== undefined ||
+        m.ringoverCount !== undefined
+      ) {
+        const fmtDb = (v) => {
+          const n = Number(v ?? 0);
+          return `${n >= 0 ? '+' : ''}${n.toFixed(2)} dB`;
+        };
+        lines.push(
+          `Diagnostics: brightness=${fmtDb(m.brightnessDeltaDb)} | transient=${fmtDb(m.transientSharpnessDeltaDb)} | ringover=${m.ringoverCount ?? 0}`
+        );
+      }
       if (data.detectedOffsetMs !== undefined) {
         lines.push(
           `Alignment: offset=${Number(data.detectedOffsetMs).toFixed(1)} ms (corr=${Number(data.alignmentCorrelation ?? 0).toFixed(3)})`

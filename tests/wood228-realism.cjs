@@ -598,6 +598,113 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
       const rel20TailRms = rms(rRel20.M, 0.58, 0.72);
       const rel280TailRms = rms(rRel280.M, 0.58, 0.72);
 
+      // 13. Issue #66: Idle unmuted open-string sympathetic coupling after natural note expiration,
+      //     fx.slap modal coupling, sync-vs-Worker bit-exactness, and multi-track Guitar + Percussion coupling
+      const mkIdlePm = (extraHitTone = null, muteBar2 = false) => {
+        const b1 = bar(4, 4), b2 = bar(4, 4);
+        // Short fretted notes on S1 (fret 5) & S2 (fret 3) expire naturally at 0.25s (cursor > stop[s], dampedStr === 0)
+        b1.cols[0] = col('pick', 84, [[0, 5, { len: 480, strict: true }], [1, 3, { len: 480, strict: true }]]);
+        if (muteBar2) {
+          b2.cols[0] = col('mute', 80, [[0, 0, { len: 960, dead: true }], [1, 0, { len: 960, dead: true }], [5, 0, { len: 960, dead: true }]]);
+        }
+        b2.hits = [extraHitTone ? [0, 96, 'pm', 2, 0, extraHitTone] : [0, 96, 'pm', 2, 0]];
+        return mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: true, withBody: true }, [b1, b2]);
+      };
+      const pIdleOpen = mkIdlePm(null, false);
+      const pIdleChoke = mkIdlePm(null, true);
+      const pIdleResZero = mkIdlePm({ resonance: 0 }, false);
+      const rIdleOpen = await render(pIdleOpen, 0.7, e => e.fx && e.fx.model);
+      const rIdleChoke = await render(pIdleChoke, 0.7, e => e.fx && e.fx.model);
+      const rIdleResZero = await render(pIdleResZero, 0.7, e => e.fx && e.fx.model);
+      // Bar 2 beat 1 is at t = 2.02s (0.02s render offset + 2.0s bar 1 @ 120 BPM)
+      const idleOpenD4 = goertzel(rIdleOpen.M, 2.06, 2.75, 293.66); // DADGAD open S1 D4 (after expired S1 fret 5!)
+      const idleOpenA3 = goertzel(rIdleOpen.M, 2.06, 2.75, 220.00); // DADGAD open S2 A3 (after expired S2 fret 3!)
+      const idleOpenD2 = goertzel(rIdleOpen.M, 2.06, 2.75, 73.42);  // DADGAD open S6 D2
+      const idleChokeD4 = goertzel(rIdleChoke.M, 2.06, 2.75, 293.66);
+      const idleChokeA3 = goertzel(rIdleChoke.M, 2.06, 2.75, 220.00);
+      const idleResZeroD4 = goertzel(rIdleResZero.M, 2.06, 2.75, 293.66);
+      const idleResZeroD2 = goertzel(rIdleResZero.M, 2.06, 2.75, 73.42);
+
+      // fx.slap sympathetic open-string coupling in woodModal mode (unmuted vs chordDamped)
+      const bSlapOpen = bar(4, 4), bSlapMuted = bar(4, 4);
+      bSlapOpen.cols[0] = col('pick', 86, [[5, 0, { len: 480, strict: true }]]);
+      bSlapOpen.cols[1920] = col('pick', 90, [], { slap: true });
+      bSlapMuted.cols[0] = col('pick', 86, [[5, 0, { len: 480, strict: true }]]);
+      bSlapMuted.cols[1920] = col('mute', 90, [[5, 0, { len: 960, dead: true }]], { slap: true });
+      const rSlapOpen = await render(mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: true, withBody: false }, [bSlapOpen]), 0.6, e => e.fx && e.fx.model);
+      const rSlapMuted = await render(mk({ bpm: 120, tuning: DADGAD, human: 0, resonate: true, withBody: false }, [bSlapMuted]), 0.6, e => e.fx && e.fx.model);
+      const slapOpenD2 = goertzel(rSlapOpen.M, 1.06, 1.65, 73.42);
+      const slapMutedD2 = goertzel(rSlapMuted.M, 1.06, 1.65, 73.42);
+
+      // Sync vs Worker bit-exact parity (maxAbsDiff === 0) on idle open-string PM + slap timeline
+      const tmIdle = timing(pIdleOpen);
+      const evsIdle = arrangeAll(pIdleOpen, tmIdle, 0).filter(e => !e.fx?.model);
+      const idleSyncBlocks = resonanceTrack(pIdleOpen, evsIdle, 0, tmIdle.time + 0.5, null, tmIdle);
+      const idleAsyncBlocks = resonanceTrack(pIdleOpen, evsIdle, 0, tmIdle.time + 0.5, null, tmIdle);
+      const idleAsyncBufs = await Promise.all(idleAsyncBlocks.map(b => b.id.createAsync()));
+      const idleSyncBufs = idleSyncBlocks.map(b => b.id.create());
+      let idleWorkerMaxDiff = 0;
+      for (let k = 0; k < idleSyncBufs.length; k++) {
+        const a = idleSyncBufs[k].getChannelData(0), b = idleAsyncBufs[k].getChannelData(0);
+        for (let i = 0; i < Math.min(a.length, b.length); i++) {
+          idleWorkerMaxDiff = Math.max(idleWorkerMaxDiff, Math.abs(a[i] - b[i]));
+        }
+      }
+      disposeResonanceSessions();
+
+      // Multi-track Guitar + Percussion joint coupling + Solo/hitVolume=0/resonate=false/activeTrack invariance
+      const mkMtCoupling = ({ soloPerc = false, percHitVol = 74, resonate = true } = {}) => {
+        const p = blank();
+        p.title = 'MtCouplingTest';
+        p.bpm = p.base = 120;
+        p.room = 0;
+        p.human = 0;
+        p.resonate = resonate;
+        p.tuning = [...DADGAD];
+        p.bars = [bar(4, 4), bar(4, 4)];
+        p.bars[0].cols[0] = col('pick', 84, [[0, 5, { len: 480, strict: true }]]);
+        p.tracks[0].name = 'Guitar';
+        p.tracks[0].tuning = [...DADGAD];
+        p.tracks[0].withBody = false;
+        p.tracks[0].hitVolume = 0;
+        p.tracks[0].bars = p.bars;
+        _mirrorTrackToTop(p, p.tracks[0]);
+        syncActiveTrack(p);
+
+        const pb1 = bar(4, 4), pb2 = bar(4, 4);
+        pb2.hits = [[0, 96, 'pm', 2, 0]];
+        addTrack(p, 'percussion', {
+          name: 'Perc',
+          withBody: true,
+          pmBass: true,
+          hitVolume: percHitVol,
+          solo: soloPerc,
+          bars: [pb1, pb2],
+          select: false,
+        });
+        return p;
+      };
+      const pMtBoth = mkMtCoupling();
+      selectTrack(pMtBoth, 0);
+      const rMtBothResA0 = await render(pMtBoth, 0.7, e => e.fx && e.fx.model);
+      const rMtBothFullA0 = await render(pMtBoth, 0.4);
+      selectTrack(pMtBoth, 1);
+      const rMtBothFullA1 = await render(pMtBoth, 0.4);
+      let mtCoupActiveDiff = 0;
+      for (let i = 0; i < Math.min(rMtBothFullA0.M.length, rMtBothFullA1.M.length); i++) {
+        mtCoupActiveDiff = Math.max(mtCoupActiveDiff, Math.abs(rMtBothFullA0.M[i] - rMtBothFullA1.M[i]));
+      }
+      const mtBothD4 = goertzel(rMtBothResA0.M, 2.06, 2.75, 293.66);
+      const mtBothD2 = goertzel(rMtBothResA0.M, 2.06, 2.75, 73.42);
+      const pMtSoloPerc = mkMtCoupling({ soloPerc: true });
+      const mtSoloPercModels = arrangeAll(pMtSoloPerc, timing(pMtSoloPerc), 0).filter(e => e.fx && e.fx.model).length;
+      const pMtResOff = mkMtCoupling({ resonate: false });
+      const mtResOffModels = arrangeAll(pMtResOff, timing(pMtResOff), 0).filter(e => e.fx && e.fx.model).length;
+      const pMtHvZero = mkMtCoupling({ percHitVol: 0 });
+      const rMtHvZero = await render(pMtHvZero, 0.7, e => e.fx && e.fx.model);
+      const mtHvZeroD4 = goertzel(rMtHvZero.M, 2.06, 2.75, 293.66);
+      const mtHvZeroD2 = goertzel(rMtHvZero.M, 2.06, 2.75, 73.42);
+
       return {
         fleshVsNailDb, hfDecayDropDb, velRms, velRangeDb,
         ocQ, c4Hz: +c4Hz.toFixed(2), d4Hz: +d4Hz.toFixed(2), c4Err, d4Err,
@@ -615,6 +722,9 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         diagRms, steadyIds, steadyMaxCalJumpDb: +steadyMaxCalJumpDb.toFixed(2), seekDeadRelE2, seekStopE2,
         rhCentroids, rhHfTilts, rhPluckPoints, rhEdges, rhThumbHasFilter, rhNailOverride,
         neutralSingleBitDiff, neutralAcMaxDiff, presetStats, mtAcMaxDiff, zoneTilts, pluckPosTilts, rel20TailRms, rel280TailRms,
+        idleOpenD4, idleOpenA3, idleOpenD2, idleChokeD4, idleChokeA3, idleResZeroD4, idleResZeroD2,
+        slapOpenD2, slapMutedD2, idleWorkerMaxDiff,
+        mtBothD4, mtBothD2, mtSoloPercModels, mtResOffModels, mtHvZeroD4, mtHvZeroD2, mtCoupActiveDiff,
       };
     });
 
@@ -708,6 +818,18 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert(res.pluckPosTilts[50] < res.pluckPosTilts[10] - 0.8, `Expected pluckPos:50 < 10: ${JSON.stringify(res.pluckPosTilts)}`);
     assert(res.fleshVsNailDb >= 4.0, `Expected explicit nail=0 vs nail=100 HF contrast >= 4.0 dB, got ${res.fleshVsNailDb} dB`);
     assert(res.rel280TailRms > res.rel20TailRms * 5 && res.rel280TailRms > 0.002, `Expected releaseMs:280 tail >> releaseMs:20 (280=${res.rel280TailRms}, 20=${res.rel20TailRms})`);
+
+    console.log(`  [13] Issue #66: idlePM(D4=${res.idleOpenD4.toFixed(6)} A3=${res.idleOpenA3.toFixed(6)} D2=${res.idleOpenD2.toFixed(6)} vs choke D4=${res.idleChokeD4.toFixed(6)} A3=${res.idleChokeA3.toFixed(6)} vs res0 D4=${res.idleResZeroD4.toFixed(6)}) | slap(open=${res.slapOpenD2.toFixed(6)} vs muted=${res.slapMutedD2.toFixed(6)}) | workerMaxDiff=${res.idleWorkerMaxDiff} | mtCoup(D4=${res.mtBothD4.toFixed(6)} D2=${res.mtBothD2.toFixed(6)} soloPerc=${res.mtSoloPercModels} resOff=${res.mtResOffModels} hv0D4=${res.mtHvZeroD4.toFixed(6)} activeDiff=${res.mtCoupActiveDiff.toExponential(2)})`);
+    assert(res.idleOpenD4 > 0.00012 && res.idleOpenA3 > 0.00012 && res.idleOpenD2 > 0.00015, `Expired S1/S2 idle open strings in DADGAD must ring sympathetically on PM hit (D4=${res.idleOpenD4}, A3=${res.idleOpenA3}, D2=${res.idleOpenD2})`);
+    assert(res.idleOpenD4 > res.idleChokeD4 * 3 && res.idleOpenA3 > res.idleChokeA3 * 3, `Chord-damped PM hit must suppress idle open-string sympathetic ring (open D4=${res.idleOpenD4} vs choke=${res.idleChokeD4}, A3=${res.idleOpenA3} vs ${res.idleChokeA3})`);
+    assert(res.idleOpenD4 > res.idleResZeroD4 * 10 && res.idleOpenD2 > res.idleResZeroD2 * 10, `hitTone.resonance=0 must silence sympathetic string coupling (open D4=${res.idleOpenD4} vs res0=${res.idleResZeroD4})`);
+    assert(res.slapOpenD2 > 0.00004 && res.slapOpenD2 > res.slapMutedD2 * 2.5, `Unmuted fx.slap must excite sympathetic open-string resonance over muted slap (open=${res.slapOpenD2}, muted=${res.slapMutedD2})`);
+    assert.strictEqual(res.idleWorkerMaxDiff, 0, `Idle-string coupling sync vs Worker must be bit-identical (maxAbsDiff=${res.idleWorkerMaxDiff})`);
+    assert(res.mtBothD4 > 0.00012 && res.mtBothD2 > 0.00015, `Multi-track Percussion PM must sympathetically excite audible Guitar open strings (D4=${res.mtBothD4}, D2=${res.mtBothD2})`);
+    assert.strictEqual(res.mtSoloPercModels, 0, `Soloed Percussion track must emit 0 guitar sympathetic resonance blocks (got ${res.mtSoloPercModels})`);
+    assert.strictEqual(res.mtResOffModels, 0, `resonate=false must emit 0 sympathetic resonance blocks (got ${res.mtResOffModels})`);
+    assert(res.mtHvZeroD4 < res.mtBothD4 * 0.1 && res.mtHvZeroD2 < res.mtBothD2 * 0.1, `Percussion hitVolume=0 must produce zero sympathetic bleed (hv0 D4=${res.mtHvZeroD4}, D2=${res.mtHvZeroD2})`);
+    assert(res.mtCoupActiveDiff < 5e-4, `Multi-track Guitar+Percussion coupling must remain activeTrack-invariant (maxAbsDiff=${res.mtCoupActiveDiff})`);
 
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join('; ')}`);
     await page.close();

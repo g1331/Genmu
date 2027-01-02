@@ -819,6 +819,46 @@ async function main() {
     // Verify warm render speed average
     const avgWarmMs = (warmMs1 + warmMs2 + warmMs3) / 3;
     console.log(`  Warm render timings: [${warmMs1.toFixed(0)}, ${warmMs2.toFixed(0)}, ${warmMs3.toFixed(0)}] ms (avg ${avgWarmMs.toFixed(0)} ms)`);
+
+    // 12. Real wood228 acoustic diagnostics check: tasto/flesh vs bridge/nail brightness + damped vs letRing ring-over
+    console.log('[12/12] Verifying Issue #66 diagnostics on real wood228 renders (timbre + ring-over)...');
+    const mkSingleBar = (fx) => ({
+      format: 'genmu2',
+      title: 'DiagRealWood228',
+      bpm: 120,
+      base: 120,
+      tuning: [64, 59, 55, 50, 45, 40],
+      capo: 0,
+      tone: 62,
+      room: 0,
+      human: 0,
+      resonate: false,
+      withBody: false,
+      firstString: 'wood228',
+      bars: [
+        makeBar({
+          0: makeCol([{ s: 1, f: 3, fx: { len: 960, ...fx } }], { v: 86 }), // D4 (MIDI 62)
+        }),
+      ],
+    });
+    const realWarm = await renderer.renderSegment(mkSingleBar({ nail: 0, pluckPos: 90, hold: 'hold' }), { fromBar: 1, toBar: 1, padTailSec: 0.4 });
+    const realBright = await renderer.renderSegment(mkSingleBar({ nail: 100, pluckPos: 10, hold: 'hold' }), { fromBar: 1, toBar: 1, padTailSec: 0.4 });
+    const realTimbreDiff = diffAudio(realWarm, realBright, { project: mkSingleBar({}), fromBar: 1, toBar: 1, autoAlign: false });
+    console.log(`  Real wood228 nail100/pos10 vs nail0/pos90: pitchF1=${realTimbreDiff.metrics.pitchF1}, brightnessDeltaDb=+${realTimbreDiff.metrics.brightnessDeltaDb} dB, balance=${JSON.stringify(realTimbreDiff.metrics.spectralBalance)}`);
+    assert.ok(realTimbreDiff.metrics.pitchF1 >= 0.85, `Expected pitchF1 >= 0.85, got ${realTimbreDiff.metrics.pitchF1}`);
+    assert.ok(realTimbreDiff.metrics.brightnessDeltaDb >= 4.0, `Expected real wood228 nail100/pos10 brightnessDeltaDb >= 4.0 dB, got ${realTimbreDiff.metrics.brightnessDeltaDb}`);
+    assert.ok(
+      realTimbreDiff.techniqueHints.some((h) => h.kind === 'timbre_too_bright'),
+      `Expected timbre_too_bright hint on real wood228 bright vs warm, got ${JSON.stringify(realTimbreDiff.techniqueHints)}`
+    );
+
+    const realDamp = await renderer.renderSegment(mkSingleBar({ hold: 'damp', releaseMs: 20 }), { fromBar: 1, toBar: 1, padTailSec: 0.5 });
+    const realRing = await renderer.renderSegment(mkSingleBar({ hold: 'hold' }), { fromBar: 1, toBar: 1, padTailSec: 0.5 });
+    const realRingDiff = diffAudio(realDamp, realRing, { project: mkSingleBar({}), fromBar: 1, toBar: 1, autoAlign: false });
+    const realRingHint = realRingDiff.techniqueHints.find((h) => h.kind === 'ringover_mismatch');
+    console.log(`  Real wood228 hold vs damp: ringoverCount=${realRingDiff.metrics.ringoverCount}, sustainTailDeltaDb=+${realRingDiff.metrics.sustainTailDeltaDb} dB, hint=${realRingHint ? `${realRingHint.note}@b${realRingHint.bar}` : 'none'}`);
+    assert.ok(realRingDiff.metrics.ringoverCount >= 1, `Expected ringoverCount >= 1 on real wood228 hold vs damp`);
+    assert.ok(realRingHint && realRingHint.midi === 62, `Expected ringover_mismatch on D4 (MIDI 62), got ${JSON.stringify(realRingHint)}`);
     console.log('\nALL tests/ai-audio.cjs CHECKS PASSED!');
   } finally {
     await renderer.close();

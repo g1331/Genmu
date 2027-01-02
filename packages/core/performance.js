@@ -251,7 +251,13 @@ function performanceNotes(p,tm,from=0){
     let j=slapIndex++,at=Math.max(from,beat+shift)
     let gain=(c.slap?.165:(sweep?.28:1)*(.044+.020*Math.min(4,dead)))*c.v/85
     if(autoPerc<1)gain*=autoPerc
-    events.push({id:'slap'+(j*3%7),beat,at,end:at+.105,gain,delay:0,detune:-40+human*65*Math.sin(j*4.3),s:6,fx:autoPerc<1?{slap:true,autoPercScaled:true}:{slap:true}})
+    let slapDeadMask=0
+    if(c.mode==='mute'||c.mode==='choke'||c.choke)slapDeadMask=63
+    else for(let s=0;s<6;s++)if(c.f[s]!=null&&c.fx?.[s]?.dead)slapDeadMask|=1<<s
+    const slapFx=autoPerc<1?{slap:true,autoPercScaled:true}:{slap:true}
+    if(slapDeadMask)slapFx.deadMask=slapDeadMask
+    if(slapDeadMask===63)slapFx.chordDamped=true
+    events.push({id:'slap'+(j*3%7),beat,at,end:at+.105,gain,delay:0,detune:-40+human*65*Math.sin(j*4.3),s:6,fx:slapFx})
    }
    // Audible impact of loose muted strings still loads the bridge. Let
    // the body decay independently from the much shorter dry string note.
@@ -817,9 +823,11 @@ function performanceNotes(p,tm,from=0){
   e.modal=p.firstString==='six'&&modalPluck(e)
  }
  if(p.resonate!==false||p.firstString==='six'){
-  if(events.length&&typeof window!=='undefined'){
+  const extCoup=Array.isArray(p._extCouplingEvents)&&p._extCouplingEvents.length?p._extCouplingEvents:null
+  if((events.length||extCoup)&&typeof window!=='undefined'){
+   const resInput=extCoup?events.concat(extCoup):events
    const resEnd=tm.time+Math.max(.42,Number(p._renderTailSec)||0)
-   events.push(...resonanceTrack(p,events,from,resEnd,null,tm))
+   events.push(...resonanceTrack(p,resInput,from,resEnd,null,tm))
   }
  }
  const collected=collectSlides(events.sort((a,b)=>a.at-b.at))
@@ -944,14 +952,36 @@ function _collectTrackEvents(p,tm,from=0,useArrange=false){
  }
  const hasSolo=p.tracks.some(tr=>tr.solo)
  const barCount=tm.bars.length
- const merged=[]
+ const audibleEntries=[]
  for(let ti=0;ti<p.tracks.length;ti++){
   const tr=p.tracks[ti]
   const audible=hasSolo?!!tr.solo:!tr.mute
   if(!audible||(tr.volume??85)<=0)continue
   const tv=_trackViewForPlayback(p,tr,ti,barCount)
   if(!tv.bars.length)continue
-  const raw=performanceNotes(tv,tm,from)
+  audibleEntries.push({tr,ti,tv})
+ }
+ const percRawMap=new Map()
+ const firstGuitar=p.resonate!==false?audibleEntries.find(x=>x.tr.kind!=='percussion'):null
+ if(firstGuitar){
+  let extCouplingHits=null
+  for(const entry of audibleEntries){
+   if(entry.tr.kind!=='percussion'||(entry.tr.hitVolume??74)<=0)continue
+   const raw=performanceNotes(entry.tv,tm,from)
+   percRawMap.set(entry.ti,raw)
+   const percScale=((entry.tr.hitVolume??74)/74)*clamp((entry.tr.volume??85)/85,0,1.5)
+   for(const e of raw){
+    if(e.s===6&&!e.chokeSuppressed&&(e.fx?.body||e.fx?.slap)){
+     if(!extCouplingHits)extCouplingHits=[]
+     extCouplingHits.push({...e,fx:{...e.fx,couplingHitScale:percScale}})
+    }
+   }
+  }
+  if(extCouplingHits)firstGuitar.tv._extCouplingEvents=extCouplingHits
+ }
+ const merged=[]
+ for(const {tr,ti,tv} of audibleEntries){
+  const raw=percRawMap.has(ti)?percRawMap.get(ti):performanceNotes(tv,tm,from)
   _applyTrackMix(raw,tr,ti)
   const evs=arrange(tv,raw)
   const tPan=clamp((tr.pan??0)/100,-1,1)

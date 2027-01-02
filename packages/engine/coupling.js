@@ -121,7 +121,30 @@ function createResonanceCore(cfg){
   }
  }
  let cursor=0,index=0
- const activeOffset=[0,0,0,0,0,0],activeNoteId=[-1,-1,-1,-1,-1,-1],dampedStr=new Uint8Array(cfg.dampedStr)
+ const activeOffset=[0,0,0,0,0,0],activeNoteId=[-1,-1,-1,-1,-1,-1],dampedStr=new Uint8Array(cfg.dampedStr),sympOnly=new Uint8Array(6)
+ function exciteSympatheticStrings(strCoup,dMask){
+  const sympWindow=Math.round(sr*1.25)
+  for(let lane=0;lane<6;lane++){
+   if(target[lane]||dampedStr[lane]||guarded?.[lane]||(dMask&(1<<lane)))continue
+   const isIdle=cursor>stop[lane]||sympOnly[lane]===1
+   if(cursor>stop[lane]){
+    if(activeOffset[lane]!==0){
+     for(let j=0;j<H;j++){const idx=lane*H+j;v[idx]*=.15;q[idx]*=.15}
+     activeOffset[lane]=0
+     tune(lane,openMidi[lane])
+    }
+    sympOnly[lane]=1
+    stop[lane]=cursor+sympWindow
+   }else if(sympOnly[lane]===1){
+    stop[lane]=Math.max(stop[lane],cursor+sympWindow)
+   }
+   const laneW=(lane>=3?1.08:.82)*(isIdle?.72:1)
+   for(let h=1;h<=Math.min(4,H);h++){
+    const idx=lane*H+h-1
+    if(weights[idx])v[idx]+=strCoup*laneW*Math.sin(1.22*h)/Math.pow(h,.95)
+   }
+  }
+ }
  function step(length,out){
   for(let k=0;k<length;k++,cursor++){
    while(index<timeline.length&&timeline[index].at<=cursor){
@@ -173,7 +196,7 @@ function createResonanceCore(cfg){
     if(entry.free){
      let n=entry.free
      if(stop[n.s]===Math.round((n.end-from)*sr)&&target[n.s]){
-      activeOffset[n.s]=0;dampedStr[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
+      activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0
      }
      continue
     }
@@ -193,8 +216,8 @@ function createResonanceCore(cfg){
       }
       if(n.damp==='damp')knock+=.012
       for(let j=0;j<H;j++){let i=n.s*H+j;v[i]*=.04;q[i]*=.04}
-      if(n.damp==='lift'){activeOffset[n.s]=0;dampedStr[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
-      else if(n.damp==='damp'||n.damp==='rest'||n.damp==='grip')dampedStr[n.s]=1
+      if(n.damp==='lift'){activeOffset[n.s]=0;dampedStr[n.s]=0;sympOnly[n.s]=0;tune(n.s,openMidi[n.s]);stop[n.s]=Infinity;target[n.s]=0}
+      else if(n.damp==='damp'||n.damp==='rest'||n.damp==='grip'){dampedStr[n.s]=1;sympOnly[n.s]=0}
      }
      continue
     }
@@ -213,9 +236,10 @@ function createResonanceCore(cfg){
       knock+=impulseVal*.26
      }else if(fx.body){
       const resScale=fx.hitTone&&fx.hitTone.resonance!=null?clampFn(fx.hitTone.resonance,0,100)/50:1
-      let strength=(hitVolume/74)*e.gain
+      const hitScale=fx.couplingHitScale!=null?fx.couplingHitScale:(hitVolume/74)
+      let strength=hitScale*e.gain
       const isPalmHit=woodModal?!!(fx.pm||fx.hitHand===0):!!fx.pm
-      if(isPalmHit)palm=Math.max(palm,sr*(.048+.018*strength))
+      if(isPalmHit&&strength>0)palm=Math.max(palm,sr*(.048+.018*strength))
       const spot=fx.hitSpot??(fx.golpeHit?3:fx.pm?2:0)
       if(woodModal){
        const spotW=spot===1?[0.65,1.05,1.10,1.00,0.85,0.65,0.45,0.35]:
@@ -225,19 +249,11 @@ function createResonanceCore(cfg){
         [1.00,0.95,0.85,0.70,0.50,0.35,0.25,0.20]
        const scale=resScale===1?(fx.pm?.86:.56):(fx.pm?.86:.56)*resScale
        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale*(spotW[i-B]??.6)
-       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&resonate&&resScale>0&&couplingScale>0){
+       if(!fx.chordDamped&&!fx.chokeHit&&!fx.bodyBrush&&!fx.woundScrape&&resonate&&resScale>0&&couplingScale>0&&strength>0){
         const baseStrCoup=(spot===1?.115:fx.pm||spot===0?.078:spot===2?.068:spot===3?.038:.028)*strength
         const scaledBase=couplingScale===1?baseStrCoup:baseStrCoup*couplingScale
         const strCoup=resScale===1?scaledBase:scaledBase*resScale
-        const dMask=fx.deadMask||0
-        for(let lane=0;lane<6;lane++){
-         if(target[lane]||dampedStr[lane]||guarded?.[lane]||stop[lane]<cursor||(dMask&(1<<lane)))continue
-         const laneW=lane>=3?1.08:.82
-         for(let h=1;h<=Math.min(4,H);h++){
-          const idx=lane*H+h-1
-          if(weights[idx])v[idx]+=strCoup*laneW*Math.sin(1.22*h)/Math.pow(h,.95)
-         }
-        }
+        exciteSympatheticStrings(strCoup,fx.deadMask||0)
        }
       }else{
        const baseScale=fx.pm?.64:.31
@@ -245,7 +261,23 @@ function createResonanceCore(cfg){
        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*scale
       }
       knock+=strength*(fx.pm?.22:.09)*(resScale===1?1:(.35+.65*resScale))
-     }else if(fx.slap)buzz+=.021
+     }else if(fx.slap){
+      buzz+=.021
+      if(woodModal&&!fx.chordDamped&&resonate&&couplingScale>0){
+       const hitScale=fx.couplingHitScale!=null?fx.couplingHitScale:(hitVolume/74)
+       const resScale=fx.hitTone&&fx.hitTone.resonance!=null?clampFn(fx.hitTone.resonance,0,100)/50:1
+       const strength=hitScale*(e.gain||.16)
+       if(resScale>0&&strength>0){
+        const spotW=[0.30,0.45,0.75,1.05,1.00,0.85,0.65,0.50]
+        const bodyScale=.18*resScale
+        for(let i=B;i<N;i++)v[i]+=strength*weights[i]*bodyScale*(spotW[i-B]??.6)
+        const baseStrCoup=.013*strength
+        const scaledBase=couplingScale===1?baseStrCoup:baseStrCoup*couplingScale
+        const strCoup=resScale===1?scaledBase:scaledBase*resScale
+        exciteSympatheticStrings(strCoup,fx.deadMask||0)
+       }
+      }
+     }
      continue
     }
     excite(e,cursor);let contact=fx.contact??1
@@ -256,6 +288,7 @@ function createResonanceCore(cfg){
     activeOffset[s]=frequencyKey-baseOpen
     activeNoteId[s]=entry.nid
     dampedStr[s]=e.mute?1:0
+    sympOnly[s]=0
     const moving=continuous&&movingFingerFn(e)
     if(continuous&&s===0){
      micFirst=moving&&!e.modal

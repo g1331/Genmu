@@ -2049,6 +2049,162 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
     console.error('  FAIL  genmu-cli read human output for Issue #52');
     console.error('       ', err && err.stack ? err.stack : err);
   }
+
+  // Issue #66: Spectral balance/brightness tilt, transient sharpness, sustain ring-over & CLI diff summary
+  try {
+    const { diffAudio } = require('../packages/ai/audio-diff.js');
+    const { runCli } = require('../tools/genmu-cli.cjs');
+    const sr = 24000;
+
+    function applyHighShelf(input, sampleRate, freqHz, gainDb) {
+      const A = Math.pow(10, gainDb / 40);
+      const w0 = (2 * Math.PI * freqHz) / sampleRate;
+      const cosW = Math.cos(w0);
+      const sinW = Math.sin(w0);
+      const alpha = (sinW / 2) * Math.sqrt(2);
+      const sqrtA2 = 2 * Math.sqrt(A) * alpha;
+      const b0 = A * ((A + 1) + (A - 1) * cosW + sqrtA2);
+      const b1 = -2 * A * ((A - 1) + (A + 1) * cosW);
+      const b2 = A * ((A + 1) + (A - 1) * cosW - sqrtA2);
+      const a0 = (A + 1) - (A - 1) * cosW + sqrtA2;
+      const a1 = 2 * ((A - 1) - (A + 1) * cosW);
+      const a2 = (A + 1) - (A - 1) * cosW - sqrtA2;
+      const out = new Float32Array(input.length);
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < input.length; i++) {
+        const x0 = input[i];
+        const y0 = (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+        out[i] = y0;
+        x2 = x1; x1 = x0; y2 = y1; y1 = y0;
+      }
+      return out;
+    }
+
+    function synthPluckSequence(notes, durSec, opts = {}) {
+      const n = Math.round(durSec * sr);
+      const buf = new Float32Array(n);
+      const attackMs = opts.attackMs ?? 2;
+      const spikeGain = opts.spikeGain ?? 0;
+      const spikeTauSec = opts.spikeTauSec ?? 0.006;
+      for (const note of notes) {
+        const f0 = 440 * Math.pow(2, (note.midi - 69) / 12);
+        const startI = Math.round(note.at * sr);
+        const endI = Math.min(n, Math.round((note.at + note.dur) * sr));
+        const atkSamples = Math.max(1, Math.round((attackMs / 1000) * sr));
+        const relSamples = Math.max(1, Math.round(((note.releaseMs ?? 20) / 1000) * sr));
+        for (let i = startI; i < endI; i++) {
+          const t = (i - startI) / sr;
+          const atk = Math.min(1, (i - startI) / atkSamples);
+          const rel = Math.min(1, (endI - i) / relSamples);
+          const decay = Math.exp(-t * (note.decayRate ?? 1.4));
+          const spike = spikeGain > 0 ? 1 + spikeGain * Math.exp(-t / spikeTauSec) : 1;
+          let s = 0;
+          for (let h = 1; h <= 14; h++) {
+            const hz = f0 * h;
+            if (hz > 9500) break;
+            s += (0.22 / Math.pow(h, 0.65)) * Math.sin(2 * Math.PI * hz * t);
+          }
+          buf[i] += s * atk * rel * decay * spike;
+        }
+      }
+      return buf;
+    }
+
+    // (A) 4-Band Spectral Balance & Brightness Tilt (+6 dB / -6 dB high-shelf at 2 kHz)
+    const brightNotes = [
+      { at: 0.05, dur: 0.90, midi: 64 },
+      { at: 1.05, dur: 0.90, midi: 67 },
+      { at: 2.05, dur: 0.90, midi: 69 },
+      { at: 3.05, dur: 0.90, midi: 71 },
+    ];
+    const refBase = synthPluckSequence(brightNotes, 4.1, { attackMs: 2 });
+    const synthBright = applyHighShelf(refBase, sr, 2000, +8.0);
+    const synthDark = applyHighShelf(refBase, sr, 2000, -8.0);
+
+    const selfD = diffAudio({ mono: refBase, sampleRate: sr }, { mono: refBase, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    assert.strictEqual(selfD.metrics.brightnessDeltaDb, 0, `Self-diff brightnessDeltaDb should be 0 (got ${selfD.metrics.brightnessDeltaDb})`);
+    assert.strictEqual(selfD.metrics.transientSharpnessDeltaDb, 0, `Self-diff transientSharpnessDeltaDb should be 0`);
+    assert.strictEqual(selfD.metrics.ringoverCount, 0, `Self-diff ringoverCount should be 0`);
+    assert.strictEqual(selfD.metrics.sustainTailDeltaDb, 0, `Self-diff sustainTailDeltaDb should be 0`);
+    assert.deepStrictEqual(selfD.metrics.spectralBalance, {
+      lowBodyDeltaDb: 0,
+      woodMidDeltaDb: 0,
+      presenceDeltaDb: 0,
+      brillianceDeltaDb: 0,
+    });
+
+    const brightD = diffAudio({ mono: refBase, sampleRate: sr }, { mono: synthBright, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    const darkD = diffAudio({ mono: refBase, sampleRate: sr }, { mono: synthDark, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    assert(brightD.metrics.brightnessDeltaDb >= 4.0, `Expected +6dB shelf brightnessDeltaDb >= 4.0, got ${brightD.metrics.brightnessDeltaDb}`);
+    assert(
+      brightD.metrics.spectralBalance.brillianceDeltaDb >= 3.0 &&
+        brightD.metrics.spectralBalance.brillianceDeltaDb - brightD.metrics.spectralBalance.woodMidDeltaDb >= 5.0,
+      `Expected +6dB shelf brilliance lift over woodMid, got ${JSON.stringify(brightD.metrics.spectralBalance)}`
+    );
+    assert(brightD.perBar.length >= 2 && brightD.perBar[0].brightnessDeltaDb >= 4.0, `Expected perBar[0].brightnessDeltaDb >= 4.0, got ${JSON.stringify(brightD.perBar)}`);
+    assert(brightD.techniqueHints.some(h => h.kind === 'timbre_too_bright'), `Expected timbre_too_bright hint, got ${JSON.stringify(brightD.techniqueHints)}`);
+
+    assert(darkD.metrics.brightnessDeltaDb <= -4.0, `Expected -6dB shelf brightnessDeltaDb <= -4.0, got ${darkD.metrics.brightnessDeltaDb}`);
+    assert(
+      darkD.metrics.spectralBalance.brillianceDeltaDb <= -3.0 &&
+        darkD.metrics.spectralBalance.brillianceDeltaDb - darkD.metrics.spectralBalance.woodMidDeltaDb <= -5.0,
+      `Expected -6dB shelf brilliance cut below woodMid, got ${JSON.stringify(darkD.metrics.spectralBalance)}`
+    );
+    assert(darkD.perBar.length >= 2 && darkD.perBar[0].brightnessDeltaDb <= -4.0, `Expected perBar[0].brightnessDeltaDb <= -4.0, got ${JSON.stringify(darkD.perBar)}`);
+    assert(darkD.techniqueHints.some(h => h.kind === 'timbre_too_dark'), `Expected timbre_too_dark hint, got ${JSON.stringify(darkD.techniqueHints)}`);
+    passed++;
+    console.log(`  PASS  diffAudio 4-band spectral balance & brightness tilt (+${brightD.metrics.brightnessDeltaDb} dB / ${darkD.metrics.brightnessDeltaDb} dB)`);
+
+    // (B) Attack Transient Sharpness Delta (sharp spike vs rounded 25 ms fade-in)
+    const transNotes = [
+      { at: 0.10, dur: 0.42, midi: 57, decayRate: 0.5 },
+      { at: 0.60, dur: 0.42, midi: 64, decayRate: 0.5 },
+      { at: 1.10, dur: 0.42, midi: 60, decayRate: 0.5 },
+      { at: 1.60, dur: 0.42, midi: 67, decayRate: 0.5 },
+    ];
+    const wavSharp = synthPluckSequence(transNotes, 2.2, { attackMs: 1, spikeGain: 1.8, spikeTauSec: 0.007 });
+    const wavSoft = synthPluckSequence(transNotes, 2.2, { attackMs: 25, spikeGain: 0 });
+    const sharpVsSoft = diffAudio({ mono: wavSoft, sampleRate: sr }, { mono: wavSharp, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    const softVsSharp = diffAudio({ mono: wavSharp, sampleRate: sr }, { mono: wavSoft, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    assert(sharpVsSoft.metrics.transientSharpnessDeltaDb >= 3.0, `Expected sharp synth transientSharpnessDeltaDb >= +3.0 dB, got ${sharpVsSoft.metrics.transientSharpnessDeltaDb}`);
+    assert(sharpVsSoft.perBar[0].transientSharpnessDeltaDb >= 3.0, `Expected perBar[0].transientSharpnessDeltaDb >= +3.0 dB, got ${sharpVsSoft.perBar[0].transientSharpnessDeltaDb}`);
+    assert(softVsSharp.metrics.transientSharpnessDeltaDb <= -3.0, `Expected soft synth transientSharpnessDeltaDb <= -3.0 dB, got ${softVsSharp.metrics.transientSharpnessDeltaDb}`);
+    assert(softVsSharp.perBar[0].transientSharpnessDeltaDb <= -3.0, `Expected perBar[0].transientSharpnessDeltaDb <= -3.0 dB, got ${softVsSharp.perBar[0].transientSharpnessDeltaDb}`);
+    passed++;
+    console.log(`  PASS  diffAudio transient sharpness delta (+${sharpVsSoft.metrics.transientSharpnessDeltaDb} dB / ${softVsSharp.metrics.transientSharpnessDeltaDb} dB)`);
+
+    // (C) Sustain Ring-Over Mismatch (ref damps at 0.45s while synth rings until 2.0s)
+    const wavRefDamp = synthPluckSequence([{ at: 0.05, dur: 0.40, midi: 57, decayRate: 0.4, releaseMs: 25 }], 2.2, { attackMs: 2 });
+    const wavSynRing = synthPluckSequence([{ at: 0.05, dur: 1.95, midi: 57, decayRate: 0.4, releaseMs: 30 }], 2.2, { attackMs: 2 });
+    const ringD = diffAudio({ mono: wavRefDamp, sampleRate: sr }, { mono: wavSynRing, sampleRate: sr }, { bpm: 120, autoAlign: false });
+    const ringHint = ringD.techniqueHints.find(h => h.kind === 'ringover_mismatch');
+    assert(ringD.metrics.ringoverCount >= 1, `Expected ringoverCount >= 1, got ${ringD.metrics.ringoverCount}`);
+    assert(ringD.metrics.sustainTailDeltaDb >= 9.0, `Expected sustainTailDeltaDb >= 9.0, got ${ringD.metrics.sustainTailDeltaDb}`);
+    assert(ringD.perBar[0].ringoverCount >= 1, `Expected perBar[0].ringoverCount >= 1, got ${JSON.stringify(ringD.perBar)}`);
+    assert(ringHint, `Expected ringover_mismatch hint, got ${JSON.stringify(ringD.techniqueHints)}`);
+    assert.strictEqual(ringHint.bar, 1, `Expected ringover bar=1, got ${ringHint.bar}`);
+    assert.strictEqual(ringHint.midi, 57, `Expected ringover dominant pitch MIDI 57 (A3), got ${ringHint.midi}`);
+    assert(ringHint.durationSec >= 1.0, `Expected ringover duration >= 1.0s, got ${ringHint.durationSec}`);
+    assert(/hold:\s*"damp"/.test(ringHint.detail) && /--sustain/.test(ringHint.detail), `Expected actionable sustain advice in detail: ${ringHint.detail}`);
+    passed++;
+    console.log(`  PASS  diffAudio sustain ring-over mismatch (count=${ringD.metrics.ringoverCount}, tail=+${ringD.metrics.sustainTailDeltaDb} dB, pitch=${ringHint.note}/${ringHint.midi})`);
+
+    // (D) CLI diff human-readable output surfaces diagnostics summary line
+    let diffOut = '';
+    const diffCode = await runCli(['diff', 'ref.wav', 'synth.wav'], {
+      deps: { diffAudio: async () => brightD },
+      stdout: { write(s) { diffOut += s; } },
+      stderr: { write() {} },
+    });
+    assert.strictEqual(diffCode, 0);
+    assert(/Diagnostics:\s+brightness=\+/.test(diffOut) && /transient=/.test(diffOut) && /ringover=0/.test(diffOut), `Expected Diagnostics line in genmu-cli diff output:\n${diffOut}`);
+    passed++;
+    console.log('  PASS  genmu-cli diff human output surfaces brightness/transient/ringover summary');
+  } catch (err) {
+    failed++;
+    console.error('  FAIL  Issue #66 diffAudio diagnostics & CLI summary');
+    console.error('       ', err && err.stack ? err.stack : err);
+  }
   console.log(`\nSummary: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);
 })();
