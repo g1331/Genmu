@@ -496,15 +496,12 @@ function mkBase(title, opts = {}) {
     const uiRes = await page.evaluate(() => {
       const deskOv = document.documentElement.scrollWidth - window.innerWidth;
 
-      // Verify articulation group is folded by default
-      const artGrp = document.querySelector('.gtp-pal-group[data-group="articulation"]');
-      const artFoldedByDefault = !!artGrp?.classList.contains('folded');
-      // Expand articulation group to inspect buttons
-      if (artFoldedByDefault) window.GTPEditor.setGroupFolded('articulation', false);
+      // Verify only 'bar' group is folded by default (LH/RH/Dynamics are unfolded)
+      const defaultFolded = [...document.querySelectorAll('.gtp-pal-group.folded')].map(g => g.dataset.group);
 
       const expectedActs = [
         'bend', 'grace', 'lht', 'arpeggio', 'amUp', 'amMod', 'rht',
-        'staccato', 'accent', 'ghost', 'wideVib', 'neckVib', 'catchBrush', 'clearTop',
+        'staccato', 'accent', 'ghost', 'vibrato', 'catchBrush', 'clearTop',
       ];
       const missingActs = expectedActs.filter(id => !document.querySelector(`[data-gtp-act="${id}"]`));
 
@@ -590,9 +587,10 @@ function mkBase(title, opts = {}) {
       const linkClearedGraceOk = b.cols[960].fx[0].link === 'hammer' && b.cols[960].fx[0].grace === undefined;
       delete b.cols[960];
 
-      // Test Shift+V cycling neckVib off from another string clears all per-string neckVib (R2 P2-4)
+      // Test Shift+V cycling neckVib off from another string clears all per-string neckVib (R2 P2-4),
+      // while programmatic applyTechnique('neckVib') remains backward-compatible
       pos.i = 0; pos.x = 0; pos.s = 0;
-      document.querySelector('[data-gtp-act="neckVib"]').click();
+      window.GTPEditor.applyTechnique(null, 'neckVib');
       pos.s = 1;
       document.querySelector('[data-gtp-act="vibrato"]').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
       const neckVibClearedAllOk = !b.cols[0].neckVib && !b.cols[0].fx?.[0]?.neckVib && !b.cols[0].fx?.[1]?.neckVib;
@@ -672,11 +670,8 @@ function mkBase(title, opts = {}) {
       const enBendTip = document.querySelector('[data-gtp-act="bend"]')?.title || '';
       window.GenmuI18n?.setLang('zh');
 
-      // Re-fold articulation group before mobile check
-      window.GTPEditor.setGroupFolded('articulation', true);
-
       return {
-        deskOv, artFoldedByDefault, missingActs,
+        deskOv, defaultFolded, missingActs,
         bendModalOpen, bendSaved,
         graceModalOpen, graceSaved,
         amModalOpen, amSaved,
@@ -694,7 +689,7 @@ function mkBase(title, opts = {}) {
     await page.setViewportSize({ width: 1360, height: 840 });
 
     assert.equal(uiRes.deskOv, 0, `Desktop overflow must be 0, got ${uiRes.deskOv}`);
-    assert.equal(uiRes.artFoldedByDefault, true, 'articulation palette group must be folded by default');
+    assert.deepEqual(uiRes.defaultFolded, ['bar'], `Only bar palette group must be folded by default, got ${JSON.stringify(uiRes.defaultFolded)}`);
     assert.deepEqual(uiRes.missingActs, [], `Missing palette buttons: ${uiRes.missingActs}`);
     assert.equal(uiRes.bendModalOpen, true);
     assert.equal(uiRes.bendSaved, true);

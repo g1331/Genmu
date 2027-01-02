@@ -2310,6 +2310,55 @@ html[data-ui-theme="light"] .palGrid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.gtp-pal-subhead {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  padding: 5px 5px 2px;
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  color: var(--ui-text-muted);
+  text-transform: uppercase;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gtp-pal-subhead:first-child {
+  margin-top: 0;
+  padding-top: 3px;
+}
+
+.gtp-pal-subhead:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ui-border);
+}
+
+.gtp-palette.lang-en .gtp-pal-subhead,
+html[lang="en"] .gtp-pal-subhead {
+  font-size: 9px;
+  letter-spacing: 0.03em;
+}
+
+html[data-ui-theme="light"] .gtp-pal-subhead {
+  color: #526071;
+}
+
+html[data-ui-theme="light"] .gtp-pal-subhead:not(:first-child) {
+  border-top-color: rgba(15, 23, 42, 0.11);
+}
+
+.gtp-palette.icon-only .gtp-pal-subhead,
+#gtpPalette.icon-only .gtp-pal-subhead {
+  display: none;
+}
+
 .gtpBtn,
 .gtp-pal-btn,
 .palBtn,
@@ -2381,10 +2430,25 @@ html[data-ui-theme="light"] .gtp-pal-btn.on .lbl {
   pointer-events: none;
 }
 
+.gtp-pal-grid.cols-4 .gtp-pal-btn.has-lbl {
+  padding: 3px 0 2px;
+}
+
+.gtp-pal-grid.cols-4 .gtp-pal-btn .lbl {
+  font-size: 9px;
+  letter-spacing: -0.02em;
+}
+
 .gtp-palette.lang-en .gtp-pal-btn .lbl,
 html[lang="en"] .gtp-pal-btn .lbl {
   font-size: 9.5px;
   letter-spacing: -0.01em;
+}
+
+.gtp-palette.lang-en .gtp-pal-grid.cols-4 .gtp-pal-btn .lbl,
+html[lang="en"] .gtp-pal-grid.cols-4 .gtp-pal-btn .lbl {
+  font-size: 9px;
+  letter-spacing: -0.02em;
 }
 
 .gtp-palette.icon-only .gtp-pal-btn .lbl {
@@ -2459,6 +2523,8 @@ html[lang="en"] .gtp-pal-btn .lbl {
 #gtpPalette.collapsed .palHead strong,
 #gtpPalette.collapsed .gtpGroupTitle,
 .gtp-palette.collapsed .gtp-pal-ghead,
+.gtp-palette.collapsed .gtp-pal-subhead,
+#gtpPalette.collapsed .gtp-pal-subhead,
 #gtpPalette.collapsed .palGroupTitle,
 #gtpPalette.collapsed .gtpLabel,
 .gtp-palette.collapsed .gtp-pal-btn .lbl,
@@ -4971,6 +5037,13 @@ dialog:has(.gtp-capo-modal) {
   }
 }
 
+@media (max-width: 900px) {
+  #gtpPalette .gtp-pal-subhead,
+  .gtp-palette .gtp-pal-subhead {
+    display: none;
+  }
+}
+
 @media (max-width: 820px) {
   #gtpPalette {
     border-right: 0;
@@ -5011,6 +5084,8 @@ dialog:has(.gtp-capo-modal) {
 
   #gtpPalette .gtpGroupTitle,
   .gtp-palette .gtp-pal-ghead,
+  #gtpPalette .gtp-pal-subhead,
+  .gtp-palette .gtp-pal-subhead,
   #gtpPalette .palGroupTitle {
     display: none;
   }
@@ -5021,6 +5096,11 @@ dialog:has(.gtp-capo-modal) {
     display: flex;
     flex-wrap: nowrap;
     gap: 4px;
+  }
+
+  #gtpPalette .gtp-pal-btn {
+    min-width: 32px;
+    flex: none;
   }
 
   #gtpPalette:not(.collapsed) .gtp-pal-group.folded .gtp-pal-grid {
@@ -6284,6 +6364,13 @@ body.scoreReading .scoreViewport {
   .scoreQuickTools button:not(.icon),
   .scoreQuickTools select {
     min-height: 34px;
+  }
+}
+
+@media (max-width: 900px) {
+  #gtpPalette .gtp-pal-subhead,
+  .gtp-palette .gtp-pal-subhead {
+    display: none;
   }
 }
 
