@@ -1,7 +1,7 @@
 // Fold the actual open string period. The partials that have a node under
 // the touching finger add in phase. Adjacent modes mostly cancel.
 import { editorSession } from '../shared/session.js';
-import { getBank } from '../instrument/bank-provider.js';
+import { bankProvider } from '../instrument/bank-provider.js';
 import { getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
 import { std, isStringTapH } from '../score/model.js';
 import { context, decode } from '../audio/decode.js';
@@ -10,10 +10,12 @@ import { hitEvent } from './strike.js';
 export const nodeBuffers=new Map()
 export async function nodeAudio(id,profileOrProject){
  const ctx=context()
- const bank=getBank()
+ const activeBank=bankProvider.getBank()
+ const bank=activeBank||{}
  const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
  const digest=getInstrumentCacheDigest(scope)
- const cacheKey=digest+'@'+ctx.sampleRate+':'+id
+ const bankToken=bankProvider.getBankToken(activeBank)
+ const cacheKey=digest+'@'+ctx.sampleRate+'@'+bankToken+':'+id
  if(nodeBuffers.has(cacheKey))return nodeBuffers.get(cacheKey)
  const job=(async()=>{
   let [,s,n,l]=id.split(':').map(Number),key=s+'_0_'+l,raw=await decode(key,profileOrProject)
@@ -32,6 +34,9 @@ export async function nodeAudio(id,profileOrProject){
   for(let j=0;j<len;j++)a[j]*=scale
   return b
  })()
+ job.catch(()=>{
+  if(nodeBuffers.get(cacheKey)===job)nodeBuffers.delete(cacheKey)
+ })
  if(nodeBuffers.size>36)nodeBuffers.delete(nodeBuffers.keys().next().value)
  nodeBuffers.set(cacheKey,job)
  return job

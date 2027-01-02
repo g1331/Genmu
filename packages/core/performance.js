@@ -931,7 +931,7 @@ function performanceNotes(p,tm,from=0){
  planThumbContact(events)
  if(p.resonate!==false){
   const extCoup=Array.isArray(p._extCouplingEvents)&&p._extCouplingEvents.length?p._extCouplingEvents:null
-  if((events.length||extCoup)&&typeof window!=='undefined'){
+  if(events.length||extCoup){
    const resInput=extCoup?events.concat(extCoup):events
    const resEnd=tm.time+Math.max(.42,Number(p._renderTailSec)||0)
    events.push(...resonanceTrack(p,resInput,from,resEnd,null,tm))

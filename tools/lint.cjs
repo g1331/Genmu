@@ -463,6 +463,32 @@ for (const dir of WORKER_SERIALIZATION_DIRS) {
   }
 }
 
+// 3f. Forbid host globalThis mutations inside pure packages (packages/browser-entry.js is the SOLE browser global installer)
+const NO_GLOBALTHIS_MUTATION_DIRS = [
+  'packages/shared',
+  'packages/score',
+  'packages/time',
+  'packages/instrument',
+  'packages/core',
+  'packages/engine',
+  'packages/gestures',
+  'packages/physics',
+];
+for (const dir of NO_GLOBALTHIS_MUTATION_DIRS) {
+  for (const { full, rel } of walkJsFiles(path.join(ROOT, dir), dir)) {
+    const cleaned = stripJsCommentsAndStrings(readUtf8NoBom(full));
+    const lines = cleaned.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (
+        /\bglobalThis\s*(?:\.\s*[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])\s*(?:=(?!=)|\+=|-=|\*=|\/=|&&=|\|\|=|\?\?=)/.test(lines[i]) ||
+        /\bObject\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*globalThis\b/.test(lines[i])
+      ) {
+        check(false, `Forbidden host globalThis mutation in ${rel}:${i + 1}`);
+      }
+    }
+  }
+}
+
 // 4. Check CSS files in instrument.json exist and have balanced braces
 for (const rel of spec.styles || []) {
   const full = path.join(ROOT, rel);

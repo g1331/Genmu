@@ -1,6 +1,6 @@
 import { audioSession } from './session.js';
 import { editorSession } from '../shared/session.js';
-import { getBank } from '../instrument/bank-provider.js';
+import { bankProvider } from '../instrument/bank-provider.js';
 import { getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
 import { isWood228 } from '../engine/wood228.js';
 import { bus } from './mix.js';
@@ -248,11 +248,12 @@ export async function decodeAudioBytes(bytes){
   throw nativeErr
  }
 }
-export function decodeCacheKey(id,profileOrProject,sampleRate){
+export function decodeCacheKey(id,profileOrProject,sampleRate,bankObj){
  const sr=Number(sampleRate)||(audioSession.audio&&audioSession.audio.sampleRate)||48000
  const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
  const digest=getInstrumentCacheDigest(scope)
- return digest+'@'+sr+':'+id
+ const bankToken=bankProvider.getBankToken(bankObj)
+ return digest+'@'+sr+'@'+bankToken+':'+id
 }
 function decodeImpl(id,profileOrProject){
  audioSession.notifyDecode(id,profileOrProject)
@@ -266,18 +267,21 @@ function decodeImpl(id,profileOrProject){
  if(id.startsWith('hit_')||id.startsWith('kick_'))return impactBuffer(id,profileOrProject)
  const ctx=audioSession.audio||context()
  const cache=audioSession.cache
- const key=decodeCacheKey(id,profileOrProject,ctx.sampleRate)
+ const activeBank=bankProvider.getBank()
+ const bank=activeBank||{}
+ const key=decodeCacheKey(id,profileOrProject,ctx.sampleRate,activeBank)
  if(cache.has(key)){let entry=cache.get(key);cache.delete(key);cache.set(key,entry)}
  if(!cache.has(key)){
   const limit=decodeCacheLimit()
   while(cache.size>=limit)cache.delete(cache.keys().next().value)
-  const bank=getBank()
   const bytes=decodeBase64Bytes(bank[id][4])
-  cache.set(key,decodeAudioBytes(bytes).catch(()=>{
-   cache.delete(key)
+  let pending
+  pending=decodeAudioBytes(bytes).catch(()=>{
+   if(cache.get(key)===pending)cache.delete(key)
    const en=typeof window!=='undefined'&&window.GenmuI18n?.getLang?.()==='en'
    throw Error(en?'Unable to decode guitar audio sample. Please refresh or try a modern browser.':'无法解码吉他录音，请刷新重试或更换新版浏览器。')
-  }))
+  })
+  cache.set(key,pending)
  }
  return cache.get(key)
 }

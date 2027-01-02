@@ -514,6 +514,65 @@ function buildSingleVoiceFixture() {
       await decode('0_0_1', altProf);
       const cacheKeysFor001 = [...cache.keys()].filter(k => k.endsWith(':0_0_1'));
 
+      // P1-2 regression check: Bank-identity / generation cache scoping on bankProvider.setBank()
+      // (A -> B -> A with same ID '0_0_1', same profile, same sampleRate, different audio payloads,
+      //  no manual cache.clear(), plus late-rejection cleanup guard + room IR cache scoping)
+      const bankSwapCheck = await (async () => {
+        const origBank = GenmuRuntime.bankProvider.getBank();
+        const bankA = { ...origBank, '0_0_1': origBank['0_0_1'] };
+        const bankB = { ...origBank, '0_0_1': origBank['1_0_1'] };
+        const bankBad = { ...origBank, '0_0_1': [0, 0.2, 0.05, 0, 'AAAA', 1.0] };
+        const fp = (buf) => {
+          const ch = buf.getChannelData(0);
+          let sum = 0;
+          const step = Math.max(1, Math.floor(ch.length / 64));
+          for (let i = 0; i < ch.length; i += step) sum += Math.abs(ch[i]) * ((i % 17) + 1);
+          return `${buf.length}:${sum.toFixed(6)}`;
+        };
+        try {
+          GenmuRuntime.bankProvider.setBank(bankA);
+          const tokA1 = GenmuRuntime.bankProvider.getBankToken();
+          const bufA1 = await decode('0_0_1');
+          const fpA1 = fp(bufA1);
+
+          GenmuRuntime.bankProvider.setBank(bankB);
+          const tokB = GenmuRuntime.bankProvider.getBankToken();
+          const bufB = await decode('0_0_1');
+          const fpB = fp(bufB);
+
+          // Trigger a failing decode on bankBad and ensure it cannot evict bankB's cached entry
+          const keyB = decodeCacheKey('0_0_1', undefined, context().sampleRate, bankB);
+          const cachedBPromiseBefore = cache.get(keyB);
+          GenmuRuntime.bankProvider.setBank(bankBad);
+          let badThrew = false;
+          try { await decode('0_0_1'); } catch { badThrew = true; }
+          const cachedBPromiseAfter = cache.get(keyB);
+
+          GenmuRuntime.bankProvider.setBank(bankA);
+          const tokA2 = GenmuRuntime.bankProvider.getBankToken();
+          const bufA2 = await decode('0_0_1');
+          const fpA2 = fp(bufA2);
+
+          // Verify nodeAudio, impactBuffer, and wood228RoomBuffer keys include bankToken
+          const irSwapCtx = new OfflineAudioContext(2, 48000, 48000);
+          GenmuRuntime.bankProvider.setBank(bankA);
+          wood228RoomBuffer(irSwapCtx);
+          GenmuRuntime.bankProvider.setBank(bankB);
+          wood228RoomBuffer(irSwapCtx);
+          const irKeys = [...(wood228IrCache.get(irSwapCtx)?.keys() || [])];
+
+          return {
+            tokA1, tokB, tokA2,
+            fpA1, fpB, fpA2,
+            badThrew,
+            bankBCachePreserved: cachedBPromiseBefore != null && cachedBPromiseAfter === cachedBPromiseBefore,
+            irDistinctCount: irKeys.length,
+          };
+        } finally {
+          GenmuRuntime.bankProvider.setBank(null);
+        }
+      })();
+
       // P1-1 regression check: untrusted score roomIr.sampleRate must NEVER cause oversized
       // allocation or poison the official room_wood228 cache on the same AudioContext.
       const irGuardCtx = new OfflineAudioContext(2, 48000, 48000);
@@ -606,6 +665,7 @@ function buildSingleVoiceFixture() {
         failFastThrew,
         rateChecks,
         cacheKeysFor001,
+        bankSwapCheck,
         p11Check,
         quarantineImmutable,
         bankAliasSeparated,
@@ -693,8 +753,15 @@ function buildSingleVoiceFixture() {
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
       out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),
-      `Decode cache must scope keys by (profileDigest@sampleRate:id), got ${JSON.stringify(out.cacheKeysFor001)}`
+      `Decode cache must scope keys by (profileDigest@sampleRate@bankToken:id), got ${JSON.stringify(out.cacheKeysFor001)}`
     );
+    assert.notEqual(out.bankSwapCheck.tokA1, out.bankSwapCheck.tokB, 'P1-2: bankA and bankB must have distinct bank tokens');
+    assert.notEqual(out.bankSwapCheck.tokA1, out.bankSwapCheck.tokA2, 'P1-2: A -> B -> A must advance bank generation token');
+    assert.notEqual(out.bankSwapCheck.fpA1, out.bankSwapCheck.fpB, 'P1-2: setBank(bankB) must immediately decode bankB audio without manual cache.clear()');
+    assert.equal(out.bankSwapCheck.fpA2, out.bankSwapCheck.fpA1, 'P1-2: setBank(bankA) after bankB must return bankA audio again');
+    assert.equal(out.bankSwapCheck.badThrew, true, 'P1-2: corrupt bankBad decode must reject');
+    assert.equal(out.bankSwapCheck.bankBCachePreserved, true, 'P1-2: failed decode on bankBad must never evict bankB cache entry');
+    assert.equal(out.bankSwapCheck.irDistinctCount, 2, 'P1-2: wood228IrCache must scope entries per bankToken');
     assert.equal(out.p11Check.dos1Frames, 45600, 'P1-1: roomIr { sampleRate: 8 } must NOT trigger oversized allocation');
     assert.equal(out.p11Check.dos2Frames, 45600, 'P1-1: roomIr { sampleRate: 24000 } must NOT trigger resampled override');
     assert.equal(out.p11Check.rawDosFrames, 45600, 'P1-1: unvalidated roomIr { sampleRate: 8 } must NOT trigger oversized allocation');

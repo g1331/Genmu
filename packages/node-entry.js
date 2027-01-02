@@ -44,32 +44,42 @@ import { createScorePatch } from './ai/score-patch-core.js';
 
 const barSummary = makeBarSummary(rhythm.inspectRhythm);
 
-export function createGenmuCore({ alphaTab = null, bank = null, step = 480 } = {}) {
- const instanceBank = bank || null;
- const instanceAlphaTab = alphaTab || null;
- const instanceStep = Number.isFinite(step) && step > 0 ? step : 480;
-
- // Establish defaults on the shared providers for this core instance
- if (instanceBank) bankProvider.setBank(instanceBank);
- if (instanceAlphaTab) editorSession.setAlphaTab(instanceAlphaTab);
- editorSession.setStep(instanceStep);
+export function createGenmuCore(opts = {}) {
+ const cfg = opts && typeof opts === 'object' ? opts : {};
+ const hasOwnBank = Object.prototype.hasOwnProperty.call(cfg, 'bank') && cfg.bank !== undefined;
+ const instanceBank = cfg.bank || null;
+ const instanceAlphaTab = cfg.alphaTab || null;
+ const instanceStep = Number.isFinite(cfg.step) && cfg.step > 0 ? cfg.step : 480;
 
  function withEnv(fn) {
   return function wrappedWithEnv(...args) {
-   const prevBank = bankProvider.getBank();
-   const prevAlphaTab = editorSession.getAlphaTab();
-   const prevStep = editorSession.getStep();
-   bankProvider.setBank(instanceBank);
-   editorSession.setAlphaTab(instanceAlphaTab);
-   editorSession.setStep(instanceStep);
-   try {
-    return fn(...args);
-   } finally {
-    bankProvider.setBank(prevBank);
-    editorSession.setAlphaTab(prevAlphaTab);
-    editorSession.setStep(prevStep);
-   }
+   const runWithSession = () =>
+    editorSession.runWithState({ alphaTab: instanceAlphaTab, step: instanceStep }, () => fn(...args));
+   return hasOwnBank ? bankProvider.runWithBank(instanceBank, runWithSession) : runWithSession();
   };
+ }
+
+ const instanceBankGetter = () => (hasOwnBank ? instanceBank : bankProvider.getBank());
+ const instanceDefaultSampleResolver = createSampleResolver(OFFICIAL_WOOD228_PROFILE, instanceBankGetter);
+ const instanceResolverCache = new WeakMap();
+ instanceResolverCache.set(OFFICIAL_WOOD228_PROFILE, instanceDefaultSampleResolver);
+
+ function instanceCreateSampleResolver(profile, bankSourceOrGetter) {
+  return createSampleResolver(
+   profile,
+   bankSourceOrGetter !== undefined ? bankSourceOrGetter : instanceBankGetter
+  );
+ }
+
+ function instanceGetSampleResolver(trackOrProject) {
+  const prof = getActiveInstrumentProfile(trackOrProject);
+  if (prof === OFFICIAL_WOOD228_PROFILE) return instanceDefaultSampleResolver;
+  let res = instanceResolverCache.get(prof);
+  if (!res) {
+   res = createSampleResolver(prof, instanceBankGetter);
+   instanceResolverCache.set(prof, res);
+  }
+  return res;
  }
 
  const core = {
@@ -82,7 +92,7 @@ export function createGenmuCore({ alphaTab = null, bank = null, step = 480 } = {
   column: (...args) => toHostPlain(scoreModel.column(...args)),
   example: (...args) => toHostProject(scoreModel.example(...args)),
   exampleDuo: (...args) => toHostProject(scoreModel.exampleDuo(...args)),
-  validate,
+  validate: withEnv(validate),
   ensureMultiTrack: scoreModel.ensureMultiTrack,
   activeTrackOf: scoreModel.activeTrackOf,
   selectTrack: scoreModel.selectTrack,
@@ -240,9 +250,9 @@ export function createGenmuCore({ alphaTab = null, bank = null, step = 480 } = {
   registerInstrumentProfile,
   getActiveInstrumentProfile,
   getInstrumentCacheDigest,
-  DEFAULT_SAMPLE_RESOLVER,
-  createSampleResolver,
-  getSampleResolver,
+  DEFAULT_SAMPLE_RESOLVER: instanceDefaultSampleResolver,
+  createSampleResolver: instanceCreateSampleResolver,
+  getSampleResolver: instanceGetSampleResolver,
   setEventResolver,
   getEventResolver,
   createResonanceCore,

@@ -11,7 +11,7 @@
 import { clamp } from '../shared/utils.js';
 import { std, normalizeAcoustics, resolveEffectiveAcoustics, stoppedHarmonic, baseCaposOf } from '../score/model.js';
 import { octaveHarmonic } from '../score/import-gp.js';
-import { getBank } from '../instrument/bank-provider.js';
+import { bankProvider, getBank } from '../instrument/bank-provider.js';
 import {
  getActiveInstrumentProfile, getInstrumentCacheDigest, OFFICIAL_WOOD228_PROFILE,
  WOOD228_QUARANTINED, WOOD228_HARM_CAL, WOOD228_STEEL_CAL, WOOD228_CONTACT_CAL,
@@ -48,7 +48,8 @@ const WOOD228_TRUSTED_IR_ASSETS=Object.freeze({
 })
 function wood228RoomBuffer(ctx,profileOrProject){
  if(!ctx)return null
- const bank=getBank()
+ const activeBank=bankProvider.getBank()
+ const bank=activeBank||{}
  const prof=typeof getActiveInstrumentProfile==='function'?getActiveInstrumentProfile(profileOrProject):null
  const reqIrId=prof?.roomIr?.id
  const irId=(typeof reqIrId==='string'&&Object.prototype.hasOwnProperty.call(WOOD228_TRUSTED_IR_ASSETS,reqIrId))
@@ -59,7 +60,8 @@ function wood228RoomBuffer(ctx,profileOrProject){
  const rawTargetRate=Number(ctx.sampleRate)
  const targetRate=(Number.isFinite(rawTargetRate)&&rawTargetRate>=WOOD228_IR_MIN_RATE&&rawTargetRate<=WOOD228_IR_MAX_RATE)?rawTargetRate:srcRate
  const cacheDigest=typeof getInstrumentCacheDigest==='function'?getInstrumentCacheDigest(prof||profileOrProject):'wood228@1'
- const cacheKey=cacheDigest+'@'+targetRate+':'+irId
+ const bankToken=bankProvider.getBankToken(activeBank)
+ const cacheKey=cacheDigest+'@'+targetRate+'@'+bankToken+':'+irId
  let ctxMap=wood228IrCache.get(ctx)
  if(ctxMap&&ctxMap.has(cacheKey))return ctxMap.get(cacheKey)
  const rec=bank[irId]

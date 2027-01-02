@@ -849,46 +849,6 @@ function hasAnyTapH(c){
  for(let s=0;s<6;s++)if(isStringTapH(c,s))return true
  return false
 }
-if(typeof globalThis!=='undefined'){
- globalThis.HARMONIC_NODE_SEMITONES=HARMONIC_NODE_SEMITONES
- globalThis.NH_FRET_SEMITONES=NH_FRET_SEMITONES
- globalThis.stoppedHarmonic=stoppedHarmonic
- globalThis.harmonicNodeOffset=harmonicNodeOffset
- globalThis.harmonicSemitonesAboveOpen=harmonicSemitonesAboveOpen
- globalThis.noteSoundingMidiAt=noteSoundingMidiAt
- globalThis.harmonicsCanSlide=harmonicsCanSlide
- globalThis.baseTuningOf=baseTuningOf
- globalThis.buildTuningTimeline=buildTuningTimeline
- globalThis.reconcileTrackHarmonics=reconcileTrackHarmonics
- globalThis.effectiveTuningAt=effectiveTuningAt
- globalThis.snapshotSettledHarmonics=snapshotSettledHarmonics
- globalThis.reconcileSettledHarmonics=reconcileSettledHarmonics
- globalThis.formatTuningChangeLabel=formatTuningChangeLabel
- globalThis.hasExplicitPerStringRightTap=hasExplicitPerStringRightTap
- globalThis.isStringRightTap=isStringRightTap
- globalThis.columnRightTapStrings=columnRightTapStrings
- globalThis.hasAnyRightTap=hasAnyRightTap
- globalThis.isWholeColumnRightTap=isWholeColumnRightTap
- globalThis.migrateColumnRightTap=migrateColumnRightTap
- globalThis.hasExplicitPerStringTapH=hasExplicitPerStringTapH
- globalThis.isStringTapH=isStringTapH
- globalThis.hasAnyTapH=hasAnyTapH
- globalThis.HIT_TONE_KEYS=HIT_TONE_KEYS
- globalThis.HIT_TONE_DEFAULT=HIT_TONE_DEFAULT
- globalThis.normalizeHitTone=normalizeHitTone
- globalThis.hitToneValues=hitToneValues
- globalThis.columnAutoPercLevel=columnAutoPercLevel
- globalThis.RH_FINGER_LABELS=RH_FINGER_LABELS
- globalThis.normalizeRhFinger=normalizeRhFinger
- globalThis.formatRhFinger=formatRhFinger
- globalThis.VALID_PLUCK_ZONES=VALID_PLUCK_ZONES
- globalThis.VALID_BODY_PRESETS=VALID_BODY_PRESETS
- globalThis.ACOUSTICS_KEYS=ACOUSTICS_KEYS
- globalThis.ACOUSTICS_DEFAULT=ACOUSTICS_DEFAULT
- globalThis.normalizeAcoustics=normalizeAcoustics
- globalThis.acousticsValues=acousticsValues
- globalThis.resolveEffectiveAcoustics=resolveEffectiveAcoustics
-}
 const shapes={C:'x32010',Cmaj7:'x32000',Cadd9:'x32033','G/B':'x20033',G:'320033',G7:'320001',Am:'x02210',Am7:'x02010',Fmaj7:'xx3210',F:'133211',Dm:'xx0231',Dm7:'xx0211',D:'xx0232',Dsus4:'xx0233',Dsus2:'xx0230','D/F♯':'200232',Em:'022000',Em7:'022033',E:'022100',E7:'020100',A:'x02220',A7:'x02020',Asus2:'x02200',B7:'x21202',Bm:'x24432',Bm7:'x24232','B♭':'x13331','F♯m':'244222'}
 const shape=name=>[...shapes[name]].reverse().map(v=>v==='x'?null:+v)
 function tuningLabel(t){

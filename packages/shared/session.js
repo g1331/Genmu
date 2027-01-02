@@ -78,6 +78,22 @@ export function createEditorSession(initial = {}) {
   setAlphaTab(at) {
    state.alphaTab = at || null;
   },
+  runWithState(overrides, fn) {
+   const prevAlphaTab = state.alphaTab;
+   const prevStep = state.step;
+   if (overrides && Object.prototype.hasOwnProperty.call(overrides, 'alphaTab')) {
+    state.alphaTab = overrides.alphaTab || null;
+   }
+   if (overrides && Object.prototype.hasOwnProperty.call(overrides, 'step')) {
+    state.step = overrides.step;
+   }
+   try {
+    return fn();
+   } finally {
+    state.alphaTab = prevAlphaTab;
+    state.step = prevStep;
+   }
+  },
  };
 }
 

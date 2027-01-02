@@ -2,6 +2,7 @@
 import { editorSession } from '../shared/session.js';
 import { random } from '../score/clock.js';
 import { normalizeHitTone } from '../score/model.js';
+import { bankProvider } from '../instrument/bank-provider.js';
 import { OFFICIAL_WOOD228_PROFILE, getInstrumentCacheDigest } from '../instrument/instrument-profile.js';
 import { context, decode } from '../audio/decode.js';
 import { kick30 } from '../gestures/hands.js';
@@ -43,7 +44,8 @@ export async function impactBuffer(id,profileOrProject){
  let ctx=context(),sr=ctx.sampleRate
  const scope=profileOrProject!==undefined?profileOrProject:editorSession.getProject()
  const digest=getInstrumentCacheDigest(scope)
- const cacheKey=digest+'@'+sr+':'+id
+ const bankToken=bankProvider.getBankToken()
+ const cacheKey=digest+'@'+sr+'@'+bankToken+':'+id
  if(impacts.has(cacheKey))return impacts.get(cacheKey)
  let [,loc,contact,j,layer]=id.split('_').map(Number),spot=spots[loc],hand=hands[contact]
  let [low,tap,snap]=await Promise.all(['body'+j,'tap'+(j*7%11),'slap'+(j*3%7)].map(k=>decode(k,profileOrProject)))

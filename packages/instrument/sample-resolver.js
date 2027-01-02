@@ -19,9 +19,14 @@ export function getEventResolver(ev) {
  return ev && typeof ev === 'object' ? (_eventResolvers.get(ev) || null) : null
 }
 
-export function createSampleResolver(profile) {
+export function createSampleResolver(profile, bankSourceOrGetter) {
  const prof = profile && profile.officialExcluded ? profile : OFFICIAL_WOOD228_PROFILE
  const cacheDigest = prof.cacheDigest || 'wood228@1'
+ const resolveDefaultBank = typeof bankSourceOrGetter === 'function'
+  ? bankSourceOrGetter
+  : (bankSourceOrGetter && typeof bankSourceOrGetter === 'object'
+   ? () => bankSourceOrGetter
+   : () => bankProvider.getBank())
 
  function isOfficialExcluded(id) {
   return typeof id === 'string' && prof.officialExcluded.has(id)
@@ -36,36 +41,56 @@ export function createSampleResolver(profile) {
  }
 
  function hasOwnRecord(bankObj, id) {
-  return Boolean(bankObj && typeof id === 'string' && _ownProp.call(bankObj, id))
+  let bObj = bankObj, sampleId = id
+  if (typeof bankObj === 'string' && id === undefined) {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+  }
+  return Boolean(bObj && typeof sampleId === 'string' && _ownProp.call(bObj, sampleId))
  }
 
  function isFallbackAlias(bankObj, id) {
+  let bObj = bankObj, sampleId = id
+  if (typeof bankObj === 'string' && id === undefined) {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+  }
   return Boolean(
-   bankObj &&
-   typeof id === 'string' &&
-   _ownProp.call(bankObj, id) &&
-   !_enumProp.call(bankObj, id)
+   bObj &&
+   typeof sampleId === 'string' &&
+   _ownProp.call(bObj, sampleId) &&
+   !_enumProp.call(bObj, sampleId)
   )
  }
 
  function isDirectSample(bankObj, id) {
+  let bObj = bankObj, sampleId = id
+  if (typeof bankObj === 'string' && id === undefined) {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+  }
   return Boolean(
-   bankObj &&
-   typeof id === 'string' &&
-   _ownProp.call(bankObj, id) &&
-   _enumProp.call(bankObj, id)
+   bObj &&
+   typeof sampleId === 'string' &&
+   _ownProp.call(bObj, sampleId) &&
+   _enumProp.call(bObj, sampleId)
   )
  }
 
  function getAliasTarget(bankObj, id) {
-  if (!isFallbackAlias(bankObj, id)) return null
-  const rec = bankObj[id]
+  let bObj = bankObj, sampleId = id
+  if (typeof bankObj === 'string' && id === undefined) {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+  }
+  if (!isFallbackAlias(bObj, sampleId)) return null
+  const rec = bObj[sampleId]
   if (rec && typeof rec._aliasTarget === 'string' && rec._aliasTarget.length) {
    return rec._aliasTarget
   }
   if (prof.quarantined && prof.quarantined.size > 0 && rec && typeof rec[4] === 'string' && rec[4].length) {
    for (const qId of prof.quarantined) {
-    if (isDirectSample(bankObj, qId) && bankObj[qId] && bankObj[qId][4] === rec[4]) {
+    if (isDirectSample(bObj, qId) && bObj[qId] && bObj[qId][4] === rec[4]) {
      return qId
     }
    }
@@ -74,12 +99,17 @@ export function createSampleResolver(profile) {
  }
 
  function classifySample(bankObj, id) {
-  if (typeof id !== 'string' || !id) return 'missing'
-  if (isOfficialExcluded(id)) return 'official-excluded'
-  if (isUserQuarantined(id)) return 'user-quarantined'
-  if (!bankObj || !bankObj[id]) return 'missing'
-  if (isFallbackAlias(bankObj, id)) {
-   const target = getAliasTarget(bankObj, id)
+  let bObj = bankObj, sampleId = id
+  if (typeof bankObj === 'string' && id === undefined) {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+  }
+  if (typeof sampleId !== 'string' || !sampleId) return 'missing'
+  if (isOfficialExcluded(sampleId)) return 'official-excluded'
+  if (isUserQuarantined(sampleId)) return 'user-quarantined'
+  if (!bObj || !bObj[sampleId]) return 'missing'
+  if (isFallbackAlias(bObj, sampleId)) {
+   const target = getAliasTarget(bObj, sampleId)
    if (target) {
     if (isOfficialExcluded(target)) return 'official-excluded'
     if (isUserQuarantined(target)) return 'user-quarantined'
@@ -94,7 +124,7 @@ export function createSampleResolver(profile) {
   let sampleId = id
   let options = opts
   if (typeof bankObj === 'string') {
-   bObj = bankProvider.getBank()
+   bObj = resolveDefaultBank()
    sampleId = bankObj
    options = id
   }
@@ -116,11 +146,19 @@ export function createSampleResolver(profile) {
  }
 
  function getRecord(bankObj, id, opts) {
-  if (!bankObj || typeof id !== 'string') return null
-  if (opts && (opts.strict || opts.allowFallbackAlias === false || opts.excludeQuarantined)) {
-   if (!isSelectable(bankObj, id, opts)) return null
+  let bObj = bankObj
+  let sampleId = id
+  let options = opts
+  if (typeof bankObj === 'string') {
+   bObj = resolveDefaultBank()
+   sampleId = bankObj
+   options = id
   }
-  return bankObj[id] || null
+  if (!bObj || typeof sampleId !== 'string') return null
+  if (options && (options.strict || options.allowFallbackAlias === false || options.excludeQuarantined)) {
+   if (!isSelectable(bObj, sampleId, options)) return null
+  }
+  return bObj[sampleId] || null
  }
 
  function getSteelCal(id) {
@@ -178,8 +216,11 @@ export const DEFAULT_SAMPLE_RESOLVER = createSampleResolver(OFFICIAL_WOOD228_PRO
 const _resolverCache = new WeakMap()
 _resolverCache.set(OFFICIAL_WOOD228_PROFILE, DEFAULT_SAMPLE_RESOLVER)
 
-export function getSampleResolver(trackOrProject) {
+export function getSampleResolver(trackOrProject, bankSourceOrGetter) {
  const prof = getActiveInstrumentProfile(trackOrProject)
+ if (bankSourceOrGetter !== undefined) {
+  return createSampleResolver(prof, bankSourceOrGetter)
+ }
  if (prof === OFFICIAL_WOOD228_PROFILE) return DEFAULT_SAMPLE_RESOLVER
  let res = _resolverCache.get(prof)
  if (!res) {

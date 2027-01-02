@@ -193,6 +193,84 @@ test('saveScoreFile atomic write + loadScoreFile JSON & MusicXML synthetic round
   }
 });
 
+test('P1-1: pure Node arrangeAll emits full resonanceTrack fx.model events (example=264/31, exampleDuo=275/46, resonate=false=0)', () => {
+  const core = loadGenmuCore();
+
+  const ex = core.example();
+  const exEvents = core.arrangeAll(ex, core.timing(ex));
+  const exModels = exEvents.filter(e => e.fx && e.fx.model);
+  assert.strictEqual(exEvents.length, 264, `Expected example() to emit 264 total events in Node, got ${exEvents.length}`);
+  assert.strictEqual(exModels.length, 31, `Expected example() to emit 31 fx.model resonance events in Node, got ${exModels.length}`);
+
+  const exNoRes = core.example();
+  exNoRes.resonate = false;
+  const exNoResEvents = core.arrangeAll(exNoRes, core.timing(exNoRes));
+  const exNoResModels = exNoResEvents.filter(e => e.fx && e.fx.model);
+  assert.strictEqual(exNoResModels.length, 0, `Expected 0 fx.model events when resonate=false, got ${exNoResModels.length}`);
+
+  const duo = core.exampleDuo();
+  const duoEvents = core.arrangeAll(duo, core.timing(duo));
+  const duoModels = duoEvents.filter(e => e.fx && e.fx.model);
+  assert.strictEqual(duoEvents.length, 275, `Expected exampleDuo() to emit 275 total events in Node, got ${duoEvents.length}`);
+  assert.strictEqual(duoModels.length, 46, `Expected exampleDuo() to emit 46 fx.model resonance events in Node, got ${duoModels.length}`);
+
+  const duoNoRes = core.exampleDuo();
+  duoNoRes.resonate = false;
+  const duoNoResEvents = core.arrangeAll(duoNoRes, core.timing(duoNoRes));
+  const duoNoResModels = duoNoResEvents.filter(e => e.fx && e.fx.model);
+  assert.strictEqual(duoNoResModels.length, 0, `Expected 0 fx.model events on exampleDuo when resonate=false, got ${duoNoResModels.length}`);
+});
+
+test('P1-3: multiple loadGenmuCore({ bank }) instances stay strictly isolated across resolvers and calls', () => {
+  const rec = [0, 0.25, 0.05, 0, '', 5.0];
+  const defaultCore = loadGenmuCore();
+  const coreA = loadGenmuCore({ bank: { '0_0_1': rec } });
+  const coreB = loadGenmuCore({ bank: { '0_0_2': rec } });
+
+  // Interleaved checks on coreA, coreB, and defaultCore must never leak banks
+  assert.strictEqual(coreA.getSampleResolver().isSelectable('0_0_1'), true, 'coreA must select 0_0_1');
+  assert.strictEqual(coreA.getSampleResolver().isSelectable('0_0_2'), false, 'coreA must NOT see coreB 0_0_2');
+  assert.strictEqual(coreB.getSampleResolver().isSelectable('0_0_2'), true, 'coreB must select 0_0_2');
+  assert.strictEqual(coreB.getSampleResolver().isSelectable('0_0_1'), false, 'coreB must NOT see coreA 0_0_1');
+
+  assert.strictEqual(coreA.DEFAULT_SAMPLE_RESOLVER.isSelectable('0_0_1'), true, 'coreA DEFAULT_SAMPLE_RESOLVER must stay bound to bankA');
+  assert.strictEqual(coreA.DEFAULT_SAMPLE_RESOLVER.isSelectable('0_0_2'), false, 'coreA DEFAULT_SAMPLE_RESOLVER must NOT read bankB');
+  assert.strictEqual(coreB.DEFAULT_SAMPLE_RESOLVER.isSelectable('0_0_2'), true, 'coreB DEFAULT_SAMPLE_RESOLVER must stay bound to bankB');
+  assert.strictEqual(coreB.DEFAULT_SAMPLE_RESOLVER.isSelectable('0_0_1'), false, 'coreB DEFAULT_SAMPLE_RESOLVER must NOT read bankA');
+
+  const customProf = coreA.compileInstrumentProfile({ id: 'iso-prof', hash: 'v1' }, coreA.OFFICIAL_WOOD228_PROFILE);
+  assert.strictEqual(coreA.createSampleResolver(customProf).isSelectable('0_0_1'), true);
+  assert.strictEqual(coreA.createSampleResolver(customProf).isSelectable('0_0_2'), false);
+  assert.strictEqual(coreB.createSampleResolver(customProf).isSelectable('0_0_2'), true);
+  assert.strictEqual(coreB.createSampleResolver(customProf).isSelectable('0_0_1'), false);
+
+  // Default singleton must remain intact after constructing custom instances
+  assert.strictEqual(defaultCore.getSampleResolver().isSelectable('0_0_1'), true);
+  assert.strictEqual(defaultCore.getSampleResolver().isSelectable('0_0_2'), true);
+  assert.strictEqual(coreA.getSampleResolver().isSelectable('0_0_2'), false);
+});
+
+test('P1-4: loading Node core adds 0 host globalThis properties and never overwrites existing globals', () => {
+  const { execFileSync } = require('node:child_process');
+  const script = [
+    'const sentinel = function hostNormalizeAcousticsSentinel() { return "sentinel"; };',
+    'globalThis.normalizeAcoustics = sentinel;',
+    'const before = new Set(Object.keys(globalThis));',
+    'const { loadGenmuCore } = require("./packages/ai/runtime.js");',
+    'const core = loadGenmuCore();',
+    'core.arrangeAll(core.example(), core.timing(core.example()));',
+    'const added = Object.keys(globalThis).filter(k => !before.has(k));',
+    'console.log(JSON.stringify({ added, sentinelIntact: globalThis.normalizeAcoustics === sentinel }));',
+  ].join('\n');
+  const stdout = execFileSync(process.execPath, ['-e', script], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  const result = JSON.parse(stdout.trim().split(/\r?\n/).pop());
+  assert.deepStrictEqual(result.added, [], `Loading Node core leaked host globalThis keys: ${JSON.stringify(result.added)}`);
+  assert.strictEqual(result.sentinelIntact, true, 'Loading Node core overwrote pre-existing globalThis.normalizeAcoustics');
+});
+
 // ---------------------------------------------------------------------------
 // 2. packages/ai/score-patch.js
 // ---------------------------------------------------------------------------
