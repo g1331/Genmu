@@ -414,8 +414,7 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       const isLiftOrStrict = Boolean(n.fx.hold === 'lift' || n.fx.hold === 'damp' || n.fx.strict);
       const extendLhRing = n.isLhFretted && isRingHold && !isShortOrMuted && !isLiftOrStrict;
       const extendOpenRing = n.isOpenSounding && !isShortOrMuted && !isLiftOrStrict;
-      const baseEndTick = n.absTick + effDur;
-      let holdEndTick = (extendLhRing || extendOpenRing) ? rangeEndTick : baseEndTick;
+      let holdEndTick = (extendLhRing || extendOpenRing) ? rangeEndTick : (n.absTick + effDur);
       if (k + 1 < list.length) {
         holdEndTick = Math.min(holdEndTick, list[k + 1].absTick);
       }
@@ -425,15 +424,44 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         const nextRest = firstAfter(restStopTicks, n.absTick);
         if (nextRest < holdEndTick) holdEndTick = nextRest;
       }
-      n.baseEndTick = baseEndTick;
+      n.writtenDur = effDur;
+      n.isRingHold = isRingHold;
       n.holdEndTick = holdEndTick;
       allNotesTimeline.push(n);
     }
   }
   allNotesTimeline.sort((a, z) => (a.absTick - z.absTick) || (a.s - z.s));
 
+  const MAX_CONFLICTS_PER_ORIGIN = 4;
   const activeLhByString = new Array(6).fill(null);
   const activeOpenByString = new Array(6).fill(null);
+  const seenBarreConflicts = new Set();
+  const emitDiffFretConflict = (n1, n2) => {
+    n1._conflictCount = (n1._conflictCount || 0) + 1;
+    if (n1._conflictCount > MAX_CONFLICTS_PER_ORIGIN) return;
+    const fLbl = n2.fx.finger === 0 ? 'T' : String(n2.fx.finger);
+    const beat1 = Math.round((n1.tick / 960 + 1) * 100) / 100;
+    const beat2 = Math.round((n2.tick / 960 + 1) * 100) / 100;
+    issues.push({
+      severity: 'warning',
+      code: 'FINGER_HOLD_CONFLICT',
+      bar: n2.bar,
+      tick: n2.tick,
+      string: n2.s,
+      finger: n2.fx.finger,
+      conflictWith: {
+        bar: n1.bar,
+        tick: n1.tick,
+        beat: beat1,
+        string: n1.s,
+        fret: n1.f,
+        physicalFret: n1.phys,
+      },
+      message: `Left-hand finger ${fLbl} hold conflict at Bar ${n2.bar} beat ${beat2} (tick ${n2.tick}) overlapping Bar ${n1.bar} beat ${beat1} (tick ${n1.tick}): string ${n2.s + 1} fret ${n2.f} (phys ${n2.phys}) conflicts with held string ${n1.s + 1} fret ${n1.f} (phys ${n1.phys}).`,
+      suggestion: `Reassign left-hand finger ${fLbl} on one of the two notes, or shorten the held note at Bar ${n1.bar} beat ${beat1} / set hold: "lift" to release before Bar ${n2.bar} beat ${beat2}.`,
+    });
+  };
+
   let idxTimeline = 0;
   while (idxTimeline < allNotesTimeline.length) {
     const curTick = allNotesTimeline[idxTimeline].absTick;
@@ -442,128 +470,40 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
       batch.push(allNotesTimeline[idxTimeline++]);
     }
 
-    const flaggedOpenBarreKeys = new Set();
+    // Expire prior active notes whose hold has ended by curTick
+    for (let s = 0; s < 6; s++) {
+      if (activeLhByString[s] && activeLhByString[s].holdEndTick - 15 <= curTick) activeLhByString[s] = null;
+      if (activeOpenByString[s] && activeOpenByString[s].holdEndTick - 15 <= curTick) activeOpenByString[s] = null;
+    }
 
-    for (const n2 of batch) {
-      if (!n2.isLhFretted) continue;
-      if (!Number.isInteger(n2.fx.finger) || n2.fx.finger < 0 || n2.fx.finger > 4) continue;
+    const prevLhByString = activeLhByString.slice();
+    const batchLh = batch.filter(n => n.isLhFretted && Number.isInteger(n.fx.finger) && n.fx.finger >= 0 && n.fx.finger <= 4);
+
+    // Cross-time different-fret conflicts against prior held LH notes (keeping n1 active, bounded per origin)
+    for (const n2 of batchLh) {
       for (let s1 = 0; s1 < 6; s1++) {
         if (s1 === n2.s) continue;
-        const n1 = activeLhByString[s1];
+        const n1 = prevLhByString[s1];
         if (!n1) continue;
         if (!(n1.absTick < n2.absTick && n2.absTick < n1.holdEndTick - 15)) continue;
-        if (n1.fx.finger !== n2.fx.finger) continue;
-
-        let conflictReason = null;
-        let trappedOpenStr = -1;
-        if (n2.phys !== n1.phys) {
-          conflictReason = 'different_fret';
-        } else {
-          // Same physical fret: valid single-finger barre unless an intermediate open string with lower capo is trapped
-          const loS = Math.min(n1.s, n2.s);
-          const hiS = Math.max(n1.s, n2.s);
-          for (let sm = loS + 1; sm < hiS; sm++) {
-            const batchOpen = batch.find(bn => bn.s === sm && bn.isOpenSounding);
-            const activeOpen = activeOpenByString[sm];
-            const trappedBatch = batchOpen && (batchOpen.beatCapos?.[sm] ?? 0) < n1.phys;
-            const trappedRinging = !batchOpen && activeOpen && activeOpen.absTick < n2.absTick && n2.absTick < activeOpen.holdEndTick - 15 && (activeOpen.beatCapos?.[sm] ?? 0) < n1.phys;
-            if (trappedBatch || trappedRinging) {
-              conflictReason = 'trapped_open_barre';
-              trappedOpenStr = sm;
-              break;
-            }
-          }
-        }
-
-        if (conflictReason) {
-          if (conflictReason === 'trapped_open_barre' && trappedOpenStr >= 0) {
-            flaggedOpenBarreKeys.add(`${n2.fx.finger}:${trappedOpenStr}`);
-          }
-          const fLbl = n2.fx.finger === 0 ? 'T' : String(n2.fx.finger);
-          const beat1 = Math.round((n1.tick / 960 + 1) * 100) / 100;
-          const beat2 = Math.round((n2.tick / 960 + 1) * 100) / 100;
-          const detail = conflictReason === 'trapped_open_barre'
-            ? `barre across strings ${Math.min(n1.s, n2.s) + 1}..${Math.max(n1.s, n2.s) + 1} at physical fret ${n1.phys} traps an open string`
-            : `string ${n2.s + 1} fret ${n2.f} (phys ${n2.phys}) conflicts with held string ${n1.s + 1} fret ${n1.f} (phys ${n1.phys})`;
-          issues.push({
-            severity: 'warning',
-            code: 'FINGER_HOLD_CONFLICT',
-            bar: n2.bar,
-            tick: n2.tick,
-            string: n2.s,
-            finger: n2.fx.finger,
-            conflictWith: {
-              bar: n1.bar,
-              tick: n1.tick,
-              beat: beat1,
-              string: n1.s,
-              fret: n1.f,
-              physicalFret: n1.phys,
-            },
-            message: `Left-hand finger ${fLbl} hold conflict at Bar ${n2.bar} beat ${beat2} (tick ${n2.tick}) overlapping Bar ${n1.bar} beat ${beat1} (tick ${n1.tick}): ${detail}.`,
-            suggestion: `Reassign left-hand finger ${fLbl} on one of the two notes, or shorten the held note at Bar ${n1.bar} beat ${beat1} / set hold: "lift" to release before Bar ${n2.bar} beat ${beat2}.`,
-          });
-          // Retire extended ring-hold tail after first conflict so one held note does not spam cascading duplicates
-          if (conflictReason === 'different_fret' && n2.absTick >= n1.baseEndTick) {
-            n1.holdEndTick = n2.absTick;
-            activeLhByString[s1] = null;
-          }
+        if (n1.fx.finger === n2.fx.finger && n2.phys !== n1.phys) {
+          emitDiffFretConflict(n1, n2);
         }
       }
     }
 
-    // Check arriving open strings against any active same-finger, same-physical-fret barre pair spanning across them
-    const batchByString = new Array(6).fill(null);
-    for (const bn of batch) batchByString[bn.s] = bn;
-    for (const nOpen of batch) {
-      if (!nOpen.isOpenSounding) continue;
-      const openCapo = nOpen.beatCapos?.[nOpen.s] ?? 0;
-      const activeByFingerPhys = new Map();
-      for (let s = 0; s < 6; s++) {
-        if (s === nOpen.s) continue;
-        const cand = batchByString[s] || activeLhByString[s];
-        if (!cand || !cand.isLhFretted) continue;
-        if (!Number.isInteger(cand.fx.finger) || cand.fx.finger < 0 || cand.fx.finger > 4) continue;
-        if (!(cand.absTick <= curTick && curTick < cand.holdEndTick - 15)) continue;
-        const key = `${cand.fx.finger}:${cand.phys}`;
-        if (!activeByFingerPhys.has(key)) activeByFingerPhys.set(key, []);
-        activeByFingerPhys.get(key).push(cand);
-      }
-      for (const group of activeByFingerPhys.values()) {
-        const lower = group.filter(g => g.s < nOpen.s);
-        const upper = group.filter(g => g.s > nOpen.s);
-        if (!lower.length || !upper.length) continue;
-        const nA = lower[0];
-        const nB = upper[upper.length - 1];
-        if (!(openCapo < nA.phys)) continue;
-        const dedupKey = `${nA.fx.finger}:${nOpen.s}`;
-        if (flaggedOpenBarreKeys.has(dedupKey)) continue;
-        flaggedOpenBarreKeys.add(dedupKey);
-
-        const fLbl = nA.fx.finger === 0 ? 'T' : String(nA.fx.finger);
-        const beatA = Math.round((nA.tick / 960 + 1) * 100) / 100;
-        const beatOpen = Math.round((nOpen.tick / 960 + 1) * 100) / 100;
-        issues.push({
-          severity: 'warning',
-          code: 'FINGER_HOLD_CONFLICT',
-          bar: nOpen.bar,
-          tick: nOpen.tick,
-          string: nOpen.s,
-          finger: nA.fx.finger,
-          conflictWith: {
-            bar: nA.bar,
-            tick: nA.tick,
-            beat: beatA,
-            string: nA.s,
-            fret: nA.f,
-            physicalFret: nA.phys,
-          },
-          message: `Left-hand finger ${fLbl} hold conflict at Bar ${nOpen.bar} beat ${beatOpen} (tick ${nOpen.tick}) overlapping Bar ${nA.bar} beat ${beatA} (tick ${nA.tick}): barre across strings ${nA.s + 1}..${nB.s + 1} at physical fret ${nA.phys} traps open string ${nOpen.s + 1}.`,
-          suggestion: `Reassign left-hand finger ${fLbl} on one of the barred strings, or shorten the barre before Bar ${nOpen.bar} beat ${beatOpen} / set hold: "lift" so open string ${nOpen.s + 1} can ring freely.`,
-        });
+    // Same-batch (simultaneous) different-fret same-finger conflicts (s1 < s2)
+    for (let a = 0; a < batchLh.length; a++) {
+      for (let b = a + 1; b < batchLh.length; b++) {
+        const n1 = batchLh[a];
+        const n2 = batchLh[b];
+        if (n1.fx.finger === n2.fx.finger && n2.phys !== n1.phys) {
+          emitDiffFretConflict(n1, n2);
+        }
       }
     }
 
+    // Apply current batch into the active snapshot at curTick
     for (const n of batch) {
       if (n.isLhFretted && Number.isInteger(n.fx.finger) && n.fx.finger >= 0 && n.fx.finger <= 4) {
         activeLhByString[n.s] = n;
@@ -574,6 +514,67 @@ function validateFingering(project, { fromBar = 1, toBar, trackIndex } = {}) {
         activeOpenByString[n.s] = n;
       } else {
         activeOpenByString[n.s] = null;
+      }
+    }
+
+    // Unified trapped-open-barre check over the current active snapshot at curTick
+    const activeGroups = new Map();
+    for (let s = 0; s < 6; s++) {
+      const n = activeLhByString[s];
+      if (!n || !(n.absTick <= curTick && curTick < n.holdEndTick - 15)) continue;
+      const gKey = `${n.fx.finger}:${n.phys}`;
+      if (!activeGroups.has(gKey)) activeGroups.set(gKey, []);
+      activeGroups.get(gKey).push(n);
+    }
+    for (const group of activeGroups.values()) {
+      if (group.length < 2) continue;
+      const nA = group[0];
+      const nB = group[group.length - 1];
+      const finger = nA.fx.finger;
+      const phys = nA.phys;
+      const groupHasArrival = group.some(g => g.absTick === curTick);
+      for (let sm = nA.s + 1; sm < nB.s; sm++) {
+        const openNote = activeOpenByString[sm];
+        if (!openNote) continue;
+        if ((openNote.beatCapos?.[sm] ?? 0) >= phys) continue;
+        const openArrivedNow = openNote.absTick === curTick;
+        const openTrappedFromEarlier = !openArrivedNow &&
+          curTick < openNote.holdEndTick - 15 &&
+          (openNote.isRingHold || (openNote.absTick + openNote.writtenDur > curTick + 15));
+        if (!openArrivedNow && !openTrappedFromEarlier) continue;
+        if (!openArrivedNow && !groupHasArrival) continue;
+
+        const dedupKey = `${nA.absTick}:${nB.absTick}:${openNote.absTick}:${finger}:${sm}`;
+        if (seenBarreConflicts.has(dedupKey)) continue;
+        seenBarreConflicts.add(dedupKey);
+
+        const primary = (openArrivedNow && !groupHasArrival)
+          ? openNote
+          : (group.find(g => g.absTick === curTick) || nB);
+        const anchor = (openArrivedNow && !groupHasArrival)
+          ? nA
+          : (group.find(g => g !== primary) || openNote);
+        const fLbl = finger === 0 ? 'T' : String(finger);
+        const beatAnchor = Math.round((anchor.tick / 960 + 1) * 100) / 100;
+        const beatPrimary = Math.round((primary.tick / 960 + 1) * 100) / 100;
+        issues.push({
+          severity: 'warning',
+          code: 'FINGER_HOLD_CONFLICT',
+          bar: primary.bar,
+          tick: primary.tick,
+          string: primary.s,
+          finger,
+          conflictWith: {
+            bar: anchor.bar,
+            tick: anchor.tick,
+            beat: beatAnchor,
+            string: anchor.s,
+            fret: anchor.f,
+            physicalFret: anchor.phys,
+          },
+          message: `Left-hand finger ${fLbl} hold conflict at Bar ${primary.bar} beat ${beatPrimary} (tick ${primary.tick}) overlapping Bar ${anchor.bar} beat ${beatAnchor} (tick ${anchor.tick}): barre across strings ${nA.s + 1}..${nB.s + 1} at physical fret ${phys} traps open string ${sm + 1}.`,
+          suggestion: `Reassign left-hand finger ${fLbl} on one of the barred strings, or shorten the barre / set hold: "lift" so open string ${sm + 1} can ring freely.`,
+        });
       }
     }
   }
