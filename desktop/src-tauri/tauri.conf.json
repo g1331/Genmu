@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Genmu",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "com.genmu.studio",
   "build": {
     "beforeDevCommand": "npm run build:web",
@@ -35,7 +35,10 @@
     "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {
-        "languages": ["SimpChinese", "English"],
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
         "displayLanguageSelector": false
       }
     },
@@ -51,21 +54,33 @@
     },
     "fileAssociations": [
       {
-        "ext": ["gp", "gp3", "gp4", "gp5", "gpx", "gp7", "gp8"],
+        "ext": [
+          "gp",
+          "gp3",
+          "gp4",
+          "gp5",
+          "gpx",
+          "gp7",
+          "gp8"
+        ],
         "name": "Guitar Pro Tablature",
         "description": "Guitar Pro Tablature",
         "mimeType": "application/x-guitar-pro",
         "role": "Editor"
       },
       {
-        "ext": ["musicxml"],
+        "ext": [
+          "musicxml"
+        ],
         "name": "MusicXML Score",
         "description": "MusicXML Score",
         "mimeType": "application/vnd.recordare.musicxml+xml",
         "role": "Editor"
       },
       {
-        "ext": ["genmu.json"],
+        "ext": [
+          "genmu.json"
+        ],
         "name": "Genmu Studio Project",
         "description": "Genmu Studio Project",
         "mimeType": "application/json",

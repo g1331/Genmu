@@ -2,7 +2,7 @@
 
 # 弦木 · Genmu
 
-**开源原声钢弦指弹吉他打谱工坊与实时 Web Audio 原声引擎（`v0.2.4` · `wood228`）。**
+**开源原声钢弦指弹吉他打谱工坊与实时 Web Audio 原声引擎（`v0.2.5` · `wood228`）。**
 
 [English](README.md) | **简体中文** | [**在线体验 Web / PWA 版 →**](https://g1331.github.io/Genmu/)
 

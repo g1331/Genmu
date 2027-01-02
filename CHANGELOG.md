@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.2.5] — Layered Performance/Acoustic Architecture, Palette & Inspector Redesign, Apple WebKit Ogg WASM & CC0 Room IR
+
+### Added
+- **Three-Layer Score vs. Performance/Acoustic Architecture (#64, #65, #67, #68)**:
+  - Added per-string right-hand fingering (`rhFinger` `p/i/m/a/c`) with score engraving, Guitar Pro / MusicXML round-trip support, and fingertip/nail tone shading, alongside cross-time left-hand finger-hold conflict validation and a physical fretted sustain cap (#64, #67).
+  - Added per-track `acoustics` body profiles (`bodyPreset` + 4 resonance sliders), per-string `pluckPos` & `releaseMs` performance controls, and layered CLI `--layer` / `inspect --sustain` commands (#65, #68).
+- **Per-String Two-Hand Techniques & Composite Percussion Shaping (#51, #52, #56, #57)**:
+  - Added per-string two-hand techniques (`fx.rightTap`, `fx.tapH`) across score validation, engraving, playback, and interop (#51, #56).
+  - Added composite percussion 4-axis timbre shaping (`hitTone`) and `autoPerc` layer gating (#52, #57).
+- **Idle Open-String Sympathetic Coupling & Audio-Diff Diagnostics (#66, #69)**:
+  - Enabled idle open-string body-hit sympathetic coupling (`1.25 s` window) and added `audio-diff` spectral-band, transient-hardness, and ring-over diagnostic metrics (#66, #69).
+- **Apple WebKit On-Demand WebAssembly Ogg Fallback Decoders (#78, #82)**:
+  - Added lazy WebAssembly Ogg Vorbis & Ogg/Opus fallback decoders for Apple WebKit environments (iOS, iPadOS, and macOS Safari / WKWebView) with automatic `AudioContext.sampleRate` resampling (#78, #82).
+- **Automated Nightly Channel & CI-Gated Pages Deployment (#58, #59, #71, #72)**:
+  - Added an automated immutable Nightly release channel (`nightly/latest.json` OTA feed) with an in-app Stable / Nightly channel switcher (#58, #59).
+  - Gated GitHub Pages Web/PWA deployment on passing `main` CI runs (#71, #72).
+
+### Changed
+- **Left Technique Palette & Layered Right Inspector Redesign (#70, #73, #74, #76, #80, #81)**:
+  - Reorganized the Left Technique Palette into a clear Left-Hand / Right-Hand hierarchy with sub-categories (#70, #74).
+  - Consolidated Attack Mute buttons into a unified `AM` button within a `3 × 3` Body & Perc grid (`AM↓` default + direction/modifier popover) (#80, #81).
+  - Refactored the Right Inspector into 4 layered tabs (`Score / Perform / Track / Space`) exposing `pluckPos`, `releaseMs`, `acoustics`, and beat/track performance resets (#73, #76).
+- **First-Party CC0 1.0 Wood-Studio Room Impulse Response (#79, #83)**:
+  - Replaced the legacy OpenAIR `wood228-room` IR with a first-party, reproducible **CC0 1.0** physical 3D wood-studio room impulse response (`assets/ir/room_wood228.pcm`) (#79, #83).
+
+### Fixed
+- **Background Tab & Mobile Audio Playback Stability (#60, #61)**:
+  - Stabilized background-tab and mobile playback via Web Worker sympathetic resonance generation, thorough live voice lifecycle cleanup, and adaptive mobile `playback` latency buffering (#60, #61).
+- **Acoustic Continuity for Tapping, Rapid Tremolo & Repeated Body Hits (#75, #77)**:
+  - Fixed the `tapForce = 0` +6 dB loudness discontinuity, added rapid same-string tremolo / `p-i-m-a` take rotation with `vibCarry` re-pluck softening, and added golden-ratio pool rotation plus `plateCarry` soundboard compliance for repeated `PM` / `Body` hits (#75, #77).
+- **Tap Calibration, Offline CLI Rendering, Interop & CI Hygiene (#47, #49, #50, #53, #54, #55, #62, #63)**:
+  - Calibrated right-hand tap (`R.H.T.`) loudness and transient balance (#55).
+  - Added batched `OfflineAudioContext` scheduling and chunked WAV transfer for long-score CLI rendering (#49, #54).
+  - Preserved Guitar Pro anacrusis bar length and per-string note durations (#47, #53), fixed fingering validation, CLI read techniques, and percussion meter underflow (#50), and hardened CI LSB tolerance and Cargo bundle cache hygiene (#62, #63).
+
+---
+
 ## [0.2.4] — Fingerstyle Technique Completeness, Wood228 Acoustic Upgrade, Touch Ergonomics & Full-Range Fretboard
 
 ### Added

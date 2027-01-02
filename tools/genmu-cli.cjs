@@ -16,7 +16,7 @@ const {
   startStdioServer,
 } = require('../packages/mcp/server.cjs');
 
-const CLI_VERSION = '0.2.4';
+const CLI_VERSION = '0.2.5';
 
 function resolveDeps(injected = {}) {
   const cache = {};
