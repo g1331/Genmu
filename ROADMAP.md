@@ -33,8 +33,8 @@ Focus: close the highest-impact cross-platform, compliance, and code-hygiene gap
 
 - **Unambiguous CC0 Wood-Room Impulse Response (`wood228-room`)**:
   - Verify upstream archival metadata for the OpenAIR Spring Lane IR and replace it with an unambiguously **CC0 1.0** acoustic wood-studio impulse response (~230 KB) to eliminate any historical CC BY / CC BY-SA licensing ambiguity while preserving `wood228`'s warm room response.
-- **macOS Safari & WKWebView Ogg Vorbis Fallback Decoder**:
-  - Ship a lightweight WASM/JS Ogg Vorbis fallback decoder (or alternative Opus/AAC bank path) triggered automatically when `AudioContext.decodeAudioData` rejects Ogg Vorbis, unlocking out-of-the-box acoustic playback on macOS Tauri Desktop and Safari.
+- **✅ Apple WebKit (iOS / iPadOS / macOS Safari & WKWebView) Ogg Vorbis & Ogg/Opus WASM Fallback Decoder**:
+  - Shipped lazy-loaded WebAssembly Ogg Vorbis (`@wasm-audio-decoders/ogg-vorbis`) and Ogg/Opus (`ogg-opus-decoder`) fallback decoders triggered automatically when `AudioContext.decodeAudioData` rejects `OggS` containers, with zero startup overhead on native-Ogg browsers and full offline support across both PWA/Tauri (`dist/app/`) and single-file standalone HTML (`dist/genmu-standalone.html`).
 - **Dead-Code Removal & Pure-Node Unit Test Coverage**:
   - Remove unreachable legacy UI/engine modules (`apps/web/reader.js`, `apps/web/notation.js`, legacy `#sheet`/`#grid`/`#legacyControls` scaffolding, and inactive `e16`/`live227`/`six` paths).
   - Deduplicate repeated UI utility helpers (`isEn`, `uClamp`, `uEsc`, `normalizeHost`, `STD_TUNING`).

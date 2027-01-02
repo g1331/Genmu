@@ -52,9 +52,13 @@ function startServer() {
   try {
     const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1360, height: 840 } });
     const errors = [];
+    const fallbackReqs = [];
     page.on('pageerror', e => errors.push('pageerror: ' + e.message));
     page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
     page.on('response', r => { if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${r.url()}`); });
+    page.on('request', req => {
+      if (/ogg-(vorbis|opus)-decoder\.min\.js/i.test(req.url())) fallbackReqs.push(req.url());
+    });
 
     const t0 = Date.now();
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle', timeout: 30000 });
@@ -67,8 +71,9 @@ function startServer() {
 
     // Wait for async split bank loader to populate window.bank (832 active wood228 keys + non-enumerable steel aliases)
     await page.waitForFunction(() => window.GenmuBanks?.isReady?.() && Object.keys(window.bank || {}).length >= 800, null, { timeout: 20000 });
-    const info = await page.evaluate(() => {
+    const info = await page.evaluate(async () => {
       const vpH = document.getElementById('scoreViewport')?.getBoundingClientRect().height || 0;
+      const decodedProbe = await Promise.all([decode('0_0_1'), decode('rh_0_2_1')]);
       return {
         bankKeys: Object.keys(window.bank || {}).length,
         hasCoreSamples: Boolean(
@@ -79,6 +84,8 @@ function startServer() {
           window.bank['mu_0_0_1'] &&
           window.bank['2_0_2']
         ),
+        decodedProbeOk: decodedProbe.every(b => b && b.length > 0),
+        oggFallbackGlobalsLoaded: Boolean(window['ogg-vorbis-decoder'] || window['ogg-opus-decoder']),
         builtinLen: (window.__GENMU_SCORES__ || []).length,
         uiTheme: document.documentElement.dataset.uiTheme,
         paperTheme: document.documentElement.dataset.paperTheme,
@@ -91,6 +98,9 @@ function startServer() {
     console.log('PWA SPLIT-ASSET BOOT:', { bootMs, ...info });
     assert.ok(info.bankKeys >= 800, 'Split audio banks must load >= 800 active wood228 keys');
     assert.equal(info.hasCoreSamples, true, 'Split audio banks must populate core samples and quarantined steel aliases');
+    assert.equal(info.decodedProbeOk, true, 'Native decode of Ogg Vorbis & Ogg/Opus samples must succeed');
+    assert.equal(info.oggFallbackGlobalsLoaded, false, 'Normal Chromium boot & playback must NOT load Ogg WASM fallback decoders');
+    assert.deepEqual(fallbackReqs, [], 'Normal Chromium boot & playback must make 0 page requests for ogg-*-decoder.min.js');
     assert.equal(info.builtinLen, 0, 'Must have 0 embedded copyrighted scores');
     assert.equal(info.uiTheme, 'dark');
     assert.equal(info.paperTheme, 'white');

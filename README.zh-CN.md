@@ -90,7 +90,7 @@
 | **极速离线 PWA** | `npm run fetch-banks && npm run build:app` | `dist/app/`（约 `43 KB` 壳 HTML + 拆包资源与缓存采样库） | 400 ms 级冷启、白名单离线 Service Worker、Web 部署与平板端 |
 | **便携单文件 HTML** | `npm run fetch-banks && npm run build` | `dist/genmu-standalone.html` | 零安装单文件离线分享 |
 
-> **平台音频解码说明**：活跃 `wood228` 采样库使用 **Ogg Vorbis**（`steel`、`bass`、`hammer`、`microphone-and-mutes`）、**48 kHz Ogg/Opus**（`wood228-harmonics`，MMSE-LSA 降噪）及未压缩 **16-bit PCM**（`body`、`contact`、`wood228-room` IR）。Chromium / Edge / Firefox / Windows WebView2 / Linux WebKitGTK（安装 GStreamer Vorbis 与 Opus 插件）均可原生解码。**macOS Safari / WKWebView 的 `AudioContext.decodeAudioData` 暂不原生支持 Ogg Vorbis**，macOS 端 WASM/JS Ogg 回退解码器已列入 [ROADMAP.md](ROADMAP.md)。
+> **平台音频解码说明**：活跃 `wood228` 采样库使用 **Ogg Vorbis**（`steel`、`bass`、`hammer`、`microphone-and-mutes`）、**48 kHz Ogg/Opus**（`wood228-harmonics`，MMSE-LSA 降噪）及未压缩 **16-bit PCM**（`body`、`contact`、`wood228-room` IR）。Chromium / Edge / Firefox / Windows WebView2 / Linux WebKitGTK（安装 GStreamer Vorbis 与 Opus 插件）均可原生解码，零额外开销。在 **iOS / iPadOS / macOS Safari 与 WKWebView** 等 `AudioContext.decodeAudioData` 拒绝 `OggS` 容器的环境下，弦木会自动按需启用轻量 WebAssembly Ogg Vorbis 与 Ogg/Opus 回退解码器（`@wasm-audio-decoders/ogg-vorbis` 与 `ogg-opus-decoder`，PWA 离线 Service Worker 自动预缓存，单文件版 `dist/genmu-standalone.html` 内联离线可用）。
 
 ---
 
