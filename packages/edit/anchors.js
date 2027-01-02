@@ -15,6 +15,29 @@ function extractBars(trackOrProject) {
   return [];
 }
 
+function isValidOpaqueBarId(value) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 64;
+}
+
+function findUniqueBarById(bars, rawId, label) {
+  const matches = [];
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i] && bars[i].id === rawId) {
+      matches.push(i);
+    }
+  }
+  if (matches.length === 0) {
+    return { error: `Unknown ${label}: ${JSON.stringify(rawId)}. No matching bar in track.` };
+  }
+  if (matches.length > 1) {
+    const barNums = matches.map((idx) => idx + 1).join(', ');
+    return {
+      error: `Ambiguous ${label}: ${JSON.stringify(rawId)} matches multiple bars (${barNums}).`,
+    };
+  }
+  return { index: matches[0] };
+}
+
 /**
  * Create a canonical, plain document anchor descriptor.
  * Coordinates are normalized and omitted when unset so anchors serialize cleanly
@@ -32,7 +55,7 @@ export function createAnchor({
   if (Number.isInteger(trackIndex) && trackIndex >= 0) anchor.trackIndex = trackIndex;
   if (typeof trackId === 'string' && trackId.trim()) anchor.trackId = trackId.trim();
   if (Number.isInteger(bar) && bar >= 1) anchor.bar = bar;
-  if (typeof barId === 'string' && barId.trim()) anchor.barId = barId.trim();
+  if (isValidOpaqueBarId(barId)) anchor.barId = barId;
   if (Number.isInteger(tick) && tick >= 0) anchor.tick = tick;
   if (Number.isInteger(string) && string >= 0 && string <= 5) anchor.string = string;
   return anchor;
@@ -64,27 +87,26 @@ export function resolveBarAnchor(trackOrProject, barOrBarId, { field = 'bar', id
   const hasBarId = rawBarId !== undefined && rawBarId !== null;
 
   let resolvedById = -1;
-  let normalizedId = null;
+  let exactBarId = null;
   if (hasBarId) {
-    if (typeof rawBarId !== 'string' || !rawBarId.trim()) {
-      return { error: `Invalid ${idField}: ${JSON.stringify(rawBarId)}. Expected non-empty string barId.` };
+    if (!isValidOpaqueBarId(rawBarId)) {
+      return { error: `Invalid ${idField}: ${JSON.stringify(rawBarId)}. Expected string barId (1..64 chars).` };
     }
-    normalizedId = rawBarId.trim();
-    resolvedById = bars.findIndex((b) => b && b.id === normalizedId);
-    if (resolvedById < 0) {
-      return { error: `Unknown ${idField}: "${normalizedId}". No matching bar in track.` };
-    }
+    const hit = findUniqueBarById(bars, rawBarId, idField);
+    if (hit.error) return { error: hit.error };
+    exactBarId = rawBarId;
+    resolvedById = hit.index;
   }
 
   let resolvedByNum = -1;
   if (hasBar) {
-    if (typeof rawBar === 'string' && rawBar.trim() && !/^\d+$/.test(rawBar.trim())) {
-      const idStr = rawBar.trim();
-      const idx = bars.findIndex((b) => b && b.id === idStr);
-      if (idx < 0) {
-        return { error: `Unknown ${field} barId: "${idStr}". No matching bar in track.` };
+    if (typeof rawBar === 'string') {
+      if (!isValidOpaqueBarId(rawBar) || /^\d+$/.test(rawBar)) {
+        return { error: `Invalid ${field}: ${JSON.stringify(rawBar)}. Expected integer in 1..${bars.length}.` };
       }
-      resolvedByNum = idx;
+      const hit = findUniqueBarById(bars, rawBar, `${field} barId`);
+      if (hit.error) return { error: hit.error };
+      resolvedByNum = hit.index;
     } else if (!Number.isInteger(rawBar) || rawBar < 1 || rawBar > bars.length) {
       return { error: `Invalid ${field}: ${rawBar}. Expected integer in 1..${bars.length}.` };
     } else {
@@ -94,7 +116,7 @@ export function resolveBarAnchor(trackOrProject, barOrBarId, { field = 'bar', id
 
   if (resolvedById >= 0 && resolvedByNum >= 0 && resolvedById !== resolvedByNum) {
     return {
-      error: `Conflicting ${field} (${resolvedByNum + 1}) and ${idField} ("${normalizedId}" -> bar ${resolvedById + 1}).`,
+      error: `Conflicting ${field} (${resolvedByNum + 1}) and ${idField} (${JSON.stringify(exactBarId)} -> bar ${resolvedById + 1}).`,
     };
   }
 
@@ -181,7 +203,9 @@ export function collectTouchedBars(ops, trackOrProject) {
 
   const sorted = [...indices].sort((a, b) => a - b);
   const barNumbers = sorted.map((i) => i + 1);
-  const barIds = sorted.map((i) => (typeof bars[i]?.id === 'string' ? bars[i].id : null)).filter(Boolean);
+  const barIds = sorted
+    .map((i) => (isValidOpaqueBarId(bars[i]?.id) ? bars[i].id : null))
+    .filter((id) => id !== null);
   return {
     indices: sorted,
     bars: barNumbers,

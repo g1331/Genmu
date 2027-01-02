@@ -2446,6 +2446,99 @@ test('Issue #65: acoustics profile, zone:tasto, pluckPos/releaseMs, layered read
     assert.strictEqual(comfortDiag.anchor.barId, bar2Id);
     passed++;
     console.log('  PASS  Phase 4 packages/edit anchors/diagnostics & barId-addressed patchBars');
+
+    // (F) Round-1 P1-2: Transaction-scoped reserved barId set across patchBars batches
+    const duoP12 = editCore.exampleDuo();
+    const duoBeforeJson = JSON.stringify(duoP12);
+    assert.strictEqual(duoP12.bars.length, 8, 'exampleDuo must have 8 bars (b1..b8)');
+    assert.strictEqual(duoP12.bars[7].id, 'b8');
+
+    const badDeleteReuseOps = [
+      { op: 'delete_bar', barId: 'b8' },
+      { op: 'insert_bar', afterBarId: 'b1' },
+      { op: 'set_bar_meta', barId: 'b8', section: 'wrong' },
+    ];
+    const badDeleteReuseRes = patchBars(duoP12, badDeleteReuseOps);
+    assert.strictEqual(badDeleteReuseRes.ok, false, 'Referencing deleted b8 after insert_bar must fail');
+    assert(
+      badDeleteReuseRes.errors.some((e) => e.includes('b8')),
+      `Expected error mentioning deleted barId b8, got: ${JSON.stringify(badDeleteReuseRes.errors)}`
+    );
+    assert.strictEqual(JSON.stringify(duoP12), duoBeforeJson, 'Failed patchBars batch must leave original project untouched');
+    const badProposal = editCore.summarizePatchProposal(duoP12, badDeleteReuseRes, badDeleteReuseOps);
+    assert.strictEqual(badProposal.ok, false);
+    assert.deepStrictEqual(badProposal.addedBars, []);
+    assert.deepStrictEqual(badProposal.removedBars, []);
+
+    const validDeleteInsertOps = [
+      { op: 'delete_bar', barId: 'b8' },
+      { op: 'insert_bar', afterBarId: 'b1' },
+    ];
+    const validDeleteInsertRes = patchBars(duoP12, validDeleteInsertOps);
+    assert.strictEqual(validDeleteInsertRes.ok, true, `delete_bar+insert_bar failed: ${JSON.stringify(validDeleteInsertRes.errors)}`);
+    assert.strictEqual(validDeleteInsertRes.project.bars[1].id, 'b9', 'Newly inserted bar must mint b9 (never reuse deleted b8)');
+    for (let ti = 0; ti < validDeleteInsertRes.project.tracks.length; ti++) {
+      assert.strictEqual(
+        validDeleteInsertRes.project.tracks[ti].bars[1].id,
+        'b9',
+        `Track ${ti} inserted bar 2 must share minted barId b9`
+      );
+    }
+    const delInsProposal = editCore.summarizePatchProposal(duoP12, validDeleteInsertRes, validDeleteInsertOps);
+    assert.deepStrictEqual(
+      delInsProposal.removedBars.map((entry) => entry.barId),
+      ['b8'],
+      'summarizePatchProposal must report removedBars: ["b8"]'
+    );
+    assert.deepStrictEqual(
+      delInsProposal.addedBars.map((entry) => entry.barId),
+      ['b9'],
+      'summarizePatchProposal must report addedBars: ["b9"]'
+    );
+    passed++;
+    console.log('  PASS  Round-1 P1-2 transaction-scoped reserved barId set across patchBars batches');
+
+    // (G) Round-1 P1-3: Exact opaque barId matching (no .trim() collisions) & ambiguous duplicate rejection
+    const opaqueProj = createBlankScore({ title: 'Opaque BarId Test', bpm: 108, bars: 2 });
+    editCore.addTrack(opaqueProj, 'guitar', { name: 'Second Guitar', select: false });
+    for (const tr of opaqueProj.tracks) {
+      tr.bars[0].id = 'b1';
+      tr.bars[1].id = ' b1 ';
+      tr.bars[0].section = 'KeepExactB1';
+      tr.bars[1].section = 'DeletePaddedB1';
+    }
+    opaqueProj.bars = opaqueProj.tracks[opaqueProj.activeTrack].bars;
+    editCore.validate(opaqueProj);
+
+    assert.strictEqual(editCore.createAnchor({ barId: ' b1 ' }).barId, ' b1 ', 'createAnchor must preserve exact opaque barId without trimming');
+    const exactHit1 = editCore.resolveBarAnchor(opaqueProj, 'b1');
+    const exactHit2 = editCore.resolveBarAnchor(opaqueProj, ' b1 ');
+    assert.strictEqual(exactHit1.barIndex, 0);
+    assert.strictEqual(exactHit1.barId, 'b1');
+    assert.strictEqual(exactHit2.barIndex, 1);
+    assert.strictEqual(exactHit2.barId, ' b1 ');
+
+    const delPaddedRes = patchBars(opaqueProj, [{ op: 'delete_bar', barId: ' b1 ' }]);
+    assert.strictEqual(delPaddedRes.ok, true, `delete_bar(" b1 ") failed: ${JSON.stringify(delPaddedRes.errors)}`);
+    assert.strictEqual(delPaddedRes.project.bars.length, 1);
+    for (let ti = 0; ti < delPaddedRes.project.tracks.length; ti++) {
+      assert.strictEqual(delPaddedRes.project.tracks[ti].bars.length, 1, `Track ${ti} must have 1 surviving bar`);
+      assert.strictEqual(delPaddedRes.project.tracks[ti].bars[0].id, 'b1', `Track ${ti} must preserve exact "b1" and delete " b1 "`);
+      assert.strictEqual(delPaddedRes.project.tracks[ti].bars[0].section, 'KeepExactB1');
+    }
+
+    const dupBars = [
+      { id: 'dup', n: 4, d: 4, len: 3840, cols: {} },
+      { id: 'dup', n: 4, d: 4, len: 3840, cols: {} },
+    ];
+    const ambigDirect = editCore.resolveBarAnchor(dupBars, 'dup');
+    const ambigField = editCore.resolveBarAnchor(dupBars, { barId: 'dup' });
+    const ambigBarStr = editCore.resolveBarAnchor(dupBars, { bar: 'dup' });
+    assert(ambigDirect.error && /Ambiguous/i.test(ambigDirect.error), `Expected ambiguous error, got: ${JSON.stringify(ambigDirect)}`);
+    assert(ambigField.error && /Ambiguous/i.test(ambigField.error), `Expected ambiguous error, got: ${JSON.stringify(ambigField)}`);
+    assert(ambigBarStr.error && /Ambiguous/i.test(ambigBarStr.error), `Expected ambiguous error, got: ${JSON.stringify(ambigBarStr)}`);
+    passed++;
+    console.log('  PASS  Round-1 P1-3 exact opaque barId matching & duplicate barId rejection');
   } catch (err) {
     failed++;
     console.error('  FAIL  Issue #66 diffAudio diagnostics & CLI summary');

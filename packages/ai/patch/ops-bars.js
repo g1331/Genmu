@@ -320,7 +320,12 @@ export function applyOps(ctx) {
 
         for (let k = 0; k < count; k++) {
           const insertPos = afterBar + k;
-          const freshBarId = typeof core.nextBarId === 'function' ? core.nextBarId(next) : null;
+          const freshBarId = typeof core.nextBarId === 'function'
+            ? core.nextBarId(next, ctx.reservedBarIds)
+            : null;
+          if (freshBarId && ctx.reservedBarIds instanceof Set) {
+            ctx.reservedBarIds.add(freshBarId);
+          }
           for (let ti = 0; ti < next.tracks.length; ti++) {
             const nb = core.clone(templates[ti]);
             if (freshBarId) nb.id = freshBarId;
@@ -369,6 +374,9 @@ export function applyOps(ctx) {
         }
         for (const track of next.tracks) {
           const delBar = track.bars?.[br.barIdx];
+          if (typeof delBar?.id === 'string' && delBar.id.length >= 1 && delBar.id.length <= 64 && ctx.reservedBarIds instanceof Set) {
+            ctx.reservedBarIds.add(delBar.id);
+          }
           if (!delBar || !delBar.cols) continue;
           for (const tkKey of Object.keys(delBar.cols)) {
             const tx = Number(tkKey);

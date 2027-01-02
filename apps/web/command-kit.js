@@ -2104,13 +2104,16 @@ async function renderWavAbortable(p, opts = {}){
  }
 
  const rendered = await renderBuf(p, {
-  sampleRate: 48000,
-  tailSec: 1.55,
-  batchSec: 4,
-  maxDurationSec: 600,
-  zero: 0.02,
+  sampleRate: Number.isFinite(opts.sampleRate) ? opts.sampleRate : 48000,
+  tailSec: Number.isFinite(opts.tailSec) ? opts.tailSec : 1.55,
+  batchSec: Number.isFinite(opts.batchSec) ? opts.batchSec : 4,
+  explicitBatchSec: Boolean(opts.explicitBatchSec),
+  maxDurationSec: Number.isFinite(opts.maxDurationSec) ? opts.maxDurationSec : 600,
+  zero: Number.isFinite(opts.zero) ? opts.zero : 0.02,
   signal,
-  onProgress: typeof onProgress === 'function' ? (ratio) => onProgress(uClamp(ratio, 0, 1)) : null,
+  onProgress: typeof onProgress === 'function'
+   ? (ratio) => { if(!signal?.aborted) onProgress(uClamp(ratio, 0, 1)); }
+   : null,
   emptyError: '该轨道没有可渲染的音符或敲击。',
   maxDurationError: '单次导出上限为 10 分钟，请使用选区分段导出。',
  });

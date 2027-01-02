@@ -6,6 +6,7 @@ import { harmonicsCanSlide, std } from '../score/model.js';
 import { getBank } from '../instrument/bank-provider.js';
 import { getEventResolver } from '../instrument/sample-resolver.js';
 import { decode, context } from '../audio/decode.js';
+import { audioSession } from '../audio/session.js';
 import { steelPitchComp } from '../core/performance.js';
 import { stoppedNode } from './takes.js';
 import { leftRecording } from './treble.js';
@@ -149,7 +150,20 @@ function collectSlides(notes){
 // selects fret contacts, then a phase-aligned steady portion from that physical
 // string and fret supplies the changing spectrum after the hand arrives.
 const eventKey=e=>e.fx.touchSource||e.path||e.fx.repluck||e.fx.leftVoice?e:e.id
-const eventAudio=e=>e.fx.touchSource?stoppedNode(e):e.path?slideRecording(e):e.fx.leftVoice?leftRecording(e):e.fx.repluck?loadString(e):decode(e.id)
+const eventAudio=(e,opts)=>{
+ if(e.fx.touchSource)return stoppedNode(e)
+ if(e.path)return slideRecording(e)
+ if(e.fx.leftVoice)return leftRecording(e)
+ if(e.fx.repluck)return loadString(e)
+ if(opts?.offline&&e.fx?.model&&typeof e.id?.create==='function'){
+  if(audioSession.hasCustomDecode){
+   audioSession.notifyDecode(e.id,opts.profileOrProject)
+   return Promise.resolve(e.id.create())
+  }
+  return decode(e.id,opts)
+ }
+ return opts!==undefined?decode(e.id,opts):decode(e.id)
+}
 const readAt=(x,t)=>{let a=Math.floor(t),v=x[a]||0;return v+((x[a+1]||0)-v)*(t-a)}
 function rmsWindow(a,at,len){
  let sum=0

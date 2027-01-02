@@ -366,6 +366,20 @@ function readBars(project, { fromBar = 1, toBar, trackIndex, layer = 'all', sust
       return { ok: false, errors: [`Invalid base project: ${err.message}`] };
     }
 
+    const reservedBarIds = new Set();
+    const recordBarIds = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const b of list) {
+        if (typeof b?.id === 'string' && b.id.length >= 1 && b.id.length <= 64) {
+          reservedBarIds.add(b.id);
+        }
+      }
+    };
+    recordBarIds(next.bars);
+    if (Array.isArray(next.tracks)) {
+      for (const track of next.tracks) recordBarIds(track?.bars);
+    }
+
     const origActive = next.activeTrack;
     let targetTrackIdx = origActive;
     if (trackIndex !== undefined && trackIndex !== null) {
@@ -409,6 +423,7 @@ function readBars(project, { fromBar = 1, toBar, trackIndex, layer = 'all', sust
         next,
         tr,
         bars,
+        reservedBarIds,
         warnings,
         fail,
         get applied() { return state.applied; },

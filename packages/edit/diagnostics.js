@@ -154,16 +154,21 @@ export function summarizePatchProposal(beforeProject, patchResult, ops = [], ext
   const afterProject = res.project || null;
 
   const beforeBars = resolveBarsOf(beforeProject);
-  const afterBars = resolveBarsOf(afterProject);
-  const beforeIds = new Set(beforeBars.map((b) => b?.id).filter(Boolean));
-  const afterIds = new Set(afterBars.map((b) => b?.id).filter(Boolean));
+  const afterBars = afterProject ? resolveBarsOf(afterProject) : [];
+  const hasOpaqueId = (id) => typeof id === 'string' && id.length >= 1 && id.length <= 64;
+  const beforeIds = new Set(beforeBars.map((b) => b?.id).filter(hasOpaqueId));
+  const afterIds = new Set(afterBars.map((b) => b?.id).filter(hasOpaqueId));
 
-  const addedBars = afterBars
-    .map((b, i) => ({ bar: i + 1, barId: b?.id || null }))
-    .filter((entry) => entry.barId && !beforeIds.has(entry.barId));
-  const removedBars = beforeBars
-    .map((b, i) => ({ bar: i + 1, barId: b?.id || null }))
-    .filter((entry) => entry.barId && !afterIds.has(entry.barId));
+  const addedBars = afterProject
+    ? afterBars
+      .map((b, i) => ({ bar: i + 1, barId: hasOpaqueId(b?.id) ? b.id : null }))
+      .filter((entry) => entry.barId !== null && !beforeIds.has(entry.barId))
+    : [];
+  const removedBars = afterProject
+    ? beforeBars
+      .map((b, i) => ({ bar: i + 1, barId: hasOpaqueId(b?.id) ? b.id : null }))
+      .filter((entry) => entry.barId !== null && !afterIds.has(entry.barId))
+    : [];
 
   const touchedBars = collectTouchedBars(ops, afterProject || beforeProject);
   const diagnostics = [];
