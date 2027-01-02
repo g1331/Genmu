@@ -47,9 +47,27 @@ function validate(p){
  check(p&&typeof p==='object'&&(p.format==='genmu1'||p.format==='genmu2'))
  check(typeof p.title==='string'&&p.title.length<=200&&num(p.bpm,20,400)&&num(p.base,1,500)&&['tone','room','human'].every(k=>num(p[k],0,100)))
  if(p.scoreId!=null)check(typeof p.scoreId==='string'&&p.scoreId.length>0&&p.scoreId.length<=128&&!/[\x00-\x1f<>:"/\\|?*]/.test(p.scoreId))
+ const syncNormObj=(dst,norm)=>{
+  for(const k of Object.getOwnPropertyNames(dst)){
+   if(!Object.prototype.hasOwnProperty.call(norm,k))delete dst[k]
+  }
+  for(const k of Object.getOwnPropertyNames(norm)){
+   if(dst[k]!==norm[k])dst[k]=norm[k]
+  }
+ }
  if(p.instruments!==undefined&&p.instruments!==null){
   check(typeof p.instruments==='object'&&!Array.isArray(p.instruments))
   checkNoBadKeys(p.instruments)
+  for(const ik of Object.getOwnPropertyNames(p.instruments)){
+   check(ik.length>0&&ik.length<=128)
+   const iv=p.instruments[ik]
+   check(iv&&typeof iv==='object'&&!Array.isArray(iv))
+   if(typeof normalizeTrackInstrument==='function'){
+    const normIv=normalizeTrackInstrument(iv)
+    if(normIv)syncNormObj(iv,normIv)
+    else delete p.instruments[ik]
+   }
+  }
  }
  p.title=decode(p.title)
  check(p.title.length<=200)
@@ -340,6 +358,21 @@ function validate(p){
    if(tr.instrument.id!=null)check(typeof tr.instrument.id==='string'&&tr.instrument.id.length<=128)
    if(tr.instrument.hash!=null)check(typeof tr.instrument.hash==='string'&&tr.instrument.hash.length<=128)
    if(tr.instrument.name!=null)check(typeof tr.instrument.name==='string'&&tr.instrument.name.length<=200)
+   if(tr.instrument.roomIr!=null){
+    check(typeof tr.instrument.roomIr==='object'&&!Array.isArray(tr.instrument.roomIr))
+    if(tr.instrument.roomIr.sendScale!=null)check(typeof tr.instrument.roomIr.sendScale==='number'&&num(tr.instrument.roomIr.sendScale,0,2))
+   }
+   if(tr.instrument.quarantined!=null){
+    check(Array.isArray(tr.instrument.quarantined)&&tr.instrument.quarantined.length<=4096&&tr.instrument.quarantined.every(q=>typeof q==='string'&&q.length>0&&q.length<=64))
+   }
+   if(tr.instrument.userQuarantined!=null){
+    check(Array.isArray(tr.instrument.userQuarantined)&&tr.instrument.userQuarantined.length<=4096&&tr.instrument.userQuarantined.every(q=>typeof q==='string'&&q.length>0&&q.length<=64))
+   }
+   if(typeof normalizeTrackInstrument==='function'){
+    const normInst=normalizeTrackInstrument(tr.instrument)
+    if(normInst)syncNormObj(tr.instrument,normInst)
+    else delete tr.instrument
+   }
   }
   validateAcousticsField(tr)
   if(tr.color!=null)check(typeof tr.color==='string'&&/^#[0-9a-fA-F]{3,8}$/.test(tr.color))

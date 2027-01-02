@@ -10,20 +10,26 @@ function buildTrackTuningTimeline(p,tm){
  const base=[...(p.tuning||std)]
  return {hasChanges:false,openMidiAtTick:s=>base[s],openMidiAtSec:s=>base[s],pegDetuneForEvent:()=>null}
 }
-function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human){
+function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human,resolver=null){
+ const isOk=cid=>resolver?resolver.isSelectable(bank,cid):Boolean(typeof bank!=='undefined'&&bank[cid])
  if(typeof bank!=='undefined'&&bank.rh_0_2_2){
-  let srcS=s,srcP=2,bestScore=Infinity
+  const prefL=velocity<78?1:velocity<98?2:3
+  const tryLayers=prefL===1?[1,2,3]:prefL===2?[2,1,3]:[3,2,1]
+  let srcS=s,srcP=2,chosenL=prefL,bestScore=Infinity,found=false
   for(let cs=0;cs<6;cs++){
    for(const k of [2,3,4]){
-    if(!bank['rh_'+cs+'_'+k+'_2'])continue
     const err=Math.abs(pitchMidi-(std[cs]+12*Math.log2(k)))
-    const score=err+Math.abs(cs-s)*.15
-    if(score<bestScore){bestScore=score;srcS=cs;srcP=k}
+    const baseScore=err+Math.abs(cs-s)*.15
+    for(let li=0;li<tryLayers.length;li++){
+     const cl=tryLayers[li],cid='rh_'+cs+'_'+k+'_'+cl
+     if(!isOk(cid))continue
+     const score=baseScore+li*.05
+     if(score<bestScore){bestScore=score;srcS=cs;srcP=k;chosenL=cl;found=true}
+    }
    }
   }
-  const l=velocity<78?1:velocity<98?2:3
-  const id='rh_'+srcS+'_'+srcP+'_'+l
-  const rec=bank[id]
+  const id=found?'rh_'+srcS+'_'+srcP+'_'+chosenL:''
+  const rec=id?bank[id]:null
   if(rec){
    const srcMidi=std[srcS]+12*Math.log2(srcP)
    return {
@@ -34,7 +40,8 @@ function pickHarmonicBankFallback(s,pitchMidi,velocity,layer,t,human){
    }
   }
  }
- const openRec=typeof bank!=='undefined'?bank[s+'_0_'+layer]:null
+ const openId=s+'_0_'+layer
+ const openRec=typeof bank!=='undefined'&&isOk(openId)?bank[openId]:null
  if(openRec){
   const partial=clamp(Math.round(2**((pitchMidi-std[s])/12)),2,6)
   return {
@@ -560,7 +567,7 @@ function performanceNotes(p,tm,from=0){
      if(cMidi!=null){
       fx.chimeMidi=cMidi
       fx.wood228ChimeZone=fx.zone
-      const fb=pickHarmonicBankFallback(s,cMidi,velocity,layer,t,human)
+      const fb=pickHarmonicBankFallback(s,cMidi,velocity,layer,t,human,sampleResolver)
       if(fb){
        id=fb.id;detune=fb.detune;gain=fb.gain*1.35;delay=0;fx.node=true
        const chimeCap=fx.zone==='nut'?.42:.68
@@ -617,31 +624,31 @@ function performanceNotes(p,tm,from=0){
       let l=velocity<53?1:2
       if(last[s]?.id==='ah_'+s+'_'+fret+'_'+l&&human>0)l=3-l
       const ahId='ah_'+s+'_'+fret+'_'+l
-      if(bank[ahId]){
+      if(bank[ahId]&&(!sampleResolver||sampleResolver.isSelectable(bank,ahId))){
        id=ahId
        const [,,measured,error]=bank[id]
        fx.node=true;fx.octaveNode=true;delay=0
        detune=100*(rel-fret)-error+human*1.6*Math.sin(13*t+s)
        gain=.0295/Math.max(.038,measured)*(velocity/84)**1.12
       }else{
-       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human,sampleResolver)
        if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true;fx.octaveNode=true}
       }
      }else if(natural&&partial>=2&&partial<=8&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.25){
       let l=layer
       if(handNote?.pattern&&last[s]?.id==='nh_'+s+'_'+partial+'_'+l)l=l===2?(handNote.motion>0?3:1):2
       const nhId='nh_'+s+'_'+partial+'_'+l
-      if(bank[nhId]){
+      if(bank[nhId]&&(!sampleResolver||sampleResolver.isSelectable(bank,nhId))){
        id=nhId
        const [,,rms,error]=bank[id]
        fx.node=true;fx.natural=partial;delay=0
        detune=100*(openMidi-std[s])-error+human*1.65*Math.sin(13*t+s)
        gain=.039/Math.max(.038,rms)*(velocity/84)**1.12*(s>=4?.84:1)*(partial>=4?.74:1)*(handNote?.inside?1.08:1)
       }else{
-       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+       const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human,sampleResolver)
        if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true;fx.natural=partial}
       }
-     }else if([2,3,4,5,6].includes(partial)&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.23&&bank[s+'_0_'+(fx.tapH?3:layer)]){
+     }else if([2,3,4,5,6].includes(partial)&&Math.abs(fx.pitch-openMidi-12*Math.log2(partial))<.23&&bank[s+'_0_'+(fx.tapH?3:layer)]&&(!sampleResolver||sampleResolver.isSelectable(bank,s+'_0_'+(fx.tapH?3:layer)))){
       let l=fx.tapH?3:layer
       id=['node',s,partial,l].join(':')
       detune=100*(fx.pitch-std[s]-12*Math.log2(partial))-steelPitchComp(bank[s+'_0_'+l][3],.93)+human*1.9*Math.sin(13*t+s)
@@ -653,7 +660,7 @@ function performanceNotes(p,tm,from=0){
       if(fx.tapH)gain*=(.82+.12*fx.strike)*[.78,.86,.66,.73,1.05,.96][s]
       delay=0;fx.node=true
      }else if(!mute){
-      const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human)
+      const fb=pickHarmonicBankFallback(s,fx.pitch,velocity,layer,t,human,sampleResolver)
       if(fb){id=fb.id;detune=fb.detune;gain=fb.gain;delay=fb.delay;fx.node=true}
      }
      }
@@ -794,15 +801,14 @@ function performanceNotes(p,tm,from=0){
       }else if(!damped&&useWood228){
        const targetNote=subOpenMidi+f
        const take=wood228PickCleanString(s,Math.round(targetNote),f===0,(Math.round(tk)+s*31+k*17)>>>0,subVel>=plainFirmMin,subVel,prevSubId,prev2SubId,sampleResolver)
-       if(take&&bank[take.id]){
-        const rec=bank[take.id]
-        subId=take.id;subDelay=rec[0]
-        subDetune=100*(targetNote-take.base)-rec[3]+human*(rand()-.5)*3
-        subGain=.051*Math.pow(subVel/80,velGamma)/steelNominalRms(rec[2])*(s>=4?1.14:1)
-        const subCal=sampleResolver?sampleResolver.getSteelCal(subId):(typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[subId]:null)
-        if(anchorTremHf!=null&&subCal){
-         subFx.tilt=clamp((anchorTremHf-subCal[1])*.35,-2.0,2.0)
-        }
+       if(!take||!bank[take.id])continue
+       const rec=bank[take.id]
+       subId=take.id;subDelay=rec[0]
+       subDetune=100*(targetNote-take.base)-rec[3]+human*(rand()-.5)*3
+       subGain=.051*Math.pow(subVel/80,velGamma)/steelNominalRms(rec[2])*(s>=4?1.14:1)
+       const subCal=sampleResolver?sampleResolver.getSteelCal(subId):(typeof WOOD228_STEEL_CAL!=='undefined'?WOOD228_STEEL_CAL[subId]:null)
+       if(anchorTremHf!=null&&subCal){
+        subFx.tilt=clamp((anchorTremHf-subCal[1])*.35,-2.0,2.0)
        }
       }else{
        const subSemis=(subOpenMidi+f)-std[s]-base
@@ -906,7 +912,16 @@ function performanceNotes(p,tm,from=0){
   }
  }
  const played=melodyTakes(planTreble(collected,p),p)
- if(typeof wood228PolishStrokes==='function'&&typeof isWood228==='function'&&isWood228(p))wood228PolishStrokes(played,p)
+ if(typeof wood228PolishStrokes==='function'&&typeof isWood228==='function'&&isWood228(p)){
+  wood228PolishStrokes(played,p)
+ }else if(sampleResolver&&sampleResolver.profile?.quarantined?.size>0){
+  for(let i=played.length-1;i>=0;i--){
+   const e=played[i]
+   if(e._quarantineSuppressed||(!e.fx?.model&&typeof e.id==='string'&&(sampleResolver.isUserQuarantined(e.id)||(bank[e.id]&&!sampleResolver.isSelectable(bank,e.id,{allowOfficialExcluded:true}))))){
+    played.splice(i,1)
+   }
+  }
+ }
  return played
 }
 

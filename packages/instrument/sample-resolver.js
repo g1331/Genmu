@@ -7,6 +7,15 @@
 
 const _ownProp = Object.prototype.hasOwnProperty
 const _enumProp = Object.prototype.propertyIsEnumerable
+const _eventResolvers = new WeakMap()
+
+function setEventResolver(ev, resolver) {
+ if (ev && typeof ev === 'object' && resolver) _eventResolvers.set(ev, resolver)
+}
+
+function getEventResolver(ev) {
+ return ev && typeof ev === 'object' ? (_eventResolvers.get(ev) || null) : null
+}
 
 function createSampleResolver(profile) {
  const prof = profile && profile.officialExcluded ? profile : OFFICIAL_WOOD228_PROFILE
@@ -46,23 +55,61 @@ function createSampleResolver(profile) {
   )
  }
 
+ function getAliasTarget(bankObj, id) {
+  if (!isFallbackAlias(bankObj, id)) return null
+  const rec = bankObj[id]
+  if (rec && typeof rec._aliasTarget === 'string' && rec._aliasTarget.length) {
+   return rec._aliasTarget
+  }
+  if (prof.quarantined && prof.quarantined.size > 0 && rec && typeof rec[4] === 'string' && rec[4].length) {
+   for (const qId of prof.quarantined) {
+    if (isDirectSample(bankObj, qId) && bankObj[qId] && bankObj[qId][4] === rec[4]) {
+     return qId
+    }
+   }
+  }
+  return null
+ }
+
  function classifySample(bankObj, id) {
   if (typeof id !== 'string' || !id) return 'missing'
   if (isOfficialExcluded(id)) return 'official-excluded'
   if (isUserQuarantined(id)) return 'user-quarantined'
   if (!bankObj || !bankObj[id]) return 'missing'
-  if (isFallbackAlias(bankObj, id)) return 'fallback-alias'
+  if (isFallbackAlias(bankObj, id)) {
+   const target = getAliasTarget(bankObj, id)
+   if (target) {
+    if (isOfficialExcluded(target)) return 'official-excluded'
+    if (isUserQuarantined(target)) return 'user-quarantined'
+   }
+   return 'fallback-alias'
+  }
   return 'direct'
  }
 
  function isSelectable(bankObj, id, opts) {
-  if (!bankObj || typeof id !== 'string' || !bankObj[id]) return false
-  const allowOfficial = Boolean(opts && opts.allowOfficialExcluded)
-  const allowUser = Boolean(opts && opts.allowUserQuarantined)
-  const allowAlias = !(opts && opts.allowFallbackAlias === false)
-  if (!allowOfficial && isOfficialExcluded(id)) return false
-  if (!allowUser && isUserQuarantined(id)) return false
-  if (!allowAlias && isFallbackAlias(bankObj, id)) return false
+  let bObj = bankObj
+  let sampleId = id
+  let options = opts
+  if (typeof bankObj === 'string') {
+   bObj = typeof bank !== 'undefined' ? bank : null
+   sampleId = bankObj
+   options = id
+  }
+  if (!bObj || typeof sampleId !== 'string' || !bObj[sampleId]) return false
+  const allowOfficial = Boolean(options && options.allowOfficialExcluded)
+  const allowUser = Boolean(options && options.allowUserQuarantined)
+  const allowAlias = !(options && options.allowFallbackAlias === false)
+  if (!allowOfficial && isOfficialExcluded(sampleId)) return false
+  if (!allowUser && isUserQuarantined(sampleId)) return false
+  if (isFallbackAlias(bObj, sampleId)) {
+   if (!allowAlias) return false
+   const target = getAliasTarget(bObj, sampleId)
+   if (target) {
+    if (!allowOfficial && isOfficialExcluded(target)) return false
+    if (!allowUser && isUserQuarantined(target)) return false
+   }
+  }
   return true
  }
 
@@ -113,6 +160,7 @@ function createSampleResolver(profile) {
   hasOwnRecord,
   isFallbackAlias,
   isDirectSample,
+  getAliasTarget,
   classifySample,
   isSelectable,
   getRecord,
@@ -143,6 +191,8 @@ if (typeof module !== 'undefined' && module.exports) {
  module.exports = {
   DEFAULT_SAMPLE_RESOLVER,
   createSampleResolver,
-  getSampleResolver
+  getSampleResolver,
+  setEventResolver,
+  getEventResolver
  }
 }

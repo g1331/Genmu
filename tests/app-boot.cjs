@@ -10,6 +10,7 @@
 //   - Multi-track Duo + English i18n + MusicXML export work identically to standalone
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -199,6 +200,122 @@ function startServer() {
     assert.equal(info.badIntegrityRejected, true, 'verifyBankIntegrity must reject mismatched SHA-256');
     assert.equal(info.failClosedThrew, true, 'Desktop file-open validation must fail closed when window.validate is unavailable');
     assert.deepEqual(errors, [], 'Unexpected errors: ' + errors.join('; '));
+
+    // P1-3 Regression Test: Stale Generation-A Service Worker holding old banks/steel.json
+    // while network serves Generation-B manifest + new banks/steel.json.
+    // Verifies: (1) ?v=<sha16> content-versioned bank URLs miss stale Gen-A SW cache and pass SHA-256,
+    //           (2) Defense-in-depth __nocache=1 recovery recovers from a poisoned versioned cache entry.
+    const realSteelBytes = fs.readFileSync(path.join(APP_DIR, 'banks', 'steel.json'));
+    const realSteelEntry = banksManifest.banks.find(b => b.file === 'banks/steel.json');
+    const genBSha16 = realSteelEntry.sha256.slice(0, 16);
+    const genASteelBytes = Buffer.from(realSteelBytes.toString('utf8') + '\n ', 'utf8'); // different bytes & SHA-256
+    const genASha = crypto.createHash('sha256').update(genASteelBytes).digest('hex');
+    const genAManifest = JSON.parse(JSON.stringify(banksManifest));
+    genAManifest.banksCache = 'genmu-banks-v0-genA';
+    genAManifest.banksHash = 'gena00000000';
+    for (const b of genAManifest.banks) {
+      if (b.file === 'banks/steel.json') {
+        b.sha256 = genASha;
+        b.size = genASteelBytes.length;
+      }
+    }
+    const genASwText = swText
+      .replace(new RegExp(banksManifest.banksCache.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), 'genmu-banks-v0-genA')
+      .replace(new RegExp(genBSha16, 'g'), genASha.slice(0, 16));
+
+    let swGen = 'A';
+    const swReqLog = [];
+    const swSrv = await new Promise(resolve => {
+      const s = http.createServer((req, res) => {
+        swReqLog.push(req.url || '/');
+        const clean = (req.url || '/').split('?')[0];
+        const rel = clean === '/' ? 'index.html' : clean.replace(/^\/+/, '');
+        if (rel === 'sw.js') {
+          res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(genASwText); // Keep Gen-A SW frozen to simulate an older active SW!
+          return;
+        }
+        if (rel === 'banks/manifest.json') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(swGen === 'A' ? genAManifest : banksManifest));
+          return;
+        }
+        if (rel === 'banks/steel.json') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(swGen === 'A' ? genASteelBytes : realSteelBytes);
+          return;
+        }
+        const full = path.join(APP_DIR, rel);
+        if (!full.startsWith(APP_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+          res.writeHead(404); res.end('Not found'); return;
+        }
+        const ext = path.extname(full);
+        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+        fs.createReadStream(full).pipe(res);
+      });
+      s.listen(0, '127.0.0.1', () => resolve({ s, port: s.address().port }));
+    });
+    const swCtx = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 720 } });
+    try {
+      const swPage = await swCtx.newPage();
+      const swErrors = [];
+      swPage.on('pageerror', e => swErrors.push('pageerror: ' + e.message));
+      swPage.on('console', m => { if (m.type() === 'error') swErrors.push('console: ' + m.text()); });
+
+      // Step 1: Boot Generation A so Gen-A SW installs, activates, and caches Gen-A steel.json
+      await swPage.goto(`http://127.0.0.1:${swSrv.port}/`, { waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.(), null, { timeout: 20000 });
+      await swPage.evaluate(async (oldBytesStr) => {
+        const reg = await navigator.serviceWorker.ready;
+        if (!reg) throw new Error('SW did not become ready');
+        // Seed unversioned ./banks/steel.json in Gen-A cache too (simulating legacy pre-versioned cache)
+        const c = await caches.open('genmu-banks-v0-genA');
+        await c.put('./banks/steel.json', new Response(oldBytesStr, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, genASteelBytes.toString('utf8'));
+      // Reload once under Gen A so Gen-A SW is actively controlling the page
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Boolean(navigator.serviceWorker.controller), null, { timeout: 20000 });
+
+      // Step 2: Switch server to Generation B while Gen-A SW STILL controls the page!
+      swGen = 'B';
+      swReqLog.length = 0;
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Object.keys(window.bank || {}).length >= 800, null, { timeout: 20000 });
+      const genBControlled = await swPage.evaluate(() => Boolean(navigator.serviceWorker.controller));
+      assert.equal(genBControlled, true, 'P1-3: Gen-A SW must still be active controller during Gen-B reload');
+      assert.ok(
+        swReqLog.some(u => u.includes(`/banks/steel.json?v=${genBSha16}`)),
+        `P1-3: bank-loader must request versioned /banks/steel.json?v=${genBSha16} (saw: ${JSON.stringify(swReqLog.filter(u => u.includes('steel.json')))})`
+      );
+
+      // Step 3: Defense-in-depth recovery — poison the exact versioned URL in Gen-A SW cache with stale bytes,
+      // remove from Gen-B cache, reload, and verify bank-loader evicts + fetches with &__nocache=1 and boots cleanly!
+      await swPage.evaluate(async ({ verUrl, badBody }) => {
+        const keys = await caches.keys();
+        for (const k of keys) {
+          if (k.startsWith('genmu-banks-') && k !== 'genmu-banks-v0-genA') {
+            const c = await caches.open(k);
+            await c.delete(verUrl);
+          }
+        }
+        const genACache = await caches.open('genmu-banks-v0-genA');
+        await genACache.put(verUrl, new Response(badBody, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }, { verUrl: `./banks/steel.json?v=${genBSha16}`, badBody: genASteelBytes.toString('utf8') });
+
+      swReqLog.length = 0;
+      await swPage.reload({ waitUntil: 'networkidle', timeout: 30000 });
+      await swPage.waitForFunction(() => window.GenmuBanks?.isReady?.() && Object.keys(window.bank || {}).length >= 800, null, { timeout: 20000 });
+      assert.ok(
+        swReqLog.some(u => u.includes(`/banks/steel.json?v=${genBSha16}&__nocache=1`)),
+        `P1-3: bank-loader must recover from poisoned SW cache via &__nocache=1 (saw: ${JSON.stringify(swReqLog.filter(u => u.includes('steel.json')))})`
+      );
+      assert.deepEqual(swErrors, [], 'P1-3 SW update scenario errors: ' + swErrors.join('; '));
+      console.log(`P1-3 STALE-SW BANK UPDATE & RECOVERY PASSED (v=${genBSha16}, __nocache=1 recovery verified)!`);
+    } finally {
+      await swCtx.close();
+      swSrv.s.close();
+    }
+
     console.log('tests/app-boot.cjs PASSED!');
   } finally {
     await browser.close();

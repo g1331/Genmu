@@ -74,8 +74,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Allowlisted sample banks: Cache-First strictly scoped to BANKS_CACHE
-  if (ALLOWED_BANK_PATHS.has(url.pathname)) {
+  // 2. Sample banks: Cache-First scoped to BANKS_CACHE keyed by full URL (including ?v=<sha16>).
+  //    Bypass SW cache on __nocache recovery requests so stale caches can never block updates.
+  const isBankJson =
+    url.pathname !== MANIFEST_PATH &&
+    (ALLOWED_BANK_PATHS.has(url.pathname) ||
+      (url.pathname.includes('/banks/') &&
+        url.pathname.endsWith('.json') &&
+        !url.pathname.endsWith('/manifest.json')));
+  if (isBankJson) {
+    if (url.searchParams.has('__nocache')) {
+      event.respondWith(fetch(req, { cache: 'no-store' }));
+      return;
+    }
     event.respondWith((async () => {
       const cache = await caches.open(BANKS_CACHE);
       const cached = await cache.match(req);

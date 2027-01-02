@@ -24,7 +24,7 @@
     for(var l=1;l<=3;l++){
      var k=s+'_'+f+'_'+l;
      if(own.call(b,k))continue;
-     var src=null,cf=f;
+     var src=null,srcKey=null,cf=f;
      for(var d=0;d<=20&&!src;d++){
       var offs=d?[d,-d]:[0];
       for(var oi=0;oi<offs.length&&!src;oi++){
@@ -33,13 +33,14 @@
        var ls=[l,2,3,1];
        for(var li=0;li<ls.length;li++){
         var nk=s+'_'+nf+'_'+ls[li];
-        if(enm.call(b,nk)&&b[nk]){src=b[nk];cf=nf;break;}
+        if(enm.call(b,nk)&&b[nk]){src=b[nk];srcKey=nk;cf=nf;break;}
        }
       }
      }
      if(src){
       var e=src.slice();
       e[3]=+(Number(src[3]||0)+(cf-f)*100).toFixed(2);
+      Object.defineProperty(e,'_aliasTarget',{value:srcKey,enumerable:false,configurable:true});
       Object.defineProperty(b,k,{value:e,enumerable:false,configurable:true});
      }
     }
@@ -86,7 +87,8 @@
   error:null,
   isReady:function(){return state.readyState;},
   whenReady:function(){return readyPromise;},
-  verifyBankIntegrity:verifyBankIntegrity
+  verifyBankIntegrity:verifyBankIntegrity,
+  bankItemUrl:bankItemUrl
  };
  window.GenmuBanks=state;
 
@@ -241,8 +243,46 @@
   return buf;
  }
 
+ function bankItemUrl(item){
+  var base='./'+item.file;
+  var sha=typeof item.sha256==='string'?item.sha256.trim().toLowerCase():'';
+  if(/^[0-9a-f]{16,64}$/.test(sha)){
+   var sep=base.indexOf('?')>=0?'&':'?';
+   return base+sep+'v='+sha.slice(0,16);
+  }
+  return base;
+ }
+
+ function appendNoCacheParam(url){
+  var sep=url.indexOf('?')>=0?'&':'?';
+  return url+sep+'__nocache=1';
+ }
+
+ async function evictBankCacheEntries(cacheHandle,urls){
+  if(cacheHandle){
+   for(var i=0;i<urls.length;i++){
+    try{await cacheHandle.delete(urls[i]);}catch(_){}
+   }
+  }
+  if(!isTauri&&'caches' in window){
+   try{
+    var keys=await caches.keys();
+    for(var k=0;k<keys.length;k++){
+     if(!/^genmu-banks-/.test(keys[k]))continue;
+     try{
+      var c=await caches.open(keys[k]);
+      for(var j=0;j<urls.length;j++){
+       try{await c.delete(urls[j]);}catch(_){}
+      }
+     }catch(_){}
+    }
+   }catch(_){}
+  }
+ }
+
  async function fetchBankItem(item,cacheHandle,onBytes){
-  var url='./'+item.file;
+  var rawUrl='./'+item.file;
+  var url=bankItemUrl(item);
   var bytes=null;
   var fromCache=false;
   if(cacheHandle){
@@ -256,7 +296,7 @@
       fromCache=true;
       onBytes(item.size||bytes.byteLength);
      }catch(_){
-      try{await cacheHandle.delete(url);}catch(__){}
+      await evictBankCacheEntries(cacheHandle,[url,rawUrl]);
      }
     }
    }catch(_){}
@@ -265,7 +305,16 @@
    var resp=await fetch(url,{cache:'default'});
    if(!resp.ok)throw new Error('Failed to load '+item.file+' ('+resp.status+')');
    bytes=await readResponseBytes(resp,onBytes,item.size);
-   await verifyBankIntegrity(bytes,item.sha256,item.file);
+   try{
+    await verifyBankIntegrity(bytes,item.sha256,item.file);
+   }catch(integrityErr){
+    await evictBankCacheEntries(cacheHandle,[url,rawUrl]);
+    var recoveryUrl=appendNoCacheParam(url);
+    var retryResp=await fetch(recoveryUrl,{cache:'no-store'});
+    if(!retryResp.ok)throw new Error('Failed to load '+item.file+' ('+retryResp.status+')');
+    bytes=await readResponseBytes(retryResp,function(){},item.size);
+    await verifyBankIntegrity(bytes,item.sha256,item.file);
+   }
    if(cacheHandle){
     try{
      var cacheResp=new Response(bytes,{

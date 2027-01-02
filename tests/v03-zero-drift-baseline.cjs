@@ -232,21 +232,50 @@ function buildSingleVoiceFixture() {
     { id: 'custom-test', hash: 'abc123', quarantined: ['0_0_1'] },
     core.OFFICIAL_WOOD228_PROFILE
   );
-  assert.equal(customProf.cacheDigest, 'custom-test@abc123');
+  const customProf2 = core.compileInstrumentProfile(
+    { id: 'custom-test', hash: 'abc123', quarantined: ['0_0_2'] },
+    core.OFFICIAL_WOOD228_PROFILE
+  );
+  assert.match(customProf.cacheDigest, /^prof:[0-9a-f]{16}$/, `Modified profile must use deterministic content-derived prof: digest (got ${customProf.cacheDigest})`);
+  assert.notEqual(customProf.cacheDigest, 'wood228@1', 'Modified profile must NEVER share wood228@1 cacheDigest');
+  assert.notEqual(customProf.cacheDigest, customProf2.cacheDigest, 'Differently modified profiles must produce distinct cacheDigest values');
+  const neutralCloneProf = core.compileInstrumentProfile({}, core.OFFICIAL_WOOD228_PROFILE);
+  assert.equal(neutralCloneProf.cacheDigest, 'wood228@1', 'Official neutral profile must retain wood228@1 cacheDigest');
+  assert.equal(neutralCloneProf.isOfficialNeutral, true);
+  // P1-1 pure-core check: untrusted roomIr PCM overrides are stripped/ignored while safe sendScale is clamped
+  const evilRoomProf = core.compileInstrumentProfile(
+    { id: 'x', roomIr: { sampleRate: 8, frames: 999999999, channels: 64, sendScale: 9.5 } },
+    core.OFFICIAL_WOOD228_PROFILE
+  );
+  assert.equal(evilRoomProf.roomIr.sampleRate, 48000, 'Untrusted roomIr.sampleRate must never override bundled room_wood228 rate');
+  assert.equal(evilRoomProf.roomIr.frames, 45600, 'Untrusted roomIr.frames must never override bundled room_wood228 frames');
+  assert.equal(evilRoomProf.roomIr.channels, 2, 'Untrusted roomIr.channels must never override bundled room_wood228 channels');
+  assert.equal(evilRoomProf.roomIr.sendScale, 2, 'roomIr.sendScale must be clamped to [0, 2]');
+  assert.notEqual(evilRoomProf.cacheDigest, 'wood228@1');
+  const spoofedDigestProf = core.compileInstrumentProfile(
+    { cacheDigest: 'wood228@1', roomIr: { sendScale: 0.5 } },
+    core.OFFICIAL_WOOD228_PROFILE
+  );
+  assert.notEqual(spoofedDigestProf.cacheDigest, 'wood228@1', 'Modified profile cannot spoof cacheDigest=wood228@1');
+
   const officialRes = core.createSampleResolver(core.OFFICIAL_WOOD228_PROFILE);
   const customRes = core.createSampleResolver(customProf);
-  const mockBank = { '0_0_1': [0, 0.2, 0.05, 0, '', 2.0] };
-  Object.defineProperty(mockBank, '0_0_3', { value: [0, 0.2, 0.05, 0, '', 2.0], enumerable: false, configurable: true });
-  Object.defineProperty(mockBank, 'alias_clean', { value: [0, 0.2, 0.05, 0, '', 2.0], enumerable: false, configurable: true });
+  const mockBank = { '0_0_1': [0, 0.2, 0.05, 0, 'B64_TARGET_001', 2.0] };
+  Object.defineProperty(mockBank, '0_0_3', { value: [0, 0.2, 0.05, 0, 'B64_TARGET_001', 2.0], enumerable: false, configurable: true });
+  const aliasRec = [0, 0.2, 0.05, 0, 'B64_TARGET_001', 2.0];
+  Object.defineProperty(aliasRec, '_aliasTarget', { value: '0_0_1', enumerable: false, configurable: true });
+  Object.defineProperty(mockBank, 'alias_clean', { value: aliasRec, enumerable: false, configurable: true });
   assert.equal(officialRes.classifySample(mockBank, '0_0_3'), 'official-excluded');
   assert.equal(officialRes.isSelectable(mockBank, '0_0_3'), false, 'Official excluded ID must never be selectable even when aliased');
   assert.equal(officialRes.isFallbackAlias(mockBank, '0_0_3'), true);
   assert.equal(officialRes.classifySample(mockBank, '0_0_1'), 'direct');
   assert.equal(officialRes.isDirectSample(mockBank, '0_0_1'), true);
   assert.equal(officialRes.classifySample(mockBank, 'alias_clean'), 'fallback-alias');
+  assert.equal(officialRes.isSelectable(mockBank, 'alias_clean'), true);
   assert.equal(officialRes.isSelectable(mockBank, 'alias_clean', { allowFallbackAlias: false }), false);
   assert.equal(customRes.classifySample(mockBank, '0_0_1'), 'user-quarantined');
   assert.equal(customRes.isSelectable(mockBank, '0_0_1'), false, 'User-quarantined sample must not be selectable in custom profile');
+  assert.equal(customRes.isSelectable(mockBank, 'alias_clean'), false, 'Fallback alias backed by a user-quarantined target must NOT be selectable');
   assert.equal(customRes.isOfficialExcluded('0_0_3'), true, 'Custom profile cannot weaken official exclusions');
   assert.notEqual(officialRes.cacheKey('0_0_1', 48000), customRes.cacheKey('0_0_1', 48000));
 
@@ -484,6 +513,46 @@ function buildSingleVoiceFixture() {
       await decode('0_0_1');
       await decode('0_0_1', altProf);
       const cacheKeysFor001 = [...cache.keys()].filter(k => k.endsWith(':0_0_1'));
+
+      // P1-1 regression check: untrusted score roomIr.sampleRate must NEVER cause oversized
+      // allocation or poison the official room_wood228 cache on the same AudioContext.
+      const irGuardCtx = new OfflineAudioContext(2, 48000, 48000);
+      const pDos1 = clone(singleProj);
+      pDos1.tracks = pDos1.tracks || [{ id: 'tr_1', name: 'G', kind: 'guitar', tuning: [...std], capo: 0, volume: 85, pan: 0, mute: false, solo: false, bars: pDos1.bars }];
+      pDos1.tracks[0].instrument = { id: 'x', roomIr: { sampleRate: 8 } };
+      validate(pDos1);
+      const pDos2 = clone(singleProj);
+      pDos2.tracks = pDos2.tracks || [{ id: 'tr_1', name: 'G', kind: 'guitar', tuning: [...std], capo: 0, volume: 85, pan: 0, mute: false, solo: false, bars: pDos2.bars }];
+      pDos2.tracks[0].instrument = { roomIr: { sampleRate: 24000 } };
+      validate(pDos2);
+      const rawDos = { instrument: { id: 'raw-dos', roomIr: { sampleRate: 8, frames: 999999999 } } };
+      const modSend = { instrument: { roomIr: { sendScale: 1.4 } } };
+      const irDos1 = wood228RoomBuffer(irGuardCtx, pDos1);
+      const irDos2 = wood228RoomBuffer(irGuardCtx, pDos2);
+      const irRawDos = wood228RoomBuffer(irGuardCtx, rawDos);
+      const irModSend = wood228RoomBuffer(irGuardCtx, modSend);
+      // Verify FIFO cache bound <= 8 entries per AudioContext
+      for (let k = 0; k < 12; k++) {
+        wood228RoomBuffer(irGuardCtx, { instrument: { id: 'fifo-' + k } });
+      }
+      const irOfficialAfter = wood228RoomBuffer(irGuardCtx);
+      let offL2 = 0;
+      const oL = irOfficialAfter.getChannelData(0), oR = irOfficialAfter.getChannelData(1);
+      for (let i = 0; i < irOfficialAfter.length; i++) offL2 += 0.5 * (oL[i] * oL[i] + oR[i] * oR[i]);
+      const p11Check = {
+        dos1Frames: irDos1?.length || 0,
+        dos2Frames: irDos2?.length || 0,
+        rawDosFrames: irRawDos?.length || 0,
+        modSendFrames: irModSend?.length || 0,
+        officialAfterFrames: irOfficialAfter?.length || 0,
+        officialAfterL2: +offL2.toFixed(4),
+        dos1Digest: getInstrumentCacheDigest(pDos1),
+        rawDosDigest: getInstrumentCacheDigest(rawDos),
+        modSendDigest: getInstrumentCacheDigest(modSend),
+        officialDigest: getInstrumentCacheDigest(null),
+        irCacheSize: wood228IrCache.get(irGuardCtx)?.size || 0,
+        altProfDigest: altProf.cacheDigest,
+      };
       const quarantineImmutable = typeof WOOD228_QUARANTINED.delete === 'undefined' && WOOD228_QUARANTINED.size === 192;
       const bankAliasSeparated =
         DEFAULT_SAMPLE_RESOLVER.isOfficialExcluded('0_0_3') &&
@@ -520,6 +589,7 @@ function buildSingleVoiceFixture() {
         failFastThrew,
         rateChecks,
         cacheKeysFor001,
+        p11Check,
         quarantineImmutable,
         bankAliasSeparated,
       };
@@ -597,9 +667,21 @@ function buildSingleVoiceFixture() {
     assert.equal(out.bankAliasSeparated, true, 'SampleResolver must separate official exclusions, fallback aliases, and direct samples');
     assert(
       out.cacheKeysFor001.some(k => k.startsWith('wood228@1@')) &&
-      out.cacheKeysFor001.some(k => k.startsWith('alt-guitar@v99@')),
+      out.cacheKeysFor001.some(k => k.startsWith(out.p11Check.altProfDigest + '@')),
       `Decode cache must scope keys by (profileDigest@sampleRate:id), got ${JSON.stringify(out.cacheKeysFor001)}`
     );
+    assert.equal(out.p11Check.dos1Frames, 45600, 'P1-1: roomIr { sampleRate: 8 } must NOT trigger oversized allocation');
+    assert.equal(out.p11Check.dos2Frames, 45600, 'P1-1: roomIr { sampleRate: 24000 } must NOT trigger resampled override');
+    assert.equal(out.p11Check.rawDosFrames, 45600, 'P1-1: unvalidated roomIr { sampleRate: 8 } must NOT trigger oversized allocation');
+    assert.equal(out.p11Check.modSendFrames, 45600, 'P1-1: roomIr { sendScale: 1.4 } must still allocate 45600 frames');
+    assert.equal(out.p11Check.officialAfterFrames, 45600, 'P1-1: official room_wood228 on same AudioContext must remain 45600 frames');
+    assert(Math.abs(out.p11Check.officialAfterL2 - 1.0) <= 0.01, `P1-1: official room_wood228 L2 must stay ~1.0 (got ${out.p11Check.officialAfterL2})`);
+    assert.equal(out.p11Check.officialDigest, 'wood228@1');
+    assert.match(out.p11Check.dos1Digest, /^prof:[0-9a-f]{16}$/);
+    assert.match(out.p11Check.rawDosDigest, /^prof:[0-9a-f]{16}$/);
+    assert.match(out.p11Check.modSendDigest, /^prof:[0-9a-f]{16}$/);
+    assert.notEqual(out.p11Check.dos1Digest, out.p11Check.modSendDigest);
+    assert(out.p11Check.irCacheSize <= 8, `P1-1: per-context IR cache must be bounded to <= 8 entries (got ${out.p11Check.irCacheSize})`);
 
     assert.deepEqual(pageErrors, [], 'Page errors: ' + pageErrors.join('; '));
     console.log('  Level 1 Event Trace SHA-256: EXACT MATCH (' + actualTraceSha.slice(0, 16) + '...)');

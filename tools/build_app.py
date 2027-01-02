@@ -788,7 +788,7 @@ def build_app(out_dir: Path, check_js: bool = True, clean: bool = False) -> dict
         "./icons/icon-192.png",
         "./icons/icon-512.png",
     ] + [f"./{s['file']}" for s in score_entries]
-    bank_urls = [f"./{b['file']}" for b in bank_entries]
+    bank_urls = [f"./{b['file']}?v={b['sha256'][:16]}" for b in bank_entries]
 
     sw_path = out_dir / "sw.js"
     write_text_if_changed(sw_path, render_sw_js(shell_cache, banks_cache, shell_urls, bank_urls))

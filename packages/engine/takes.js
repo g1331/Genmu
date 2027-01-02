@@ -2,6 +2,8 @@
 // player tunes high E down to C, F, F# and G should not all use the F take.
 function melodyTakes(events,p){
  const wood=!!p&&typeof isWood228==='function'&&isWood228(p)
+ const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
+ const isOk=cid=>res?res.isSelectable(bank,cid):Boolean(bank[cid])
  const last=[],count=[],prevShort=[],ringing=new Map()
  const thumb=new Set(events.filter(e=>e.s>=3&&e.s<6&&!e.sweep&&!e.mute&&!e.fx.dead).map(e=>e.beat))
  for(const e of events){
@@ -9,7 +11,7 @@ function melodyTakes(events,p){
   const s=e.s,f=e.fx,prev=last[s],duration=e.end-e.at
   last[s]=e
   if(f.pressure!=null&&!f.dead&&!f.am&&!f.tapH&&!f.handTap&&!f.caught&&!f.fan&&!e.path){
-   palmTake(e,prev);continue
+   palmTake(e,prev,res);continue
   }
   if(e.s>=3)continue
   if(e.sweep||f.brush||e.mute||f.tapH||f.handTap||f.rake||f.link==='tap'||f.fan||f.fullStop||f.caught||f.am||f.fanRelease||f.bend||f.dead)continue
@@ -29,14 +31,16 @@ function melodyTakes(events,p){
   if(Math.abs(shift)>8)continue
   const pitch=2**(shift/12)
   let i=3
-  const ids=[1,2,3].filter(l=>bank[key+l]&&bank[key+l][5]>duration*pitch+.105)
+  const ids=[1,2,3].filter(l=>isOk(key+l)&&bank[key+l][5]>duration*pitch+.105)
   if(ids.length>1&&!e.path&&!f.leftVoice){
    const pool=ids.filter(l=>prev?.id!==key+l&&prevShort[s]!==key+l)
    const takes=pool.length?pool:ids.filter(l=>prev?.id!==key+l)
    const r=random((Math.floor(e.beat*4312)+3113*base+9137*s+Math.imul(count[s]||0,13871))>>>0)
    i=takes[Math.floor(r()*takes.length)]
+  }else if(ids.length===1){
+   i=ids[0]
   }
-  const id=key+i,rec=bank[id],old=bank[e.id]
+  const id=key+i,rec=isOk(id)?bank[id]:null,old=bank[e.id]
   if(!rec||!old)continue
   const cents=e.detune+old[3],err=clamp(cents-Math.round(cents/100)*100,-3.5,3.5)
   if(f.repluck&&prev?.fx.directTake){
@@ -73,7 +77,7 @@ function melodyTakes(events,p){
     a.hitRate=2**((std[s]+base-64-hit+(rec[3]-bank[a.hit][3])/100)/12)
    }
   }
-  if(!node)micTake(e,prev,prevShort[s],Math.floor(e.beat*3411)+4117*s+2339*base+12601*(count[s]||0))
+  if(!node)micTake(e,prev,prevShort[s],Math.floor(e.beat*3411)+4117*s+2339*base+12601*(count[s]||0),undefined,res)
   count[s]=(count[s]||0)+1;prevShort[s]=prev?.id
  }
  return events

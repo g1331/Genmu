@@ -6,7 +6,8 @@
 // gets its own history, including during offline export.
 function planPlucks(events,p,from){
  const wood=typeof isWood228==='function'&&isWood228(p)
- const resolver=wood&&typeof getSampleResolver==='function'?getSampleResolver(p):null
+ const resolver=typeof getSampleResolver==='function'?getSampleResolver(p):null
+ const isSelectable=id=>resolver?resolver.isSelectable(bank,id):Boolean(bank[id]&&!(typeof WOOD228_QUARANTINED!=='undefined'&&WOOD228_QUARANTINED.has(id)))
  const humanScale=wood?clamp((p.human??50)/50,0,1.3):1
  const timbreScale=wood?Math.max(.40,humanScale):1
  const lanes=Array.from({length:6},()=>({last:null,sequence:[],n:0}))
@@ -46,7 +47,7 @@ function planPlucks(events,p,from){
    const layers=[.16,.47,.26,.57,.85,.54,.97]
    for(let v=0;v<7;v++){
     let id=(open?'bo_':'bf_')+note+'_'+v
-    if(bank[id])candidates.push({id,base:note,colour:layers[v],cost:0})
+    if(wood?isSelectable(id):Boolean(bank[id]))candidates.push({id,base:note,colour:layers[v],cost:0})
    }
   }
   if(!candidates.length){
@@ -67,7 +68,7 @@ function planPlucks(events,p,from){
      const charCost=(open!==(k===0))?1.15:0
      for(let j=1;j<=3;j++){
       const id=[e.s,k,j].join('_')
-      if(!bank[id]||(resolver?resolver.isQuarantined(id):WOOD228_QUARANTINED.has(id)))continue
+      if(!isSelectable(id))continue
       const cal=resolver?resolver.getSteelCal(id):(typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id])
       candidates.push({id,k,base:std[e.s]+k,colour:cal?cal[0]:[0,.22,.57,.96][j],hfDb:cal?cal[1]:null,cost:pitchCost+charCost})
      }
@@ -79,24 +80,79 @@ function planPlucks(events,p,from){
      if(k<0||k>20||(!open&&!k))continue
      for(let j=1;j<=3;j++){
       const id=[e.s,k,j].join('_')
-      if(!bank[id])continue
+      if(!bank[id]||(resolver&&resolver.isUserQuarantined(id)))continue
       candidates.push({id,base:std[e.s]+k,colour:[0,.22,.57,.96][j],cost:Math.abs(k-base)*.57})
      }
     }
    }
-   // Safety fallback if every neighbor was quarantined
-   if(!candidates.length){
-    const base=open?0:clamp(Math.round(rel),1,20)
-    for(const k of open?[0]:[base,base+1,base-1]){
-     if(k<0||k>20||(!open&&!k))continue
-     for(let j=1;j<=3;j++){
-      const id=[e.s,k,j].join('_')
-      if(bank[id])candidates.push({id,base:std[e.s]+k,colour:[0,.22,.57,.96][j],cost:k===base?0:.57})
+   // Widened quarantine-safe search when local candidates are exhausted:
+   // (a) nearby native bass notes on S6, (b) all frets 0..24 on the same string,
+   // (c) adjacent strings (+-1..5) with pitch-shift detune compensation.
+   // Never re-introduce a quarantined sample ID!
+   if(!candidates.length&&wood){
+    if(low){
+     const bassLayers=[.16,.47,.26,.57,.85,.54,.97]
+     const prefixes=open?['bo_','bf_']:['bf_','bo_']
+     for(let d=1;d<=15&&!candidates.length;d++){
+      for(const nn of [note+d,note-d]){
+       if(nn<36||nn>51)continue
+       for(const pref of prefixes){
+        for(let v=0;v<7;v++){
+         const id=pref+nn+'_'+v
+         if(isSelectable(id))candidates.push({id,base:nn,colour:bassLayers[v],cost:d*.85+(pref!==prefixes[0]?.35:0)})
+        }
+       }
+      }
+     }
+    }
+    if(!candidates.length){
+     for(let k=0;k<=24;k++){
+      const shiftSemis=(std[e.s]+k)-note
+      const absShift=Math.abs(shiftSemis)
+      const pitchCost=absShift*.62+Math.max(0,absShift-2)*.55+(open!==(k===0)?1.15:0)
+      for(let j=1;j<=3;j++){
+       const id=[e.s,k,j].join('_')
+       if(!isSelectable(id))continue
+       const cal=resolver?resolver.getSteelCal(id):(typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id])
+       candidates.push({id,k,base:std[e.s]+k,colour:cal?cal[0]:[0,.22,.57,.96][j],hfDb:cal?cal[1]:null,cost:pitchCost})
+      }
+     }
+    }
+    if(!candidates.length){
+     const bassLayers=[.16,.47,.26,.57,.85,.54,.97]
+     for(let ds=1;ds<=5&&!candidates.length;ds++){
+      for(const cs of [e.s-ds,e.s+ds]){
+       if(cs<0||cs>5)continue
+       for(let k=0;k<=24;k++){
+        const shiftSemis=(std[cs]+k)-note
+        const absShift=Math.abs(shiftSemis)
+        const pitchCost=absShift*.62+Math.max(0,absShift-2)*.55+ds*2.0+(open!==(k===0)?1.15:0)
+        for(let j=1;j<=3;j++){
+         const id=[cs,k,j].join('_')
+         if(!isSelectable(id))continue
+         const cal=resolver?resolver.getSteelCal(id):(typeof WOOD228_STEEL_CAL!=='undefined'&&WOOD228_STEEL_CAL[id])
+         candidates.push({id,k,base:std[cs]+k,colour:cal?cal[0]:[0,.22,.57,.96][j],hfDb:cal?cal[1]:null,cost:pitchCost})
+        }
+       }
+       if(cs===5&&!candidates.length){
+        for(let nn=36;nn<=51;nn++){
+         for(const pref of ['bf_','bo_']){
+          for(let v=0;v<7;v++){
+           const id=pref+nn+'_'+v
+           if(isSelectable(id))candidates.push({id,base:nn,colour:bassLayers[v],cost:Math.abs(nn-note)*.65+ds*2.0})
+          }
+         }
+        }
+       }
+      }
      }
     }
    }
   }
-  if(!candidates.length)continue
+  if(!candidates.length){
+   if(wood){e._quarantineSuppressed=true;e.gain=0}
+   continue
+  }
   const same=a&&a.f===e.f&&a.fx.voiced&&e.at-a.at<1.7
   if(!wood&&!same)prev.length=0
   if(wood&&prev.length&&e.at-prev.at(-1).at>1.8)prev.length=0
@@ -180,7 +236,7 @@ function planPlucks(events,p,from){
   if(Math.abs(playCents)>10)playCents=0
   e.id=id;e.detune=100*(note-take.base)-rec[3]+playCents
   e.delay=Math.max(0,rec[0]*.001-.003)
-  if(low)f.lowProjection=true
+  if(low&&/^b[of]_/.test(id))f.lowProjection=true
   if(wood)f.wood228=true
   f.voiced=true;f.colour=take.colour;f.hfDb=take.hfDb??null;f.prevIdeal=ideal;f.prevIntentIdeal=intentIdeal
   if(wood)lane.lastNote={f:e.f,ideal,intentIdeal,hfDb:take.hfDb??null,sweep:!!e.sweep,nail:f.nail??null,rhFinger:f.rhFinger??null}

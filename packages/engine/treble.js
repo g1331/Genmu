@@ -2,6 +2,7 @@
 // legato destinations have been resolved. This state is per playback pass.
 function planTreble(notes,p){
  const wood=!!p&&typeof isWood228==='function'&&isWood228(p)
+ const res=typeof getSampleResolver==='function'?getSampleResolver(p):null
  const lanes=[]
  for(let e of notes){
   if(e.s>=6)continue
@@ -10,7 +11,7 @@ function planTreble(notes,p){
   if(e.mute||f.dead||f.pitch!=null||f.node||f.tapH||f.handTap||f.am||f.tambora||f.fullStop||f.rake||f.caught||f.fan||f.fanRelease||f.bend||f.blocked||f.wood228SnapPizz||f.wood228ChimeZone){
    if(wood&&!f.dead&&f.pitch==null&&!f.wood228ChimeZone&&!f.handTap&&!(f.pressure!=null&&!f.am&&!f.tapH&&!f.caught&&!f.fan&&!e.path)){
     const allowWood=!e.mute&&!f.am&&!f.tambora&&!f.rake&&!f.fan&&!f.fanRelease&&!f.graze&&!f.fullStop&&!e.path&&!f.wood228SnapPizz
-    wood228CleanEvent(e,prev?.id,{setWood228:allowWood})
+    wood228CleanEvent(e,prev?.id,{setWood228:allowWood,resolver:res})
    }
    continue
   }
@@ -38,13 +39,16 @@ function planTreble(notes,p){
    }
   }
   if(!e.path&&!f.leftVoice){
-   if(wood&&!f.voiced)wood228CleanEvent(e,prev?.id,{setWood228:true})
+   if(wood&&!f.voiced)wood228CleanEvent(e,prev?.id,{setWood228:true,resolver:res})
    continue
   }
-  if(!/^[0-5]_\d+_[123]$/.test(e.id))continue
+  if(!/^[0-5]_\d+_[123]$/.test(e.id)&&!/^b[of]_\d+_\d+$/.test(e.id))continue
   if(wood){
-   if(!wood228CleanEvent(e,prev?.id,{forceReselect:true,clampErr:3,setWood228:!!(f.leftVoice&&!e.path)}))continue
-   if(e.path)f.wood228Slide=true
+   if(!wood228CleanEvent(e,prev?.id,{forceReselect:true,clampErr:3,setWood228:!!(f.leftVoice&&!e.path),resolver:res}))continue
+   if(e.path){
+    f.wood228Slide=true
+    if(typeof setEventResolver==='function'&&res)setEventResolver(e,res)
+   }
    if(e.path&&s<3)e.gain*=f.entry?.815:.86
    if(f.leftVoice){
     let a=f.leftVoice

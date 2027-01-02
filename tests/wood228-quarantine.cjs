@@ -405,7 +405,78 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
         tapAHQDecoded: rTapAH.qDecoded,
       };
 
-      return { auditViolations, checks, lhFeel, harmPreservation };
+      // ====================================================================
+      // 10. P1-2: End-to-End Profile Quarantine Enforcement in arrangeAll()
+      //     (native bass bo_40_2/bf_43_4, exhausted all 0_* steel takes,
+      //      alias-target quarantine, and 100% degenerate bank quarantine)
+      // ====================================================================
+      const pQBass = mkProj(std);
+      pQBass.tracks[0].instrument = { id: 'q-bass-test', quarantined: ['bf_43_4', 'bo_40_2'] };
+      pQBass.bars[0].cols[0] = { ...column('pick', 76), f: [null, null, null, null, null, 0], fx: { 5: { len: 480 } } };
+      pQBass.bars[0].cols[480] = { ...column('pick', 94), f: [null, null, null, null, null, 3], fx: { 5: { len: 480 } } };
+      pQBass.bars[0].cols[960] = { ...column('pick', 96), f: [null, null, null, null, null, 3], fx: { 5: { len: 480, link: 'tap', legato: true } } };
+      pQBass.bars[0].cols[1440] = { ...column('pick', 72), f: [null, null, null, null, null, 0], fx: { 5: { len: 480, link: 'tap', legato: true } } };
+      pQBass.bars[0].cols[1920] = { ...column('pick', 94), f: [null, null, null, null, null, 3], fx: { 5: { len: 480, slide: 2, slideLegato: true } } };
+      pQBass.bars[0].cols[2400] = { ...column('pick', 94), f: [null, null, null, null, null, 5], fx: { 5: { len: 480, glideIn: true } } };
+      validate(pQBass);
+      const resQBass = getSampleResolver(pQBass);
+      const evsQBass = arrangeAll(pQBass, timing(pQBass));
+      const rQBass = await renderMono(pQBass, evsQBass);
+      const qBassViolations = evsQBass.filter((e) => typeof e.id === 'string' && !e.fx?.model && resQBass.isQuarantined(e.id)).map((e) => e.id);
+      const qBassDecodedViolations = rQBass.decoded.filter((id) => resQBass.isQuarantined(id));
+
+      // Exhaust ALL 0_* steel takes (0_0_1..0_20_3) -> must widen to adjacent strings without emitting any 0_*!
+      const allStr0Ids = [];
+      for (let k = 0; k <= 20; k++) for (let l = 1; l <= 3; l++) allStr0Ids.push('0_' + k + '_' + l);
+      const pQStr0 = mkProj(std);
+      pQStr0.tracks[0].instrument = { id: 'q-str0-all', quarantined: allStr0Ids };
+      pQStr0.bars[0].cols[0] = { ...column('pick', 84), f: [0, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      pQStr0.bars[0].cols[960] = { ...column('pick', 84), f: [3, null, null, null, null, null], fx: { 0: { len: 960 } } };
+      pQStr0.bars[0].cols[1920] = { ...column('pick', 84), f: [5, null, null, null, null, null], fx: { 0: { len: 960, slide: 2, slideLegato: true } } };
+      pQStr0.bars[0].cols[2880] = { ...column('pick', 84), f: [7, null, null, null, null, null], fx: { 0: { len: 960, glideIn: true } } };
+      validate(pQStr0);
+      const resQStr0 = getSampleResolver(pQStr0);
+      const evsQStr0 = arrangeAll(pQStr0, timing(pQStr0));
+      const rQStr0 = await renderMono(pQStr0, evsQStr0);
+      const qStr0Violations = evsQStr0.filter((e) => typeof e.id === 'string' && !e.fx?.model && resQStr0.isQuarantined(e.id)).map((e) => e.id);
+      const qStr0DecodedViolations = rQStr0.decoded.filter((id) => resQStr0.isQuarantined(id));
+      const qStr0PitchOpen = detectHz(rQStr0.mono, rQStr0.sr, 0.08, 0.30, midiHz(64));
+
+      // Alias underlying target quarantine: 2_0_2 is a non-enumerable alias of 2_1_2; quarantining 2_1_2 must also block 2_0_2
+      const pQAlias = mkProj(std);
+      pQAlias.tracks[0].instrument = { id: 'q-alias-target', quarantined: ['2_1_2'] };
+      validate(pQAlias);
+      const resQAlias = getSampleResolver(pQAlias);
+      const aliasTargetOf202 = resQAlias.getAliasTarget(bank, '2_0_2');
+      const alias202Selectable = resQAlias.isSelectable(bank, '2_0_2');
+
+      // Degenerate 100% quarantined bank: must suppress unplayable voices cleanly with 0 quarantined emissions
+      const everyBankKey = [...Object.keys(bank), ...allStr0Ids];
+      const pQAll = mkProj(std);
+      pQAll.tracks[0].instrument = { id: 'q-all-bank', quarantined: everyBankKey };
+      pQAll.bars[0].cols[0] = { ...column('pick', 84), f: [0, null, null, null, null, 0], fx: { 0: { len: 480 }, 5: { len: 480 } } };
+      validate(pQAll);
+      const resQAll = getSampleResolver(pQAll);
+      const evsQAll = arrangeAll(pQAll, timing(pQAll));
+      const qAllViolations = evsQAll.filter((e) => typeof e.id === 'string' && !e.fx?.model && resQAll.isQuarantined(e.id)).map((e) => e.id);
+
+      const p12ProfileQuarantine = {
+        qBassEventCount: evsQBass.length,
+        qBassViolations,
+        qBassDecodedViolations,
+        qStr0EventCount: evsQStr0.length,
+        qStr0Ids: evsQStr0.filter((e) => e.s < 6).map((e) => e.id),
+        qStr0Violations,
+        qStr0DecodedViolations,
+        qStr0OpenHz: qStr0PitchOpen.hz,
+        qStr0OpenErrCents: qStr0PitchOpen.hz ? cents(qStr0PitchOpen.hz, midiHz(64)) : 9999,
+        aliasTargetOf202,
+        alias202Selectable,
+        qAllEventCount: evsQAll.length,
+        qAllViolations,
+      };
+
+      return { auditViolations, checks, lhFeel, harmPreservation, p12ProfileQuarantine };
     });
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
@@ -450,6 +521,20 @@ const { launchBrowser, standaloneUrl } = require('./_browser.cjs');
     assert.ok(hp.tapAHIds.every((id) => id.startsWith('rh_')), `tapAH must stay on rh_* takes: ${hp.tapAHIds}`);
     assert.deepEqual(hp.tapAHQDecoded, [], `tapAH decoded quarantined IDs: ${hp.tapAHQDecoded}`);
     assert.ok(Math.abs(hp.tapAHErr) <= 10, `tapAH D#5 pitch err ${hp.tapAHErr}c > +-10c`);
+
+    // Verify P1-2 end-to-end profile quarantine enforcement
+    console.log('[5/5] P1-2 Profile-level SampleResolver quarantine across arrangeAll():');
+    const p12 = report.p12ProfileQuarantine;
+    console.log(' ', JSON.stringify(p12));
+    assert.ok(p12.qBassEventCount > 0, 'P1-2: bass-quarantined score must still emit events');
+    assert.deepEqual(p12.qBassViolations, [], `P1-2: quarantined native bass IDs leaked in arrangeAll(): ${p12.qBassViolations}`);
+    assert.deepEqual(p12.qBassDecodedViolations, [], `P1-2: quarantined native bass IDs decoded: ${p12.qBassDecodedViolations}`);
+    assert.ok(p12.qStr0EventCount > 0, 'P1-2: all-0_* quarantined score must widen to adjacent strings and emit events');
+    assert.deepEqual(p12.qStr0Violations, [], `P1-2: quarantined 0_* IDs leaked in arrangeAll(): ${p12.qStr0Violations}`);
+    assert.deepEqual(p12.qStr0DecodedViolations, [], `P1-2: quarantined 0_* IDs decoded: ${p12.qStr0DecodedViolations}`);
+    assert.ok(Math.abs(p12.qStr0OpenErrCents) <= 12, `P1-2: adjacent-string fallback pitch err ${p12.qStr0OpenErrCents}c > +-12c`);
+    assert.equal(p12.alias202Selectable, false, `P1-2: alias 2_0_2 (target=${p12.aliasTargetOf202}) must not be selectable when target is quarantined`);
+    assert.deepEqual(p12.qAllViolations, [], `P1-2: 100% quarantined bank must emit 0 quarantined IDs (got ${p12.qAllViolations})`);
 
     console.log('ALL tests/wood228-quarantine.cjs CHECKS PASSED!');
   } finally {
